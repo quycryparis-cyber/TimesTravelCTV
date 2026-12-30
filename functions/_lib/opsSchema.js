@@ -5166,6 +5166,223 @@ export function buildTingeePushCopy({
   };
 }
 
+/* ============================================================================
+ * v6.11.60 — Sales 5-Event Push Copy Helpers (chốt 17:34 — max 2 lines, 0 SĐT/NET/lợi nhuận)
+ * ============================================================================ */
+
+const PUSH_PHONE_SCRUB_RE = /(^|[^\dA-Za-z])(?:\+?84|0)\s*[\d.\-\s]{8,12}/g;
+const PUSH_SENSITIVE_FINANCE_RE = /\b(?:gi[aá]\s*)?net\b(?:\s*[:=]?\s*[\d.,]+\s*(?:k|tr|tri[ệe]u|trieu|đ|d|vn[đd])?)?|l[ợoơ]i\s*nhu[ậaâ]n(?:\s*[:=]?\s*[\d.,]+\s*(?:k|tr|tri[ệe]u|trieu|đ|d|vn[đd])?)?/gi;
+const PUSH_PHONE_LABEL_ORPHAN_RE = /\b(?:s[đd]t|hotline|zalo|li[êe]n\s*h[ệe]|lh)\s*[:=-]?\s*(?=$|[·|,;)\]])/gi;
+const PUSH_EMAIL_TOKEN_RE = /[^\s@]+@[^\s@]+\.[^\s@]{2,}/;
+const PUSH_GENERIC_ACTOR_NAMES = new Set([
+  'ctv',
+  'cong tac vien',
+  'khach',
+  'khach le',
+  'khach hang',
+  'direct',
+  'customer',
+  'guest',
+  'user',
+  'client',
+  'member',
+  'anonymous',
+  'unknown',
+  'khong ro',
+  'chua ro',
+  'khong ten',
+  'anh/chi',
+  'anh chi',
+  'n/a',
+  'na',
+  'null',
+  'undefined',
+  '-',
+  '--'
+]);
+
+function foldSalesPushVi(raw) {
+  return String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function sanitizeSalesPushFragment(raw, maxLen = 80) {
+  const base = sanitizeOpsText(raw ?? '', Math.max(maxLen * 2, 160))
+    .replace(/[\r\n]+/g, ' ');
+  if (!base) return '';
+  let s = base
+    .replace(PUSH_PHONE_SCRUB_RE, '$1 ')
+    .replace(PUSH_SENSITIVE_FINANCE_RE, ' ')
+    .replace(PUSH_PHONE_LABEL_ORPHAN_RE, ' ')
+    .replace(/\(\s*[-,:;·/]*\s*\)/g, ' ')
+    .replace(/\[\s*[-,:;·/]*\s*\]/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .replace(/^[\s·|,;:–—-]+|[\s·|,;:–—-]+$/g, '')
+    .trim();
+  if (!s) return '';
+  if (s.length > maxLen) s = s.slice(0, maxLen).trim();
+  return s;
+}
+
+function sanitizeSalesPushActorName(rawName, { stripCtvPrefix = false } = {}) {
+  const raw = sanitizeOpsText(rawName ?? '', 120).replace(/[\r\n]+/g, ' ').trim();
+  if (!raw || raw.includes('@') || PUSH_EMAIL_TOKEN_RE.test(raw)) return '';
+  let s = sanitizeSalesPushFragment(raw, 60);
+  if (!s) return '';
+  if (stripCtvPrefix) {
+    s = s.replace(/^ctv[\s:–—-]+/i, '').trim();
+  }
+  if (!s) return '';
+  if (!/[a-zA-Z\u00C0-\u024F\u1E00-\u1EFF]/.test(s)) return '';
+  if (PUSH_GENERIC_ACTOR_NAMES.has(foldSalesPushVi(s))) return '';
+  return s.slice(0, 48).trim();
+}
+
+function formatSalesPushRoomCount(roomCount) {
+  if (roomCount === null || roomCount === undefined || roomCount === '') return '';
+  if (typeof roomCount === 'number') {
+    const n = Math.floor(roomCount);
+    return Number.isFinite(n) && n > 0 ? `${n} phòng` : '';
+  }
+  const clean = sanitizeSalesPushFragment(roomCount, 32);
+  if (!clean) return '';
+  if (/^\d+$/.test(clean)) {
+    const n = Number(clean);
+    return n > 0 ? `${n} phòng` : '';
+  }
+  return clean;
+}
+
+/**
+ * Compact 2-line Push copy for Sales payment receipts (chốt 17:34):
+ * - receiptSource = 'qr' -> "Đã thu tiền QR" / "<ORDER> · <AMOUNT>"
+ * - receiptSource = 'bank_transfer' -> "Đã thu tiền chuyển khoản" / "<ORDER> · <AMOUNT> · Đã đối soát"
+ * Strictly zero phone numbers, NET cost, or profit figures.
+ */
+export function buildSalesReceiptPushCopy({
+  orderCode = '',
+  amountReceived = 0,
+  receiptSource = 'qr'
+} = {}) {
+  const sourceToken = foldSalesPushVi(receiptSource).replace(/[\s-]+/g, '_');
+  const isBankTransfer = sourceToken === 'bank_transfer'
+    || sourceToken === 'receipt_bank_transfer'
+    || sourceToken === 'bank'
+    || sourceToken === 'chuyen_khoan'
+    || sourceToken === 'ck'
+    || sourceToken === 'manual_reconcile'
+    || sourceToken === 'reconciled';
+  const cleanCode = sanitizeSalesPushFragment(String(orderCode || '').toUpperCase(), 32) || 'ĐƠN HÀNG';
+  const receivedVnd = Math.max(0, Math.round(Number(amountReceived) || 0));
+  const amountText = formatVndOps(receivedVnd);
+  const title = isBankTransfer ? 'Đã thu tiền chuyển khoản' : 'Đã thu tiền QR';
+  const body = isBankTransfer
+    ? `${cleanCode} · ${amountText} · Đã đối soát`
+    : `${cleanCode} · ${amountText}`;
+  return {
+    eventKind: isBankTransfer ? 'receipt_bank_transfer' : 'receipt_qr',
+    receiptSource: isBankTransfer ? 'bank_transfer' : 'qr',
+    title,
+    body,
+    lines: [title, body],
+    orderCode: cleanCode,
+    amountReceivedVnd: receivedVnd,
+    group: PUSH_NOTIFICATION_GROUP_PAYMENT
+  };
+}
+
+/**
+ * Compact 2-line Push copy for Sales CTV/Customer events (chốt 17:34):
+ * - eventKind: 'created' | 'confirmed' | 'replied' (also delegates 'receipt_qr' | 'receipt_bank_transfer')
+ * Strictly max 2 lines (title = line 1, body = line 2), zero SĐT, NET, lợi nhuận.
+ */
+export function buildSalesCtvEventPushCopy({
+  eventKind = 'created',
+  actorName = '',
+  guestName = '',
+  sourceType = '',
+  hotelName = '',
+  dateRange = '',
+  checkIn = '',
+  checkOut = '',
+  roomCount = '',
+  orderCode = '',
+  requestCode = '',
+  amountReceived = 0,
+  receiptSource = ''
+} = {}) {
+  const kindToken = foldSalesPushVi(eventKind).replace(/[\s-]+/g, '_');
+  if (kindToken === 'receipt_qr' || kindToken === 'receipt_bank_transfer') {
+    return buildSalesReceiptPushCopy({
+      orderCode: orderCode || requestCode,
+      amountReceived,
+      receiptSource: receiptSource || (kindToken === 'receipt_bank_transfer' ? 'bank_transfer' : 'qr')
+    });
+  }
+
+  const srcToken = foldSalesPushVi(sourceType).replace(/[\s-]+/g, '_');
+  const isDirect = srcToken === 'direct' || srcToken === 'customer' || srcToken === 'khach_le' || srcToken === 'guest';
+  const cleanHotel = sanitizeSalesPushFragment(hotelName, 72);
+  const resolvedDateRange = dateRange
+    ? sanitizeSalesPushFragment(dateRange, 40)
+    : ((checkIn || checkOut) ? sanitizeSalesPushFragment(formatDateRangeLabel(checkIn, checkOut), 40) : '');
+  const cleanRoomCount = formatSalesPushRoomCount(roomCount);
+  const cleanOrderCode = sanitizeSalesPushFragment(String(orderCode || '').toUpperCase(), 32);
+  const cleanRequestCode = sanitizeSalesPushFragment(String(requestCode || '').toUpperCase(), 32);
+  const cleanOrderOrReq = cleanOrderCode || cleanRequestCode;
+
+  let normalizedKind = 'created';
+  let cleanActor = '';
+  let title = '';
+  let body = '';
+
+  if (kindToken === 'confirmed' || kindToken === 'chot_don' || kindToken === 'customer_confirmed') {
+    normalizedKind = 'confirmed';
+    cleanActor = sanitizeSalesPushActorName(actorName || guestName);
+    title = 'Khách đã chốt đơn';
+    const primaryParts = [cleanActor, cleanHotel, resolvedDateRange].filter(Boolean);
+    const fallbackParts = [cleanOrderOrReq, cleanHotel].filter(Boolean);
+    const chosen = primaryParts.length ? primaryParts : fallbackParts;
+    body = chosen.length ? chosen.join(' · ') : 'Bấm để xem chi tiết';
+  } else if (kindToken === 'replied' || kindToken === 'reply' || kindToken === 'phan_hoi') {
+    normalizedKind = 'replied';
+    cleanActor = sanitizeSalesPushActorName(actorName);
+    title = 'Có phản hồi mới';
+    const parts = [cleanActor, cleanOrderOrReq, cleanHotel].filter(Boolean);
+    body = parts.length ? parts.join(' · ') : 'Bấm để xem chi tiết';
+  } else {
+    normalizedKind = 'created';
+    cleanActor = sanitizeSalesPushActorName(actorName, { stripCtvPrefix: !isDirect });
+    if (cleanActor) {
+      title = isDirect ? `Yêu cầu mới từ ${cleanActor}` : `Yêu cầu mới từ CTV ${cleanActor}`;
+    } else {
+      title = isDirect ? 'Yêu cầu mới – Khách lẻ gửi yêu cầu' : 'Yêu cầu mới – CTV gửi yêu cầu';
+    }
+    const parts = [cleanHotel, resolvedDateRange, cleanRoomCount].filter(Boolean);
+    body = parts.length ? parts.join(' · ') : 'Bấm để xem chi tiết';
+  }
+
+  title = sanitizeSalesPushFragment(title, 96) || 'Thông báo mới';
+  body = sanitizeSalesPushFragment(body, 140) || 'Bấm để xem chi tiết';
+
+  return {
+    eventKind: normalizedKind,
+    title,
+    body,
+    lines: [title, body],
+    actorName: cleanActor,
+    sourceType: isDirect ? 'direct' : 'ctv',
+    orderCode: cleanOrderCode,
+    requestCode: cleanRequestCode
+  };
+}
+
 export const COMMIT_2027_SHEET_TABS = Object.freeze({
   summary: 202701,
   monthly: 202702,
@@ -5489,16 +5706,175 @@ export const NGUON_HANG_11BLOCKS_SYNC_SPEC_T30 = Object.freeze({
 
 const STRICT_SUPPLIER_EMAIL_RE_T30 = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
+const SUPPLIER_EMAIL_BLOCKED_STATUS_RE = /(?:can ra|cho xac minh|chua xac minh|chua co|chi xin gia|xin gia|tu choi|khong dung)/;
+
+const SUPPLIER_TIMES_INTERNAL_GMAIL_RE = /^(?:agm|dieuhanh|founder|ketoan|sales\d*|admin|ops|info|book)\.timestravel@gmail\.com$/i;
+
+const SUPPLIER_FINANCE_LOCAL_PART_RE = /^(?:ke\.?toan|ketoan|kt|accounting|accountant|accounts?|finance|fin|tai\.?chinh|taichinh|billing|invoice|ar|ap|cong\.?no|congno|payment|payments|treasury|cashier|chief\.?accountant|thu\.?ngan)(?:[._+-].*)?$/i;
+
+export const DISALLOWED_SUPPLIER_BOOKING_DOMAINS = Object.freeze([
+  'phuongngotravel.com',
+  'mytour.vn',
+  'ivivu.com',
+  'chudu24.com',
+  'bestprice.vn',
+  'gotadi.com',
+  'tripi.vn',
+  'vntrip.vn',
+  'vietravel.com',
+  'saigontourist.net',
+  'vietnambooking.com',
+  'agoda.com',
+  'booking.com',
+  'expedia.com',
+  'klook.com',
+  'trip.com',
+  'traveloka.com'
+]);
+
+function foldSupplierEmailVi(raw) {
+  return String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function splitRawSupplierEmailTokens(raw) {
+  if (Array.isArray(raw)) {
+    return raw.flatMap((v) => String(v ?? '').split(/[;,\r\n]+/));
+  }
+  return String(raw ?? '').split(/[;,\r\n]+/);
+}
+
+/**
+ * Single source of truth (M35.05): returns true ONLY when status is
+ * 'Đã xác minh', 'Verified', or 'Chốt theo Sales'.
+ * Hard-blocks any status containing blocked keywords (cần rà, chờ/chưa xác minh, chưa có, chỉ xin giá, từ chối, không dùng).
+ */
+export function isAutoFillEligibleSupplierEmailStatus(rawStatus) {
+  const folded = foldSupplierEmailVi(rawStatus);
+  if (!folded) return false;
+  if (SUPPLIER_EMAIL_BLOCKED_STATUS_RE.test(folded)) return false;
+  return folded === 'da xac minh' || folded === 'verified' || folded === 'chot theo sales';
+}
+
+/**
+ * Canonicalize supplier email status while STRICTLY preserving 'Chốt theo Sales'.
+ */
+export function canonicalizeSupplierEmailStatus(rawStatus, validTo) {
+  const trimmed = String(rawStatus ?? '').trim();
+  const folded = foldSupplierEmailVi(trimmed);
+  const hasValidTo = typeof validTo === 'string' ? Boolean(validTo.trim()) : Boolean(validTo);
+
+  if (!hasValidTo) {
+    if (folded.includes('can ra')) return 'Cần rà email';
+    return 'Chưa có email';
+  }
+  if (folded === 'da xac minh' || folded === 'verified') return 'Đã xác minh';
+  if (folded === 'chot theo sales') return 'Chốt theo Sales';
+  if (folded.includes('can ra')) return 'Cần rà email';
+  if (folded.includes('chua co')) return 'Chưa có email';
+  if (folded.includes('chi xin gia') || folded.includes('xin gia')) return 'Chỉ xin giá';
+  return trimmed || 'Chờ xác minh';
+}
+
+/**
+ * Returns true (blocked) if email is malformed, internal Times Travel,
+ * finance/accounting mailbox, or wrong-source OTA/travel agency domain.
+ */
+export function isDisallowedSupplierBookingEmail(email) {
+  const clean = String(email ?? '').trim().toLowerCase();
+  if (!clean || !STRICT_SUPPLIER_EMAIL_RE_T30.test(clean)) return true;
+  const atIdx = clean.lastIndexOf('@');
+  const localPart = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  if (!localPart || !domain || domain.includes('..') || domain.startsWith('.') || domain.endsWith('.')) {
+    return true;
+  }
+  // Times Travel internal addresses
+  if (domain === 'timestravel.vn' || domain.endsWith('.timestravel.vn')) return true;
+  if (SUPPLIER_TIMES_INTERNAL_GMAIL_RE.test(clean)) return true;
+  // Finance / accounting mailboxes
+  if (SUPPLIER_FINANCE_LOCAL_PART_RE.test(localPart)) return true;
+  // Disallowed OTA / agency domains (exact or subdomain)
+  if (DISALLOWED_SUPPLIER_BOOKING_DOMAINS.some((d) => domain === d || domain.endsWith(`.${d}`))) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Sanitize raw supplier TO & CC fields:
+ * - Picks the first valid, non-disallowed TO email (lowercase)
+ * - Splits CC by ; , \r \n, drops invalid/disallowed/duplicate/TO-matching addresses
+ * - Returns { to, ccList, ccText, droppedTo, droppedCc }
+ */
+export function sanitizeSupplierBookingToAndCc(rawTo, rawCc) {
+  const toTokens = splitRawSupplierEmailTokens(rawTo);
+  let to = '';
+  const droppedTo = [];
+  const droppedToSeen = new Set();
+
+  for (const token of toTokens) {
+    const clean = String(token || '').trim().toLowerCase();
+    if (!clean) continue;
+    if (isDisallowedSupplierBookingEmail(clean)) {
+      if (!droppedToSeen.has(clean)) {
+        droppedToSeen.add(clean);
+        droppedTo.push(clean);
+      }
+      continue;
+    }
+    if (!to) {
+      to = clean;
+    } else if (clean !== to && !droppedToSeen.has(clean)) {
+      droppedToSeen.add(clean);
+      droppedTo.push(clean);
+    }
+  }
+
+  const ccTokens = splitRawSupplierEmailTokens(rawCc);
+  const ccSeen = new Set();
+  const ccList = [];
+  const droppedCc = [];
+  const droppedCcSeen = new Set();
+
+  for (const token of ccTokens) {
+    const clean = String(token || '').trim().toLowerCase();
+    if (!clean) continue;
+    if (isDisallowedSupplierBookingEmail(clean)) {
+      if (!droppedCcSeen.has(clean)) {
+        droppedCcSeen.add(clean);
+        droppedCc.push(clean);
+      }
+      continue;
+    }
+    if (to && clean === to) continue;
+    if (ccSeen.has(clean)) continue;
+    ccSeen.add(clean);
+    ccList.push(clean);
+  }
+
+  return {
+    to,
+    ccList,
+    ccText: ccList.join('; '),
+    droppedTo,
+    droppedCc
+  };
+}
+
 export function normalizeSupplierCcSemicolonT30(rawCc, primaryTo = '') {
   const toNorm = String(primaryTo || '').trim().toLowerCase();
-  const parts = Array.isArray(rawCc)
-    ? rawCc.flatMap((v) => String(v ?? '').split(/[;,\r\n]+/))
-    : String(rawCc ?? '').split(/[;,\r\n]+/);
+  const parts = splitRawSupplierEmailTokens(rawCc);
   const seen = new Set();
   const valid = [];
   for (const part of parts) {
     const clean = String(part || '').trim().toLowerCase();
-    if (!clean || !STRICT_SUPPLIER_EMAIL_RE_T30.test(clean)) continue;
+    if (!clean || isDisallowedSupplierBookingEmail(clean)) continue;
     if (toNorm && clean === toNorm) continue;
     if (seen.has(clean)) continue;
     seen.add(clean);
@@ -5509,18 +5885,16 @@ export function normalizeSupplierCcSemicolonT30(rawCc, primaryTo = '') {
 
 export function classifySupplierEmailGroupT30(supplier = {}) {
   const sup = supplier && typeof supplier === 'object' ? supplier : {};
-  const toNorm = String(sup.bookingEmail || '').trim().toLowerCase();
-  const hasValidTo = Boolean(toNorm && STRICT_SUPPLIER_EMAIL_RE_T30.test(toNorm));
-  if (!hasValidTo) return 'missing_to';
-  const statusFold = String(sup.emailVerifiedStatus || sup.emailStatus || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[đĐ]/g, 'd')
-    .toLowerCase()
-    .trim();
-  const isVerified = statusFold === 'da xac minh'
-    || statusFold === 'verified'
-    || (sup.emailVerified === true && !statusFold.includes('can ra') && !statusFold.includes('cho xac minh'));
+  const sanitized = sanitizeSupplierBookingToAndCc(
+    sup.bookingEmail || '',
+    sup.bookingCcEmails ?? sup.bookingCcText ?? ''
+  );
+  if (!sanitized.to) return 'missing_to';
+  const rawStatus = String(sup.emailVerifiedStatus || sup.emailStatus || '').trim();
+  const statusFold = foldSupplierEmailVi(rawStatus);
+  if (SUPPLIER_EMAIL_BLOCKED_STATUS_RE.test(statusFold)) return 'needs_review';
+  const isVerified = isAutoFillEligibleSupplierEmailStatus(rawStatus)
+    || (sup.emailVerified === true && !SUPPLIER_EMAIL_BLOCKED_STATUS_RE.test(statusFold));
   return isVerified ? 'verified' : 'needs_review';
 }
 

@@ -15,21 +15,150 @@ function foldSimpleVi(str) {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[đĐ]/g, 'd')
     .toLowerCase()
+    .replace(/\s+/g, ' ')
     .trim();
 }
 
 const STRICT_PICKER_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
+const SUPPLIER_EMAIL_BLOCKED_STATUS_RE = /(?:can ra|cho xac minh|chua xac minh|chua co|chi xin gia|xin gia|tu choi|khong dung)/;
+
+const SUPPLIER_TIMES_INTERNAL_GMAIL_RE = /^(?:agm|dieuhanh|founder|ketoan|sales\d*|admin|ops|info|book)\.timestravel@gmail\.com$/i;
+
+const SUPPLIER_FINANCE_LOCAL_PART_RE = /^(?:ke\.?toan|ketoan|kt|accounting|accountant|accounts?|finance|fin|tai\.?chinh|taichinh|billing|invoice|ar|ap|cong\.?no|congno|payment|payments|treasury|cashier|chief\.?accountant|thu\.?ngan)(?:[._+-].*)?$/i;
+
+export const DISALLOWED_SUPPLIER_BOOKING_DOMAINS = Object.freeze([
+  'phuongngotravel.com',
+  'mytour.vn',
+  'ivivu.com',
+  'chudu24.com',
+  'bestprice.vn',
+  'gotadi.com',
+  'tripi.vn',
+  'vntrip.vn',
+  'vietravel.com',
+  'saigontourist.net',
+  'vietnambooking.com',
+  'agoda.com',
+  'booking.com',
+  'expedia.com',
+  'klook.com',
+  'trip.com',
+  'traveloka.com'
+]);
+
+function splitRawPickerEmailTokens(raw) {
+  if (Array.isArray(raw)) {
+    return raw.flatMap((v) => String(v ?? '').split(/[;,\r\n]+/));
+  }
+  return String(raw ?? '').split(/[;,\r\n]+/);
+}
+
+export function isAutoFillEligibleSupplierEmailStatus(rawStatus) {
+  const folded = foldSimpleVi(rawStatus);
+  if (!folded) return false;
+  if (SUPPLIER_EMAIL_BLOCKED_STATUS_RE.test(folded)) return false;
+  return folded === 'da xac minh' || folded === 'verified' || folded === 'chot theo sales';
+}
+
+export function canonicalizeSupplierEmailStatus(rawStatus, validTo) {
+  const trimmed = String(rawStatus ?? '').trim();
+  const folded = foldSimpleVi(trimmed);
+  const hasValidTo = typeof validTo === 'string' ? Boolean(validTo.trim()) : Boolean(validTo);
+
+  if (!hasValidTo) {
+    if (folded.includes('can ra')) return 'Cần rà email';
+    return 'Chưa có email';
+  }
+  if (folded === 'da xac minh' || folded === 'verified') return 'Đã xác minh';
+  if (folded === 'chot theo sales') return 'Chốt theo Sales';
+  if (folded.includes('can ra')) return 'Cần rà email';
+  if (folded.includes('chua co')) return 'Chưa có email';
+  if (folded.includes('chi xin gia') || folded.includes('xin gia')) return 'Chỉ xin giá';
+  return trimmed || 'Chờ xác minh';
+}
+
+export function isDisallowedSupplierBookingEmail(email) {
+  const clean = String(email ?? '').trim().toLowerCase();
+  if (!clean || !STRICT_PICKER_EMAIL_RE.test(clean)) return true;
+  const atIdx = clean.lastIndexOf('@');
+  const localPart = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  if (!localPart || !domain || domain.includes('..') || domain.startsWith('.') || domain.endsWith('.')) {
+    return true;
+  }
+  if (domain === 'timestravel.vn' || domain.endsWith('.timestravel.vn')) return true;
+  if (SUPPLIER_TIMES_INTERNAL_GMAIL_RE.test(clean)) return true;
+  if (SUPPLIER_FINANCE_LOCAL_PART_RE.test(localPart)) return true;
+  if (DISALLOWED_SUPPLIER_BOOKING_DOMAINS.some((d) => domain === d || domain.endsWith(`.${d}`))) {
+    return true;
+  }
+  return false;
+}
+
+export function sanitizeSupplierBookingToAndCc(rawTo, rawCc) {
+  const toTokens = splitRawPickerEmailTokens(rawTo);
+  let to = '';
+  const droppedTo = [];
+  const droppedToSeen = new Set();
+
+  for (const token of toTokens) {
+    const clean = String(token || '').trim().toLowerCase();
+    if (!clean) continue;
+    if (isDisallowedSupplierBookingEmail(clean)) {
+      if (!droppedToSeen.has(clean)) {
+        droppedToSeen.add(clean);
+        droppedTo.push(clean);
+      }
+      continue;
+    }
+    if (!to) {
+      to = clean;
+    } else if (clean !== to && !droppedToSeen.has(clean)) {
+      droppedToSeen.add(clean);
+      droppedTo.push(clean);
+    }
+  }
+
+  const ccTokens = splitRawPickerEmailTokens(rawCc);
+  const ccSeen = new Set();
+  const ccList = [];
+  const droppedCc = [];
+  const droppedCcSeen = new Set();
+
+  for (const token of ccTokens) {
+    const clean = String(token || '').trim().toLowerCase();
+    if (!clean) continue;
+    if (isDisallowedSupplierBookingEmail(clean)) {
+      if (!droppedCcSeen.has(clean)) {
+        droppedCcSeen.add(clean);
+        droppedCc.push(clean);
+      }
+      continue;
+    }
+    if (to && clean === to) continue;
+    if (ccSeen.has(clean)) continue;
+    ccSeen.add(clean);
+    ccList.push(clean);
+  }
+
+  return {
+    to,
+    ccList,
+    ccText: ccList.join('; '),
+    droppedTo,
+    droppedCc
+  };
+}
+
 export function normalizeSupplierCcText(rawCc, primaryTo = '') {
   const toNorm = String(primaryTo || '').trim().toLowerCase();
-  const parts = Array.isArray(rawCc)
-    ? rawCc.flatMap((v) => String(v ?? '').split(/[;,\r\n]+/))
-    : String(rawCc ?? '').split(/[;,\r\n]+/);
+  const parts = splitRawPickerEmailTokens(rawCc);
   const seen = new Set();
   const valid = [];
   for (const part of parts) {
     const clean = String(part || '').trim().toLowerCase();
-    if (!clean || !STRICT_PICKER_EMAIL_RE.test(clean)) continue;
+    if (!clean || isDisallowedSupplierBookingEmail(clean)) continue;
     if (toNorm && clean === toNorm) continue;
     if (seen.has(clean)) continue;
     seen.add(clean);
@@ -43,19 +172,14 @@ export function extractVerifiedSupplierEmails(supplier) {
     return { verified: false, to: '', ccList: [], ccText: '', statusLabel: 'Chưa có email', emailGroup: 'missing_to' };
   }
   // Strictly read ONLY bookingEmail (To) — NEVER fall back to Column J reference/quote email!
-  const email = String(supplier.bookingEmail || '').trim().toLowerCase();
-  const validTo = STRICT_PICKER_EMAIL_RE.test(email) ? email : '';
+  const sanitized = sanitizeSupplierBookingToAndCc(
+    supplier.bookingEmail || '',
+    supplier.bookingCcEmails ?? supplier.bookingCcText ?? ''
+  );
+  const validTo = sanitized.to;
   const rawStatus = String(supplier.emailVerifiedStatus || supplier.emailStatus || '').trim();
   const statusFold = foldSimpleVi(rawStatus);
-  const isExplicitlyUnverified = Boolean(
-    statusFold
-    && (statusFold.includes('can ra') || statusFold.includes('cho xac minh') || statusFold.includes('chua xac minh') || statusFold.includes('chua co'))
-  );
-  const isVerified = Boolean(
-    validTo
-    && !isExplicitlyUnverified
-    && (statusFold === 'da xac minh' || statusFold === 'verified' || (!statusFold && supplier.emailVerified === true))
-  );
+  const isExplicitlyUnverified = Boolean(statusFold && SUPPLIER_EMAIL_BLOCKED_STATUS_RE.test(statusFold));
 
   if (!validTo) {
     return {
@@ -63,30 +187,44 @@ export function extractVerifiedSupplierEmails(supplier) {
       to: '',
       ccList: [],
       ccText: '',
-      statusLabel: rawStatus || 'Chưa có email',
+      statusLabel: canonicalizeSupplierEmailStatus(rawStatus, false),
       emailGroup: 'missing_to'
     };
   }
+
+  const isVerified = Boolean(
+    !isExplicitlyUnverified
+    && (isAutoFillEligibleSupplierEmailStatus(rawStatus) || (!statusFold && supplier.emailVerified === true))
+  );
+
   if (!isVerified) {
     return {
       verified: false,
       to: '',
       ccList: [],
       ccText: '',
-      statusLabel: rawStatus || 'Chờ xác minh',
+      statusLabel: canonicalizeSupplierEmailStatus(rawStatus, true),
       emailGroup: 'needs_review'
     };
   }
-  const ccText = normalizeSupplierCcText(supplier.bookingCcEmails ?? supplier.bookingCcText ?? '', validTo);
-  const ccList = ccText ? ccText.split('; ').filter(Boolean) : [];
+
+  const statusLabel = statusFold
+    ? canonicalizeSupplierEmailStatus(rawStatus, true)
+    : 'Đã xác minh';
+
   return {
     verified: true,
     to: validTo,
-    ccList,
-    ccText,
-    statusLabel: rawStatus || 'Đã xác minh',
+    ccList: sanitized.ccList,
+    ccText: sanitized.ccText,
+    statusLabel,
     emailGroup: 'verified'
   };
+}
+
+export function getSupplierEmailStatusBadgeLabel(supplier) {
+  const emailInfo = extractVerifiedSupplierEmails(supplier);
+  return emailInfo.statusLabel;
 }
 
 export function buildCleanSupplierSwitchPatch(nextSupplier = null) {
@@ -101,6 +239,7 @@ export function buildCleanSupplierSwitchPatch(nextSupplier = null) {
     verifiedSupplierEmail: emailInfo.verified ? emailInfo.to : '',
     verifiedSupplierCc: emailInfo.verified ? [...emailInfo.ccList] : [],
     emailVerified: emailInfo.verified,
+    emailStatusLabel: emailInfo.statusLabel,
     roomName: '',
     roomOptions: [],
     selectedVouchers: [],
@@ -170,7 +309,7 @@ export function mountOpsSupplierPicker(hostEl, opts = {}) {
       const loc = selectedSupplier.region || selectedSupplier.location || selectedSupplier.province || '';
       const emailInfo = extractVerifiedSupplierEmails(selectedSupplier);
       const emailTxt = emailInfo.verified
-        ? `Email đã xác minh (${emailInfo.to}${emailInfo.ccList.length ? ` + ${emailInfo.ccList.length} CC` : ''})`
+        ? `${emailInfo.statusLabel} (${emailInfo.to}${emailInfo.ccList.length ? ` + ${emailInfo.ccList.length} CC` : ''})`
         : emailInfo.statusLabel;
       metaLine.textContent = [code, loc, emailTxt].filter(Boolean).join(' · ');
       metaLine.style.color = emailInfo.verified ? '#047857' : '#92400E';
@@ -242,7 +381,7 @@ export function mountOpsSupplierPicker(hostEl, opts = {}) {
         const loc = s.region || s.location || s.province || '';
         const code = s.supplierCode || s.code || '';
         const emailInfo = extractVerifiedSupplierEmails(s);
-        sub.textContent = [loc, code, emailInfo.verified ? 'Email đã xác minh' : emailInfo.statusLabel].filter(Boolean).join(' · ');
+        sub.textContent = [loc, code, emailInfo.statusLabel].filter(Boolean).join(' · ');
 
         btn.append(top, sub);
         btn.addEventListener('mousedown', (ev) => {
