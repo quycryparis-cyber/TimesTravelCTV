@@ -1125,3 +1125,331 @@
     display: flex;
   }
 }
+
+/* ==================== M35.09: BUYER TYPE TOGGLE (DOANH NGHIỆP / CÁ NHÂN) & INLINE MST LOOKUP ==================== */
+#tt-ops-root .ops-vat-buyer-type-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#tt-ops-root .ops-vat-buyer-type-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 4px;
+  background: #F4F8F5;
+  border: 1px solid var(--ops-tax-border);
+  border-radius: 10px;
+}
+
+#tt-ops-root .ops-vat-buyer-type-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 12px;
+  min-height: 36px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ops-tax-muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+#tt-ops-root .ops-vat-buyer-type-btn:hover:not(:disabled):not(.is-active) {
+  background: rgba(23, 72, 62, 0.08);
+  color: var(--ops-tax-primary);
+}
+
+#tt-ops-root .ops-vat-buyer-type-btn.is-active {
+  background: #17483E;
+  color: #FFFFFF;
+  border-color: #133C31;
+  box-shadow: 0 2px 6px rgba(23, 72, 62, 0.16);
+}
+
+#tt-ops-root .ops-vat-buyer-type-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+#tt-ops-root .ops-vat-inline-mst-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+}
+
+#tt-ops-root .ops-vat-inline-mst-row .ops-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-vat-mst-lookup-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 13px;
+  min-height: 36px;
+  border-radius: 8px;
+  border: 1px solid #17483E;
+  background: #E8F3EE;
+  color: #17483E;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+#tt-ops-root .ops-vat-mst-lookup-btn:hover:not(:disabled) {
+  background: #17483E;
+  color: #FFFFFF;
+}
+
+#tt-ops-root .ops-vat-mst-lookup-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+#tt-ops-root .ops-vat-mst-status {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  border: 1px solid transparent;
+}
+
+#tt-ops-root .ops-vat-mst-status--ok {
+  background: #E8F3EE;
+  border-color: #C2DDD0;
+  color: #133C31;
+}
+
+#tt-ops-root .ops-vat-mst-status--warn {
+  background: #FFFBEB;
+  border-color: #FDE68A;
+  color: #92400E;
+}
+
+#tt-ops-root .ops-vat-mst-status--err {
+  background: #FEF2F2;
+  border-color: #FECACA;
+  color: #B91C1C;
+}
+
+/* ==================== M35.16: READ-ONLY VAT QUICK-VIEW MODAL & CLICKABLE BADGE ==================== */
+#tt-ops-root .ops-vat-badge--clickable {
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.14s ease, filter 0.14s ease;
+}
+
+#tt-ops-root .ops-vat-badge--clickable:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 2px 6px rgba(18, 41, 35, 0.16);
+}
+
+#tt-ops-root .ops-vat-badge--clickable:focus-visible {
+  outline: 2px solid #17483E;
+  outline-offset: 2px;
+}
+
+#tt-ops-root .ops-vat-qv-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1250;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(15, 29, 25, 0.48);
+  backdrop-filter: blur(2px);
+}
+
+#tt-ops-root .ops-vat-qv-modal {
+  width: 100%;
+  max-width: 500px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  background: #FFFFFF;
+  border: 1px solid var(--ops-tax-border);
+  border-radius: 16px;
+  box-shadow: 0 20px 44px rgba(18, 41, 35, 0.22);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-sizing: border-box;
+}
+
+#tt-ops-root .ops-vat-qv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--ops-tax-border);
+}
+
+#tt-ops-root .ops-vat-qv-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ops-tax-ink);
+  line-height: 1.3;
+}
+
+#tt-ops-root .ops-vat-qv-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--ops-tax-border);
+  background: #FFFFFF;
+  color: var(--ops-tax-ink);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+#tt-ops-root .ops-vat-qv-close:hover {
+  background: #F4F8F5;
+  border-color: #17483E;
+}
+
+#tt-ops-root .ops-vat-qv-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-vat-qv-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid transparent;
+}
+
+#tt-ops-root .ops-vat-qv-pill--active {
+  background: #17483E;
+  color: #FFFFFF;
+  border-color: #133C31;
+}
+
+#tt-ops-root .ops-vat-qv-pill--issued {
+  background: #FEF2F2;
+  color: #DC2626;
+  border-color: #FECACA;
+}
+
+#tt-ops-root .ops-vat-qv-pill--type {
+  background: #E8F3EE;
+  color: #17483E;
+  border-color: #C2DDD0;
+}
+
+#tt-ops-root .ops-vat-qv-grid {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#tt-ops-root .ops-vat-qv-row {
+  display: grid;
+  grid-template-columns: minmax(128px, 156px) minmax(0, 1fr);
+  gap: 6px 12px;
+  padding: 8px 10px;
+  background: #F9FBFA;
+  border: 1px solid #E8F0EC;
+  border-radius: 10px;
+}
+
+#tt-ops-root .ops-vat-qv-label {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ops-tax-muted);
+}
+
+#tt-ops-root .ops-vat-qv-val {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ops-tax-ink);
+  word-break: break-word;
+}
+
+#tt-ops-root .ops-vat-qv-val--amount {
+  color: #9C1B47;
+  font-size: 14.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+#tt-ops-root .ops-vat-qv-note {
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+#tt-ops-root .ops-vat-qv-note--err {
+  background: #FEF2F2;
+  border: 1px solid #FECACA;
+  color: #B91C1C;
+}
+
+#tt-ops-root .ops-vat-qv-empty {
+  padding: 20px 12px;
+  text-align: center;
+  color: var(--ops-tax-muted);
+  font-size: 13.5px;
+}
+
+#tt-ops-root .ops-vat-qv-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding-top: 8px;
+  border-top: 1px dashed var(--ops-tax-border);
+}
+
+#tt-ops-root .ops-vat-qv-ro-hint {
+  font-size: 12px;
+  color: var(--ops-tax-muted);
+}
+
+@media (max-width: 640px) {
+  #tt-ops-root .ops-vat-qv-modal {
+    padding: 14px 16px;
+    border-radius: 14px;
+  }
+
+  #tt-ops-root .ops-vat-qv-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  #tt-ops-root .ops-vat-inline-mst-row {
+    flex-direction: column;
+  }
+
+  #tt-ops-root .ops-vat-mst-lookup-btn {
+    width: 100%;
+  }
+}
