@@ -1,6 +1,6 @@
 {
-  "version": "6.11.61",
-  "releasedAt": "2026-12-30T20:15:00+07:00",
-  "updatedAt": "2026-12-30T13:15:00.000Z",
-  "notes": "v6.11.61 (Phòng thử nghiệm TEST cô lập Pilot Sandbox & Vá tràn ngang Mobile 390px): Bổ sung Phòng thử nghiệm TEST cô lập 6 ca + Dọn sạch 1 chạm trong Quản lý -> Cài đặt & Go-Live (0 giao dịch thật, 0 email khách thật, 100% dữ liệu cô lập Pilot, bắn thử Push thật ra điện thoại Sales mục tiêu cho đủ 5 sự kiện + kiểm chứng phiếu thu QR, CK thường sau đối soát, cộng điểm QR và QR cũ REPLACED -> PTC); vá badge Đã bàn giao CODE, header Hướng dẫn Dashboard và thanh cuộn ngang/padding đáy trang chi tiết khách sạn trên Mobile 390x844."
+  "version": "6.11.62",
+  "releasedAt": "2026-12-31T00:28:00+07:00",
+  "build": "v6.11.62-pro-1",
+  "notes": "v6.11.62 (Hoàn tất trọn bộ 19 mục Thẻ 35 M35.01–M35.19): Tài chính 2027 (Đối soát 2 chiều 4 tab + TK PL AC/AD + màu 3 trạng thái, Xuất file dấu phẩy số nguyên, KPI 12/2026 + cột AY 13 NV = 430tr, Hoa hồng 11 cột giữ hiệu lực 01/01/2027 + TEST 7 bước + Zero-Wipe retention, Quỹ dự phòng KTTH sửa/tạo/phân bổ, Lọc Loại thu/Loại chi); Nguồn hàng NCC (SĐT 3 tầng giữ text, NCC mới Web->Sheet 2-phase, Phụ trách content cột H chốt Q1A/Q2A + fix GAS route); Landtour Đà Nẵng 2027 (6 tour giá/giờ mới, lịch nghỉ & phụ thu Tết, Rừng Dừa ngừng bán giữ lịch sử); Khách sạn yêu thích Trang chủ CTV (3 ảnh chốt) + vá nhãn version Mobile; Menu Desktop 1366px không cắt chữ & chuyển Thông báo điện thoại vào Quản lý; Bộ 11 mẫu chốt Danh sách đơn KTTH, 6 Nguồn khách, Tạo nhanh, Tạo chi tiết, Sửa đơn, Tạo khách mới, Chặn vượt Lịch TT NCC, VAT Tra MST/Cá nhân-DN & Bấm chữ VAT xem tại chỗ."
 }
