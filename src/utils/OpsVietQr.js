@@ -1301,9 +1301,23 @@ export function mountInlineOrderPaymentQr({
     const amtWrap = doc.createElement('div');
     amtWrap.className = 'tt-ops-qr-v60-amt-group';
 
+    const amtLblRow = doc.createElement('div');
+    amtLblRow.className = 'tt-ops-qr-v60-amt-lbl-row';
+    amtLblRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
+
     const amtLbl = doc.createElement('label');
     amtLbl.className = 'tt-ops-qr-v60-amt-lbl';
     amtLbl.textContent = 'Số tiền thu đợt này';
+
+    const editAmtBtn = doc.createElement('button');
+    editAmtBtn.type = 'button';
+    editAmtBtn.className = 'tt-ops-qr-v60-edit-amt-btn';
+    editAmtBtn.dataset.qrEditAmountBtn = '1';
+    editAmtBtn.textContent = 'Sửa số tiền';
+    editAmtBtn.title = 'Sửa số tiền thu đợt này (không đổi Phải thu đơn, giữ đối soát QR cũ)';
+    editAmtBtn.style.cssText = 'border:1px solid #C8D9D0;background:#FFFFFF;color:#134E3A;border-radius:7px;padding:3px 9px;font-size:12px;font-weight:700;cursor:pointer;line-height:1.3;';
+
+    amtLblRow.append(amtLbl, editAmtBtn);
 
     const amtBox = doc.createElement('div');
     amtBox.className = 'tt-ops-qr-v60-amt-box';
@@ -1315,6 +1329,13 @@ export function mountInlineOrderPaymentQr({
     amtInp.dataset.qrAmountInput = '1';
     amtInp.placeholder = remaining > 0 ? formatVndNumberDots(remaining) : 'Nhập số tiền';
     amtInp.value = remaining > 0 ? formatVndNumberDots(remaining) : '';
+
+    editAmtBtn.addEventListener('click', () => {
+      if (destroyed) return;
+      amtBox.classList.add('is-editing');
+      if (typeof amtInp.focus === 'function') amtInp.focus();
+      if (typeof amtInp.select === 'function') amtInp.select();
+    });
 
     const amtUnit = doc.createElement('span');
     amtUnit.className = 'tt-ops-qr-v60-amt-unit';
@@ -1340,7 +1361,7 @@ export function mountInlineOrderPaymentQr({
     amtErr.dataset.qrErrorLine = '1';
     amtErr.hidden = true;
 
-    amtWrap.append(amtLbl, amtBox, hintLine, amtErr);
+    amtWrap.append(amtLblRow, amtBox, hintLine, amtErr);
 
     const qrStage = doc.createElement('div');
     qrStage.className = 'tt-ops-qr-v60-qr-stage';

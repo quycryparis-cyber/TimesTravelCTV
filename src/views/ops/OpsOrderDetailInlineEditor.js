@@ -17,7 +17,62 @@
  *  - Hygiene: Zero Unicode Emoji, Zero external CDN URLs.
  */
 
-import { isTaxAccountantActorUi } from '../../utils/OpsVatShared.js';
+import {
+  isTaxAccountantActorUi,
+  VAT_BUYER_TYPES,
+  normalizeVatBuyerType,
+  getVatBuyerFieldLabels,
+  performVatMstLookup,
+  renderVatBuyerTypeToggle,
+  validateVietnamTaxCodeStrictClient
+} from '../../utils/OpsVatShared.js';
+
+export const OPS_CUSTOMER_SOURCES_6 = Object.freeze([
+  Object.freeze({ key: 'company', label: 'Nguồn công ty' }),
+  Object.freeze({ key: 'personal', label: 'Nguồn cá nhân' }),
+  Object.freeze({ key: 'online_web', label: 'Nguồn online (từ Web)' }),
+  Object.freeze({ key: 'tiktok', label: 'Nguồn TikTok' }),
+  Object.freeze({ key: 'fanpage', label: 'Nguồn Fanpage' }),
+  Object.freeze({ key: 'zalo_oa', label: 'Nguồn Zalo OA' })
+]);
+
+export const OPS_CUSTOMER_SOURCE_LABELS = Object.freeze({
+  company: 'Nguồn công ty',
+  personal: 'Nguồn cá nhân',
+  online_web: 'Nguồn online (từ Web)',
+  tiktok: 'Nguồn TikTok',
+  fanpage: 'Nguồn Fanpage',
+  zalo_oa: 'Nguồn Zalo OA'
+});
+
+const OPS_CUSTOMER_SOURCE_KEY_SET = new Set(OPS_CUSTOMER_SOURCES_6.map((s) => s.key));
+
+/**
+ * M35.15 / M35.17: Strict Order Customer Source key normalizer.
+ * NEVER auto-assigns 'personal' or 'company' to empty/null/undefined/'all'/'outside_web' legacy orders!
+ */
+export function normalizeOrderCustomerSourceKey(raw) {
+  const f = String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  if (!f || f === 'all' || f === 'tat ca' || f === 'outside web' || f === 'ngoai web') return '';
+  if (f === 'company' || f === 'nguon cong ty' || f === 'cong ty') return 'company';
+  if (f === 'personal' || f === 'nguon ca nhan' || f === 'ca nhan' || f === 'tu khai thac') return 'personal';
+  if (f === 'online web' || f === 'nguon online tu web' || f === 'nguon online' || f === 'web' || f === 'website' || f === 'ctv web') return 'online_web';
+  if (f === 'tiktok' || f === 'nguon tiktok' || f === 'tik tok') return 'tiktok';
+  if (f === 'fanpage' || f === 'nguon fanpage' || f === 'facebook' || f === 'fb') return 'fanpage';
+  if (f === 'zalo oa' || f === 'nguon zalo oa' || f === 'zalooa') return 'zalo_oa';
+  return OPS_CUSTOMER_SOURCE_KEY_SET.has(f) ? f : '';
+}
+
+export function getOrderCustomerSourceLabel(raw) {
+  const key = normalizeOrderCustomerSourceKey(raw);
+  return key ? (OPS_CUSTOMER_SOURCE_LABELS[key] || '') : '';
+}
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const INLINE_STYLE_ID = 'tt-ops-inline-editor-v61134-style';
@@ -558,6 +613,14 @@ export function initCustomerDraftFromOrderM02(ord = {}) {
   const partnerId = mode === 'CTV_AGENCY'
     ? String(ord.partnerCustomerId || ord.ctvId || ord.agencyId || ord.customerId || '').trim()
     : '';
+  const rawSrc = ord.customerSource ?? ord.customerSourceLabel ?? '';
+  let resolvedSource = normalizeOrderCustomerSourceKey(rawSrc);
+  if (!resolvedSource) {
+    const srcCh = String(ord.sourceChannel || '').trim().toLowerCase();
+    if (ord.sourceCtvRequestId || ord.isWebOrder === true || srcCh === 'web' || srcCh === 'online_web') {
+      resolvedSource = 'online_web';
+    }
+  }
   return {
     orderName: sanitizeCustomerDisplayTextM02(ord.orderName, ''),
     orderNameLocked: ord.orderNameLocked === true,
@@ -580,6 +643,8 @@ export function initCustomerDraftFromOrderM02(ord = {}) {
     ctvProfileCode: mode === 'CTV_AGENCY' ? String(ord.ctvProfileCode || '').trim() : '',
     guestRepName: sanitizeCustomerDisplayTextM02(ord.guestRepName || '', ''),
     guestPhone: String(ord.guestPhone || ord.ctvPhone || '').trim(),
+    customerSource: resolvedSource,
+    customerSourceTouched: false,
     branch: String(ord.branch || '').trim()
   };
 }
@@ -612,6 +677,11 @@ export function buildCustomerHeaderPatchM02(draft = {}) {
     guestRepName: sanitizeCustomerDisplayTextM02(draft.guestRepName || '', ''),
     guestPhone: String(draft.guestPhone || '').trim()
   };
+  const normSource = normalizeOrderCustomerSourceKey(draft.customerSource || '');
+  if (draft.customerSourceTouched === true || normSource) {
+    patch.customerSource = normSource;
+    patch.customerSourceLabel = normSource ? (OPS_CUSTOMER_SOURCE_LABELS[normSource] || '') : '';
+  }
   if (draft.orderName !== undefined) {
     patch.orderName = sanitizeCustomerDisplayTextM02(draft.orderName, '');
   }
@@ -1052,6 +1122,37 @@ export function mountScopedCustomerPickerM02(doc, client, draft, opts = {}) {
     else runPartnerSearch('', { openDropdown: false });
   }
 
+  function applyCreatedCustomer(createdCust) {
+    if (!createdCust || typeof createdCust !== 'object') return;
+    const mode = normalizeCustomerModeM02(createdCust.customerType || createdCust.type);
+    const createdName = String(
+      createdCust.aliasName || createdCust.displayName || createdCust.officialName || createdCust.name || createdCust.ctvName || ''
+    ).trim();
+    const createdPhone = String(createdCust.phone || '').trim();
+    const createdSrc = normalizeOrderCustomerSourceKey(
+      createdCust.customerSource || createdCust.sourceChannel || createdCust.sourceLabel || ''
+    );
+    if (mode === 'CTV_AGENCY') {
+      applyPartnerChoice(createdCust);
+    } else {
+      applyRetailChoice(createdCust);
+      if (createdName && !String(draft.guestRepName || '').trim()) {
+        draft.guestRepName = createdName;
+        guestNameInput.value = createdName;
+      }
+    }
+    if (createdPhone) {
+      draft.guestPhone = createdPhone;
+      guestPhoneInput.value = createdPhone;
+    }
+    if (createdSrc) {
+      draft.customerSource = createdSrc;
+      draft.customerSourceTouched = true;
+    }
+    syncModeUi();
+    onChange('createdCustomer');
+  }
+
   return {
     el: wrap,
     typeSel,
@@ -1060,6 +1161,7 @@ export function mountScopedCustomerPickerM02(doc, client, draft, opts = {}) {
     guestNameInput,
     guestPhoneInput,
     syncModeUi,
+    applyCreatedCustomer,
     destroy() {
       clearTimeout(retailTimer);
       clearTimeout(partnerTimer);
@@ -1503,11 +1605,16 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
     requestId: String(initialVat.requestId || initialVat.reqId || '').trim(),
     status: String(initialVat.status || state.order.invoiceStatus || state.order.vatStatus || '').trim().toLowerCase(),
     lockVersion: Math.max(0, Math.floor(Number(initialVat.lockVersion) || 0)),
+    buyerType: normalizeVatBuyerType(initialVat.buyerType || state.order.invoiceBuyerType),
     taxCode: String(initialVat.taxCode || '').trim(),
-    companyName: String(initialVat.companyName || '').trim(),
+    companyName: String(initialVat.companyName || initialVat.buyerName || '').trim(),
     companyAddress: String(initialVat.companyAddress || '').trim(),
     buyerEmail: String(initialVat.buyerEmail || '').trim(),
-    note: String(initialVat.note || '').trim()
+    note: String(initialVat.note || '').trim(),
+    mstLookupBusy: false,
+    mstLookupState: '',
+    mstLookupMessage: '',
+    lastLookedUpMst: ''
   };
 
   const payProposalDraft = {
@@ -1795,9 +1902,46 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
     }
   }
 
+  async function runInlineEditorMstLookup({ silentEmpty = false } = {}) {
+    if (isVatLockedByStatus() || vatDraft.mstLookupBusy) return;
+    const rawMst = String(vatDraft.taxCode || '').trim();
+    if (!rawMst) {
+      if (!silentEmpty) {
+        vatDraft.mstLookupState = 'failed';
+        vatDraft.mstLookupMessage = 'Vui lòng nhập Mã số thuế trước khi tra cứu.';
+        render();
+      }
+      return;
+    }
+    vatDraft.mstLookupBusy = true;
+    vatDraft.mstLookupState = 'loading';
+    vatDraft.mstLookupMessage = 'Đang tra cứu thông tin doanh nghiệp từ MST...';
+    render();
+    const res = await performVatMstLookup({ client, taxCode: rawMst });
+    if (destroyed) return;
+    vatDraft.mstLookupBusy = false;
+    vatDraft.mstLookupState = res.state || (res.found ? 'found' : 'not_found');
+    vatDraft.mstLookupMessage = res.message || '';
+    if (res.taxCode) vatDraft.taxCode = res.taxCode;
+    vatDraft.lastLookedUpMst = res.taxCode || rawMst;
+    if (res.found) {
+      if (res.companyName) vatDraft.companyName = res.companyName;
+      if (res.companyAddress) vatDraft.companyAddress = res.companyAddress;
+    }
+    render();
+  }
+
   async function handleSubmitInlineVat() {
     if (!hasOrderCode() || isVatLockedByStatus()) return;
-    if (!String(vatDraft.taxCode || '').trim() || !String(vatDraft.companyName || '').trim()) {
+    const buyerType = normalizeVatBuyerType(vatDraft.buyerType);
+    const cleanName = String(vatDraft.companyName || '').trim();
+    const cleanTax = String(vatDraft.taxCode || '').trim();
+    if (buyerType === VAT_BUYER_TYPES.INDIVIDUAL) {
+      if (!cleanName) {
+        onToast('Vui lòng nhập Tên người mua trước khi gửi yêu cầu VAT.', 'warn');
+        return;
+      }
+    } else if (!cleanTax || !cleanName) {
       onToast('Vui lòng nhập đầy đủ MST và Tên đơn vị trước khi gửi yêu cầu VAT.', 'warn');
       return;
     }
@@ -1815,8 +1959,10 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
       const res = await reqFn({
         orderCode: state.order.orderCode,
         ...(existingReqId ? { requestId: existingReqId, reqId: existingReqId } : {}),
-        taxCode: vatDraft.taxCode.trim(),
-        companyName: vatDraft.companyName.trim(),
+        buyerType,
+        taxCode: cleanTax,
+        buyerName: cleanName,
+        companyName: cleanName,
         companyAddress: vatDraft.companyAddress.trim(),
         buyerEmail: vatDraft.buyerEmail.trim(),
         note: vatDraft.note.trim(),
@@ -2678,10 +2824,80 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
         vatBox.appendChild(stLine);
       }
 
+      const activeBuyerType = normalizeVatBuyerType(vatDraft.buyerType);
+      const buyerLabels = getVatBuyerFieldLabels(activeBuyerType);
+      const buyerToggleEl = renderVatBuyerTypeToggle({
+        doc,
+        value: activeBuyerType,
+        disabled: vatLocked,
+        onChange: (nextType) => {
+          vatDraft.buyerType = normalizeVatBuyerType(nextType);
+          render();
+        }
+      });
+      vatBox.appendChild(buyerToggleEl);
+
+      // MST row + Tra cứu MST button
+      const mstField = doc.createElement('div');
+      mstField.className = 'tt-m01-field';
+      const mstLbl = doc.createElement('span');
+      mstLbl.className = 'tt-m01-lbl';
+      mstLbl.textContent = buyerLabels.taxCodeLabel;
+      const mstRow = doc.createElement('div');
+      mstRow.style.cssText = 'display:flex;gap:6px;align-items:center;';
+      const mstInp = doc.createElement('input');
+      mstInp.type = 'text';
+      mstInp.className = 'tt-m01-input';
+      mstInp.style.flex = '1';
+      mstInp.placeholder = 'Nhập Mã số thuế (10 hoặc 13 số)';
+      mstInp.setAttribute('data-vat-field', 'taxCode');
+      mstInp.value = vatDraft.taxCode || '';
+      mstInp.readOnly = vatLocked;
+      mstInp.addEventListener('input', () => {
+        if (vatLocked) return;
+        vatDraft.taxCode = mstInp.value;
+        if (vatDraft.mstLookupMessage) {
+          vatDraft.mstLookupMessage = '';
+          vatDraft.mstLookupState = '';
+        }
+      });
+      mstInp.addEventListener('blur', () => {
+        if (vatLocked) return;
+        const val = String(mstInp.value || '').trim();
+        if (!val || val === vatDraft.lastLookedUpMst) return;
+        if (validateVietnamTaxCodeStrictClient(val).ok) {
+          runInlineEditorMstLookup({ silentEmpty: true });
+        }
+      });
+      liveRefs.allVatInputs.push(mstInp);
+      const lookupBtn = doc.createElement('button');
+      lookupBtn.type = 'button';
+      lookupBtn.className = 'tt-m01-outline-btn';
+      lookupBtn.setAttribute('data-action', 'lookup-inline-vat-mst');
+      lookupBtn.disabled = vatLocked || vatDraft.mstLookupBusy;
+      lookupBtn.textContent = vatDraft.mstLookupBusy ? 'Đang tra...' : 'Tra cứu MST';
+      lookupBtn.addEventListener('click', () => runInlineEditorMstLookup({ silentEmpty: false }));
+      mstRow.append(mstInp, lookupBtn);
+      mstField.append(mstLbl, mstRow);
+      if (vatDraft.mstLookupMessage) {
+        const mstFb = doc.createElement('div');
+        mstFb.className = 'tt-m01-lbl';
+        mstFb.setAttribute('data-inline-vat-mst-status', vatDraft.mstLookupState || 'info');
+        mstFb.style.color = vatDraft.mstLookupState === 'found'
+          ? '#065F46'
+          : (vatDraft.mstLookupState === 'failed' ? '#DC2626' : '#92400E');
+        mstFb.textContent = vatDraft.mstLookupMessage;
+        mstField.appendChild(mstFb);
+      }
+      vatBox.appendChild(mstField);
+
       const vatFields = [
-        { key: 'taxCode', label: 'MST', placeholder: 'Nhập Mã số thuế' },
-        { key: 'companyName', label: 'Tên đơn vị', placeholder: 'Tên công ty xuất hóa đơn' },
-        { key: 'companyAddress', label: 'Địa chỉ', placeholder: 'Địa chỉ đăng ký kinh doanh' },
+        {
+          key: 'companyName',
+          label: activeBuyerType === VAT_BUYER_TYPES.INDIVIDUAL ? 'Tên người mua *' : 'Tên đơn vị *',
+          placeholder: buyerLabels.namePlaceholder
+        },
+        { key: 'companyAddress', label: buyerLabels.addressLabel, placeholder: buyerLabels.addressPlaceholder },
         { key: 'buyerEmail', label: 'Email nhận hóa đơn', placeholder: 'email@congty.vn' },
         { key: 'note', label: 'Ghi chú VAT', placeholder: 'Ghi chú cho kế toán thuế (nếu có)' }
       ];
