@@ -4149,16 +4149,85 @@ body.tt-ops-modal-open,
   border-top: 1px solid var(--ops-border, #E8E2DA);
 }
 
+#tt-ops-root .ops-gmail-guide-mailbox-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 2px;
+}
+
+#tt-ops-root .ops-gmail-guide-mailbox-heading {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ops-ink, #0F172A);
+  line-height: 1.4;
+}
+
 #tt-ops-root .ops-gmail-guide-mailbox-item {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 12px;
+  padding: 10px 12px;
   border-radius: 10px;
   border: 1px solid var(--ops-border, #E8E2DA);
   background: #FAFAFB;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+#tt-ops-root .ops-gmail-guide-mailbox-item.is-selectable {
+  width: 100%;
+  min-height: 48px;
+  text-align: left;
+  font: inherit;
+  color: var(--ops-ink, #0F172A);
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+#tt-ops-root .ops-gmail-guide-mailbox-item.is-selectable:hover:not(:disabled) {
+  border-color: #6EE7B7;
+  background: #F8FAFC;
+}
+
+#tt-ops-root .ops-gmail-guide-mailbox-item.is-selectable:focus-visible {
+  outline: 2px solid #0F5132;
+  outline-offset: 2px;
+}
+
+#tt-ops-root .ops-gmail-guide-mailbox-item.is-selectable:disabled {
+  cursor: not-allowed;
+  opacity: 0.72;
+}
+
+#tt-ops-root .ops-gmail-guide-mailbox-item.is-selected {
+  background: #ECFDF5;
+  border-color: #0F5132;
+  box-shadow: 0 0 0 1px rgba(15, 81, 50, 0.22);
+}
+
+#tt-ops-root .ops-gmail-guide-mailbox-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+#tt-ops-root .ops-gmail-guide-mailbox-radio {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #94A3B8;
+}
+
+#tt-ops-root .ops-gmail-guide-mailbox-item.is-selected .ops-gmail-guide-mailbox-radio {
+  color: #0F5132;
 }
 
 #tt-ops-root .ops-gmail-guide-mailbox-info {
@@ -4167,6 +4236,15 @@ body.tt-ops-modal-open,
   gap: 2px;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+#tt-ops-root .ops-gmail-guide-mailbox-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 #tt-ops-root .ops-gmail-guide-pill {
@@ -4191,6 +4269,84 @@ body.tt-ops-modal-open,
   background: #FFFBEB;
   color: #B45309;
   border: 1px solid #FCD34D;
+}
+
+#tt-ops-root .ops-gmail-guide-pill.is-active-sender {
+  background: #0F5132;
+  color: #FFFFFF;
+  border: 1px solid #065F46;
+}
+
+#tt-ops-root .ops-gmail-guide-pill.is-pick-cta {
+  background: #FFFFFF;
+  color: #0F5132;
+  border: 1px solid #6EE7B7;
+}
+
+#tt-ops-root .ops-gmail-sender-pill-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 6px 0 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+#tt-ops-root .ops-gmail-sender-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 8px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--ops-border, #E8E2DA);
+  background: #FFFFFF;
+  color: var(--ops-ink, #0F172A);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: left;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+#tt-ops-root .ops-gmail-sender-pill:hover:not(:disabled) {
+  border-color: #065F46;
+  background: #F0FDF4;
+  color: #065F46;
+}
+
+#tt-ops-root .ops-gmail-sender-pill:focus-visible {
+  outline: 2px solid #0F5132;
+  outline-offset: 2px;
+}
+
+#tt-ops-root .ops-gmail-sender-pill.is-active {
+  background: #0F5132;
+  border-color: #065F46;
+  color: #FFFFFF;
+  box-shadow: 0 2px 6px rgba(15, 81, 50, 0.18);
+}
+
+#tt-ops-root .ops-gmail-sender-pill:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+@media (max-width: 520px) {
+  #tt-ops-root .ops-gmail-guide-mailbox-actions {
+    margin-left: 30px;
+  }
+
+  #tt-ops-root .ops-gmail-sender-pill {
+    width: auto;
+    max-width: 100%;
+    font-size: 12.5px;
+    padding: 8px 11px;
+  }
 }
 
 #tt-ops-root .ops-gmail-guide-steps {

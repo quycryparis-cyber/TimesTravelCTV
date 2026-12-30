@@ -663,6 +663,29 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
   let loadSeq = 0;
 
   const actor = ctx?.actor || ctx?.bootstrap?.actor || {};
+  const actorEmail = String(actor.email || '').trim().toLowerCase();
+  const preferredStorageKey = actorEmail
+    ? `tt_ops_preferred_mailbox_${actorEmail}`
+    : 'tt_ops_preferred_mailbox_default';
+  const win = ctx?.window || doc.defaultView || globalThis.window;
+  const readCachedPreferredMailbox = () => {
+    try {
+      const storage = win && win.localStorage;
+      if (!storage || typeof storage.getItem !== 'function') return '';
+      return String(storage.getItem(preferredStorageKey) || '').trim().toLowerCase();
+    } catch (_) {
+      return '';
+    }
+  };
+  const writeCachedPreferredMailbox = (addr) => {
+    try {
+      const storage = win && win.localStorage;
+      if (!storage || typeof storage.setItem !== 'function') return;
+      if (addr) storage.setItem(preferredStorageKey, addr);
+    } catch (_) {
+      // Ignore storage quota or private-mode restrictions
+    }
+  };
   const isPersonaReadOnly = Boolean(
     actor.isPilotPersonaReadOnly === true
     || actor.isPersonaReadOnly === true
@@ -1151,26 +1174,84 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       }
       toField.append(toHead, toInput, toHelp);
 
-      // Sender mailbox (only shown if >= 1 mailbox)
+      // Sender mailbox (only shown if >= 1 mailbox) + 1-tap mailbox pill bar synced 2-way
+      const normalizedMailboxes = mailboxes
+        .map((mb) => {
+          const emailAddr = String(typeof mb === 'string' ? mb : (mb?.companyEmail || mb?.email || '')).trim().toLowerCase();
+          if (!emailAddr) return null;
+          const scopeLabel = typeof mb === 'object' && mb?.mailboxScope === 'shared_desk' ? ' (Hộp thư dùng chung)' : '';
+          const isSelected = Boolean(typeof mb === 'object' && mb?.isSelected === true);
+          return { emailAddr, scopeLabel, isSelected };
+        })
+        .filter(Boolean);
+      const availableSenderEmails = normalizedMailboxes.map((m) => m.emailAddr);
+      const preferredMailboxEmail = String(preview.preferredMailboxEmail || '').trim().toLowerCase();
+      const cachedPreferredMailbox = readCachedPreferredMailbox();
+      const flaggedMailbox = normalizedMailboxes.find((m) => m.isSelected)?.emailAddr || '';
+      const initialSelectedSender = (preferredMailboxEmail && availableSenderEmails.includes(preferredMailboxEmail))
+        ? preferredMailboxEmail
+        : ((cachedPreferredMailbox && availableSenderEmails.includes(cachedPreferredMailbox))
+          ? cachedPreferredMailbox
+          : (flaggedMailbox || availableSenderEmails[0] || ''));
+
       const senderField = doc.createElement('div');
       senderField.className = 'ops-field';
-      senderField.hidden = !mailboxes.length;
+      senderField.hidden = !normalizedMailboxes.length;
       const senderLabel = doc.createElement('label');
       senderLabel.className = 'ops-label';
       senderLabel.textContent = 'Gửi từ hộp thư công ty (@timestravel.vn)';
       const senderSelect = doc.createElement('select');
       senderSelect.className = 'ops-select';
       senderSelect.disabled = isPersonaReadOnly;
-      for (const mb of mailboxes) {
-        const emailAddr = typeof mb === 'string' ? mb : (mb.companyEmail || mb.email || '');
-        if (!emailAddr) continue;
+      for (const mb of normalizedMailboxes) {
         const opt = doc.createElement('option');
-        opt.value = emailAddr;
-        const scopeLabel = typeof mb === 'object' && mb.mailboxScope === 'shared_desk' ? ' (Hộp thư dùng chung)' : '';
-        opt.textContent = `${emailAddr}${scopeLabel}`;
+        opt.value = mb.emailAddr;
+        opt.textContent = `${mb.emailAddr}${mb.scopeLabel}`;
         senderSelect.appendChild(opt);
       }
-      senderField.append(senderLabel, senderSelect);
+      if (initialSelectedSender) {
+        senderSelect.value = initialSelectedSender;
+      }
+
+      const senderPillButtons = [];
+      function syncSenderSelection(nextAddr, { persist = true } = {}) {
+        const cleanAddr = String(nextAddr || '').trim().toLowerCase();
+        if (!cleanAddr || !availableSenderEmails.includes(cleanAddr)) return;
+        senderSelect.value = cleanAddr;
+        for (const btn of senderPillButtons) {
+          const isAct = btn.getAttribute('data-sender-email') === cleanAddr;
+          btn.classList.toggle('is-active', isAct);
+          btn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+        }
+        if (persist && !isPersonaReadOnly) {
+          writeCachedPreferredMailbox(cleanAddr);
+          if (typeof ctx.client?.setPreferredMailbox === 'function') {
+            Promise.resolve(ctx.client.setPreferredMailbox(cleanAddr)).catch(() => {});
+          }
+        }
+      }
+
+      senderField.appendChild(senderLabel);
+      if (normalizedMailboxes.length > 1) {
+        const supplierPillBar = doc.createElement('div');
+        supplierPillBar.className = 'ops-gmail-sender-pill-bar';
+        supplierPillBar.setAttribute('data-email-sender-pills', 'true');
+        for (const mb of normalizedMailboxes) {
+          const pillBtn = doc.createElement('button');
+          pillBtn.type = 'button';
+          pillBtn.className = 'ops-gmail-sender-pill';
+          pillBtn.setAttribute('data-sender-email', mb.emailAddr);
+          pillBtn.setAttribute('data-supplier-sender-pill', mb.emailAddr);
+          pillBtn.disabled = isPersonaReadOnly;
+          pillBtn.textContent = mb.emailAddr;
+          pillBtn.addEventListener('click', () => syncSenderSelection(mb.emailAddr, { persist: true }));
+          senderPillButtons.push(pillBtn);
+          supplierPillBar.appendChild(pillBtn);
+        }
+        senderField.appendChild(supplierPillBar);
+      }
+      senderSelect.addEventListener('change', () => syncSenderSelection(senderSelect.value, { persist: true }));
+      senderField.appendChild(senderSelect);
 
       // CC (mandatory locked chips + supplier CC chips + editable multi CC input)
       const ccField = doc.createElement('div');
@@ -1866,6 +1947,37 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       const custFeedbackBox = doc.createElement('div');
       custFeedbackBox.hidden = true;
 
+      let custSenderField = null;
+      if (normalizedMailboxes.length > 0) {
+        custSenderField = doc.createElement('div');
+        custSenderField.className = 'ops-field';
+        custSenderField.style.marginTop = '10px';
+        custSenderField.setAttribute('data-customer-sender-bar', 'true');
+        const custSenderLbl = doc.createElement('label');
+        custSenderLbl.className = 'ops-label';
+        custSenderLbl.textContent = 'Gửi từ hộp thư công ty (@timestravel.vn)';
+        const custPillBar = doc.createElement('div');
+        custPillBar.className = 'ops-gmail-sender-pill-bar';
+        custPillBar.setAttribute('data-customer-sender-pills', 'true');
+        for (const mb of normalizedMailboxes) {
+          const pillBtn = doc.createElement('button');
+          pillBtn.type = 'button';
+          pillBtn.className = 'ops-gmail-sender-pill';
+          pillBtn.setAttribute('data-sender-email', mb.emailAddr);
+          pillBtn.setAttribute('data-customer-sender-pill', mb.emailAddr);
+          pillBtn.disabled = isPersonaReadOnly;
+          pillBtn.textContent = mb.emailAddr;
+          pillBtn.addEventListener('click', () => syncSenderSelection(mb.emailAddr, { persist: true }));
+          senderPillButtons.push(pillBtn);
+          custPillBar.appendChild(pillBtn);
+        }
+        custSenderField.append(custSenderLbl, custPillBar);
+      }
+
+      if (initialSelectedSender) {
+        syncSenderSelection(initialSelectedSender, { persist: false });
+      }
+
       const custToField = doc.createElement('div');
       custToField.className = 'ops-field';
       custToField.style.marginTop = '10px';
@@ -1954,7 +2066,11 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       backDetailBtn.addEventListener('click', goBack);
 
       custActionsRow.append(copyCustBtn, sendCustBtn);
-      custMailCard.append(custMailTitle, custFeedbackBox, custToField, custCcNote, custSubjField, custBodyField, custSigNote, custActionsRow, backDetailBtn);
+      if (custSenderField) {
+        custMailCard.append(custMailTitle, custFeedbackBox, custSenderField, custToField, custCcNote, custSubjField, custBodyField, custSigNote, custActionsRow, backDetailBtn);
+      } else {
+        custMailCard.append(custMailTitle, custFeedbackBox, custToField, custCcNote, custSubjField, custBodyField, custSigNote, custActionsRow, backDetailBtn);
+      }
       customerPanel.append(custPayCard, custMailCard);
 
       let customerPreviewLoaded = false;
