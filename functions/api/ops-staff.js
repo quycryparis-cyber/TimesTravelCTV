@@ -23,11 +23,14 @@ import {
   EXPLICIT_STAFF_REFERRAL_CODE7_BY_EMAIL,
   FOUNDER_PAIR_EMAILS,
   deriveStaffCodeFromEmail,
+  generateUniqueStaffReferralCode,
   getCachedGoogleSaAccessToken,
   invalidateAccountLockCache,
   isAllowedOrigin,
   isAutoRevokeProtectedEmail,
+  isValidStaffReferralCode,
   jsonResponse,
+  normalizeStaffCodeInput,
   timingSafeEqualStr
 } from '../_lib/edgeAuth.js';
 import { revokeUidPushDevices } from '../_lib/fcmEdgePush.js';
@@ -113,6 +116,9 @@ import {
 } from '../../src/utils/StaffDirectoryRules.js';
 
 const STAFF_SHEET_ID_DEFAULT = '1juM5OYRNt3qdn-octltaa4UtN1662DtBv_aOslxO7R0';
+export const MA_GIOI_THIEU_TAB_GID = '2026123017';
+export const MA_GIOI_THIEU_TAB_NAME = 'MÃ GIỚI THIỆU';
+const MGT_ACTIVE_CODE_STATUS_TOKENS = new Set(['dang dung', 'bat', 'hoat dong', 'active']);
 const SHEETS_READ_SCOPES = ['https://www.googleapis.com/auth/spreadsheets.readonly'];
 const SHEETS_WRITE_SCOPE = 'https://www.googleapis.com/auth/spreadsheets';
 const PHAN_QUYEN_WEB_WRITEBACK_QUEUE_DOC_ID = 'phan_quyen_web_writeback_queue';
@@ -466,8 +472,10 @@ export {
   AUTO_REVOKE_PROTECTED_EMAILS,
   FOUNDER_PAIR_EMAILS,
   STAFF_ID_CANONICAL_RE,
+  generateUniqueStaffReferralCode,
   isAutoRevokeProtectedEmail,
   isCanonicalStaffId,
+  isValidStaffReferralCode,
   normalizeCanonicalStaffId
 };
 
@@ -733,13 +741,237 @@ function normalizeUidArray(linkedUids) {
 }
 
 function resolveReferralCode7(email, explicitCode = '') {
-  const cleanOverride = sanitizeOpsText(explicitCode || '', 16).toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (/^[A-Z0-9]{7}$/.test(cleanOverride)) return cleanOverride;
+  const cleanOverride = sanitizeOpsText(explicitCode || '', 32).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (isValidStaffReferralCode(cleanOverride)) return cleanOverride;
   const lower = String(email || '').trim().toLowerCase();
   if (EXPLICIT_STAFF_REFERRAL_CODE7_BY_EMAIL[lower]) {
     return EXPLICIT_STAFF_REFERRAL_CODE7_BY_EMAIL[lower];
   }
   return deriveStaffCodeFromEmail(lower) || '';
+}
+
+function isPqRowInactiveForReferral(pqRow) {
+  if (!pqRow || typeof pqRow !== 'object') return false;
+  if (
+    pqRow.isDeparted === true
+    || pqRow.isPaused === true
+    || pqRow.isFrozenHist === true
+    || pqRow.departed === true
+    || pqRow.paused === true
+    || pqRow.readOnlyHistory === true
+    || pqRow.isWorking === false
+    || pqRow.active === false
+  ) {
+    return true;
+  }
+  const st = foldVi(pqRow.status || '');
+  const emp = foldVi(pqRow.employmentStatus || '');
+  if (st && (INACTIVE_STATUS_TOKENS.has(st) || st.includes('tam nghi') || st.includes('da nghi'))) return true;
+  if (emp && (emp === 'departed' || emp === 'paused' || emp === 'inactive' || INACTIVE_STATUS_TOKENS.has(emp))) return true;
+  return false;
+}
+
+/**
+ * Pure parser for the single-source "MÃ GIỚI THIỆU" tab (gid=2026123017).
+ * Header row is row 3 (index 2); data starts at row 4 (index 3+).
+ * Columns: A=MÃ NV, B=HỌ TÊN, C=MÃ GIỚI THIỆU, D=VĂN PHÒNG, E=TRẠNG THÁI NV, F=TRẠNG THÁI MÃ, G=KIỂM TRA, H=GHI CHÚ.
+ */
+export function parseMaGioiThieuSheetValues(values = [], pqRows = []) {
+  const list = Array.isArray(values) ? values : [];
+  const pqByStaffId = new Map();
+  if (Array.isArray(pqRows)) {
+    for (const r of pqRows) {
+      if (!r || typeof r !== 'object') continue;
+      const sid = extractCanonicalStaffIdStrict(r.staffId || r.maNV || r.maNv || '');
+      if (!sid) continue;
+      // Prefer non-historical active row if NV024 split has both active and HIST rows
+      const isHist = r.isFrozenHist === true || r.readOnlyHistory === true || /^HIST:/i.test(String(r.stableKey || ''));
+      if (!pqByStaffId.has(sid) || !isHist) {
+        pqByStaffId.set(sid, r);
+      }
+    }
+  }
+
+  let headerRowIdx = -1;
+  let colIdx = {
+    staffId: 0,
+    fullName: 1,
+    referralCode: 2,
+    branch: 3,
+    staffStatus: 4,
+    codeStatus: 5,
+    checkCol: 6,
+    note: 7
+  };
+
+  const maxHeaderScan = Math.min(10, list.length);
+  for (let i = 0; i < maxHeaderScan; i += 1) {
+    const row = Array.isArray(list[i]) ? list[i] : [];
+    if (!row.length) continue;
+    const folded = row.map((c) => foldVi(String(c ?? '').replace(/[^\p{L}\p{N}\s]/gu, ' ').trim()));
+    const idxSid = folded.findIndex((c) => /^ma\s*nv$|^ma\s*nhan\s*vien$|^staff\s*id$/.test(c));
+    const idxCode = folded.findIndex((c) => /ma\s*gioi\s*thieu|referral\s*code/.test(c));
+    if (idxSid >= 0 && idxCode >= 0) {
+      headerRowIdx = i;
+      const findH = (re, fb) => {
+        const idx = folded.findIndex((c) => re.test(c));
+        return idx >= 0 ? idx : fb;
+      };
+      colIdx = {
+        staffId: idxSid,
+        fullName: findH(/ho\s*ten|ho\s*va\s*ten|nhan\s*vien/, 1),
+        referralCode: idxCode,
+        branch: findH(/van\s*phong|chi\s*nhanh|branch/, 3),
+        staffStatus: findH(/trang\s*thai\s*nv|trang\s*thai\s*nhan\s*vien/, 4),
+        codeStatus: findH(/trang\s*thai\s*ma|tinh\s*trang\s*ma/, 5),
+        checkCol: findH(/kiem\s*tra|check/, 6),
+        note: findH(/ghi\s*chu|note/, 7)
+      };
+      break;
+    }
+  }
+
+  let dataStartIdx = headerRowIdx >= 0 ? headerRowIdx + 1 : 3;
+  if (headerRowIdx < 0) {
+    for (let i = 0; i < Math.min(3, list.length); i += 1) {
+      const r = Array.isArray(list[i]) ? list[i] : [];
+      if (extractCanonicalStaffIdStrict(r[0] ?? '')) {
+        dataStartIdx = i;
+        break;
+      }
+    }
+  }
+
+  const rawEntries = [];
+  const staffIdCounts = new Map();
+  const codeCounts = new Map();
+
+  for (let i = dataStartIdx; i < list.length; i += 1) {
+    const row = Array.isArray(list[i]) ? list[i] : [];
+    if (!row.length) continue;
+    const rawSidCell = String(row[colIdx.staffId] ?? '').trim();
+    const sid = extractCanonicalStaffIdStrict(rawSidCell);
+    if (!sid) continue;
+
+    const fullName = sanitizeOpsText(row[colIdx.fullName] ?? '', 120);
+    const rawCode = normalizeStaffCodeInput(row[colIdx.referralCode] ?? '');
+    const branch = sanitizeOpsText(row[colIdx.branch] ?? '', 80);
+    const staffStatusRaw = sanitizeOpsText(row[colIdx.staffStatus] ?? '', 60);
+    const codeStatusRaw = sanitizeOpsText(row[colIdx.codeStatus] ?? '', 60);
+    const checkText = sanitizeOpsText(row[colIdx.checkCol] ?? '', 120);
+    const note = sanitizeOpsText(row[colIdx.note] ?? '', 240);
+
+    staffIdCounts.set(sid, (staffIdCounts.get(sid) || 0) + 1);
+    if (rawCode && isValidStaffReferralCode(rawCode)) {
+      codeCounts.set(rawCode, (codeCounts.get(rawCode) || 0) + 1);
+    }
+
+    rawEntries.push({
+      rowNumber: i + 1,
+      staffId: sid,
+      fullName,
+      rawCode,
+      branch,
+      staffStatusRaw,
+      codeStatusRaw,
+      checkText,
+      note
+    });
+  }
+
+  const rows = [];
+  const byStaffId = new Map();
+  const activeByStaffId = new Map();
+  const activeByCode = new Map();
+  const duplicateCodesSet = new Set();
+  const duplicateStaffIdsSet = new Set();
+  const invalidFormatRows = [];
+  let activeCount = 0;
+  let inactiveLockedCount = 0;
+
+  for (const item of rawEntries) {
+    const reasons = [];
+    const isDupStaffId = (staffIdCounts.get(item.staffId) || 0) >= 2;
+    if (isDupStaffId) {
+      reasons.push('DUPLICATE_STAFF_ID');
+      duplicateStaffIdsSet.add(item.staffId);
+    }
+
+    const pqRow = pqByStaffId.get(item.staffId) || null;
+    const isColEWorking = foldVi(item.staffStatusRaw) === 'dang lam';
+    const isPqInactive = isPqRowInactiveForReferral(pqRow);
+    const isStaffWorking = isColEWorking && !isPqInactive;
+    if (!isStaffWorking) {
+      reasons.push('LOCKED_INACTIVE_STAFF');
+    }
+
+    const isCodeStatusEnabled = MGT_ACTIVE_CODE_STATUS_TOKENS.has(foldVi(item.codeStatusRaw));
+    if (!isCodeStatusEnabled) {
+      reasons.push('LOCKED_BY_STATUS');
+    }
+
+    if (item.rawCode) {
+      if (!isValidStaffReferralCode(item.rawCode)) {
+        reasons.push('INVALID_CODE_FORMAT');
+        invalidFormatRows.push({ rowNumber: item.rowNumber, staffId: item.staffId, rawCode: item.rawCode });
+      } else if ((codeCounts.get(item.rawCode) || 0) >= 2) {
+        reasons.push('DUPLICATE_REFERRAL_CODE');
+        duplicateCodesSet.add(item.rawCode);
+      }
+    } else if (isStaffWorking && isCodeStatusEnabled) {
+      reasons.push('INVALID_CODE_FORMAT');
+      invalidFormatRows.push({ rowNumber: item.rowNumber, staffId: item.staffId, rawCode: '' });
+    }
+
+    const isActive = reasons.length === 0 && Boolean(item.rawCode) && isValidStaffReferralCode(item.rawCode);
+    const activeCode = isActive ? item.rawCode : '';
+    const status = isActive ? 'ACTIVE' : (reasons[0] || 'LOCKED_BY_STATUS');
+
+    const record = {
+      rowNumber: item.rowNumber,
+      staffId: item.staffId,
+      fullName: item.fullName,
+      rawCode: item.rawCode,
+      activeCode,
+      branch: item.branch,
+      staffStatusRaw: item.staffStatusRaw,
+      codeStatusRaw: item.codeStatusRaw,
+      checkText: item.checkText,
+      note: item.note,
+      isActive,
+      status,
+      reasons,
+      source: 'ma_gioi_thieu_tab'
+    };
+
+    rows.push(record);
+    if (!byStaffId.has(item.staffId)) {
+      byStaffId.set(item.staffId, record);
+    }
+    if (isActive) {
+      activeCount += 1;
+      activeByStaffId.set(item.staffId, record);
+      activeByCode.set(activeCode, record);
+    } else if (reasons.includes('LOCKED_INACTIVE_STAFF') || reasons.includes('LOCKED_BY_STATUS')) {
+      inactiveLockedCount += 1;
+    }
+  }
+
+  return {
+    source: 'ma_gioi_thieu_tab',
+    tabGid: MA_GIOI_THIEU_TAB_GID,
+    tabName: MA_GIOI_THIEU_TAB_NAME,
+    headerRowNumber: headerRowIdx >= 0 ? headerRowIdx + 1 : 3,
+    rows,
+    byStaffId,
+    activeByStaffId,
+    activeByCode,
+    activeCount,
+    inactiveLockedCount,
+    duplicateCodes: Array.from(duplicateCodesSet),
+    duplicateStaffIds: Array.from(duplicateStaffIdsSet),
+    invalidFormatRows
+  };
 }
 
 function parseImportStatus(rawRow) {
@@ -2166,7 +2398,7 @@ export function buildPhanQuyenWritebackRow(profile = {}) {
     workEmail,
     workPhone: sanitizeOpsText(p.workPhone || '', 40),
     workZalo: sanitizeOpsText(p.workZalo || '', 60),
-    referralCode: sanitizeOpsText(p.referralCode || '', 16).toUpperCase(),
+    referralCode: sanitizeOpsText(p.referralCode || '', 32).toUpperCase(),
     approvedR: false,
     R: false,
     chotQuyen: false,
@@ -3920,14 +4152,15 @@ async function handleHandoverReferralCode(env, saToken, actor, config, body, fet
   const dataEnv = resolveTargetEnv(body, config);
   const fromStaffId = normalizeCanonicalStaffId(body?.fromStaffId || '');
   const toStaffId = normalizeCanonicalStaffId(body?.toStaffId || '');
-  const code = sanitizeOpsText(body?.referralCode || body?.code || '', 16).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const rawCodeInput = sanitizeOpsText(body?.referralCode || body?.code || '', 40).toUpperCase();
+  const code = rawCodeInput.replace(/[^A-Z0-9]/g, '');
   if (!fromStaffId || !toStaffId || fromStaffId === toStaffId) {
     return jsonResponse({ ok: false, error: 'INVALID_HANDOVER_STAFF_IDS' }, 400, corsHeaders);
   }
-  if (!/^[A-Z0-9]{7}$/.test(code)) {
-    return jsonResponse({ ok: false, error: 'INVALID_REFERRAL_CODE_7' }, 400, corsHeaders);
+  if (!rawCodeInput || rawCodeInput !== code || !isValidStaffReferralCode(code)) {
+    return jsonResponse({ ok: false, error: 'INVALID_REFERRAL_CODE' }, 400, corsHeaders);
   }
-  const reason = sanitizeOpsText(body?.reason || 'Bàn giao mã giới thiệu 7 ký tự', 120);
+  const reason = sanitizeOpsText(body?.reason || 'Bàn giao mã giới thiệu', 120);
   const nowIso = new Date().toISOString();
 
   const out = await runFirestoreTransaction(env, saToken, async (tx) => {
@@ -5098,6 +5331,7 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
 
   let pqValues = Array.isArray(body?.sheetValues) ? body.sheetValues : [];
   let ttValues = Array.isArray(body?.thongTinValues) ? body.thongTinValues : [];
+  let mgtValues = Array.isArray(body?.maGioiThieuValues) ? body.maGioiThieuValues : [];
   const sheetId = cleanOpsDocId(body?.sheetId || env?.STAFF_MASTER_SHEET_ID || STAFF_SHEET_ID_DEFAULT, 80) || STAFF_SHEET_ID_DEFAULT;
 
   if (!pqValues.length) {
@@ -5114,12 +5348,28 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
       || sheets.find((s) => /^phan\s*quyen$/i.test(foldVi(s?.properties?.title || '')));
     const ttTab = sheets.find((s) => /^thong\s*tin(\s*lien\s*he)?$/i.test(foldVi(s?.properties?.title || '')))
       || sheets.find((s) => Number(s?.properties?.sheetId) === 0);
+    const mgtTab = sheets.find((s) => String(s?.properties?.sheetId || '') === MA_GIOI_THIEU_TAB_GID)
+      || sheets.find((s) => /^ma\s*gioi\s*thieu$/i.test(foldVi(s?.properties?.title || '')));
     const pqTitle = String(pqTab?.properties?.title || PHAN_QUYEN_TAB_NAME).trim();
     const ttTitle = String(ttTab?.properties?.title || '').trim();
+    const mgtTitle = String(mgtTab?.properties?.title || '').trim();
     const pqRange = `'${pqTitle}'!A1:ZZ120`;
     const ttRange = ttTitle ? `'${ttTitle}'!A1:N250` : '';
-    const batchUrl = ttRange
-      ? `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?ranges=${encodeURIComponent(pqRange)}&ranges=${encodeURIComponent(ttRange)}`
+    const mgtRange = mgtTitle ? `'${mgtTitle}'!A1:H250` : '';
+    const batchRanges = [];
+    const rangeSlots = {};
+    rangeSlots.pq = batchRanges.length;
+    batchRanges.push(pqRange);
+    if (ttRange) {
+      rangeSlots.tt = batchRanges.length;
+      batchRanges.push(ttRange);
+    }
+    if (mgtRange) {
+      rangeSlots.mgt = batchRanges.length;
+      batchRanges.push(mgtRange);
+    }
+    const batchUrl = batchRanges.length > 1
+      ? `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?${batchRanges.map((rg) => `ranges=${encodeURIComponent(rg)}`).join('&')}`
       : `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(pqRange)}`;
     const valRes = await fetcher(batchUrl, { headers: { Authorization: `Bearer ${sheetsTok}` } });
     if (!valRes.ok) {
@@ -5127,8 +5377,13 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
     }
     const valJson = await valRes.json();
     if (Array.isArray(valJson?.valueRanges)) {
-      pqValues = Array.isArray(valJson.valueRanges[0]?.values) ? valJson.valueRanges[0].values : [];
-      ttValues = Array.isArray(valJson.valueRanges[1]?.values) ? valJson.valueRanges[1].values : [];
+      pqValues = Array.isArray(valJson.valueRanges[rangeSlots.pq]?.values) ? valJson.valueRanges[rangeSlots.pq].values : [];
+      if (rangeSlots.tt !== undefined) {
+        ttValues = Array.isArray(valJson.valueRanges[rangeSlots.tt]?.values) ? valJson.valueRanges[rangeSlots.tt].values : [];
+      }
+      if (rangeSlots.mgt !== undefined && !mgtValues.length) {
+        mgtValues = Array.isArray(valJson.valueRanges[rangeSlots.mgt]?.values) ? valJson.valueRanges[rangeSlots.mgt].values : [];
+      }
     } else {
       pqValues = Array.isArray(valJson?.values) ? valJson.values : [];
     }
@@ -5160,12 +5415,18 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
     }, 200, corsHeaders);
   }
 
-  const [existingProfiles, existingAdmins, existingFastMapDoc, privDirDoc, pubDirDoc] = await Promise.all([
+  const mgtParsed = mgtValues.length ? parseMaGioiThieuSheetValues(mgtValues, parsed.rows) : null;
+  const useMgtSingleSource = Boolean(mgtParsed && mgtParsed.rows.length > 0);
+
+  const [existingProfiles, existingAdmins, existingFastMapDoc, privDirDoc, pubDirDoc, existingStaffCodes] = await Promise.all([
     fsDrainCollection(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, { pageSize: 200, maxDocs: 400, maxPages: 2 }, fetcher).catch(() => []),
     fsDrainCollection(env, saToken, 'portal_admins', { pageSize: 200, maxDocs: 400, maxPages: 2 }, fetcher).catch(() => []),
     fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, STAFF_IDENTITY_FAST_MAP_DOC_ID, fetcher).catch(() => null),
     fsGetDoc(env, saToken, 'portal_private', 'directory', fetcher).catch(() => null),
-    fsGetDoc(env, saToken, 'portal_public', 'directory', fetcher).catch(() => null)
+    fsGetDoc(env, saToken, 'portal_public', 'directory', fetcher).catch(() => null),
+    useMgtSingleSource
+      ? fsDrainCollection(env, saToken, 'portal_staff_codes', { pageSize: 200, maxDocs: 500, maxPages: 3 }, fetcher).catch(() => [])
+      : Promise.resolve([])
   ]);
 
   const profileByStaffId = new Map();
@@ -5195,7 +5456,24 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
   const conflictWarnings = [];
   const syncedProfileDocIds = new Set();
   const syncedStaffIds = new Set();
+  const pqStaffMetaByStaffId = new Map();
   let pqRowOrderSeq = 0;
+
+  const resolveMgtFieldsForStaff = (sid, { forceInactive = false } = {}) => {
+    if (!useMgtSingleSource) return null;
+    const entry = sid ? mgtParsed.byStaffId.get(sid) : null;
+    const activeCode = (!forceInactive && entry && entry.isActive) ? entry.activeCode : '';
+    const status = forceInactive
+      ? (entry && !entry.isActive ? entry.status : 'LOCKED_INACTIVE_STAFF')
+      : (entry ? entry.status : 'UNASSIGNED');
+    return {
+      staffCode: activeCode,
+      referralCode: activeCode,
+      referralCodeStatus: status,
+      referralCodeSource: 'ma_gioi_thieu_tab',
+      staffCodeAliases: activeCode ? [activeCode] : []
+    };
+  };
 
   for (const r of parsed.rows) {
     pqRowOrderSeq += 1;
@@ -5207,6 +5485,7 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
 
     if (r.isFrozenHist || r.isDeparted || /^HIST:/i.test(String(r.stableKey || ''))) {
       skippedFrozenHist += 1;
+      const mgtHistFields = resolveMgtFieldsForStaff(sid, { forceInactive: true });
       // v6.11.34: Also update ops_staff_profiles for ĐÃ NGHỈ staff so they NEVER stay stuck as "Hoạt động"!
       if (sid) {
         const prevHistProf = profileByStaffId.get(sid);
@@ -5238,6 +5517,7 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
           email: r.klvEmail || prevHistProf?.data?.email || '',
           klvEmail: r.klvEmail || '',
           linkedEmails: r.klvEmail ? [r.klvEmail] : [],
+          ...(mgtHistFields || {}),
           layoutRole: r.layoutRole || '',
           orderScope: r.orderScope || '',
           dataScope: 'none',
@@ -5258,7 +5538,10 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
       }
       if (r.klvEmail && !isAutoRevokeProtectedEmail(r.klvEmail)) {
         const oldAdm = adminByEmail.get(r.klvEmail)?.data || null;
-        const lockedDoc = buildPortalAdminRecordFromPhanQuyen75Row(r, oldAdm, nowIso);
+        const lockedDoc = {
+          ...buildPortalAdminRecordFromPhanQuyen75Row(r, oldAdm, nowIso),
+          ...(mgtHistFields ? { staffId: sid || r.staffId || '', ...mgtHistFields } : {})
+        };
         await fsPatchDoc(env, saToken, 'portal_admins', r.klvEmail, lockedDoc, Object.keys(lockedDoc), fetcher);
         syncedAdmins += 1;
       }
@@ -5274,6 +5557,7 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
     const targetProfileDocId = prevProf?.id || sid;
     syncedProfileDocIds.add(targetProfileDocId);
 
+    const mgtFields = resolveMgtFieldsForStaff(sid, { forceInactive: Boolean(r.isPaused || !r.isWorking) });
     const nextProfile = {
       ...(prevProf?.data || {}),
       staffId: sid,
@@ -5303,7 +5587,7 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
       workEmail: r.verifiedWorkEmail || '',
       verifiedWorkEmail: r.verifiedWorkEmail || '',
       linkedEmails: canonicalLinkedEmails,
-      referralCode: r.referralCode || prevProf?.data?.referralCode || '',
+      ...(mgtFields || { referralCode: r.referralCode || prevProf?.data?.referralCode || '' }),
       layoutRole: r.layoutRole || '',
       orderScope: r.orderScope || '',
       dataScope: r.dataScope || 'own',
@@ -5342,15 +5626,94 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
       revokedOldEmails += 1;
     }
 
+    const existingAdm = r.klvEmail ? (adminByEmail.get(r.klvEmail)?.data || null) : null;
+    const builtAdminDoc = r.klvEmail
+      ? {
+          ...buildPortalAdminRecordFromPhanQuyen75Row(r, existingAdm, nowIso),
+          ...(mgtFields ? { staffId: sid, ...mgtFields } : {})
+        }
+      : null;
+
+    pqStaffMetaByStaffId.set(sid, {
+      staffId: sid,
+      email: r.klvEmail || r.ctvEmail || r.verifiedWorkEmail || '',
+      name: r.fullName || '',
+      branch: r.branchLabel || r.branch || '',
+      role: builtAdminDoc?.staffRole || r.title || 'sales'
+    });
+
     if (!r.klvEmail) {
       skippedMissingEmail += 1;
       continue;
     }
 
-    const existingAdm = adminByEmail.get(r.klvEmail)?.data || null;
-    const nextAdminDoc = buildPortalAdminRecordFromPhanQuyen75Row(r, existingAdm, nowIso);
-    await fsPatchDoc(env, saToken, 'portal_admins', r.klvEmail, nextAdminDoc, Object.keys(nextAdminDoc), fetcher);
+    await fsPatchDoc(env, saToken, 'portal_admins', r.klvEmail, builtAdminDoc, Object.keys(builtAdminDoc), fetcher);
     syncedAdmins += 1;
+  }
+
+  // Single-source fast lookup sync for portal_staff_codes/{CODE} from tab "MÃ GIỚI THIỆU"
+  // STRICTLY NEVER touches historical records (portal_ctv_accounts, ops_customers, requests, ops_orders, portal_ctv_rewards, portal_sales_rewards).
+  let referralSync = null;
+  if (useMgtSingleSource) {
+    const activeCodeSet = new Set();
+    const activeCodeByStaffId = new Map();
+    let revokedCount = 0;
+
+    for (const entry of mgtParsed.rows) {
+      if (!entry.isActive || !entry.activeCode) continue;
+      const code = entry.activeCode;
+      const sid = entry.staffId;
+      activeCodeSet.add(code);
+      activeCodeByStaffId.set(sid, code);
+      const pqMeta = pqStaffMetaByStaffId.get(sid) || null;
+      const codeDoc = {
+        code,
+        canonicalCode: code,
+        staffId: sid,
+        email: pqMeta?.email || '',
+        name: pqMeta?.name || entry.fullName || '',
+        branch: pqMeta?.branch || entry.branch || '',
+        role: pqMeta?.role || 'sales',
+        active: true,
+        status: 'ACTIVE',
+        source: 'ma_gioi_thieu_tab',
+        syncedAt: nowIso,
+        updatedAt: nowIso
+      };
+      await fsPatchDoc(env, saToken, 'portal_staff_codes', code, codeDoc, Object.keys(codeDoc), fetcher);
+    }
+
+    for (const row of existingStaffCodes) {
+      const d = row?.data || {};
+      const docCode = normalizeStaffCodeInput(row.id || d.code || d.canonicalCode || '');
+      if (!docCode || activeCodeSet.has(docCode)) continue;
+      const docSid = extractCanonicalStaffIdStrict(d.staffId || '');
+      const belongsToTrackedStaff = Boolean(docSid && (syncedStaffIds.has(docSid) || mgtParsed.byStaffId.has(docSid)));
+      const isFromMgtSource = String(d.source || '').trim().toLowerCase() === 'ma_gioi_thieu_tab';
+      if (!belongsToTrackedStaff && !isFromMgtSource) continue;
+      const nextCode = docSid ? (activeCodeByStaffId.get(docSid) || '') : '';
+      if (d.active === false && String(d.status || '').toUpperCase() === 'REVOKED' && String(d.replacedByCode || '') === nextCode) {
+        continue;
+      }
+      const revokePatch = {
+        active: false,
+        status: 'REVOKED',
+        revokedReason: 'CODE_CHANGED_OR_LOCKED_IN_SHEET',
+        replacedByCode: nextCode || '',
+        updatedAt: nowIso
+      };
+      await fsPatchDoc(env, saToken, 'portal_staff_codes', docCode, revokePatch, Object.keys(revokePatch), fetcher);
+      revokedCount += 1;
+    }
+
+    referralSync = {
+      source: 'ma_gioi_thieu_tab',
+      activeCount: mgtParsed.activeCount,
+      revokedCount,
+      duplicateCodes: mgtParsed.duplicateCodes,
+      duplicateStaffIds: mgtParsed.duplicateStaffIds,
+      inactiveLockedCount: mgtParsed.inactiveLockedCount
+    };
   }
 
   // Archive any stale/duplicate/wrong-code ops_staff_profiles docs on targetDataEnv NOT present in PHÂN QUYỀN
@@ -5459,6 +5822,7 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
     crossTabStatusConflictCount: parsed.crossTabStatusConflictCount || 0,
     crossTabStatusConflicts: parsed.crossTabStatusConflicts || [],
     conflictWarnings,
+    ...(referralSync ? { referralSync } : {}),
     syncedAt: nowIso
   }, 200, corsHeaders);
 }
