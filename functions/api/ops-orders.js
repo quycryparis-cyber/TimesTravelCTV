@@ -433,6 +433,16 @@ export function normalizeRoomLinesInput(rawLines, serviceType = 'hotel', prevRoo
     if (serviceType === 'hotel' && src.checkOut !== undefined) {
       normalized.checkOut = normalizeIsoDate(src.checkOut);
     }
+    if (src.nights !== undefined && src.nights !== null && src.nights !== '') {
+      const parsedNights = Math.round(Number(src.nights));
+      if (Number.isFinite(parsedNights) && parsedNights >= 1) {
+        normalized.nights = Math.min(365, parsedNights);
+      } else {
+        delete normalized.nights;
+      }
+    } else if (normalized.nights !== undefined) {
+      delete normalized.nights;
+    }
     if (src.sellingPrice !== undefined && src.sellingPrice !== null && src.sellingPrice !== '') {
       normalized.sellingPrice = Math.max(0, Math.round(Number(src.sellingPrice) || 0));
     }
@@ -12315,7 +12325,7 @@ export async function onRequestPost(context) {
     if (action === 'update_header') {
       return await handleUpdateHeader(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
-    if (action === 'upsert_item') {
+    if (action === 'upsert_item' || action === 'upsert_order_item' || action === 'add_order_item') {
       return await handleUpsertItem(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'set_supplier_code') {

@@ -231,6 +231,16 @@ function isBranchScopedManager(actor) {
   );
 }
 
+function isBranchScopedVatActor(actor) {
+  if (isBranchScopedManager(actor)) return true;
+  if (!actor || typeof actor !== 'object') return false;
+  const subrole = resolveAccountingSubrole(actor);
+  if (subrole === ACCOUNTING_SUBROLES.PAYMENT && hasVatRequestPermission(actor)) {
+    return String(actor.dataScope || '').trim().toLowerCase() === 'branch';
+  }
+  return false;
+}
+
 async function loadStaffBranchByEmail(env, saToken, fetcher) {
   const map = {};
   const [adminsRes, profilesRes] = await Promise.all([
@@ -288,17 +298,35 @@ function canActorViewOrderOrRequest(actor, rec, opts = {}) {
   if (hasVatManagePermission(actor) || subrole === ACCOUNTING_SUBROLES.TAX || subrole === ACCOUNTING_SUBROLES.GENERAL) {
     return true;
   }
-  // Thẻ 31 M03/M07: Payment Accountant (NV007) with BX=TRUE can ONLY view/request VAT on their OWN orders
-  if (subrole === ACCOUNTING_SUBROLES.PAYMENT) {
-    if (!hasVatRequestPermission(actor)) return false;
-    const actorEmail = normalizeEmail(actor.email || '');
-    const reqBy = normalizeEmail(rec.requestedBy || rec.createdByEmail || rec.createdBy || '');
-    return Boolean(isOwnOrderForActor(actor, rec) || (actorEmail && reqBy && actorEmail === reqBy));
-  }
   const normalized = {
     ...rec,
     createdByEmail: rec.createdByEmail || rec.requestedBy || rec.createdBy || ''
   };
+  // v6.11.58: Payment Accountant (NV007) with BX=TRUE (canRequestVatInvoice) can view/request VAT
+  // within her assigned dataScope ('all' / 'branch' / 'own') independently of BK=FALSE.
+  // When BX is NOT ticked -> strictly return false; NEVER enables BK / verify / issue / tax export!
+  if (subrole === ACCOUNTING_SUBROLES.PAYMENT) {
+    if (!hasVatRequestPermission(actor)) return false;
+    const actorEmail = normalizeEmail(actor.email || '');
+    const reqBy = normalizeEmail(rec.requestedBy || rec.createdByEmail || rec.createdBy || '');
+    if (isOwnOrderForActor(actor, rec) || (actorEmail && reqBy && actorEmail === reqBy)) {
+      return true;
+    }
+    const scope = String(actor.dataScope || 'own').trim().toLowerCase();
+    if (scope === 'own') return false;
+    if (scope === 'branch') {
+      const actorBranch = formatCanonicalBranchCode(actor.branchCode || actor.branch || '');
+      const ownerEmail = normalizeEmail(rec.salesEmail || rec.ownerEmail || rec.createdByEmail || rec.requestedBy || '');
+      const recBranch = formatCanonicalBranchCode(
+        rec.branchCode
+        || rec.branch
+        || (opts?.staffBranchByEmail && ownerEmail ? opts.staffBranchByEmail[ownerEmail] : '')
+        || ''
+      );
+      return Boolean(actorBranch && recBranch && actorBranch === recBranch);
+    }
+    return canActorViewScopedRecord(actor, normalized, opts);
+  }
   return canActorViewScopedRecord(actor, normalized, opts);
 }
 
@@ -580,7 +608,7 @@ async function buildVatQueuesData(env, saToken, actor, body, config, fetcher, no
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher)
   ]);
 
-  const needsBranchLookup = isBranchScopedManager(actor)
+  const needsBranchLookup = isBranchScopedVatActor(actor)
     && (
       invRows.some((r) => !formatCanonicalBranchCode(r?.data?.branchCode || r?.data?.branch || ''))
       || orderRows.some((r) => !formatCanonicalBranchCode(r?.data?.branchCode || r?.data?.branch || ''))
@@ -870,7 +898,7 @@ async function handleList(env, saToken, actor, body, config, fetcher, corsHeader
   const limit = Math.min(300, Math.max(1, Math.floor(Number(body?.limit) || 100)));
 
   const rows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, fetcher);
-  const needsBranchLookup = isBranchScopedManager(actor)
+  const needsBranchLookup = isBranchScopedVatActor(actor)
     && rows.some((r) => !formatCanonicalBranchCode(r?.data?.branchCode || r?.data?.branch || ''));
   const staffBranchByEmail = needsBranchLookup
     ? await loadStaffBranchByEmail(env, saToken, fetcher)
@@ -976,7 +1004,7 @@ async function handleGetInvoice(env, saToken, actor, body, config, fetcher, cors
   if (recEnv !== targetEnv) {
     return jsonResponse({ ok: true, found: false, request: null, canVerifyOrIssue: canActorVerifyOrIssueInvoice(actor, config) }, 200, corsHeaders);
   }
-  const staffBranchByEmail = isBranchScopedManager(actor) && !formatCanonicalBranchCode(d.branchCode || d.branch || '')
+  const staffBranchByEmail = isBranchScopedVatActor(actor) && !formatCanonicalBranchCode(d.branchCode || d.branch || '')
     ? await loadStaffBranchByEmail(env, saToken, fetcher)
     : null;
   if (!canActorViewOrderOrRequest(actor, d, { staffBranchByEmail })) {
@@ -1164,7 +1192,7 @@ async function handleInvoiceSummary(env, saToken, actor, body, config, fetcher, 
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
   const rows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, fetcher);
-  const needsBranchLookup = isBranchScopedManager(actor)
+  const needsBranchLookup = isBranchScopedVatActor(actor)
     && rows.some((r) => !formatCanonicalBranchCode(r?.data?.branchCode || r?.data?.branch || ''));
   const staffBranchByEmail = needsBranchLookup
     ? await loadStaffBranchByEmail(env, saToken, fetcher)
@@ -1245,7 +1273,7 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
     }
 
     const order = { ...orderSnap.data, orderCode };
-    const reqStaffBranchByEmail = isBranchScopedManager(actor)
+    const reqStaffBranchByEmail = isBranchScopedVatActor(actor)
       && !formatCanonicalBranchCode(order.branchCode || order.branch || '')
       ? await loadStaffBranchByEmail(env, saToken, fetcher)
       : null;
@@ -4295,7 +4323,7 @@ export async function onRequestPost(context) {
     if (action === 'export_tax_report_4tabs') {
       return await handleExportTaxReport4Tabs(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
-    if (action === 'request' || action === 'submit_request' || action === 'update_request') {
+    if (action === 'request' || action === 'request_invoice' || action === 'submit_request' || action === 'update_request') {
       return await handleRequestInvoice(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     if (action === 'accept_invoice' || action === 'accept_invoice_request' || action === 'accept_request' || action === 'open_processing_invoice') {
@@ -4334,8 +4362,11 @@ export async function onRequestPost(context) {
     if (action === 'lookup_mst') {
       return await handleLookupMst(env, auth.saToken, body, config, fetcher, corsHeaders);
     }
-    if (action === 'verify_or_issue') {
-      return await handleVerifyOrIssue(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    if (action === 'verify_or_issue' || action === 'issue') {
+      const issueBody = action === 'issue' && !body?.status && !body?.nextStatus
+        ? { ...body, status: INVOICE_STATUSES.ISSUED }
+        : body;
+      return await handleVerifyOrIssue(env, auth.saToken, auth.actor, issueBody, config, fetcher, corsHeaders);
     }
     if (action === 'withdraw_request') {
       return await handleWithdrawInvoiceRequest(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);

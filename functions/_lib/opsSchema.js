@@ -944,7 +944,15 @@ export function computeItemFinancials(item = {}) {
     if (serviceType === 'hotel' && qty > 0) {
       totalRooms += qty;
       const lineCi = line?.checkIn || item.checkIn;
-      const lineCo = line?.checkOut || item.checkOut;
+      let lineCo = line?.checkOut || item.checkOut;
+      const explicitLineNights = Math.round(Number(line?.nights));
+      if (Number.isFinite(explicitLineNights) && explicitLineNights >= 1 && lineCi) {
+        const ciParts = parseIsoDateParts(lineCi);
+        if (ciParts && diffIsoNights(lineCi, lineCo) !== explicitLineNights) {
+          const coDate = new Date(ciParts.ms + explicitLineNights * 86400000);
+          lineCo = `${coDate.getUTCFullYear()}-${String(coDate.getUTCMonth() + 1).padStart(2, '0')}-${String(coDate.getUTCDate()).padStart(2, '0')}`;
+        }
+      }
       const mm = splitRoomNightsByMonth(lineCi, lineCo, qty);
       if (Object.keys(mm).length) {
         monthMaps.push(mm);
