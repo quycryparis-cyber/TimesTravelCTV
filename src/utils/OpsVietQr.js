@@ -4,7 +4,7 @@
  * - Pilot Firewall: dataEnv !== 'live' ALWAYS forces PILOT_MOCK_BANK_ACCOUNT with red warning banner
  * - Mathematical verification: CRC16-CCITT (0x1021/0xFFFF) + Reed-Solomon GF(256) zero-syndrome check
  */
-import { bindVndMoneyInput, formatVndDot } from './CurrencyMarkupInput.js';
+import { bindVndMoneyInput, formatVndDot, formatVndNumberDots } from './CurrencyMarkupInput.js';
 
 export const VIETQR_FUND_ACCOUNT_GROUPS = Object.freeze({
   COMPANY_BANK: Object.freeze({ key: 'COMPANY_BANK', label: 'TK Công ty', qrCtvAllowed: true }),
@@ -886,7 +886,7 @@ export function buildTransferCopyText({
   if (bankAccount && !isQrCtvEligibleAccount(bankAccount)) {
     return { ok: false, error: 'NON_COMPANY_ACCOUNT_FORBIDDEN', message: 'Chỉ được sao chép tài khoản công ty đã xác minh (MB Bank 9991995119999).' };
   }
-  const accNo = String(bankAccount?.accountNumber || bankAccount?.accountNo || OFFICIAL_TRANSFER_COPY_ACCOUNT.accountNumber).replace(/\s+/g, '') || OFFICIAL_TRANSFER_COPY_ACCOUNT.accountNumber;
+  const accNo = OFFICIAL_TRANSFER_COPY_ACCOUNT.accountNumber;
   const holder = OFFICIAL_TRANSFER_COPY_ACCOUNT.accountHolder;
   const bankLine = OFFICIAL_TRANSFER_COPY_ACCOUNT.bankBranch;
   const amountStr = formatVndDot(intAmount);
@@ -1044,6 +1044,9 @@ export function openOrderPaymentQrModal({
     bankAccounts: defaultBank ? [defaultBank] : [OFFICIAL_COMPANY_MB_ACCOUNT],
     allowOverRemaining: Boolean(allowOverRemaining),
     hideHeader: true,
+    autoGenerate: false,
+    uiMode: 'modal',
+    showCollapseButton: false,
     opsClient,
     payerType: isCtvPricing ? 'CTV' : 'CUSTOMER',
     touchpoint,
@@ -1068,8 +1071,13 @@ export function openOrderPaymentQrModal({
 }
 
 /**
- * #10 Reusable inline QR payment card — used directly below Quick Order email preview
- * (allowOverRemaining: true, no max cap, no jump button) and inside Detail modal (allowOverRemaining: false).
+ * #10 / M35.06 Reusable inline QR payment card — shared across Detailed Order, Quick Order,
+ * Order Detail, and Email Preview (Tab Gửi khách).
+ * - uiMode === 'inline' (default, autoGenerate: true): matches approved Mobile/Desktop inline frame
+ *   (Images 6-7 + chốt 17:17: auto-generate on open, pink amount box, explicit 'Cập nhật QR' on edit,
+ *   'QR CHỜ CẬP NHẬT' stale overlay, hard-locks Copy QR + Copy CK + onStateChange while dirty/updating,
+ *   bottom 'Thu gọn khung' button).
+ * - uiMode === 'modal' (autoGenerate: false): preserves singleton modal layout for Order List popup.
  */
 export function mountInlineOrderPaymentQr({
   container,
@@ -1079,6 +1087,11 @@ export function mountInlineOrderPaymentQr({
   allowOverRemaining = false,
   pendingAttach = false,
   hideHeader = false,
+  autoGenerate = true,
+  uiMode = 'inline',
+  showCollapseButton = true,
+  onCollapse = null,
+  onStateChange = null,
   opsClient = null,
   payerType = 'CUSTOMER',
   touchpoint = 'order_detail',
@@ -1086,6 +1099,7 @@ export function mountInlineOrderPaymentQr({
   onToast = null
 } = {}) {
   if (!doc || !container) return null;
+  const isInlineV60 = uiMode !== 'modal';
   const orderCode = String(order.orderCode || '').trim().toUpperCase();
   const isPendingAttach = Boolean(pendingAttach || order.pendingAttach || !orderCode || /^PENDING/i.test(orderCode));
   const rawTotalRec = order?.totalReceivable;
@@ -1105,24 +1119,65 @@ export function mountInlineOrderPaymentQr({
   const defaultBank = companyBanks.length ? companyBanks[0] : null;
   const isLive = String(dataEnv || 'pilot').toLowerCase() === 'live';
 
+  const emitState = (st) => {
+    if (typeof onStateChange === 'function') {
+      try { onStateChange(st); } catch (_) { /* ignore consumer errors */ }
+    }
+  };
+
+  const makeCollapseBtn = () => {
+    if (!isInlineV60 || showCollapseButton === false) return null;
+    const btn = doc.createElement('button');
+    btn.type = 'button';
+    btn.className = 'tt-ops-qr-v60-collapse-btn';
+    btn.setAttribute('data-qr-collapse', '1');
+    btn.textContent = 'Thu gọn khung';
+    btn.addEventListener('click', () => {
+      if (typeof onCollapse === 'function') onCollapse();
+    });
+    return btn;
+  };
+
   const root = doc.createElement('div');
-  root.className = 'tt-ops-qr-inline-card';
+  root.className = isInlineV60 ? 'tt-ops-qr-inline-card tt-ops-qr-inline-v60' : 'tt-ops-qr-inline-card';
   root.dataset.qrBlock = 'order-payment-qr';
-  root.style.cssText = hideHeader
-    ? 'display:flex;flex-direction:column;gap:12px;'
-    : 'display:flex;flex-direction:column;gap:12px;margin-top:16px;padding:14px;border:1px solid #E5E7EB;border-radius:12px;background:#FAFAFA;';
+  if (!isInlineV60) {
+    root.style.cssText = hideHeader
+      ? 'display:flex;flex-direction:column;gap:12px;'
+      : 'display:flex;flex-direction:column;gap:12px;margin-top:16px;padding:14px;border:1px solid #E5E7EB;border-radius:12px;background:#FAFAFA;';
+  }
 
   if (!hideHeader) {
-    const hd = doc.createElement('div');
-    hd.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
-    const h4 = doc.createElement('h4');
-    h4.style.cssText = 'margin:0;font-size:15px;font-weight:700;color:#111827;';
-    h4.textContent = 'QR thu tiền khách';
-    const sub = doc.createElement('span');
-    sub.className = 'ops-help';
-    sub.textContent = isPendingAttach ? 'Chờ gắn mã nội bộ' : `Nội dung CK: ${orderCode}`;
-    hd.append(h4, sub);
-    root.appendChild(hd);
+    if (isInlineV60) {
+      const hd = doc.createElement('div');
+      hd.className = 'tt-ops-qr-v60-head';
+      const h4 = doc.createElement('h4');
+      h4.className = 'tt-ops-qr-v60-title';
+      h4.textContent = 'QR thanh toán';
+      const remRow = doc.createElement('div');
+      remRow.className = 'tt-ops-qr-v60-rem-row';
+      const remLbl = doc.createElement('span');
+      remLbl.className = 'tt-ops-qr-v60-rem-lbl';
+      remLbl.textContent = 'Còn phải thu';
+      const remVal = doc.createElement('strong');
+      remVal.className = 'tt-ops-qr-v60-rem-val';
+      remVal.setAttribute('data-qr-remaining-amount', '1');
+      remVal.textContent = formatVndDot(remaining);
+      remRow.append(remLbl, remVal);
+      hd.append(h4, remRow);
+      root.appendChild(hd);
+    } else {
+      const hd = doc.createElement('div');
+      hd.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
+      const h4 = doc.createElement('h4');
+      h4.style.cssText = 'margin:0;font-size:15px;font-weight:700;color:#111827;';
+      h4.textContent = 'QR thu tiền khách';
+      const sub = doc.createElement('span');
+      sub.className = 'ops-help';
+      sub.textContent = isPendingAttach ? 'Chờ gắn mã nội bộ' : `Nội dung CK: ${orderCode}`;
+      hd.append(h4, sub);
+      root.appendChild(hd);
+    }
   }
 
   if (!isLive) {
@@ -1140,9 +1195,27 @@ export function mountInlineOrderPaymentQr({
     blocked.style.cssText = 'padding:12px;border-radius:10px;background:#FFFBEB;border:1px solid #F59E0B;color:#92400E;font-size:13px;font-weight:600;';
     blocked.textContent = 'Gắn mã nội bộ để tạo QR. Đơn đang ở trạng thái chờ gắn mã vẫn soạn và gửi email NCC bình thường.';
     root.appendChild(blocked);
+    const colBtn = makeCollapseBtn();
+    if (colBtn) root.appendChild(colBtn);
     container.appendChild(root);
+    const blockedState = {
+      orderCode,
+      remainingReceivable: remaining,
+      draftAmount: null,
+      confirmedAmount: null,
+      isDirty: false,
+      isUpdating: false,
+      hasConfirmedQr: false,
+      canCopy: false,
+      error: 'ORDER_CODE_REQUIRED',
+      qrPayload: '',
+      paymentIntentId: '',
+      qrState: 'BLOCKED_PENDING_ATTACH'
+    };
+    emitState(blockedState);
     return {
       root,
+      getState: () => ({ ...blockedState }),
       destroy: () => root.remove(),
       getResult: () => ({ ok: false, error: 'ORDER_CODE_REQUIRED', message: 'Gắn mã nội bộ để tạo QR.' })
     };
@@ -1158,9 +1231,27 @@ export function mountInlineOrderPaymentQr({
     blocked.style.cssText = 'padding:12px;border-radius:10px;background:#FFFBEB;border:1px solid #F59E0B;color:#92400E;font-size:13px;font-weight:600;';
     blocked.textContent = `Đơn ${orderCode} chưa có Tổng phải thu (Chờ giá bán / 0đ) — vui lòng cập nhật giá bán trước khi tạo mã QR hoặc sao chép thông tin thanh toán.`;
     root.appendChild(blocked);
+    const colBtn = makeCollapseBtn();
+    if (colBtn) root.appendChild(colBtn);
     container.appendChild(root);
+    const blockedState = {
+      orderCode,
+      remainingReceivable: 0,
+      draftAmount: null,
+      confirmedAmount: null,
+      isDirty: false,
+      isUpdating: false,
+      hasConfirmedQr: false,
+      canCopy: false,
+      error: 'ORDER_PENDING_PRICE',
+      qrPayload: '',
+      paymentIntentId: '',
+      qrState: 'BLOCKED_PENDING_PRICE'
+    };
+    emitState(blockedState);
     return {
       root,
+      getState: () => ({ ...blockedState }),
       destroy: () => root.remove(),
       getResult: () => ({ ok: false, error: 'ORDER_PENDING_PRICE', message: blocked.textContent })
     };
@@ -1174,14 +1265,626 @@ export function mountInlineOrderPaymentQr({
     blocked.style.cssText = 'padding:12px;border-radius:10px;background:#ECFDF5;border:1px solid #10B981;color:#065F46;font-size:13px;font-weight:600;';
     blocked.textContent = `Đơn ${orderCode} đã thu đủ tiền (còn phải thu 0đ). Không tạo QR hoặc sao chép yêu cầu thanh toán mới.`;
     root.appendChild(blocked);
+    const colBtn = makeCollapseBtn();
+    if (colBtn) root.appendChild(colBtn);
     container.appendChild(root);
+    const blockedState = {
+      orderCode,
+      remainingReceivable: 0,
+      draftAmount: null,
+      confirmedAmount: null,
+      isDirty: false,
+      isUpdating: false,
+      hasConfirmedQr: false,
+      canCopy: false,
+      error: 'ORDER_ALREADY_PAID',
+      qrPayload: '',
+      paymentIntentId: '',
+      qrState: 'BLOCKED_ALREADY_PAID'
+    };
+    emitState(blockedState);
     return {
       root,
+      getState: () => ({ ...blockedState }),
       destroy: () => root.remove(),
       getResult: () => ({ ok: false, error: 'ORDER_ALREADY_PAID', message: blocked.textContent })
     };
   }
 
+  // =========================================================================
+  // BRANCH A: M35.06 INLINE QR FRAME (Images 6-7 + chốt 17:17, default mode)
+  // =========================================================================
+  if (isInlineV60) {
+    const panel = doc.createElement('div');
+    panel.className = 'tt-ops-qr-v60-panel';
+
+    const amtWrap = doc.createElement('div');
+    amtWrap.className = 'tt-ops-qr-v60-amt-group';
+
+    const amtLbl = doc.createElement('label');
+    amtLbl.className = 'tt-ops-qr-v60-amt-lbl';
+    amtLbl.textContent = 'Số tiền thu đợt này';
+
+    const amtBox = doc.createElement('div');
+    amtBox.className = 'tt-ops-qr-v60-amt-box';
+
+    const amtInp = doc.createElement('input');
+    amtInp.type = 'text';
+    amtInp.inputMode = 'numeric';
+    amtInp.className = 'tt-ops-qr-v60-amt-input';
+    amtInp.dataset.qrAmountInput = '1';
+    amtInp.placeholder = remaining > 0 ? formatVndNumberDots(remaining) : 'Nhập số tiền';
+    amtInp.value = remaining > 0 ? formatVndNumberDots(remaining) : '';
+
+    const amtUnit = doc.createElement('span');
+    amtUnit.className = 'tt-ops-qr-v60-amt-unit';
+    amtUnit.textContent = 'đ';
+
+    const updateQrBtn = doc.createElement('button');
+    updateQrBtn.type = 'button';
+    updateQrBtn.className = 'tt-ops-qr-v60-update-btn';
+    updateQrBtn.dataset.qrUpdateBtn = '1';
+    updateQrBtn.dataset.tingeeCreateDynamicQr = '1';
+    updateQrBtn.textContent = 'Cập nhật QR';
+    updateQrBtn.hidden = true;
+
+    amtBox.append(amtInp, amtUnit, updateQrBtn);
+
+    const hintLine = doc.createElement('div');
+    hintLine.className = 'tt-ops-qr-v60-hint';
+    hintLine.dataset.qrHintLine = '1';
+    hintLine.textContent = 'Có thể sửa số tiền thu đợt này.';
+
+    const amtErr = doc.createElement('div');
+    amtErr.className = 'tt-ops-qr-v60-error';
+    amtErr.dataset.qrErrorLine = '1';
+    amtErr.hidden = true;
+
+    amtWrap.append(amtLbl, amtBox, hintLine, amtErr);
+
+    const qrStage = doc.createElement('div');
+    qrStage.className = 'tt-ops-qr-v60-qr-stage';
+    qrStage.dataset.qrBox = '1';
+
+    const qrFrame = doc.createElement('div');
+    qrFrame.className = 'tt-ops-qr-v60-qr-frame';
+
+    const qrVisual = doc.createElement('div');
+    qrVisual.className = 'tt-ops-qr-v60-qr-visual';
+    qrVisual.dataset.qrVisual = '1';
+
+    const staleOverlay = doc.createElement('div');
+    staleOverlay.className = 'tt-ops-qr-v60-stale-overlay';
+    staleOverlay.dataset.qrStaleOverlay = '1';
+    staleOverlay.hidden = true;
+    const staleTitle = doc.createElement('strong');
+    staleTitle.className = 'tt-ops-qr-v60-stale-title';
+    staleTitle.dataset.qrStaleTitle = '1';
+    staleTitle.textContent = 'QR CHỜ CẬP NHẬT';
+    const staleSub = doc.createElement('span');
+    staleSub.className = 'tt-ops-qr-v60-stale-sub';
+    staleSub.dataset.qrStaleSub = '1';
+    staleSub.textContent = 'Chưa xác nhận số tiền mới';
+    staleOverlay.append(staleTitle, staleSub);
+
+    qrFrame.append(qrVisual, staleOverlay);
+
+    const orderCodeLine = doc.createElement('div');
+    orderCodeLine.className = 'tt-ops-qr-v60-order-code';
+    orderCodeLine.dataset.qrOrderCodeLine = '1';
+    orderCodeLine.textContent = orderCode;
+
+    const tingeeStatusLine = doc.createElement('div');
+    tingeeStatusLine.dataset.tingeeStatusLine = '1';
+    tingeeStatusLine.className = 'ops-help tt-ops-qr-v60-status-line';
+    tingeeStatusLine.hidden = true;
+
+    qrStage.append(qrFrame, orderCodeLine, tingeeStatusLine);
+
+    const actions = doc.createElement('div');
+    actions.className = 'tt-ops-qr-v60-actions';
+
+    const copyQrBtn = doc.createElement('button');
+    copyQrBtn.type = 'button';
+    copyQrBtn.className = 'tt-ops-qr-v60-btn-copy-qr';
+    copyQrBtn.dataset.qrCopyImage = '1';
+    copyQrBtn.textContent = 'Sao chép QR';
+    copyQrBtn.disabled = true;
+
+    const copyMemoBtn = doc.createElement('button');
+    copyMemoBtn.type = 'button';
+    copyMemoBtn.className = 'tt-ops-qr-v60-btn-copy-memo';
+    copyMemoBtn.dataset.qrCopyMemo = '1';
+    copyMemoBtn.textContent = 'Sao chép nội dung CK';
+    copyMemoBtn.disabled = true;
+
+    actions.append(copyQrBtn, copyMemoBtn);
+    panel.append(amtWrap, qrStage, actions);
+    root.appendChild(panel);
+
+    const collapseBtn = makeCollapseBtn();
+    if (collapseBtn) root.appendChild(collapseBtn);
+    container.appendChild(root);
+
+    let destroyed = false;
+    let draftAmount = remaining > 0 ? remaining : null;
+    let draftError = '';
+    let apiError = '';
+    let confirmedAmount = null;
+    let isUpdating = false;
+    let hasAttemptedGenerate = false;
+    let currentResult = null;
+    let activeTingeeIntent = null;
+    let activeQrSnapshot = null;
+    let activeReqSeq = 0;
+
+    const validateDraftAmount = (val) => {
+      if (val === null || val === undefined || val === '') {
+        return { ok: false, amount: null, message: 'Vui lòng nhập số tiền thu đợt này (> 0đ).' };
+      }
+      const intAmt = Math.round(Number(val) || 0);
+      if (!Number.isSafeInteger(intAmt) || intAmt <= 0) {
+        return { ok: false, amount: intAmt, message: 'Số tiền tạo mã QR phải lớn hơn 0đ.' };
+      }
+      if (!allowOverRemaining && remaining > 0 && intAmt > remaining) {
+        return {
+          ok: false,
+          amount: intAmt,
+          message: `Số tiền tạo QR (${formatVndDot(intAmt)}) không được vượt quá số còn phải thu (${formatVndDot(remaining)}).`
+        };
+      }
+      return { ok: true, amount: intAmt, message: '' };
+    };
+
+    const getValidatedSnapshot = () => {
+      const snap = activeQrSnapshot;
+      if (!snap || snap.boundOrderCode !== orderCode || !snap.qrPayload || snap.amount <= 0) return null;
+      if (confirmedAmount === null || snap.amount !== confirmedAmount) return null;
+      if (hasServerQrClient) {
+        if (!activeTingeeIntent
+          || activeTingeeIntent.boundOrderCode !== orderCode
+          || activeTingeeIntent.boundAmount !== snap.amount
+          || activeTingeeIntent.boundQrPayload !== snap.qrPayload) {
+          return null;
+        }
+      }
+      return snap;
+    };
+
+    const computeCurrentState = () => {
+      const hasConfirmedQr = Boolean(getValidatedSnapshot() && confirmedAmount !== null && confirmedAmount > 0);
+      const isDirty = Boolean(
+        draftError
+        || draftAmount === null
+        || confirmedAmount === null
+        || draftAmount !== confirmedAmount
+      );
+      const canCopy = Boolean(hasConfirmedQr && !isDirty && !isUpdating && !draftError && !apiError);
+      const qrState = isUpdating
+        ? 'UPDATING'
+        : (canCopy ? 'QR_ACTIVE' : (isDirty ? 'DIRTY_WAIT_UPDATE' : 'READY_NO_QR'));
+      return {
+        orderCode,
+        remainingReceivable: remaining,
+        draftAmount,
+        confirmedAmount,
+        isDirty,
+        isUpdating,
+        hasConfirmedQr,
+        canCopy,
+        error: draftError || apiError || '',
+        qrPayload: activeQrSnapshot?.qrPayload || '',
+        paymentIntentId: activeTingeeIntent?.paymentIntentId || '',
+        qrState
+      };
+    };
+
+    const syncInlineUi = () => {
+      if (destroyed) return;
+      const st = computeCurrentState();
+      root.dataset.qrState = st.qrState;
+      root.dataset.qrDirty = st.isDirty ? '1' : '0';
+      root.dataset.qrUpdating = st.isUpdating ? '1' : '0';
+      root.dataset.qrCanCopy = st.canCopy ? '1' : '0';
+
+      const showUpdateBtn = st.isDirty || st.isUpdating || !st.hasConfirmedQr;
+      updateQrBtn.hidden = !showUpdateBtn;
+      updateQrBtn.textContent = st.isUpdating ? 'Đang cập nhật...' : 'Cập nhật QR';
+      updateQrBtn.disabled = Boolean(st.isUpdating || draftError || draftAmount === null || draftAmount <= 0);
+
+      hintLine.textContent = showUpdateBtn
+        ? 'Bấm Cập nhật QR sau khi sửa số tiền.'
+        : 'Có thể sửa số tiền thu đợt này.';
+      hintLine.classList.toggle('is-dirty', showUpdateBtn);
+
+      const errMsg = draftError || apiError;
+      amtErr.textContent = errMsg;
+      amtErr.hidden = !errMsg;
+
+      const showStale = Boolean(st.isUpdating || st.isDirty || (!st.hasConfirmedQr && hasAttemptedGenerate));
+      qrVisual.classList.toggle('is-stale', showStale);
+      staleOverlay.hidden = !showStale;
+      if (st.isUpdating) {
+        staleTitle.textContent = 'ĐANG CẬP NHẬT QR';
+        staleSub.textContent = 'Chưa xác nhận số tiền mới';
+      } else {
+        staleTitle.textContent = 'QR CHỜ CẬP NHẬT';
+        staleSub.textContent = 'Chưa xác nhận số tiền mới';
+      }
+
+      copyQrBtn.disabled = !st.canCopy;
+      copyMemoBtn.disabled = !st.canCopy;
+      emitState(st);
+    };
+
+    const triggerPngDownload = (explicitSnap = null) => {
+      const snap = explicitSnap || getValidatedSnapshot();
+      const currentOrderCode = String(orderCode || '').trim().toUpperCase();
+      if (!snap || !currentOrderCode || snap.boundOrderCode !== currentOrderCode) return false;
+      const payloadBytes = new TextEncoder().encode(String(snap.qrPayload || '')).length;
+      if (payloadBytes > QR_V10_M_MAX_BYTES) {
+        onToast?.(`Chuỗi mã QR (${payloadBytes} byte) vượt giới hạn ${QR_V10_M_MAX_BYTES} byte, không thể xuất ảnh PNG.`, 'error');
+        return false;
+      }
+      const canvas = renderOrderQrPngCanvas({
+        qrPayload: snap.qrPayload,
+        amount: snap.amount,
+        orderCode: currentOrderCode,
+        memo: snap.memo,
+        isPilotMock: snap.isPilotMock === true,
+        doc
+      });
+      if (!canvas) return false;
+      const url = canvas.toDataURL('image/png');
+      const a = doc.createElement('a');
+      a.href = url;
+      a.download = `QR_${currentOrderCode}_${snap.amount}.png`;
+      doc.body.appendChild(a);
+      a.click();
+      a.remove();
+      return true;
+    };
+
+    const generateOrUpdateQr = async (targetAmount) => {
+      if (destroyed) return null;
+      const check = validateDraftAmount(targetAmount);
+      if (!check.ok) {
+        draftError = check.message;
+        apiError = '';
+        syncInlineUi();
+        return null;
+      }
+      draftAmount = check.amount;
+      draftError = '';
+      apiError = '';
+      hasAttemptedGenerate = true;
+
+      const built = buildVietQrPayload({
+        dataEnv,
+        bankAccount: defaultBank || OFFICIAL_COMPANY_MB_ACCOUNT,
+        amount: check.amount,
+        orderCode,
+        remainingReceivable: allowOverRemaining ? null : remaining,
+        allowOverRemaining: Boolean(allowOverRemaining)
+      });
+      if (!built.ok) {
+        draftError = built.message;
+        currentResult = built;
+        syncInlineUi();
+        return null;
+      }
+
+      const reqSeq = ++activeReqSeq;
+      if (!hasServerQrClient) {
+        const payloadBytes = new TextEncoder().encode(String(built.qrPayload || '')).length;
+        if (payloadBytes > QR_V10_M_MAX_BYTES) {
+          apiError = `Chuỗi dữ liệu mã QR (${payloadBytes} byte) vượt giới hạn ${QR_V10_M_MAX_BYTES} byte của QR Version 10 ECC-M.`;
+          confirmedAmount = null;
+          activeQrSnapshot = null;
+          currentResult = { ...built, ok: false, error: 'QR_PAYLOAD_TOO_LONG_FOR_V10_M', message: apiError };
+          syncInlineUi();
+          return null;
+        }
+        try {
+          qrVisual.innerHTML = renderVietQrSvg(built.qrPayload, { sizePx: 210, quietModules: 4 });
+        } catch (qrErr) {
+          apiError = qrErr?.message || 'Không thể vẽ mã QR thanh toán.';
+          confirmedAmount = null;
+          activeQrSnapshot = null;
+          currentResult = { ...built, ok: false, error: qrErr?.code || 'QR_ENCODE_FAILED', message: apiError };
+          syncInlineUi();
+          return null;
+        }
+        confirmedAmount = built.amount;
+        activeQrSnapshot = Object.freeze({
+          boundOrderCode: orderCode,
+          amount: built.amount,
+          memo: built.memo,
+          qrPayload: built.qrPayload,
+          isPilotMock: built.isPilotMock === true,
+          paymentIntentId: ''
+        });
+        currentResult = built;
+        isUpdating = false;
+        syncInlineUi();
+        return currentResult;
+      }
+
+      // Live/UAT Tingee dynamic QR request
+      const prevIntentId = activeTingeeIntent?.boundOrderCode === orderCode ? activeTingeeIntent.paymentIntentId : '';
+      isUpdating = true;
+      syncInlineUi();
+
+      try {
+        const res = await opsClient.createTingeeDynamicQr({
+          orderCode,
+          amount: check.amount,
+          payerType,
+          touchpoint,
+          dataEnv,
+          ...(prevIntentId ? { replaceIntentId: prevIntentId } : {})
+        });
+        if (destroyed || reqSeq !== activeReqSeq) return null;
+        const qrStr = String(res?.qrCode || '').trim();
+        if (!qrStr) {
+          throw new Error(res?.message || 'Tingee API không trả về chuỗi mã QR hợp lệ.');
+        }
+        const qrByteLen = new TextEncoder().encode(qrStr).length;
+        if (!res.qrCodeImage && qrByteLen > QR_V10_M_MAX_BYTES) {
+          const lenErr = new Error(`Chuỗi mã QR từ Tingee (${qrByteLen} byte) vượt giới hạn tối đa ${QR_V10_M_MAX_BYTES} byte (Version 10 ECC-M).`);
+          lenErr.code = 'QR_PAYLOAD_TOO_LONG_FOR_V10_M';
+          throw lenErr;
+        }
+        const svgMarkup = res.qrCodeImage
+          ? `<img src="${res.qrCodeImage}" alt="Mã VietQR thanh toán" style="width:210px;height:210px;display:block;">`
+          : renderVietQrSvg(qrStr, { sizePx: 210, quietModules: 4 });
+        const confirmedAmt = Math.round(Number(res.amount) || check.amount);
+        const confirmedMemo = String(res.memo || built.memo || orderCode).trim();
+
+        activeTingeeIntent = {
+          ...res,
+          boundOrderCode: orderCode,
+          boundAmount: confirmedAmt,
+          boundQrPayload: qrStr
+        };
+        activeQrSnapshot = Object.freeze({
+          boundOrderCode: orderCode,
+          amount: confirmedAmt,
+          memo: confirmedMemo,
+          qrPayload: qrStr,
+          isPilotMock: built.isPilotMock === true,
+          paymentIntentId: res.paymentIntentId || ''
+        });
+        confirmedAmount = confirmedAmt;
+        currentResult = {
+          ...built,
+          ok: true,
+          qrPayload: qrStr,
+          amount: confirmedAmt,
+          memo: confirmedMemo,
+          paymentIntentId: res.paymentIntentId || '',
+          billId: res.billId || '',
+          tingeeEnv: res.tingeeEnv || 'uat',
+          simulatedUat: res.simulatedUat === true
+        };
+        qrVisual.innerHTML = svgMarkup;
+        const statusText = res.statusLabel || getTingeeStatusLabelUi(res.status || 'PENDING_PAYMENT');
+        tingeeStatusLine.textContent = `Trạng thái: ${statusText}${res.billId ? ` · ${res.billId}` : ''}`;
+        tingeeStatusLine.hidden = false;
+        apiError = '';
+        isUpdating = false;
+        syncInlineUi();
+        return currentResult;
+      } catch (err) {
+        if (destroyed || reqSeq !== activeReqSeq) return null;
+        // CRITICAL: Keep user's typed draftAmount, NEVER substitute old QR as new QR, keep Copy HARD-LOCKED!
+        activeTingeeIntent = null;
+        activeQrSnapshot = null;
+        confirmedAmount = null;
+        currentResult = { ok: false, error: err?.code || 'TINGEE_API_ERROR', message: err?.message || 'Không thể cập nhật mã QR.' };
+        apiError = err?.message || 'Lỗi kết nối tạo mã QR — vui lòng bấm Cập nhật QR để thử lại.';
+        tingeeStatusLine.hidden = true;
+        isUpdating = false;
+        syncInlineUi();
+        onToast?.(apiError, 'error');
+        return null;
+      }
+    };
+
+    updateQrBtn.addEventListener('click', () => {
+      if (destroyed || isUpdating) return;
+      generateOrUpdateQr(draftAmount);
+    });
+
+    const vndCtrl = bindVndMoneyInput(amtInp, {
+      allowEmpty: true,
+      onValidChange: (val) => {
+        if (destroyed) return;
+        // Typing NEVER calls Tingee API automatically; cancel any stale in-flight update for an older amount
+        if (isUpdating) {
+          activeReqSeq += 1;
+          isUpdating = false;
+        }
+        apiError = '';
+        const check = validateDraftAmount(val);
+        draftAmount = check.ok ? check.amount : val;
+        draftError = check.ok ? '' : check.message;
+        syncInlineUi();
+      },
+      onError: (msg) => {
+        if (destroyed) return;
+        if (isUpdating) {
+          activeReqSeq += 1;
+          isUpdating = false;
+        }
+        apiError = '';
+        draftAmount = null;
+        draftError = msg || 'Định dạng số tiền không hợp lệ.';
+        syncInlineUi();
+      }
+    });
+
+    // Dual-MIME Copy QR (image/png + text/plain=exact pure orderCode) with single-MIME & PNG download fallback
+    copyQrBtn.addEventListener('click', () => {
+      const st = computeCurrentState();
+      const snap = getValidatedSnapshot();
+      const currentOrderCode = String(orderCode || '').trim().toUpperCase();
+      if (!st.canCopy || !snap || !currentOrderCode || snap.boundOrderCode !== currentOrderCode) {
+        onToast?.('Vui lòng bấm "Cập nhật QR" để xác nhận số tiền mới trước khi sao chép QR.', 'warn');
+        return;
+      }
+      const payloadBytes = new TextEncoder().encode(String(snap.qrPayload || '')).length;
+      if (payloadBytes > QR_V10_M_MAX_BYTES) {
+        onToast?.(`Chuỗi mã QR (${payloadBytes} byte) vượt giới hạn ${QR_V10_M_MAX_BYTES} byte, không thể sao chép ảnh PNG.`, 'error');
+        return;
+      }
+      try {
+        const canvas = renderOrderQrPngCanvas({
+          qrPayload: snap.qrPayload,
+          amount: snap.amount,
+          orderCode: currentOrderCode,
+          memo: snap.memo,
+          isPilotMock: snap.isPilotMock === true,
+          doc
+        });
+        const CItem = globalThis.ClipboardItem;
+        const clip = globalThis.navigator?.clipboard;
+        if (canvas && CItem && clip && typeof clip.write === 'function' && typeof canvas.toBlob === 'function') {
+          const pngBlobPromise = new Promise((resolve, reject) => {
+            canvas.toBlob((blob) => {
+              if (blob) resolve(blob);
+              else reject(new Error('CANVAS_TO_BLOB_EMPTY'));
+            }, 'image/png');
+          });
+          const textBlobPromise = Promise.resolve(new Blob([currentOrderCode], { type: 'text/plain' }));
+
+          const fallbackSingleMime = () => {
+            let singleWrite;
+            try {
+              singleWrite = Promise.resolve(clip.write([new CItem({ 'image/png': pngBlobPromise })]));
+            } catch (singleErr) {
+              singleWrite = Promise.reject(singleErr);
+            }
+            return singleWrite
+              .then(() => {
+                if (destroyed) return;
+                onToast?.(`Đã sao chép ảnh QR (${formatVndDot(snap.amount)} · ${currentOrderCode}).`, 'success');
+              })
+              .catch(() => {
+                if (destroyed) return;
+                if (triggerPngDownload(snap)) {
+                  onToast?.('Trình duyệt không cho sao chép ảnh trực tiếp — đã tự tải ảnh QR (PNG) để bạn gửi khách.', 'info');
+                } else {
+                  onToast?.('Không thể sao chép ảnh QR trên trình duyệt này.', 'error');
+                }
+              });
+          };
+
+          let dualWrite;
+          try {
+            dualWrite = Promise.resolve(clip.write([
+              new CItem({
+                'image/png': pngBlobPromise,
+                'text/plain': textBlobPromise
+              })
+            ]));
+          } catch (_) {
+            fallbackSingleMime();
+            return;
+          }
+          dualWrite
+            .then(() => {
+              if (destroyed) return;
+              onToast?.(`Đã sao chép ảnh QR (${formatVndDot(snap.amount)} · ${currentOrderCode}).`, 'success');
+            })
+            .catch(() => {
+              if (destroyed) return;
+              fallbackSingleMime();
+            });
+          return;
+        }
+        if (triggerPngDownload(snap)) {
+          onToast?.('Trình duyệt không hỗ trợ Clipboard ảnh — đã tự tải ảnh QR (PNG) dự phòng.', 'info');
+        } else {
+          onToast?.('Không thể xuất ảnh QR trên trình duyệt này.', 'error');
+        }
+      } catch (_) {
+        onToast?.('Không thể sao chép ảnh QR trên trình duyệt này.', 'error');
+      }
+    });
+
+    // Hard-locked Copy Transfer Text — strictly uses confirmedAmount & locked company MB account (9991995119999)
+    copyMemoBtn.addEventListener('click', async () => {
+      const st = computeCurrentState();
+      const snap = getValidatedSnapshot();
+      if (!st.canCopy || !snap || !confirmedAmount) {
+        onToast?.('Vui lòng bấm "Cập nhật QR" để xác nhận số tiền mới trước khi sao chép nội dung CK.', 'warn');
+        return;
+      }
+      const builtCopy = buildTransferCopyText({
+        orderCode,
+        amount: confirmedAmount,
+        bankAccount: OFFICIAL_COMPANY_MB_ACCOUNT,
+        remainingReceivable: allowOverRemaining ? null : remaining,
+        isPendingPrice,
+        isAlreadyPaid
+      });
+      if (!builtCopy.ok) {
+        onToast?.(builtCopy.message, 'error');
+        return;
+      }
+      try {
+        if (globalThis.navigator?.clipboard?.writeText) {
+          await globalThis.navigator.clipboard.writeText(builtCopy.text);
+        } else if (doc.body && typeof doc.execCommand === 'function') {
+          const ta = doc.createElement('textarea');
+          ta.value = builtCopy.text;
+          ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none;';
+          doc.body.appendChild(ta);
+          ta.select();
+          doc.execCommand('copy');
+          ta.remove();
+        }
+        onToast?.(`Đã sao chép nội dung chuyển khoản (${formatVndDot(builtCopy.amount)} · ${orderCode}).`, 'success');
+      } catch (_) {
+        onToast?.('Không thể sao chép tự động trên trình duyệt này.', 'error');
+      }
+    });
+
+    if (autoGenerate !== false && remaining > 0) {
+      generateOrUpdateQr(remaining);
+    } else {
+      syncInlineUi();
+    }
+
+    return {
+      root,
+      renderQr: (val) => {
+        if (val !== undefined && val !== null) {
+          amtInp.value = formatVndNumberDots(val);
+          draftAmount = Math.round(Number(val) || 0);
+        }
+        return generateOrUpdateQr(draftAmount);
+      },
+      refresh: () => generateOrUpdateQr(draftAmount),
+      getState: () => computeCurrentState(),
+      destroy: () => {
+        destroyed = true;
+        activeReqSeq += 1;
+        activeTingeeIntent = null;
+        activeQrSnapshot = null;
+        vndCtrl.destroy();
+        root.remove();
+      },
+      getResult: () => currentResult,
+      getActiveIntent: () => activeTingeeIntent,
+      getActiveSnapshot: () => activeQrSnapshot
+    };
+  }
+
+  // =========================================================================
+  // BRANCH B: MODAL MODE (used by openOrderPaymentQrModal / OpsOrderListView)
+  // =========================================================================
   const amtWrap = doc.createElement('div');
   const amtLbl = doc.createElement('label');
   amtLbl.className = 'ops-label';
@@ -1253,6 +1956,7 @@ export function mountInlineOrderPaymentQr({
   copyMemoBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
   copyMemoBtn.dataset.qrCopyMemo = '1';
   copyMemoBtn.textContent = 'Sao chép nội dung CK';
+  copyMemoBtn.disabled = true;
   const dlPngBtn = doc.createElement('button');
   dlPngBtn.type = 'button';
   dlPngBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
@@ -1287,6 +1991,7 @@ export function mountInlineOrderPaymentQr({
     qrHost.innerHTML = '';
     deeplinkRow.innerHTML = '';
     copyQrBtn.disabled = true;
+    copyMemoBtn.disabled = true;
     dlPngBtn.disabled = true;
     root.dataset.qrState = 'READY_NO_QR';
   };
@@ -1356,7 +2061,6 @@ export function mountInlineOrderPaymentQr({
     }
     amtErr.hidden = true;
     bankInp.value = `${built.bankAccountUsed.bankName} · ${built.bankAccountUsed.accountNumber} (${built.bankAccountUsed.accountHolder})`;
-    copyMemoBtn.disabled = false;
     issueTingeeBtn.disabled = false;
 
     if (hasServerQrClient) {
@@ -1365,6 +2069,7 @@ export function mountInlineOrderPaymentQr({
       qrHost.innerHTML = '';
       deeplinkRow.innerHTML = '';
       copyQrBtn.disabled = true;
+      copyMemoBtn.disabled = true;
       dlPngBtn.disabled = true;
       qrInfo.textContent = `Số tiền: ${formatVndDot(built.amount)} · Nội dung CK: ${built.memo} — Bấm "Tạo QR" để sinh mã QR thanh toán.`;
       issueTingeeBtn.textContent = 'Tạo QR';
@@ -1409,6 +2114,7 @@ export function mountInlineOrderPaymentQr({
       memo: built.memo
     }));
     copyQrBtn.disabled = false;
+    copyMemoBtn.disabled = false;
     dlPngBtn.disabled = false;
   };
 
@@ -1419,6 +2125,7 @@ export function mountInlineOrderPaymentQr({
     const prevIntentId = activeTingeeIntent?.boundOrderCode === orderCode ? activeTingeeIntent.paymentIntentId : '';
     issueTingeeBtn.disabled = true;
     issueTingeeBtn.textContent = 'Đang tạo QR...';
+    copyMemoBtn.disabled = true;
     try {
       const res = await opsClient.createTingeeDynamicQr({
         orderCode,
@@ -1482,6 +2189,7 @@ export function mountInlineOrderPaymentQr({
       const statusText = res.statusLabel || getTingeeStatusLabelUi(res.status || 'PENDING_PAYMENT');
       amtErr.hidden = true;
       copyQrBtn.disabled = false;
+      copyMemoBtn.disabled = false;
       dlPngBtn.disabled = false;
       tingeeStatusLine.textContent = `Trạng thái: ${statusText} · Tingee (${res.simulatedUat ? 'UAT mô phỏng' : String(res.tingeeEnv || 'UAT').toUpperCase()}) · Mã: ${res.billId || res.paymentIntentId}${replacedNote}`;
       tingeeStatusLine.hidden = false;
@@ -1495,6 +2203,7 @@ export function mountInlineOrderPaymentQr({
       qrHost.innerHTML = '';
       deeplinkRow.innerHTML = '';
       copyQrBtn.disabled = true;
+      copyMemoBtn.disabled = true;
       dlPngBtn.disabled = true;
       amtErr.textContent = err?.message || 'Lỗi kết nối API Tingee — không hiển thị QR tĩnh thay thế.';
       amtErr.hidden = false;
@@ -1707,10 +2416,15 @@ export function mountInlineOrderPaymentQr({
 
   // [8.1] Copy full formatted bank transfer message for Zalo/Email
   copyMemoBtn.addEventListener('click', async () => {
+    const snap = getValidatedSnapshot();
+    if (!snap) {
+      onToast?.('Vui lòng bấm "Tạo QR" để xác nhận số tiền trước khi sao chép nội dung CK.', 'warn');
+      return;
+    }
     const builtCopy = buildTransferCopyText({
       orderCode,
-      amount: currentResult?.amount ?? 0,
-      bankAccount: currentResult?.bankAccountUsed || defaultBank || OFFICIAL_COMPANY_MB_ACCOUNT,
+      amount: snap.amount,
+      bankAccount: OFFICIAL_COMPANY_MB_ACCOUNT,
       remainingReceivable: allowOverRemaining ? null : remaining,
       isPendingPrice,
       isAlreadyPaid
