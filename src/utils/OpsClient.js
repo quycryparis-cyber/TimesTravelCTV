@@ -2153,4 +2153,27 @@ export class OpsClient {
       body: { action: 'normalize_reconcile_2027_headers', dryRun: dryRun !== false, ...rest }
     });
   }
+
+  // v6.11.61: Founder Isolated Pilot Sandbox Test Lab (0 live writes / 0 external emails)
+  pilotSandboxStatus(opts = {}) {
+    const p = opts && typeof opts === 'object' ? { ...opts } : {};
+    return this._request('/api/ops-push', {
+      method: 'POST',
+      body: { action: 'pilot_sandbox_status', ...p }
+    });
+  }
+  pilotSandboxRunCase(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-push', {
+      method: 'POST',
+      body: { action: 'pilot_sandbox_run_case', ...p }
+    });
+  }
+  pilotSandboxCleanup(opts = {}) {
+    const p = opts && typeof opts === 'object' ? { ...opts } : {};
+    return this._request('/api/ops-push', {
+      method: 'POST',
+      body: { action: 'pilot_sandbox_cleanup', ...p }
+    });
+  }
 }

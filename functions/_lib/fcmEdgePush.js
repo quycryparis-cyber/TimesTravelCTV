@@ -36,6 +36,7 @@ export const FCM_SEND_TIMEOUT_MS = 4000;
 export const TINGEE_PAYMENT_NOTIFICATION_TYPE = 'tingee_payment_received';
 export const CTV_REQUEST_PUSH_EVENT_KINDS = Object.freeze(['created', 'confirmed', 'replied']);
 export const CTV_REQUEST_NOTIFICATION_GROUP = 'ctv_requests';
+export const SANDBOX_CROSS_ENV_DEVICE_SYMBOL = Symbol('TT_SANDBOX_ALLOW_CROSS_ENV_DEVICES');
 
 const CTV_REQUEST_BELL_PREFIXES = Object.freeze({
   created: 'YÊU CẦU ĐƠN MỚI',
@@ -574,16 +575,23 @@ export async function sendTingeePaymentWebPush(
     remainingReceivable = 0,
     paidFull,
     receiptSource = '',
-    source = 'tingee_webhook'
+    source = 'tingee_webhook',
+    allowCrossEnvDevices = false
   } = {},
   {
     fetcher = fetch,
     nowIso = new Date().toISOString(),
     timeoutMs = FCM_SEND_TIMEOUT_MS,
-    forceAllowUnconfigured = false
+    forceAllowUnconfigured = false,
+    allowCrossEnvDevices: optAllowCrossEnvDevices = false
   } = {}
 ) {
   const normEnv = dataEnv === 'live' ? 'live' : 'pilot';
+  const effectiveAllowCrossEnv = Boolean(
+    allowCrossEnvDevices === true
+    || optAllowCrossEnvDevices === true
+    || env?.[SANDBOX_CROSS_ENV_DEVICE_SYMBOL] === true
+  );
   const cleanUid = String(ownerUid || '').trim();
   const cleanEmail = String(ownerEmail || '').trim().toLowerCase();
   const cleanStaffId = normalizeCanonicalStaffId(ownerStaffId || '');
@@ -677,7 +685,10 @@ export async function sendTingeePaymentWebPush(
     }
 
     // 3. Respect account login lock (locked staff must NEVER receive push)
-    const locked = await isOwnerAccountLocked(env, saToken, { dataEnv: normEnv, uid: cleanUid, email: cleanEmail }, fetcher);
+    let locked = await isOwnerAccountLocked(env, saToken, { dataEnv: normEnv, uid: cleanUid, email: cleanEmail }, fetcher);
+    if (!locked && effectiveAllowCrossEnv && normEnv !== 'live') {
+      locked = await isOwnerAccountLocked(env, saToken, { dataEnv: 'live', uid: cleanUid, email: cleanEmail }, fetcher);
+    }
     if (locked) {
       await runFirestoreTransaction(env, saToken, async (tx) => {
         tx.set(OPS_COLLECTIONS.PUSH_DELIVERIES, deliveryId, {
@@ -709,6 +720,7 @@ export async function sendTingeePaymentWebPush(
     for (const row of allDeviceDocs) {
       const d = row?.data || {};
       if (!d.token || d.active === false || d.revoked === true) continue;
+      if (!effectiveAllowCrossEnv && d.dataEnv && d.dataEnv !== normEnv) continue;
       const devUid = String(d.uid || '').trim();
       const devEmail = String(d.email || '').trim().toLowerCase();
       const devStaffId = normalizeCanonicalStaffId(d.staffId || '');
@@ -995,16 +1007,23 @@ export async function sendOpsCtvRequestWebPush(
     recipientUid = '',
     recipientEmail = '',
     recipientStaffId = '',
-    includeFounderRole = false
+    includeFounderRole = false,
+    allowCrossEnvDevices = false
   } = {},
   {
     fetcher = fetch,
     nowIso = new Date().toISOString(),
     timeoutMs = FCM_SEND_TIMEOUT_MS,
-    forceAllowUnconfigured = false
+    forceAllowUnconfigured = false,
+    allowCrossEnvDevices: optAllowCrossEnvDevices = false
   } = {}
 ) {
   const normEnv = dataEnv === 'live' ? 'live' : 'pilot';
+  const effectiveAllowCrossEnv = Boolean(
+    allowCrossEnvDevices === true
+    || optAllowCrossEnvDevices === true
+    || env?.[SANDBOX_CROSS_ENV_DEVICE_SYMBOL] === true
+  );
   const cleanRequestId = cleanOpsDocId(String(requestId || '').trim(), 120);
   const cleanShortCode = cleanOpsDocId(String(shortCode || requestCode || '').trim().toUpperCase(), 48);
   const cleanOrderCode = cleanOpsDocId(String(orderCode || linkedOrderCode || '').trim().toUpperCase(), 48);
@@ -1107,7 +1126,10 @@ export async function sendOpsCtvRequestWebPush(
 
     // 3. Respect account login lock for direct recipient (when not founder-role-only)
     if (cleanUid || cleanEmail) {
-      const locked = await isOwnerAccountLocked(env, saToken, { dataEnv: normEnv, uid: cleanUid, email: cleanEmail }, fetcher);
+      let locked = await isOwnerAccountLocked(env, saToken, { dataEnv: normEnv, uid: cleanUid, email: cleanEmail }, fetcher);
+      if (!locked && effectiveAllowCrossEnv && normEnv !== 'live') {
+        locked = await isOwnerAccountLocked(env, saToken, { dataEnv: 'live', uid: cleanUid, email: cleanEmail }, fetcher);
+      }
       if (locked && !includeFounderRole) {
         await runFirestoreTransaction(env, saToken, async (tx) => {
           tx.set(OPS_COLLECTIONS.PUSH_DELIVERIES, deliveryId, {
@@ -1141,7 +1163,10 @@ export async function sendOpsCtvRequestWebPush(
     const checkDeviceOwnerLocked = async (devUid, devEmail) => {
       const key = `${devUid}|${devEmail}`;
       if (lockCache.has(key)) return lockCache.get(key);
-      const isLocked = await isOwnerAccountLocked(env, saToken, { dataEnv: normEnv, uid: devUid, email: devEmail }, fetcher);
+      let isLocked = await isOwnerAccountLocked(env, saToken, { dataEnv: normEnv, uid: devUid, email: devEmail }, fetcher);
+      if (!isLocked && effectiveAllowCrossEnv && normEnv !== 'live') {
+        isLocked = await isOwnerAccountLocked(env, saToken, { dataEnv: 'live', uid: devUid, email: devEmail }, fetcher);
+      }
       lockCache.set(key, isLocked);
       return isLocked;
     };
@@ -1153,7 +1178,8 @@ export async function sendOpsCtvRequestWebPush(
       if (!row?.id || seenDocIds.has(row.id)) continue;
       if (!d.token || d.active === false || d.revoked === true) continue;
       // Pilot Firewall isolation: never cross-deliver to a device pinned to the opposite environment
-      if (d.dataEnv && d.dataEnv !== normEnv) continue;
+      // unless explicitly authorized by Founder Pilot Sandbox (allowCrossEnvDevices === true).
+      if (!effectiveAllowCrossEnv && d.dataEnv && d.dataEnv !== normEnv) continue;
 
       const devUid = String(d.uid || '').trim();
       const devEmail = String(d.email || '').trim().toLowerCase();
@@ -1324,11 +1350,17 @@ export function dispatchReceiptNotificationAfterCommit(
     nowIso = new Date().toISOString(),
     waitUntil = null,
     timeoutMs = FCM_SEND_TIMEOUT_MS,
-    forceAllowUnconfigured = false
+    forceAllowUnconfigured = false,
+    allowCrossEnvDevices = false
   } = {}
 ) {
   const run = async () => {
     const normEnv = payload.dataEnv === 'live' ? 'live' : 'pilot';
+    const effectiveAllowCrossEnv = Boolean(
+      payload.allowCrossEnvDevices === true
+      || allowCrossEnvDevices === true
+      || env?.[SANDBOX_CROSS_ENV_DEVICE_SYMBOL] === true
+    );
     const effectivePtNo = String(payload.ptNo || payload.voucherNo || payload.dedupKey || '').trim().toUpperCase();
     const orderCode = String(payload.orderCode || payload.order?.orderCode || '').trim().toUpperCase();
 
@@ -1370,6 +1402,10 @@ export function dispatchReceiptNotificationAfterCommit(
           actorName: payload.actorName || '',
           nowIso
         });
+        if (payload.isSandboxTest === true) {
+          bellDoc.isSandboxTest = true;
+          bellDoc.isTestData = true;
+        }
         const writeRes = await runFirestoreTransaction(env, saToken, async (tx) => {
           const docName = fsDocName(env, OPS_COLLECTIONS.NOTIFICATIONS, bellDoc.notificationId);
           const snap = await tx.batchGet([docName]);
@@ -1399,9 +1435,10 @@ export function dispatchReceiptNotificationAfterCommit(
         remainingReceivable: payload.remainingReceivable,
         paidFull: payload.paidFull,
         receiptSource: resolvedReceiptSource,
-        source: payload.source || 'receipt_commit'
+        source: payload.source || 'receipt_commit',
+        allowCrossEnvDevices: effectiveAllowCrossEnv
       },
-      { fetcher, nowIso, timeoutMs, forceAllowUnconfigured }
+      { fetcher, nowIso, timeoutMs, forceAllowUnconfigured, allowCrossEnvDevices: effectiveAllowCrossEnv }
     );
 
     let stamp = { skipped: true, reason: 'SKIP_STAMP_BUMP' };
