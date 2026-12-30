@@ -771,7 +771,18 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
   const canDeleteOrder = isSuperAdmin || staffRole === 'admin' || staffRole === 'founder' || (isGeneralAccountant && (perms.ops_commissions === true || perms.ops_delete_orders === true));
   const canViewStaff = isSuperAdmin || perms.ops_staff_view === true || staffRole === 'founder';
   const canViewStaffSensitive = isSuperAdmin || perms.ops_staff_sensitive === true;
-  const canSeeActualPaid = Boolean(isSuperAdmin || isGeneralAccountant || isPaymentAccountant || isManager || isCeo);
+  const canSeeActualPaid = Boolean(
+    !isCeo
+    && !isTaxAccountant
+    && (
+      isSuperAdmin
+      || isGeneralAccountant
+      || isPaymentAccountant
+      || perms.canCreatePaymentVoucher === true
+      || perms.canManagePaymentUnc === true
+      || perms.canApproveDisbursement === true
+    )
+  );
   const canViewProfitAndCommission = Boolean(!isTaxAccountant && !isPaymentAccountant && (isSuperAdmin || isGeneralAccountant || isManager || isFounderViewer || isCeo || staffRole === 'sales'));
   const canViewNetCost = Boolean(!isTaxAccountant && (isSuperAdmin || isGeneralAccountant || isManager || isFounderViewer || isCeo || isOperator || isProduct || staffRole === 'sales'));
   const canIssueVat = Boolean(isSuperAdmin || isTaxAccountant || isGeneralAccountant);
@@ -985,9 +996,10 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       canExportReports: p75.canExportReports === true,
       canViewPersonalReports: p75.canViewPersonalReports === true,
       canViewFinancialColumns: Boolean(!isCeo75 && !isTax75 && !isPay75 && (isSuperAdmin75 || isGen75 || scope75 === 'all' || scope75 === 'branch')),
-      // Thẻ 31 M01 [1.3]: canSeeActualPaid ONLY for Founder / KTTH / KTTT with disburse rights (AO/BL/BT); NEVER Sales Manager or CEO!
+      // Thẻ 31 M01 [1.3] & Thẻ 34 M34.05: canSeeActualPaid ONLY for Founder / KTTH / KTTT with disburse rights (AO/BL/BT); NEVER Sales, Sales Manager, CEO or Tax Accountant!
       canSeeActualPaid: Boolean(
         !isCeo75
+        && !isTax75
         && (
           isSuperAdmin75
           || isGen75
@@ -1131,9 +1143,41 @@ export function assertNotReadOnlyPersona(actor, corsHeaders = {}, opts = {}) {
 }
 
 export function canActorSeeActualPaid(actor) {
-  if (!actor) return false;
+  if (!actor || typeof actor !== 'object') return false;
   if (actor.canSeeActualPaid === false) return false;
-  return Boolean(actor.canSeeActualPaid === true || actor.isSuperAdmin || actor.isStrictAccountant || actor.isAccountant || actor.isManager);
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const sub = String(actor.accountingSubrole || '').trim().toLowerCase();
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  const isCeo = Boolean(actor.isCeo === true || role === 'ceo' || persona === 'ceo');
+  const isTax = Boolean(
+    actor.isTaxAccountant === true
+    || sub === 'accountant_tax'
+    || role === 'accountant_tax'
+    || persona === 'accountant_tax'
+  );
+  if (isCeo || isTax) return false;
+  const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+  return Boolean(
+    actor.canSeeActualPaid === true
+    || actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.isAccountant === true
+    || actor.isGeneralAccountant === true
+    || actor.isStrictAccountant === true
+    || actor.isPaymentAccountant === true
+    || sub === 'accountant_general'
+    || sub === 'accountant_payment'
+    || role === 'accountant_general'
+    || role === 'accountant_payment'
+    || role === 'ops_accountant'
+    || role === 'accountant'
+    || actor.canCreatePaymentVoucher === true
+    || actor.canManagePaymentUnc === true
+    || actor.canApproveDisbursement === true
+    || perms.canCreatePaymentVoucher === true
+    || perms.canManagePaymentUnc === true
+    || perms.canApproveDisbursement === true
+  );
 }
 
 export function canActorMutateVouchers(actor) {

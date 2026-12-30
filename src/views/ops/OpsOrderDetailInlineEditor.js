@@ -179,6 +179,26 @@ export function resolveTicketItemQty(item = {}) {
 }
 
 /**
+ * Thẻ 34 M34.05:
+ * - Regular Sales & CTV => FALSE (strictly hide "Nhân viên phụ trách" / "Sales phụ trách" in Order Edit UI)
+ * - SuperAdmin / Founder / Manager / Accountant / CEO / Operator => TRUE
+ */
+export function canActorViewSalesAssignee(actor = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (role === 'ctv' || persona === 'ctv' || actor.isCtv === true) return false;
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return true;
+  if (isCeoRoleClient(actor)) return true;
+  if (isGeneralAccountantRoleClient(actor) || isPaymentAccountantRoleClient(actor) || isTaxAccountantRoleClient(actor)) return true;
+  if (actor.isAccountant === true || actor.isManager === true || actor.isOperator === true) return true;
+  if (['manager', 'ops_manager', 'agm', 'director', 'founder', 'team_lead', 'operator', 'ops_operator', 'admin'].includes(role)) return true;
+  const scope = String(actor.dataScope || '').trim().toLowerCase();
+  if (scope === 'all' || scope === 'branch' || actor.canViewAllBranches === true) return true;
+  return false;
+}
+
+/**
  * Thẻ 31 M01 [1.3]:
  * - Sales, Quản lý Sales (isManager) and CEO => FALSE (6 financial rows)
  * - Founder, Kế toán tổng hợp (AO/BT) and Kế toán thanh toán (BL) => TRUE (8 financial rows)
@@ -2085,9 +2105,11 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
         { key: 'guestRepName', label: 'Tên khách', value: sanitizeCustomerDisplayTextM02(state.order.guestRepName, '—') },
         { key: 'guestPhone', label: 'Điện thoại', value: state.order.guestPhone || state.order.ctvPhone || '—' },
         { key: 'customerType', label: 'Loại khách', value: custTypeFull },
-        { key: 'branch', label: 'Văn phòng', value: state.order.branch || '—' },
-        { key: 'salesName', label: 'Sales phụ trách', value: state.order.salesName || state.order.salesEmail || '—' }
+        { key: 'branch', label: 'Văn phòng', value: state.order.branch || '—' }
       ];
+      if (canActorViewSalesAssignee(actor)) {
+        custFields.push({ key: 'salesName', label: 'Nhân viên phụ trách', value: state.order.salesName || state.order.salesEmail || '—' });
+      }
       for (const cf of custFields) {
         const f = doc.createElement('div');
         f.className = 'tt-m01-field';
