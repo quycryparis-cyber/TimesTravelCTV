@@ -5171,7 +5171,7 @@ export function buildTingeePushCopy({
  * ============================================================================ */
 
 const PUSH_PHONE_SCRUB_RE = /(^|[^\dA-Za-z])(?:\+?84|0)\s*[\d.\-\s]{8,12}/g;
-const PUSH_SENSITIVE_FINANCE_RE = /\b(?:gi[aá]\s*)?net\b(?:\s*[:=]?\s*[\d.,]+\s*(?:k|tr|tri[ệe]u|trieu|đ|d|vn[đd])?)?|l[ợoơ]i\s*nhu[ậaâ]n(?:\s*[:=]?\s*[\d.,]+\s*(?:k|tr|tri[ệe]u|trieu|đ|d|vn[đd])?)?/gi;
+const PUSH_SENSITIVE_FINANCE_RE = /\b(?:gi[aá]\s*)?net\b(?:\s*[:=]?\s*[\d.,]+\s*(?:k|tr|tri[ệe]u|trieu|đ|d|vn[đd])?)?|l[ợoơ]i\s*nhu[ậaâ]n(?:\s*[:=]?\s*[\d.,]+\s*(?:k|tr|tri[ệe]u|trieu|đ|d|vn[đd])?)?|s[ốo]\s*d[ưuu](?:\s*t[àa]i\s*kho[ảa]n)?(?:\s*[:=]?\s*[\d.,]+\s*(?:k|tr|tri[ệe]u|trieu|đ|d|vn[đd])?)?/gi;
 const PUSH_PHONE_LABEL_ORPHAN_RE = /\b(?:s[đd]t|hotline|zalo|li[êe]n\s*h[ệe]|lh)\s*[:=-]?\s*(?=$|[·|,;)\]])/gi;
 const PUSH_EMAIL_TOKEN_RE = /[^\s@]+@[^\s@]+\.[^\s@]{2,}/;
 const PUSH_GENERIC_ACTOR_NAMES = new Set([

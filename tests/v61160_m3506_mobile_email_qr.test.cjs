@@ -423,6 +423,25 @@ test('v6.11.60 [M35.06 2/6] OpsDetailedOrderView: Mobile Gửi email below TO/CC
     const detailedCss = doc.head.textContent;
     assert.ok(detailedCss.includes('.ops-do-svc-head-acts [data-action="toggle-service-email"]{display:none!important}'));
     assert.ok(detailedCss.includes('.ops-do-email-mobile-act-row{display:none!important}'));
+    // Desktop @media (min-width:1024px) spans .ops-do-inline-qr-slot across full summary grid row (grid-column: 1 / -1)
+    const detailedDesktopMedia = detailedCss.slice(detailedCss.indexOf('@media (min-width:1024px)'));
+    assert.ok(
+      /\.ops-do-summary-card\s+\.ops-do-inline-qr-slot\{[^}]*grid-column\s*:\s*1\s*\/\s*-1/.test(detailedDesktopMedia),
+      'OpsDetailedOrderView desktop @media (min-width:1024px) must set .ops-do-summary-card .ops-do-inline-qr-slot { grid-column: 1 / -1 }'
+    );
+    assert.ok(
+      detailedDesktopMedia.includes('.ops-do-inline-qr-slot[hidden]{display:none!important}'),
+      'OpsDetailedOrderView desktop @media (min-width:1024px) must enforce .ops-do-inline-qr-slot[hidden]{display:none!important}'
+    );
+    const workspaceCss = readRepo('assets/ops-workspace.css');
+    assert.ok(
+      /@media\s*\(\s*min-width\s*:\s*1024px\s*\)\s*\{[^@]*\.ops-do-summary-card\s+\.ops-do-inline-qr-slot\s*\{[^}]*grid-column\s*:\s*1\s*\/\s*-1/s.test(workspaceCss),
+      'assets/ops-workspace.css @media (min-width:1024px) must set .ops-do-summary-card .ops-do-inline-qr-slot { grid-column: 1 / -1 }'
+    );
+    assert.ok(
+      /@media\s*\(\s*min-width\s*:\s*1024px\s*\)\s*\{[^@]*\.ops-do-inline-qr-slot\[hidden\]\s*\{[^}]*display\s*:\s*none\s*!important/s.test(workspaceCss),
+      'assets/ops-workspace.css @media (min-width:1024px) must enforce .ops-do-inline-qr-slot[hidden]{display:none!important}'
+    );
 
     // 3) Inline Tạo QR at Còn phải thu: saves ONCE (0 email, 0 navigation, 0 modal) & unfolds inline QR right below Còn phải thu
     const remRow = host.querySelector('[data-summary-row="remaining-receivable"]');
@@ -668,14 +687,16 @@ test('v6.11.60 [M35.06 4/6] OpsOrderDetailView: Inline QR at Còn phải thu on 
 // ============================================================================
 // TC05: OpsEmailPreviewView.js — 0 QR on Gửi NCC + Inline QR on Gửi khách + Dirty Lock + Double-Click Guard + Chốt theo Sales
 // ============================================================================
-test('v6.11.60 [M35.06 5/6] OpsEmailPreviewView: 0 QR leak on Gửi NCC, Gửi khách inline QR + dirty lock on Gửi khách, double-click guard, draft preservation, Chốt theo Sales', async () => {
+test('v6.11.60 [M35.06 5/6] OpsEmailPreviewView: 0 QR leak on Gửi NCC, lazy-mount QR on Gửi khách + dirty lock on Gửi khách, double-click guard, draft preservation, Chốt theo Sales', async () => {
   const emailMod = await loadEsm('src', 'views', 'ops', 'OpsEmailPreviewView.js');
+  const qrMod = await loadEsm('src', 'utils', 'OpsVietQr.js');
   const win = new Window({ url: 'https://ctv.timestravel.vn/KLV', width: 390, height: 844 });
   const doc = win.document;
 
   const supSendDef = makeDeferred();
   const custSendDef = makeDeferred();
   let supSendCount = 0;
+  let createTingeeCalls = 0;
   let custSendPayloads = [];
   let custSendShouldFail = false;
 
@@ -710,17 +731,50 @@ test('v6.11.60 [M35.06 5/6] OpsEmailPreviewView: 0 QR leak on Gửi NCC, Gửi k
             remainingReceivable: 3900000,
             pricingStatus: 'COMPLETE'
           },
-          items: [{
-            itemId: 'i1',
-            serviceType: 'hotel',
-            supplierName: 'ADORA ART HOTEL 4*',
-            checkIn: '2027-01-02',
-            checkOut: '2027-01-04',
-            nights: 2,
-            adults: 2,
-            roomLines: [{ roomName: 'Premium Twin', qty: 1, nights: 2, bedType: 'Double', unitSell: 1950000 }]
-          }]
+          items: [
+            {
+              itemId: 'i1',
+              serviceType: 'hotel',
+              supplierName: 'ADORA ART HOTEL 4*',
+              checkIn: '2027-01-02',
+              checkOut: '2027-01-04',
+              nights: 2,
+              adults: 2,
+              roomLines: [{ roomName: 'Premium Twin', qty: 1, nights: 2, bedType: 'Double', unitSell: 1950000 }]
+            },
+            {
+              itemId: 'i2',
+              serviceType: 'hotel',
+              supplierName: 'FURAMA RESORT 5*',
+              checkIn: '2027-01-04',
+              checkOut: '2027-01-05',
+              nights: 1,
+              adults: 2,
+              roomLines: [{ roomName: 'Garden Deluxe', qty: 1, nights: 1, bedType: 'Double', unitSell: 0 }]
+            }
+          ]
         }),
+        createTingeeDynamicQr: async (args) => {
+          createTingeeCalls += 1;
+          const built = qrMod.buildVietQrPayload({
+            dataEnv: 'live',
+            bankAccount: qrMod.OFFICIAL_COMPANY_MB_ACCOUNT,
+            amount: args.amount,
+            orderCode: args.orderCode,
+            allowOverRemaining: true
+          });
+          return {
+            ok: true,
+            paymentIntentId: `int_em60_${args.amount}_${createTingeeCalls}`,
+            billId: `QRD_EM60_${createTingeeCalls}`,
+            amount: args.amount,
+            memo: args.orderCode,
+            qrCode: built.qrPayload,
+            qrCodeImage: '',
+            status: 'PENDING_PAYMENT',
+            companyAccount: qrMod.OFFICIAL_COMPANY_MB_ACCOUNT
+          };
+        },
         sendItemEmail: async () => {
           supSendCount += 1;
           return supSendDef.promise;
@@ -737,7 +791,10 @@ test('v6.11.60 [M35.06 5/6] OpsEmailPreviewView: 0 QR leak on Gửi NCC, Gửi k
     }, {
       orderCode: 'TIMESBK_EM60',
       itemId: 'i1',
-      items: [{ itemId: 'i1', supplierName: 'ADORA ART HOTEL 4*' }],
+      items: [
+        { itemId: 'i1', supplierName: 'ADORA ART HOTEL 4*' },
+        { itemId: 'i2', supplierName: 'FURAMA RESORT 5*' }
+      ],
       fromQuickOrder: true,
       allowOverRemainingQr: true,
       totalReceivable: 3900000,
@@ -745,28 +802,41 @@ test('v6.11.60 [M35.06 5/6] OpsEmailPreviewView: 0 QR leak on Gửi NCC, Gửi k
     });
     await sleep(80);
 
-    // 1) Tab Gửi NCC has ZERO QR block and ZERO [data-quick-order-qr-host] leak!
+    // 1) Tab Gửi NCC has ZERO QR block, ZERO [data-quick-order-qr-host] leak, and ZERO createTingeeDynamicQr calls!
+    assert.equal(createTingeeCalls, 0, 'Opening preview on default Tab Gửi NCC must fire 0 createTingeeDynamicQr calls');
+    // Switching services via switcherBar while on Tab Gửi NCC must ALSO fire 0 createTingeeDynamicQr calls
+    const switchToI2 = host.querySelector('[data-switch-item-id="i2"]');
+    assert.ok(switchToI2, 'switcherBar rendered for multi-service order');
+    switchToI2.click();
+    await sleep(60);
+    assert.equal(createTingeeCalls, 0, 'Switching service in switcherBar while on Tab Gửi NCC must fire 0 createTingeeDynamicQr calls');
+    host.querySelector('[data-switch-item-id="i1"]').click();
+    await sleep(60);
+    assert.equal(createTingeeCalls, 0, 'Switching back in switcherBar while on Tab Gửi NCC must fire 0 createTingeeDynamicQr calls');
+
     const supPanel = host.querySelector('[data-email-panel="supplier"]');
     const custPanel = host.querySelector('[data-email-panel="customer"]');
     assert.equal(supPanel.hidden, false);
     assert.equal(custPanel.hidden, true);
     assert.equal(supPanel.querySelector('[data-qr-block="order-payment-qr"]'), null, 'Tab Gửi NCC MUST NOT contain QR');
     assert.equal(host.querySelector('[data-quick-order-qr-host="true"]'), null, 'Legacy showQuickOrderQr host MUST be removed');
+    assert.equal(custPanel.querySelector('[data-qr-block="order-payment-qr"]'), null, 'Customer QR must stay lazy-unmounted while on Tab Gửi NCC');
 
     // 2) Displays 'Chốt theo Sales' (NOT hardcoded 'đã xác minh')
     const verHelp = supPanel.querySelector('[data-supplier-email-verified-status="Chốt theo Sales"]');
     assert.ok(verHelp, 'Supplier preview must show Chốt theo Sales status');
     assert.ok(verHelp.textContent.includes('Chốt theo Sales'));
 
-    // 3) Edit draft on Tab Gửi NCC -> switch to Tab Gửi khách -> switch back -> draft preserved
+    // 3) Edit draft on Tab Gửi NCC -> switch to Tab Gửi khách -> lazy mounts & auto-generates QR once
     const supBody = supPanel.querySelector('[data-email-field="bodyText"]');
     supBody.value = 'Dear Team,\n- Mã nội bộ: TIMESBK_EM60\n#Note: Tầng cao';
     supBody.dispatchEvent(new win.Event('input', { bubbles: true }));
 
     host.querySelector('[data-email-tab="customer"]').click();
-    await sleep(40);
+    await sleep(50);
     assert.equal(supPanel.hidden, true);
     assert.equal(custPanel.hidden, false);
+    assert.equal(createTingeeCalls, 1, 'Switching to Tab Gửi khách must lazy-mount & fire exactly 1 createTingeeDynamicQr call');
 
     // 4) Tab Gửi khách uses shared mountInlineOrderPaymentQr + locks Gửi khách & checkbox when QR dirty!
     const custQrBox = custPanel.querySelector('[data-qr-block="order-payment-qr"]');
@@ -788,7 +858,8 @@ test('v6.11.60 [M35.06 5/6] OpsEmailPreviewView: 0 QR leak on Gửi NCC, Gửi k
 
     // Click Cập nhật QR -> unlocks Gửi khách with confirmed 1.000.000đ
     qrUpdateBtn.click();
-    await sleep(30);
+    await sleep(45);
+    assert.equal(createTingeeCalls, 2);
     assert.equal(includeQrChk.disabled, false);
     assert.equal(sendCustBtn.disabled, false);
 
@@ -810,9 +881,10 @@ test('v6.11.60 [M35.06 5/6] OpsEmailPreviewView: 0 QR leak on Gửi NCC, Gửi k
     supSendDef.resolve({ ok: true, sendStatus: 'preview_blocked', previewOnly: true });
     await sleep(30);
 
-    // Switch back to Tab Gửi khách -> customer draft still preserved!
+    // Switch back to Tab Gửi khách -> customer draft still preserved & QR not re-generated!
     host.querySelector('[data-email-tab="customer"]').click();
     await sleep(25);
+    assert.equal(createTingeeCalls, 2, 'Re-visiting Tab Gửi khách must NOT re-trigger createTingeeDynamicQr');
     assert.equal(custBody.value, 'Bản nháp khách hàng chỉnh tay TIMESBK_EM60', 'Tab Gửi khách draft preserved');
 
     // Send error preserves draft & does not mark sent

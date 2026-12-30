@@ -2100,19 +2100,8 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         }
       }
 
-      custToggleQrBtn.addEventListener('click', () => {
-        if (!qrGateAllowed) return;
-        custQrPanelExpanded = !custQrPanelExpanded;
-        syncCustQrPanelUi();
-      });
-
-      custIncludeQrChk.addEventListener('change', () => {
-        if (custIncludeQrChk.disabled) return;
-        custIncludeQr = Boolean(custIncludeQrChk.checked);
-        syncCustomerSendGuard();
-      });
-
-      if (!isCtvSession) {
+      function ensureCustomerQrMounted() {
+        if (isCtvSession || activeCustomerQrCtrl) return;
         const bankAccounts = ctx?.bootstrap?.config?.financeLiveConfig?.bankAccounts
           || ctx?.bootstrap?.financeLiveConfig?.bankAccounts
           || [];
@@ -2141,6 +2130,30 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
             syncCustomerSendGuard();
           }
         });
+      }
+
+      custToggleQrBtn.addEventListener('click', () => {
+        if (!qrGateAllowed) return;
+        custQrPanelExpanded = !custQrPanelExpanded;
+        if (custQrPanelExpanded) {
+          ensureCustomerQrMounted();
+        }
+        syncCustQrPanelUi();
+      });
+
+      custIncludeQrChk.addEventListener('change', () => {
+        if (custIncludeQrChk.disabled) return;
+        custIncludeQr = Boolean(custIncludeQrChk.checked);
+        syncCustomerSendGuard();
+      });
+
+      const isStaticBlockedQrGate = !qrGateAllowed && (
+        qrGate.error === 'ORDER_CODE_REQUIRED'
+        || qrGate.error === 'ORDER_PENDING_PRICE'
+        || qrGate.error === 'ORDER_ALREADY_PAID'
+      );
+      if (!isCtvSession && isStaticBlockedQrGate) {
+        ensureCustomerQrMounted();
       }
       syncCustQrPanelUi();
       syncCustomerSendGuard();
@@ -2318,7 +2331,12 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         tabCustomerBtn.setAttribute('aria-selected', !isSup ? 'true' : 'false');
         card.hidden = !isSup;
         customerPanel.hidden = isSup;
-        if (!isSup) refreshCustomerPreviewData({ forceDetailRefresh: fromTabClick });
+        if (!isSup) {
+          if (!activeCustomerQrCtrl && !isCtvSession) {
+            ensureCustomerQrMounted();
+          }
+          refreshCustomerPreviewData({ forceDetailRefresh: fromTabClick });
+        }
       }
       tabSupplierBtn.addEventListener('click', () => {
         activeEmailTab = 'supplier';
