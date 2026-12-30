@@ -101,19 +101,52 @@ const sanitizePushText=(raw,fallback,maxLen=160)=>{
   if(!s)return fallback;
   return s.length>maxLen?s.slice(0,maxLen):s;
 };
-const ALLOWED_OPS_PUSH_TITLES=new Set(['Đã nhận tiền','Đã thanh toán đủ']);
-const CTV_REQ_PUSH_TITLE='TIMES TRAVEL';
-const ALLOWED_CTV_REQ_PUSH_BODIES=new Set([
-  'Yêu cầu đơn mới | Bấm để xem.',
-  'Khách chốt đơn | Bấm để xem.',
-  'Phản hồi mới | Bấm để xem.'
-]);
-const CTV_REQ_EVENT_DEFAULT_BODIES={
-  created:'Yêu cầu đơn mới | Bấm để xem.',
-  assigned:'Yêu cầu đơn mới | Bấm để xem.',
-  confirmed:'Khách chốt đơn | Bấm để xem.',
-  replied:'Phản hồi mới | Bấm để xem.'
+const SW_PHONE_SCRUB_RE=/(^|[^\dA-Za-z])(?:\+?84|0)\s*[\d.\-\s]{8,12}/g;
+const SW_SENSITIVE_FINANCE_RE=/\b(?:gi[aá]\s*)?net\b(?:\s*[:=]?\s*[\d.,]+\s*(?:k|tr|tri[ệe]u|trieu|đ|d|vn[đd])?)?|l[ợoơ]i\s*nhu[ậaâ]n(?:\s*[:=]?\s*[\d.,]+\s*(?:k|tr|tri[ệe]u|trieu|đ|d|vn[đd])?)?|s[ốo]\s*d[ưuu](?:\s*t[àa]i\s*kho[ảa]n)?(?:\s*[:=]?\s*[\d.,]+\s*(?:k|tr|tri[ệe]u|trieu|đ|d|vn[đd])?)?/gi;
+const SW_PHONE_LABEL_ORPHAN_RE=/\b(?:s[đd]t|hotline|zalo|li[êe]n\s*h[ệe]|lh)\s*[:=-]?\s*(?=$|[·|,;)\]])/gi;
+const scrubSensitivePushText=(raw,fallback,maxLen=160)=>{
+  const base=sanitizePushText(raw,'',maxLen*2);
+  if(!base)return fallback;
+  const cleaned=base
+    .replace(SW_PHONE_SCRUB_RE,'$1 ')
+    .replace(SW_SENSITIVE_FINANCE_RE,' ')
+    .replace(SW_PHONE_LABEL_ORPHAN_RE,' ')
+    .replace(/\(\s*[-,:;·/]*\s*\)/g,' ')
+    .replace(/\[\s*[-,:;·/]*\s*\]/g,' ')
+    .replace(/[ \t]*·(?:[ \t]*·)+[ \t]*/g,' · ')
+    .replace(/[ \t]{2,}/g,' ')
+    .replace(/^[ \t·|,;:–—-]+|[ \t·|,;:–—-]+$/g,'')
+    .trim();
+  if(!cleaned)return fallback;
+  return cleaned.length>maxLen?cleaned.slice(0,maxLen).trim():cleaned;
 };
+const ALLOWED_OPS_PUSH_TITLES=new Set([
+  'Đã thu tiền QR',
+  'Đã thu tiền chuyển khoản',
+  'Đã nhận tiền',
+  'Đã thanh toán đủ'
+]);
+const ALLOWED_CTV_REQ_TITLE_PREFIXES=[
+  'Yêu cầu mới',
+  'Khách đã chốt đơn',
+  'Có phản hồi mới',
+  'TIMES TRAVEL'
+];
+const CTV_REQ_EVENT_DEFAULT_TITLES={
+  created:'Yêu cầu mới – CTV gửi yêu cầu',
+  assigned:'Yêu cầu mới – CTV gửi yêu cầu',
+  confirmed:'Khách đã chốt đơn',
+  replied:'Có phản hồi mới'
+};
+const CTV_REQ_EVENT_DEFAULT_BODIES={
+  created:'Bấm để xem chi tiết',
+  assigned:'Bấm để xem chi tiết',
+  confirmed:'Bấm để xem chi tiết',
+  replied:'Bấm để xem chi tiết'
+};
+const isValidCtvPushTitle=t=>Boolean(t)&&ALLOWED_CTV_REQ_TITLE_PREFIXES.some(
+  p=>t===p||t.startsWith(`${p} `)||t.startsWith(`${p} –`)||t.startsWith(`${p} -`)||t.startsWith(`${p} ·`)
+);
 const broadcastPushArrived=async(payload,{requireWindowMeta=false}={})=>{
   try{
     if(!self.clients||typeof self.clients.matchAll!=='function')return;
@@ -138,9 +171,12 @@ self.addEventListener('push',event=>{
   const d=p?.data??p;
   if(d?.ttPush==='1'&&d?.ttView==='ops_order'&&isOpsOrderCode(d?.orderCode)){
     const orderCode=String(d.orderCode).trim().toUpperCase();
-    const rawTitle=sanitizePushText(d.title,'Đã nhận tiền',64);
-    const title=ALLOWED_OPS_PUSH_TITLES.has(rawTitle)?rawTitle:'Đã nhận tiền';
-    const body=sanitizePushText(d.body,`${orderCode}: Đã ghi nhận thanh toán mới`,160);
+    const fallbackTitle=String(d.receiptSource||'').trim().toLowerCase()==='bank_transfer'
+      ?'Đã thu tiền chuyển khoản'
+      :'Đã thu tiền QR';
+    const rawTitle=sanitizePushText(d.title,'',64);
+    const title=ALLOWED_OPS_PUSH_TITLES.has(rawTitle)?rawTitle:fallbackTitle;
+    const body=scrubSensitivePushText(d.body,`${orderCode} · Đã ghi nhận thanh toán mới`,160);
     const tag=sanitizePushText(d.deliveryId||d.noticeId||`ops_order_${orderCode}`,`ops_order_${orderCode}`,128);
     event.waitUntil(Promise.all([
       self.registration.showNotification(title,{
@@ -166,10 +202,12 @@ self.addEventListener('push',event=>{
     const rawCode=String(d?.requestCode||d?.shortCode||'').trim().toUpperCase();
     const requestCode=isRequestId(rawCode)?rawCode:'';
     const eventType=String(d?.eventType||d?.eventKind||'created').trim().toLowerCase();
-    const rawBody=sanitizePushText(d?.body,'',160);
-    const body=ALLOWED_CTV_REQ_PUSH_BODIES.has(rawBody)
-      ?rawBody
-      :(CTV_REQ_EVENT_DEFAULT_BODIES[eventType]||'Yêu cầu đơn mới | Bấm để xem.');
+    const defaultTitle=CTV_REQ_EVENT_DEFAULT_TITLES[eventType]||CTV_REQ_EVENT_DEFAULT_TITLES.created;
+    const defaultBody=CTV_REQ_EVENT_DEFAULT_BODIES[eventType]||CTV_REQ_EVENT_DEFAULT_BODIES.created;
+    const cleanTitle=scrubSensitivePushText(d?.title,'',96);
+    const titleValid=isValidCtvPushTitle(cleanTitle);
+    const title=titleValid?cleanTitle:defaultTitle;
+    const body=titleValid?scrubSensitivePushText(d?.body,defaultBody,140):defaultBody;
     const targetUrl=requestId
       ?`/KLV?tab=ctv_requests&requestId=${encodeURIComponent(requestId)}`
       :'/KLV?tab=ctv_requests';
@@ -179,7 +217,7 @@ self.addEventListener('push',event=>{
       128
     );
     event.waitUntil(Promise.all([
-      self.registration.showNotification(CTV_REQ_PUSH_TITLE,{
+      self.registration.showNotification(title,{
         body,
         tag,
         renotify:false,

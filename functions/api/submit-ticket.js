@@ -1408,6 +1408,7 @@ export async function onRequestPost(context) {
 
     let pilotDeliveryLog = null;
     if (!pilotReplay) {
+      const pilotPushActorName = sanitizeNfcNoNetText(body?.ctvName || body?.name || auth.verified?.name || '', 100);
       const dispatchRes = await runBounded3ChannelDispatch(
         dispatchCtvRequest3ChannelNotification(
           env,
@@ -1420,7 +1421,12 @@ export async function onRequestPost(context) {
             requestId,
             shortCode: pilotDoc.shortCode,
             sourceType: 'ctv',
+            pushSourceType: 'ctv',
             serviceTitle: hotelName,
+            hotelName,
+            checkIn,
+            checkOut,
+            roomCount: roomsCount,
             summaryText,
             linkedOrderCode: '',
             recipient: {
@@ -1433,6 +1439,8 @@ export async function onRequestPost(context) {
             includeFounderRole: routing.routedToFounder === true,
             actorEmail: ctvEmail,
             actorName: ctvName,
+            pushActorName: pilotPushActorName,
+            ctvName: pilotPushActorName,
             nowIso,
             skipBellWrite: true
           },
@@ -1782,6 +1790,16 @@ export async function onRequestPost(context) {
     const supSource = resolveRequestSourceType(body, { hasAuthenticatedCtv: Boolean(verifiedUser) });
     let supDeliveryLog = null;
     if (!idempotentReplay) {
+      const realSupActorName = sanitizeNfcNoNetText(
+        supSource.sourceType === 'CTV'
+          ? (body?.ctvName || verifiedUser?.verified?.name || body?.name || '')
+          : (body?.name || body?.guestName || ''),
+        100
+      );
+      const supHotelName = sanitizeNfcNoNetText(body?.hotelName || title || '', 160);
+      const supCheckIn = sanitizeNfcNoNetText(body?.checkIn || body?.fromDate || '', 24);
+      const supCheckOut = sanitizeNfcNoNetText(body?.checkOut || body?.toDate || '', 24);
+      const supRoomCount = body?.roomsCount ?? body?.roomCount ?? body?.rooms ?? '';
       const dispatchRes = await runBounded3ChannelDispatch(
         dispatchCtvRequest3ChannelNotification(
           env,
@@ -1794,7 +1812,12 @@ export async function onRequestPost(context) {
             requestId: docId,
             shortCode: allocatedShortCode,
             sourceType: supSource.sourceType === 'RETAIL' ? 'guest' : 'ctv',
+            pushSourceType: supSource.sourceType === 'RETAIL' ? 'guest' : 'ctv',
             serviceTitle: title || `Yêu cầu hỗ trợ (${slaPlan.typeId})`,
+            hotelName: supHotelName,
+            checkIn: supCheckIn,
+            checkOut: supCheckOut,
+            roomCount: supRoomCount,
             summaryText: messageText,
             linkedOrderCode: cleanOpsDocId(body?.relatedOrderCode || body?.orderCode || '', 40).toUpperCase(),
             recipient: {
@@ -1807,6 +1830,9 @@ export async function onRequestPost(context) {
             includeFounderRole: routedToFounder,
             actorEmail: ctvEmail,
             actorName: senderName,
+            pushActorName: realSupActorName,
+            ctvName: supSource.sourceType === 'CTV' ? realSupActorName : '',
+            customerName: supSource.sourceType === 'RETAIL' ? realSupActorName : '',
             nowIso,
             skipBellWrite: true
           },
@@ -2310,6 +2336,24 @@ export async function onRequestPost(context) {
     const bridgeSourceType = (quoteShareMeta?.found && !quoteShareMeta.isCustomBrand)
       ? 'quote_share'
       : (effectiveSourceType === 'RETAIL' ? 'guest' : 'ctv');
+    const pushSourceType = effectiveSourceType === 'RETAIL' ? 'guest' : 'ctv';
+    const realCtvPushName = effectiveSourceType === 'CTV'
+      ? sanitizeNfcNoNetText(
+          body?.ctvName
+          || jwtPayload?.name
+          || (body?.name && body.name !== guestName ? body.name : '')
+          || '',
+          100
+        )
+      : '';
+    const realGuestPushName = effectiveSourceType === 'RETAIL'
+      ? sanitizeNfcNoNetText(body?.name || body?.guestName || '', 100)
+      : '';
+    const hasExplicitRoomCount = body?.roomsCount !== undefined || body?.roomCount !== undefined || body?.rooms !== undefined;
+    const pushRoomCount = entryPoint !== 'ticket' && (hasExplicitRoomCount || (checkIn && checkOut))
+      ? roomsCount
+      : '';
+    const pushHotelName = hotelName || (cartLines[0]?.productName || '') || '';
     let deliveryLog = existingOrder?.deliveryLog || null;
     if (!idempotentReplay) {
       const dispatchRes = await runBounded3ChannelDispatch(
@@ -2324,7 +2368,13 @@ export async function onRequestPost(context) {
             requestId: orderId,
             shortCode: finalShortCode,
             sourceType: bridgeSourceType,
+            pushSourceType,
             serviceTitle: hotelName || roomName || 'Yêu cầu dịch vụ',
+            hotelName: pushHotelName,
+            checkIn: checkIn || useDate || '',
+            checkOut,
+            dateRange: (!checkIn && !checkOut) ? stayDates : '',
+            roomCount: pushRoomCount,
             summaryText: cleanSummary || buildNotifMessage(channelsUsed),
             linkedOrderCode: existingOrder?.linkedOrderCode || '',
             recipient: {
@@ -2337,6 +2387,9 @@ export async function onRequestPost(context) {
             includeFounderRole: routing.routedToFounder === true,
             actorEmail: ctvEmail,
             actorName: ctvName || contactName,
+            pushActorName: effectiveSourceType === 'RETAIL' ? realGuestPushName : realCtvPushName,
+            ctvName: realCtvPushName,
+            customerName: realGuestPushName,
             nowIso,
             skipBellWrite: true
           },

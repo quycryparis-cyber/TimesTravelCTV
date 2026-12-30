@@ -948,8 +948,11 @@ export function dispatchCtvRequest3ChannelNotification(
       };
     })();
 
-    // --- Channel 3: Web Push FCM (0 PII, Fail-Closed) ---
+    // --- Channel 3: Web Push FCM (2-line safe copy, 0 SĐT/NET/lợi nhuận, Fail-Closed) ---
     const pushTask = (async () => {
+      const pushActorName = payload.pushActorName !== undefined
+        ? payload.pushActorName
+        : (payload.actorName || '');
       const pushRes = await sendOpsCtvRequestWebPush(
         env,
         saToken,
@@ -959,6 +962,17 @@ export function dispatchCtvRequest3ChannelNotification(
           eventId: cleanEventId,
           requestId: cleanRequestId,
           shortCode: cleanShortCode,
+          actorName: pushActorName,
+          ctvName: payload.ctvName || '',
+          customerName: payload.customerName || '',
+          guestName: payload.guestName || '',
+          sourceType: payload.pushSourceType || payload.sourceType || '',
+          hotelName: payload.hotelName || payload.serviceTitle || '',
+          dateRange: payload.dateRange || '',
+          checkIn: payload.checkIn || '',
+          checkOut: payload.checkOut || '',
+          roomCount: payload.roomCount !== undefined ? payload.roomCount : (payload.roomsCount ?? ''),
+          orderCode: payload.orderCode || payload.linkedOrderCode || '',
           recipientUid: resolvedOwner.ownerUid,
           recipientEmail: targetEmail,
           recipientStaffId: resolvedOwner.ownerStaffId,

@@ -1517,6 +1517,7 @@ export async function onRequestPost(context) {
         amountReceived: amount,
         remainingReceivable: remainingReceivableAfter,
         paidFull: remainingReceivableAfter === 0 && amount > 0,
+        receiptSource: 'qr',
         source: 'tingee_webhook',
         txCode,
         nowIso
@@ -1581,6 +1582,7 @@ export async function onRequestPost(context) {
           amountReceived: amount,
           remainingReceivable: remainingReceivableAfter,
           paidFull: remainingReceivableAfter === 0 && amount > 0,
+          receiptSource: 'qr',
           source: 'tingee_webhook',
           txCode,
           writeBellDoc: false
