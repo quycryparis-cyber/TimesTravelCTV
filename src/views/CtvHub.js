@@ -759,14 +759,17 @@ export function mergeCtvUnifiedOrdersAndRequests({
         if (!rep || typeof rep !== 'object') return null;
         const bodyTxt = String(rep.body || rep.text || rep.message || '').trim();
         if (!bodyTxt) return null;
-        const rawRole = String(rep.authorRole || rep.senderRole || rep.role || '').trim().toLowerCase();
-        const isCustomerSide = rawRole === 'ctv' || rawRole === 'retail' || rawRole === 'customer' || rawRole === 'guest' || rep.direction === 'inbound';
+        const rawRole = String(rep.authorRole || rep.senderType || rep.senderRole || rep.role || '').trim().toLowerCase();
+        const isCustomerSide = isCustomerSidePublicReply(rep);
+        const normalizedRole = isCustomerSide ? (rawRole || 'ctv') : 'staff';
+        const normalizedSenderType = String(rep.senderType || normalizedRole).trim().toLowerCase() || normalizedRole;
         return {
           id: String(rep.id || rep.replyId || rep.clientRequestId || `rep_${idx}`),
           body: bodyTxt,
           text: bodyTxt,
           authorName: String(rep.authorName || rep.senderName || (isCustomerSide ? 'Bạn' : 'Sales Times Travel')).trim(),
-          authorRole: isCustomerSide ? (rawRole || 'ctv') : 'staff',
+          authorRole: normalizedRole,
+          senderType: normalizedSenderType,
           createdAt: String(rep.createdAt || rep.sentAt || '').trim()
         };
       })
@@ -2226,6 +2229,9 @@ export function renderCtvCorner(host, {
   onBackToPortal = null
 }) {
   if (!host) return;
+  const resolvedGetAuthToken = typeof getAuthToken === 'function'
+    ? getAuthToken
+    : (typeof user?.getToken === 'function' ? () => user.getToken() : null);
   const resolvedTrack = (publicTrack && publicTrack.requestCode && publicTrack.trackToken)
     ? publicTrack
     : (!user?.uid ? parsePublicTrackQuery() : null);
@@ -2678,7 +2684,7 @@ export function renderCtvCorner(host, {
             threadBox.setAttribute('data-ctv-public-replies', '1');
             threadBox.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin:8px 0';
             for (const rep of replyItems) {
-              const isCustomerSide = rep.authorRole === 'ctv' || rep.authorRole === 'retail' || rep.authorRole === 'customer';
+              const isCustomerSide = isCustomerSidePublicReply(rep);
               const itemEl = el('div', undefined, isCustomerSide ? 'tt-req-reply is-ctv' : 'tt-req-reply is-staff');
               itemEl.setAttribute('data-reply-role', isCustomerSide ? 'ctv' : 'staff');
               itemEl.style.cssText = isCustomerSide
@@ -2725,7 +2731,7 @@ export function renderCtvCorner(host, {
                         action: 'ctv_confirm_request',
                         payload,
                         transport,
-                        getAuthToken,
+                        getAuthToken: resolvedGetAuthToken,
                         apiBaseUrl
                       });
                     if (res && res.ok === false) {
@@ -2793,7 +2799,7 @@ export function renderCtvCorner(host, {
                       action: 'ctv_reply_request',
                       payload,
                       transport,
-                      getAuthToken,
+                      getAuthToken: resolvedGetAuthToken,
                       apiBaseUrl
                     });
                   if (res && res.ok === false) {
@@ -2808,6 +2814,7 @@ export function renderCtvCorner(host, {
                       text: msg,
                       authorName: normalizeBookingTextNfc(user?.displayName || user?.name || 'CTV').trim() || 'CTV',
                       authorRole: 'ctv',
+                      senderType: 'ctv',
                       createdAt: nowIso
                     }
                   ];
@@ -3897,11 +3904,22 @@ export function renderCtvCorner(host, {
   draw();
 }
 
+const CUSTOMER_SIDE_PUBLIC_REPLY_ROLES = new Set(['guest', 'ctv', 'customer', 'retail', 'client']);
+
+function isCustomerSidePublicReply(rep) {
+  if (!rep || typeof rep !== 'object') return false;
+  const role = String(rep.authorRole || rep.senderType || rep.senderRole || rep.role || '').trim().toLowerCase();
+  if (CUSTOMER_SIDE_PUBLIC_REPLY_ROLES.has(role)) return true;
+  return String(rep.direction || '').trim().toLowerCase() === 'inbound';
+}
+
 export function parsePublicTrackQuery(locOverride = null) {
   try {
-    const loc = locOverride || globalThis.location;
-    if (!loc) return null;
-    const sp = new URLSearchParams(String(loc.search || ''));
+    const rawSearch = typeof locOverride === 'string'
+      ? locOverride
+      : String((locOverride || globalThis.location)?.search || '');
+    if (!rawSearch) return null;
+    const sp = new URLSearchParams(rawSearch);
     const requestCode = String(sp.get('track') || '').trim();
     const trackToken = String(sp.get('t') || '').trim();
     if (/^[A-Za-z0-9_-]{3,64}$/.test(requestCode) && /^[A-Za-z0-9_=-]{8,256}$/.test(trackToken)) {
@@ -4054,8 +4072,7 @@ export async function renderPublicTrackRequestView(host, {
       for (const rep of replies) {
         const bodyTxt = typeof rep === 'string' ? rep : String(rep?.body || rep?.text || rep?.message || '').trim();
         if (!bodyTxt) continue;
-        const role = String(rep?.authorRole || rep?.senderRole || '').toLowerCase();
-        const isCust = role === 'retail' || role === 'ctv' || role === 'customer' || rep?.direction === 'inbound';
+        const isCust = isCustomerSidePublicReply(rep);
         const bbl = mk('div', undefined, isCust ? 'tt-req-reply is-ctv' : 'tt-req-reply is-staff');
         bbl.setAttribute('data-reply-role', isCust ? 'customer' : 'staff');
         bbl.style.cssText = isCust
@@ -4164,7 +4181,8 @@ export async function renderPublicTrackRequestView(host, {
                 body: msg,
                 text: msg,
                 authorName: 'Khách hàng',
-                authorRole: 'retail',
+                authorRole: 'guest',
+                senderType: 'customer',
                 createdAt: String(res?.createdAt || new Date().toISOString())
               }
             ]

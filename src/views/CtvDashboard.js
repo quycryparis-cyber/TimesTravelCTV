@@ -323,8 +323,8 @@ function ctvRequest(r,actions){
   for(const rep of repliesList){
    const txt=typeof rep==='string'?rep:String(rep?.body||rep?.text||rep?.message||'').trim();
    if(!txt)continue;
-   const role=String(rep?.authorRole||rep?.senderRole||'').toLowerCase();
-   const isCust=role==='ctv'||role==='retail'||role==='customer'||rep?.direction==='inbound';
+   const role=String(rep?.authorRole||rep?.senderType||rep?.senderRole||rep?.role||'').trim().toLowerCase();
+   const isCust=role==='guest'||role==='ctv'||role==='customer'||role==='retail'||role==='client'||String(rep?.direction||'').trim().toLowerCase()==='inbound';
    const itemEl=el('div',undefined,isCust?'tt-req-reply is-ctv':'tt-req-reply is-staff');
    itemEl.setAttribute('data-reply-role',isCust?'ctv':'staff');
    itemEl.style.cssText=isCust
@@ -407,7 +407,7 @@ function ctvRequest(r,actions){
      ?await actions.replyRequest(payload)
      :await callCtvDashboardSubmitTicket({action:'ctv_reply_request',payload,actions});
     if(res&&res.ok===false)throw new Error(res.message||res.error||'Chưa gửi được phản hồi.');
-    repliesList.push({id:clientRequestId,body:msg,text:msg,authorName:'CTV',authorRole:'ctv',createdAt:String(res?.createdAt||new Date().toISOString())});
+    repliesList.push({id:clientRequestId,body:msg,text:msg,authorName:'CTV',authorRole:'ctv',senderType:'ctv',createdAt:String(res?.createdAt||new Date().toISOString())});
     replyTa.value='';
     drawReplies();
     fbLabel.textContent='Đã gửi phản hồi tới Sales phụ trách.';

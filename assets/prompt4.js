@@ -2401,6 +2401,11 @@ async function openCtvHub(initialTab='orders'){
      ctvUid:pr.ctvUid||myUid,
      status:pr.status||'Mới nhận',
      replyText:pr.inquiryReplyText||pr.replyText||'',
+     publicReplies:Array.isArray(pr.publicReplies)?pr.publicReplies:[],
+     customerConfirmed:Boolean(pr.customerConfirmed||pr.customerConfirmedAt),
+     customerConfirmedAt:pr.customerConfirmedAt||'',
+     sourceType:pr.sourceType||'CTV',
+     sourceLabel:pr.sourceLabel||(String(pr.sourceType||'').toUpperCase()==='RETAIL'?'Khách lẻ':'CTV'),
      createdAt:pr.createdAt||pr.updatedAt||'',
      isPilotTest:true,
      dataEnv:'pilot'
@@ -2437,6 +2442,11 @@ async function openCtvHub(initialTab='orders'){
       ctvEmail:pr.ctvEmail||myEmail,
       ctvUid:pr.ctvUid||myUid,
       summary:pr.summary||pr.notes||'',
+      publicReplies:Array.isArray(pr.publicReplies)?pr.publicReplies:[],
+      customerConfirmed:Boolean(pr.customerConfirmed||pr.customerConfirmedAt),
+      customerConfirmedAt:pr.customerConfirmedAt||'',
+      sourceType:pr.sourceType||'CTV',
+      sourceLabel:pr.sourceLabel||(String(pr.sourceType||'').toUpperCase()==='RETAIL'?'Khách lẻ':'CTV'),
       createdAt:pr.createdAt||'',
       isPilotTest:true,
       dataEnv:'pilot'
