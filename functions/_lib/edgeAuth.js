@@ -147,6 +147,42 @@ export function isValidPrimaryStaffReferralCode7(raw) {
   return /^[A-Z0-9]{7}$/.test(normalizeStaffCodeInput(raw));
 }
 
+export function isValidStaffReferralCode(raw) {
+  return /^[A-Z0-9]{2,32}$/.test(normalizeStaffCodeInput(raw));
+}
+
+export function generateUniqueStaffReferralCode(staffId, usedCodesSet = null) {
+  const cleanId = String(staffId || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!cleanId) return '';
+  const used = new Set();
+  if (usedCodesSet instanceof Set || Array.isArray(usedCodesSet)) {
+    for (const item of usedCodesSet) {
+      const norm = normalizeStaffCodeInput(item);
+      if (norm) used.add(norm);
+    }
+  }
+  const base = `TT${cleanId}`.slice(0, 32);
+  if (!used.has(base)) return base;
+  for (let suffix = 2; suffix < 10000; suffix += 1) {
+    const suffixStr = String(suffix);
+    const candidate = `${base.slice(0, Math.max(2, 32 - suffixStr.length))}${suffixStr}`;
+    if (!used.has(candidate)) return candidate;
+  }
+  return '';
+}
+
+function isMgtTabActiveReferralStatus(raw) {
+  const norm = String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
+  if (!norm) return true;
+  return norm === 'ACTIVE' || norm === 'DANG DUNG' || norm === 'BAT' || norm === 'HOAT DONG';
+}
+
 export function isValidStaffCodeFormat(raw) {
   return /^[A-Z0-9_-]{2,32}$/.test(normalizeStaffCodeInput(raw));
 }
@@ -164,9 +200,12 @@ function getIdentityOwnerKey(item) {
 }
 
 /**
- * Resolves exact 7-character primary staff referral codes (no auto-padding for < 7 char emails),
- * hidden legacy 8-character & short aliases, Founder pair unification (BOOKTIM),
- * shared-mailbox & emailVerified guards, and conflict detection (never auto-appends 1, 2).
+ * Resolves staff referral codes:
+ * - Single-source records from tab "MÃ GIỚI THIỆU" (`referralCodeSource === 'ma_gioi_thieu_tab'`):
+ *   strictly use `src.staffCode` / `src.referralCode` (2..32 alphanumeric chars); NEVER derive 7 chars from email.
+ * - Legacy records: exact 7-character primary staff referral codes (no auto-padding for < 7 char emails),
+ *   hidden legacy 8-character & short aliases, Founder pair unification (BOOKTIM),
+ *   shared-mailbox & emailVerified guards, and conflict detection (never auto-appends 1, 2).
  */
 export function resolveStaffCodeAssignments(staffRecords = [], { revokedCodes = DEFAULT_REVOKED_STAFF_CODES_SET } = {}) {
   const list = Array.isArray(staffRecords) ? staffRecords : [];
@@ -180,12 +219,57 @@ export function resolveStaffCodeAssignments(staffRecords = [], { revokedCodes = 
     const src = rec && typeof rec === 'object' ? rec : {};
     const email = String(src.email || '').trim().toLowerCase();
     const staffId = String(src.staffId || '').trim().toUpperCase();
+    const isFromMgtTab = String(src.referralCodeSource || '').trim().toLowerCase() === 'ma_gioi_thieu_tab';
     const status = String(src.status || 'ACTIVE').trim().toUpperCase();
-    const isActive = src.active !== false && src.departed !== true && status !== 'REVOKED' && status !== 'INACTIVE';
+    const isActive = src.active !== false
+      && src.departed !== true
+      && src.paused !== true
+      && status !== 'REVOKED'
+      && status !== 'INACTIVE'
+      && status !== 'DEPARTED'
+      && status !== 'PAUSED';
     const hasValidEmail = isValidStaffEmailBasic(email);
     const emailVerified = src.emailVerified !== false;
     const isSharedMailbox = src.isSharedMailbox === true;
-    const eligible = isActive && hasValidEmail && emailVerified && !isSharedMailbox;
+    const hasIdentity = hasValidEmail || (isFromMgtTab && Boolean(staffId));
+    const eligible = isActive && hasIdentity && emailVerified && !isSharedMailbox;
+
+    if (isFromMgtTab) {
+      const rawRefStatus = String(src.referralCodeStatus || '').trim();
+      const isMgtCodeLocked = Boolean(
+        src.referralCodeLocked === true
+        || (rawRefStatus && !isMgtTabActiveReferralStatus(rawRefStatus))
+      );
+      const mgtRawCode = normalizeStaffCodeInput(src.staffCodeOverride || src.staffCode || src.referralCode || '');
+      const candidatePrimary = (eligible && !isMgtCodeLocked && mgtRawCode && isValidStaffReferralCode(mgtRawCode))
+        ? mgtRawCode
+        : '';
+      const candidateAliases = [];
+      if (candidatePrimary && Array.isArray(src.staffCodeAliases)) {
+        const seenAlias = new Set();
+        for (const a of src.staffCodeAliases) {
+          const norm = normalizeStaffCodeInput(a);
+          if (!norm || !isValidStaffReferralCode(norm) || revokedSet.has(norm) || norm === candidatePrimary || seenAlias.has(norm)) continue;
+          seenAlias.add(norm);
+          candidateAliases.push(norm);
+        }
+      }
+      return {
+        src,
+        email,
+        staffId,
+        isActive,
+        hasValidEmail,
+        emailVerified,
+        isSharedMailbox,
+        eligible,
+        needsExplicitCode7: false,
+        derived7: '',
+        legacy8: '',
+        candidatePrimary,
+        candidateAliases
+      };
+    }
 
     const explicitOverride = normalizeStaffCodeInput(src.staffCodeOverride || src.staffCode || '');
     const derived7 = eligible ? deriveStaffCodeFromEmail(email) : '';

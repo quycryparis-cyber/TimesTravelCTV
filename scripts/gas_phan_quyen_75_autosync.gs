@@ -20,8 +20,10 @@ var PQ75_WATCHED_TABS = {
   'PHÂN QUYỀN': true,
   'THÔNG TIN': true,
   'THÔNG TIN LIÊN HỆ': true,
-  'NHÂN SỰ & PHÂN QUYỀN': true
+  'NHÂN SỰ & PHÂN QUYỀN': true,
+  'MÃ GIỚI THIỆU': true
 };
+var PQ75_MGT_TAB_NAME = 'MÃ GIỚI THIỆU';
 var PQ75_QUEUE_KEY = 'PQ75_SYNC_DIRTY_AT';
 var PQ75_LEASE_KEY = 'PQ75_SYNC_LEASE_V78';
 var PQ75_RETRY_HANDLER = 'runPhanQuyen75QueuedSync';
@@ -176,12 +178,18 @@ function syncPhanQuyen75ToLiveWebNow() {
   var ttSheet = ss.getSheetByName('THÔNG TIN')
     || ss.getSheetByName('THÔNG TIN LIÊN HỆ')
     || ss.getSheetByName('NHÂN SỰ & PHÂN QUYỀN');
+  var mgtSheet = ss.getSheetByName(PQ75_MGT_TAB_NAME);
   if (!pqSheet) {
     throw new Error('Sheet PHÂN QUYỀN not found');
   }
 
   // v6.11.47: Drain any pending 2-way Web -> Sheet checkbox edits FIRST so Sheet NEVER overwrites newer Web edits!
   pq75DrainPendingWebWritebacks_(pqSheet, endpoint, secret);
+
+  // v6.11.56: Auto-append any new active (ĐANG LÀM) staff from PHÂN QUYỀN into MÃ GIỚI THIỆU with unique ID-based code
+  if (mgtSheet) {
+    pq75EnsureNewStaffInMaGioiThieu_(ss, pqSheet, mgtSheet);
+  }
 
   var pqLastCol = Math.max(78, pqSheet.getLastColumn());
   if (typeof pqSheet.getMaxColumns === 'function') {
@@ -202,6 +210,16 @@ function syncPhanQuyen75ToLiveWebNow() {
     }
     ttValues = ttSheet.getRange(1, 1, ttLastRow, ttLastCol).getValues();
   }
+  var mgtValues = [];
+  if (mgtSheet) {
+    var mgtLastRow = Math.min(250, Math.max(40, mgtSheet.getLastRow()));
+    var mgtLastCol = 8;
+    if (typeof mgtSheet.getMaxColumns === 'function') {
+      var mgtMaxCols = mgtSheet.getMaxColumns();
+      if (mgtMaxCols > 0 && mgtLastCol > mgtMaxCols) mgtLastCol = mgtMaxCols;
+    }
+    mgtValues = mgtSheet.getRange(1, 1, mgtLastRow, mgtLastCol).getValues();
+  }
 
   var payload = {
     action: 'sync_phan_quyen_75',
@@ -212,7 +230,8 @@ function syncPhanQuyen75ToLiveWebNow() {
     columnCount: pqLastCol,
     sheetId: ss.getId(),
     sheetValues: pqValues,
-    thongTinValues: ttValues
+    thongTinValues: ttValues,
+    maGioiThieuValues: mgtValues
   };
 
   var resp = UrlFetchApp.fetch(endpoint, {
@@ -440,6 +459,156 @@ function pq75FindStaffRowNumber_(scanVals, targetSid, targetEmail, colMap) {
     }
   }
   return 0;
+}
+
+function pq75GenerateUniqueRefCode_(staffId, usedCodesMap) {
+  var cleanId = String(staffId || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!cleanId) return '';
+  var used = usedCodesMap || {};
+  var base = ('TT' + cleanId).slice(0, 32);
+  if (!used[base]) {
+    used[base] = true;
+    return base;
+  }
+  for (var suffix = 2; suffix < 10000; suffix++) {
+    var suffixStr = String(suffix);
+    var candidate = base.slice(0, Math.max(2, 32 - suffixStr.length)) + suffixStr;
+    if (!used[candidate]) {
+      used[candidate] = true;
+      return candidate;
+    }
+  }
+  return '';
+}
+
+function pq75AdaptRow4Formula_(templateFormula, targetRow, fallbackFormula) {
+  var tpl = String(templateFormula || '').trim();
+  if (!tpl || tpl.charAt(0) !== '=') return fallbackFormula;
+  return tpl.replace(/(^|[^A-Z0-9_$])(\$?[A-H])4(?![0-9])/g, '$1$2' + String(targetRow));
+}
+
+function pq75EnsureNewStaffInMaGioiThieu_(ss, pqSheet, mgtSheet) {
+  if (!pqSheet || !mgtSheet) {
+    return { added: 0, addedStaffIds: [], addedCodes: [] };
+  }
+  try {
+    var pqLastRow = Math.min(250, Math.max(40, pqSheet.getLastRow()));
+    var pqMaxCols = (typeof pqSheet.getMaxColumns === 'function') ? pqSheet.getMaxColumns() : 78;
+    var pqScanCols = Math.min(pqMaxCols, Math.max(37, pqSheet.getLastColumn ? pqSheet.getLastColumn() : 37));
+    var pqVals = pqSheet.getRange(1, 1, pqLastRow, pqScanCols).getValues();
+    var colMap = pq75DetectHeaderAndColMap_(pqVals);
+    var pqStartR = colMap.headerRowIdx >= 0 ? colMap.headerRowIdx + 1 : 3;
+
+    var activeStaffIds = [];
+    var seenPqSid = {};
+    for (var r = pqStartR; r < pqVals.length; r++) {
+      var rv = pqVals[r] || [];
+      if (!rv.length) continue;
+      if (pq75IsTechnicalStopRow_(rv, colMap)) break;
+      var rawAK = String(rv[colMap.stableKey] || '').trim().toUpperCase();
+      var rawT = String(rv[colMap.staffId] || '').trim().toUpperCase();
+      if (rawAK.indexOf('HIST:') === 0 || rawT.indexOf('HIST:') === 0) continue;
+      var sid = pq75ExtractStrictStaffId_(rawT);
+      if (!sid || seenPqSid[sid]) continue;
+      var statusFolded = pq75FoldText_(rv[colMap.status]);
+      // Strictly issue referral codes ONLY for active ("ĐANG LÀM") staff — NEVER for TẠM NGHỈ / ĐÃ NGHỈ
+      if (statusFolded !== 'dang lam') continue;
+      seenPqSid[sid] = true;
+      activeStaffIds.push(sid);
+    }
+
+    var mgtLastRow = Math.min(250, Math.max(4, mgtSheet.getLastRow()));
+    var mgtVals = mgtSheet.getRange(1, 1, mgtLastRow, 8).getValues();
+    var existingIds = {};
+    var usedCodes = {};
+    var lastPopulatedRow = 3; // Row 3 is header; data starts at row 4
+
+    for (var m = 3; m < mgtVals.length; m++) {
+      var mRow = mgtVals[m] || [];
+      var existingSid = pq75ExtractStrictStaffId_(mRow[0]);
+      var existingCode = String(mRow[2] || '').trim().toUpperCase();
+      if (existingSid) existingIds[existingSid] = true;
+      if (existingCode) usedCodes[existingCode] = true;
+      if (existingSid || existingCode || String(mRow[0] || '').trim() !== '') {
+        lastPopulatedRow = m + 1;
+      }
+    }
+
+    var row4Formulas = ['', '', '', '', '', '', '', ''];
+    try {
+      var row4Range = mgtSheet.getRange(4, 1, 1, 8);
+      if (row4Range && typeof row4Range.getFormulas === 'function') {
+        var fGrid = row4Range.getFormulas();
+        if (fGrid && fGrid[0]) row4Formulas = fGrid[0];
+      }
+    } catch (fErr) {
+      Logger.log('PQ78 MGT row 4 formula probe warn: ' + fErr);
+    }
+
+    var missingStaffIds = [];
+    for (var i = 0; i < activeStaffIds.length; i++) {
+      if (!existingIds[activeStaffIds[i]]) {
+        missingStaffIds.push(activeStaffIds[i]);
+      }
+    }
+    if (!missingStaffIds.length) {
+      return { added: 0, addedStaffIds: [], addedCodes: [] };
+    }
+
+    var addedStaffIds = [];
+    var addedCodes = [];
+    var nextRow = lastPopulatedRow + 1;
+
+    for (var k = 0; k < missingStaffIds.length; k++) {
+      var targetRow = nextRow;
+      if (targetRow > 250) break;
+
+      var canWriteRow = true;
+      for (var cIdx = 1; cIdx <= 8; cIdx++) {
+        if (!pq75CanWriteCell_(mgtSheet, targetRow, cIdx)) {
+          canWriteRow = false;
+          break;
+        }
+      }
+      if (!canWriteRow) {
+        nextRow += 1;
+        continue;
+      }
+
+      var newSid = missingStaffIds[k];
+      var newCode = pq75GenerateUniqueRefCode_(newSid, usedCodes);
+      if (!newCode) continue;
+
+      var fallbackB = '=IF(A' + targetRow + '="","",IFERROR(INDEX(\'PHÂN QUYỀN\'!$U$4:$U$200,MATCH(A' + targetRow + ',\'PHÂN QUYỀN\'!$T$4:$T$200,0)),""))';
+      var fallbackD = '=IF(A' + targetRow + '="","",IFERROR(INDEX(\'PHÂN QUYỀN\'!$V$4:$V$200,MATCH(A' + targetRow + ',\'PHÂN QUYỀN\'!$T$4:$T$200,0)),""))';
+      var fallbackE = '=IF(A' + targetRow + '="","",IFERROR(INDEX(\'PHÂN QUYỀN\'!$E$4:$E$200,MATCH(A' + targetRow + ',\'PHÂN QUYỀN\'!$T$4:$T$200,0)),""))';
+      var fallbackG = '=IF(A' + targetRow + '="","",IF(COUNTIF($A$4:$A$250,A' + targetRow + ')>1,"TRÙNG MÃ NV",IF(E' + targetRow + '<>"ĐANG LÀM","KHÓA DO NV NGHỈ",IF(F' + targetRow + '<>"ĐANG DÙNG","ĐANG KHÓA MÃ",IF(C' + targetRow + '="","CHƯA CÓ MÃ",IF(NOT(REGEXMATCH(TRIM(C' + targetRow + '),"^[A-Za-z0-9]{2,32}$")),"SAI ĐỊNH DẠNG",IF(COUNTIF($C$4:$C$250,C' + targetRow + ')>1,"TRÙNG MÃ GIỚI THIỆU","HỢP LỆ")))))))';
+
+      var formulaB = pq75AdaptRow4Formula_(row4Formulas[1], targetRow, fallbackB);
+      var formulaD = pq75AdaptRow4Formula_(row4Formulas[3], targetRow, fallbackD);
+      var formulaE = pq75AdaptRow4Formula_(row4Formulas[4], targetRow, fallbackE);
+      var formulaG = pq75AdaptRow4Formula_(row4Formulas[6], targetRow, fallbackG);
+
+      var newRowValues = [newSid, formulaB, newCode, formulaD, formulaE, 'ĐANG DÙNG', formulaG, 'Tự động cấp theo ID'];
+      mgtSheet.getRange(targetRow, 1, 1, 8).setValues([newRowValues]);
+      addedStaffIds.push(newSid);
+      addedCodes.push(newCode);
+      nextRow += 1;
+    }
+
+    if (addedStaffIds.length > 0) {
+      try {
+        SpreadsheetApp.flush();
+      } catch (flushErr) {
+        Logger.log('PQ78 MGT append flush warn: ' + flushErr);
+      }
+      Logger.log('PQ78 MGT auto-issued new staff codes: ' + JSON.stringify(addedStaffIds) + ' -> ' + JSON.stringify(addedCodes));
+    }
+    return { added: addedStaffIds.length, addedStaffIds: addedStaffIds, addedCodes: addedCodes };
+  } catch (err) {
+    Logger.log('PQ78 MGT ensure new staff warn: ' + err);
+    return { added: 0, addedStaffIds: [], addedCodes: [] };
+  }
 }
 
 function pq75DrainPendingWebWritebacks_(pqSheet, endpoint, secret) {
