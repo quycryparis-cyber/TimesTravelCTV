@@ -1,6 +1,6 @@
 {
-  "version": "6.11.55",
-  "releasedAt": "2026-12-30T08:28:00+07:00",
-  "updatedAt": "2026-12-30T01:28:00Z",
-  "notes": "v6.11.55: Hoan thien man Chi tiet don Mobile+Desktop 1:1 anh mau (thanh Luu thay doi sticky day man hinh tren Mobile khong bi bottom-nav che, bo trung SL/So phong/So dem, Ngay+CODE cung hang, Email To/CC dong mo tai cho, luu toan don 1 lan)"
+  "version": "6.11.56",
+  "releasedAt": "2026-12-30T09:50:00+07:00",
+  "updatedAt": "2026-12-30T02:50:00Z",
+  "notes": "v6.11.56: Ket noi nguon duy nhat tab MA GIOI THIEU (gid=2026123017) cho ma gioi thieu Sales (bo gioi han 7 ky tu email, cap TTNV023, giu 22 ma cu, tu cap ma NV moi, gan NVxxx xuyen suot CTV OTP -> Yeu cau -> Sales -> Don hang)"
 }
