@@ -589,3 +589,120 @@
   padding: 10px;
   background: #f8fafc;
 }
+
+/* M35.17 & M35.08 (v6.11.62) — Customer Source Mint Tint, In-Place Create Customer Modal (IMG_17),
+ * Email NCC TO/CC 2-Line Rows & Payment Schedule Control Styles (Zero Emoji, Zero CDN)
+ */
+.ops-qv10-shell .ops-customer-source-select,
+.ops-do-wrap .ops-customer-source-select,
+[data-create-customer-modal="true"] .ops-customer-source-select {
+  background: #e8f3ec !important;
+  border: 1px solid #8ebca7 !important;
+  color: #164637 !important;
+  font-weight: 700 !important;
+}
+
+.ops-qv10-shell .ops-customer-source-select:focus,
+.ops-do-wrap .ops-customer-source-select:focus,
+[data-create-customer-modal="true"] .ops-customer-source-select:focus {
+  background: #e2f2e8 !important;
+  border-color: #1b4d3e !important;
+}
+
+.ops-qv10-shell [data-email-tocc-visible="true"],
+.ops-do-wrap [data-service-email-inline="true"] .ops-do-email-fields-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.ops-email-cc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.ops-email-cc-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 600;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+[data-create-customer-modal="true"].ops-cm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  background: rgba(15, 23, 42, 0.48);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+[data-create-customer-modal="true"] .ops-cm-dialog {
+  width: 100%;
+  max-width: 540px;
+  max-height: 92vh;
+  overflow-y: auto;
+  background: #ffffff;
+  border: 1px solid #e2e6e1;
+  border-radius: 16px;
+  padding: 18px 20px;
+  box-shadow: 0 20px 44px rgba(15, 23, 42, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-sizing: border-box;
+}
+
+[data-create-customer-modal="true"] .ops-cm-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+[data-create-customer-modal="true"] .ops-cm-field-type,
+[data-create-customer-modal="true"] .ops-cm-field-name {
+  grid-column: 1 / -1;
+}
+
+@media (min-width: 640px) {
+  [data-create-customer-modal="true"] .ops-cm-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  [data-create-customer-modal="true"] .ops-cm-field-type,
+  [data-create-customer-modal="true"] .ops-cm-field-name {
+    grid-column: auto;
+  }
+}
+
+.ops-do-wrap [data-payment-schedule-summary="true"] {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #f3f8f5;
+  border: 1px solid #c5ddd0;
+}
+
+.ops-do-wrap [data-payment-schedule-warning="true"] {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  font-weight: 700;
+}

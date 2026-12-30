@@ -55,12 +55,20 @@ import {
   isCompactMobileOrderViewport,
   reconcileLineNetWithMaster,
   normalizeOrderTicketPricingResponse,
-  normalizeOrderHotelPricingResponse
+  normalizeOrderHotelPricingResponse,
+  ORDER_CUSTOMER_SOURCES_6,
+  normalizeStrictOrderCustomerSourceKey,
+  getOrderCustomerSourceLabel,
+  resolveInitialOrderCustomerSource,
+  populateCustomerSourceSelect,
+  renderEmailCcWrapChips,
+  openOrderCreateCustomerModal
 } from './OpsDetailedOrderView.js';
 
 export {
   isPaymentServiceOnlyOrderSupplier,
-  filterOrderCreateSuppliersList
+  filterOrderCreateSuppliersList,
+  ORDER_CUSTOMER_SOURCES_6
 };
 
 const ORDER_TABS = [
@@ -333,8 +341,61 @@ const V10_STYLE_TEXT = `
   gap: 10px;
   margin-bottom: 10px;
 }
+.ops-qv10-cust-grid [data-guest-rep-field="true"] {
+  grid-column: 1 / -1;
+}
 .ops-qv10-cust-grid [data-customer-picker][hidden] {
   display: none !important;
+}
+.ops-qv10-shell .ops-customer-source-select {
+  background: #E8F3EC !important;
+  border: 1px solid #8EBCA7 !important;
+  color: #164637 !important;
+  font-weight: 700 !important;
+}
+.ops-qv10-shell .ops-qv10-mobile-send-email-btn {
+  width: 100%;
+  margin-top: 8px;
+  min-height: 40px;
+  border: 1px solid #D1D5DB;
+  border-radius: 10px;
+  background: #FFFFFF;
+  color: #9B1D3D;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.ops-qv10-shell .ops-qv10-mobile-send-email-btn:hover:not(:disabled) {
+  background: #FDF2F6;
+  border-color: #E5B4C5;
+}
+.ops-qv10-shell .ops-qv10-mobile-send-email-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.ops-qv10-shell .ops-qv10-inline-qr-trigger {
+  background: #1B4D3E;
+  border: 1px solid #1B4D3E;
+  color: #FFFFFF;
+  border-radius: 10px;
+  padding: 7px 16px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ops-qv10-shell .ops-qv10-inline-qr-trigger:hover:not(:disabled) {
+  background: #133A2E;
+}
+.ops-qv10-shell .ops-qv10-inline-qr-trigger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.ops-qv10-shell .ops-v58-metric-profit-box {
+  background: #E6F2EC;
+  border: 1px solid #C5DDD0;
+  border-radius: 10px;
+  padding: 6px 10px;
 }
 @media (min-width: 1024px) {
   .ops-qv10-cust-grid {
@@ -893,9 +954,9 @@ const V10_STYLE_TEXT = `
   min-height: 44px;
   padding: 10px 16px;
   border-radius: 12px;
-  border: 1px solid #B7E4CE;
-  background: #EDF8F2;
-  color: #0F5E4D;
+  border: 1px solid #1B4D3E;
+  background: #1B4D3E;
+  color: #FFFFFF;
   font-size: 14px;
   font-weight: 700;
   cursor: pointer;
@@ -905,8 +966,8 @@ const V10_STYLE_TEXT = `
   gap: 6px;
 }
 .ops-qv10-shell.ops-v58-quick .ops-v58-add-service-btn:hover:not(:disabled) {
-  background: #DFF3E8;
-  border-color: #86CBB0;
+  background: #133A2E;
+  border-color: #133A2E;
 }
 .ops-qv10-shell.ops-v58-quick .ops-v58-add-service-btn:disabled {
   opacity: 0.5;
@@ -1011,13 +1072,16 @@ const V10_STYLE_TEXT = `
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-cust-row {
     display: grid;
-    grid-template-columns: minmax(112px, 0.9fr) minmax(150px, 1.35fr) minmax(175px, 1.6fr) minmax(135px, 1.2fr) 78px 70px 70px;
+    grid-template-columns: minmax(100px, 0.88fr) minmax(130px, 1.2fr) minmax(145px, 1.35fr) minmax(108px, 0.95fr) minmax(148px, 1.3fr) 66px 60px 60px;
     gap: 10px;
     align-items: start;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-cust-row > .ops-qv10-cust-grid,
   .ops-qv10-shell.ops-v58-quick .ops-v58-cust-row > .ops-qv10-pax-row {
     display: contents !important;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-cust-grid [data-guest-rep-field="true"] {
+    grid-column: auto;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-cust-row .ops-qv10-step-btn {
     width: 18px;
@@ -1128,12 +1192,22 @@ const V10_STYLE_TEXT = `
     align-items: start;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-email-grid {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 12px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-email-grid [data-email-row="to"],
+  .ops-qv10-shell.ops-v58-quick .ops-v58-email-grid [data-email-row="cc"] {
+    display: grid;
+    grid-template-columns: 72px minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-mobile-send-email-btn {
+    display: none;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-svc-email-strip {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 12px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-summary-metrics {
     grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -1743,6 +1817,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     customerId: initCustomerMode === 'RETAIL' ? initRetailCustomerId : initPartnerCustomerId,
     guestRepName: String(params.guestRepName || ''),
     guestPhone: String(params.guestPhone || ''),
+    customerSource: resolveInitialOrderCustomerSource(params),
     payerName: initCustomerMode === 'CTV_AGENCY' ? String(params.payerName || params.ctvName || '') : '',
     guestNote: String(params.guestNote || ''),
     customerMode: initCustomerMode,
@@ -1926,6 +2001,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       guestNameInput.value.trim(),
       state.customerMode,
       state.customerType,
+      state.customerSource,
       retailInput.value.trim(),
       ctvInput.value.trim(),
       state.supplierCode,
@@ -2161,7 +2237,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   const custTypeSelect = doc.createElement('select');
   custTypeSelect.className = 'ops-select';
   custTypeSelect.setAttribute('data-field', 'customerType');
-  custTypeSelect.innerHTML = '<option value="RETAIL">Khách lẻ</option><option value="CTV_AGENCY">Cộng tác viên/Đại lý</option>';
+  custTypeSelect.innerHTML = '<option value="RETAIL">Khách lẻ</option><option value="CTV_AGENCY">CTV/Đại lý</option>';
   custTypeSelect.value = state.customerMode;
   custTypeField.append(custTypeLabel, custTypeSelect);
 
@@ -2190,7 +2266,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   // Scoped combobox for Cộng tác viên/Đại lý dùng chung (CHỈ hiện khi chọn CTV/Đại lý; ẩn hoàn toàn khi chọn Khách lẻ — M09-E: 0 nút + Tạo mới trùng)
   const ctvField = mkEl('div', 'ops-field ops-combo-wrap');
   ctvField.setAttribute('data-customer-picker', 'partner');
-  const ctvLabel = makeRequiredLabel(doc, 'Cộng tác viên/Đại lý', false);
+  const ctvLabel = makeRequiredLabel(doc, 'Khách hàng', true);
 
   const ctvInput = doc.createElement('input');
   ctvInput.type = 'text';
@@ -2206,6 +2282,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   ctvField.append(ctvLabel, ctvInput, partnerDropdown, partnerChipSpan);
 
   const guestNameField = mkEl('div', 'ops-field ops-combo-wrap');
+  guestNameField.setAttribute('data-guest-rep-field', 'true');
   const guestNameLabel = makeRequiredLabel(doc, 'Tên khách', true);
   const guestNameInput = doc.createElement('input');
   guestNameInput.type = 'text';
@@ -2234,7 +2311,22 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   });
   phoneField.append(phoneLabel, phoneInput);
 
-  custGrid.append(custTypeField, retailField, ctvField, guestNameField, phoneField);
+  const customerSourceField = mkEl('div', 'ops-field');
+  customerSourceField.setAttribute('data-customer-source-field', 'true');
+  const customerSourceLabel = makeRequiredLabel(doc, 'Nguồn khách', true);
+  const customerSourceSelect = doc.createElement('select');
+  customerSourceSelect.className = 'ops-select ops-customer-source-select';
+  customerSourceSelect.setAttribute('data-field', 'customerSource');
+  customerSourceSelect.setAttribute('required', 'true');
+  customerSourceSelect.disabled = isPersonaReadOnly;
+  populateCustomerSourceSelect(doc, customerSourceSelect, state.customerSource);
+  customerSourceSelect.addEventListener('change', () => {
+    state.customerSource = normalizeStrictOrderCustomerSourceKey(customerSourceSelect.value);
+    resetSubmissionKey();
+  });
+  customerSourceField.append(customerSourceLabel, customerSourceSelect);
+
+  custGrid.append(custTypeField, retailField, ctvField, guestNameField, phoneField, customerSourceField);
 
   // Full-width inline "+ Tạo mới" Khách lẻ panel (không chặn chéo Sales — backend tự nối trùng SĐT đã xác minh vào cùng ID gốc)
   const createRetailPanel = mkEl('div', 'ops-inline-panel');
@@ -2527,36 +2619,49 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     }
   }
 
+  let activeCreateCustomerModal = null;
   openCreateCustBtn.addEventListener('click', () => {
     if (isPersonaReadOnly) return;
-    if (state.customerMode === 'RETAIL') {
-      state.showCreatePartner = false;
-      createPartnerPanel.hidden = true;
-      state.showCreateRetail = !state.showCreateRetail;
-      createRetailPanel.hidden = !state.showCreateRetail;
-      crDupSlot.hidden = true;
-      crDupSlot.innerHTML = '';
-      if (state.showCreateRetail) {
-        crNameInp.value = state.retailCustomerName || guestNameInput.value.trim();
-        crPhoneInp.value = state.guestPhone || '';
-        crEmailInp.value = '';
-        crNameInp.focus();
-      }
-    } else {
-      state.showCreateRetail = false;
-      createRetailPanel.hidden = true;
-      state.showCreatePartner = !state.showCreatePartner;
-      createPartnerPanel.hidden = !state.showCreatePartner;
-      cpDupSlot.hidden = true;
-      cpDupSlot.innerHTML = '';
-      if (state.showCreatePartner) {
-        cpSubTypeSel.value = state.partnerCustomerType === 'AGENCY' ? 'AGENCY' : 'CTV';
-        cpNameInp.value = state.ctvName || '';
-        cpPhoneInp.value = '';
-        cpEmailInp.value = '';
-        cpNameInp.focus();
-      }
+    if (activeCreateCustomerModal) {
+      activeCreateCustomerModal.close();
+      activeCreateCustomerModal = null;
     }
+    activeCreateCustomerModal = openOrderCreateCustomerModal({
+      doc,
+      hostEl,
+      initialCustomerType: state.customerMode === 'CTV_AGENCY' ? (state.partnerCustomerType || 'CTV') : 'RETAIL',
+      initialName: state.customerMode === 'CTV_AGENCY' ? (state.ctvName || '') : (state.retailCustomerName || guestNameInput.value.trim()),
+      initialPhone: state.guestPhone || '',
+      initialCustomerSource: state.customerSource || 'company',
+      client: ctx.client,
+      onToast: ctx.onToast,
+      onSelectCustomer: (cust) => {
+        const pickedSource = normalizeStrictOrderCustomerSourceKey(cust?.customerSource || cust?.sourceChannel || '');
+        if (pickedSource) {
+          state.customerSource = pickedSource;
+          customerSourceSelect.value = pickedSource;
+        }
+        const cType = normalizeQuickCustomerType(cust?.customerType);
+        if (cType === 'RETAIL') {
+          const createdName = String(cust?.defaultGuestRepName || cust?.aliasName || cust?.name || '').trim();
+          const createdPhone = String(cust?.phone || '').trim();
+          if (createdName) {
+            state.guestRepName = createdName;
+            guestNameInput.value = createdName;
+          }
+          if (createdPhone) {
+            state.guestPhone = createdPhone;
+            phoneInput.value = createdPhone;
+          }
+          applySelectedRetailCustomer(cust);
+        } else {
+          applySelectedPartner(cust);
+        }
+      },
+      onClose: () => {
+        activeCreateCustomerModal = null;
+      }
+    });
   });
 
   async function doRetailSearch(q) {
@@ -6921,6 +7026,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   emailToCcGrid.setAttribute('data-email-tocc-visible', 'true');
 
   const emailToCol = mkEl('div', 'ops-field');
+  emailToCol.setAttribute('data-email-row', 'to');
   const emailLabelRow = mkEl('div', 'ops-room-label-row');
   const emailLabel = mkEl('label', 'ops-label');
   const emailLabelText = mkEl('span', '', isCompactMobileOrderViewport(doc) ? 'To (Người nhận)' : 'To');
@@ -6947,8 +7053,12 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   emailToCol.append(emailLabelRow, emailInput);
 
   const emailCcCol = mkEl('div', 'ops-field');
+  emailCcCol.setAttribute('data-email-row', 'cc');
   const supplierCcLabel = makeRequiredLabel(doc, 'CC', false);
   supplierCcLabel.setAttribute('data-email-cc-label', 'true');
+  const supplierCcInputWrap = mkEl('div');
+  supplierCcInputWrap.style.minWidth = '0';
+  supplierCcInputWrap.style.width = '100%';
   const supplierCcInput = doc.createElement('input');
   supplierCcInput.type = 'text';
   supplierCcInput.className = 'ops-input';
@@ -6956,8 +7066,12 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   supplierCcInput.placeholder = 'sales@hotel.com';
   supplierCcInput.value = normalizeSupplierCcSemicolonT30(state.supplierCcText, state.bookingEmail || state.verifiedSupplierEmail) || state.supplierCcText;
   supplierCcInput.disabled = isPersonaReadOnly;
+  const supplierCcWrapList = mkEl('div', 'ops-email-cc-chips');
+  supplierCcWrapList.setAttribute('data-email-cc-wrap-list', 'true');
+  renderEmailCcWrapChips(doc, supplierCcWrapList, supplierCcInput.value, state.bookingEmail);
   supplierCcInput.addEventListener('input', () => {
     state.supplierCcText = supplierCcInput.value;
+    renderEmailCcWrapChips(doc, supplierCcWrapList, supplierCcInput.value, emailInput.value);
     resetSubmissionKey();
   });
   supplierCcInput.addEventListener('blur', () => {
@@ -6966,10 +7080,21 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       supplierCcInput.value = formatted;
       state.supplierCcText = formatted;
     }
+    renderEmailCcWrapChips(doc, supplierCcWrapList, supplierCcInput.value, emailInput.value);
   });
-  emailCcCol.append(supplierCcLabel, supplierCcInput);
+  supplierCcInputWrap.append(supplierCcInput, supplierCcWrapList);
+  emailCcCol.append(supplierCcLabel, supplierCcInputWrap);
 
   emailToCcGrid.append(emailToCol, emailCcCol);
+
+  const mobileQuickSendEmailBtn = mkEl('button', 'ops-qv10-mobile-send-email-btn', 'Gửi email');
+  mobileQuickSendEmailBtn.type = 'button';
+  mobileQuickSendEmailBtn.setAttribute('data-action', 'mobile-quick-send-email');
+  mobileQuickSendEmailBtn.disabled = isPersonaReadOnly;
+  mobileQuickSendEmailBtn.addEventListener('click', () => {
+    if (isPersonaReadOnly) return;
+    submitOrder({ openEmailAfter: true });
+  });
 
   const emailField = mkEl('div', 'ops-field');
   const noteLabel = makeRequiredLabel(doc, 'Ghi chú cho nhà cung cấp', false);
@@ -7028,7 +7153,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   quickPilotSimRow.append(quickSimOkBtn, quickSimErrBtn);
 
   emailFootRow.append(quickPilotSimRow, useLastRecipientBtn);
-  emailField.append(emailToCcGrid, noteLabel, noteTextarea, voucherEmailPreviewBox, emailFootRow);
+  emailField.append(emailToCcGrid, mobileQuickSendEmailBtn, noteLabel, noteTextarea, voucherEmailPreviewBox, emailFootRow);
   emailNccCard.append(emailNccHead, emailField);
 
   // Ghi chú nội bộ card (matching Desktop mockup right next to Email NCC)
@@ -7131,6 +7256,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
 
   function updateEmailHint() {
     syncQuickEmailActionsVisibility();
+    renderEmailCcWrapChips(doc, supplierCcWrapList, state.supplierCcText, state.bookingEmail);
     if (state.verifiedSupplierEmail && state.bookingEmail.toLowerCase() === state.verifiedSupplierEmail.toLowerCase()) {
       const ccNote = state.verifiedSupplierCc.length ? ` (+${state.verifiedSupplierCc.length} CC)` : '';
       const verifiedStatusLbl = state.verifiedSupplierEmailStatusLabel || 'Đã xác minh';
@@ -7308,6 +7434,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       const sEmailStrip = mkEl('div', 'ops-v58-svc-email-strip');
       sEmailStrip.setAttribute('data-email-tocc-visible', 'true');
       const sToCol = mkEl('div', 'ops-field');
+      sToCol.setAttribute('data-email-row', 'to');
       const sToInp = doc.createElement('input');
       sToInp.type = 'email';
       sToInp.className = 'ops-input';
@@ -7322,6 +7449,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       sToCol.append(makeRequiredLabel(doc, isCompactMobileOrderViewport(doc) ? 'To (Người nhận)' : 'To', false), sToInp);
 
       const sCcCol = mkEl('div', 'ops-field');
+      sCcCol.setAttribute('data-email-row', 'cc');
       const sCcInp = doc.createElement('input');
       sCcInp.type = 'text';
       sCcInp.className = 'ops-input';
@@ -7329,11 +7457,15 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       sCcInp.placeholder = 'sales@hotel.com';
       sCcInp.value = svc.supplierCcText;
       sCcInp.disabled = isPersonaReadOnly;
+      const sCcChips = mkEl('div', 'ops-email-cc-chips');
+      sCcChips.setAttribute('data-email-cc-wrap-list', 'true');
+      renderEmailCcWrapChips(doc, sCcChips, svc.supplierCcText, svc.bookingEmail);
       sCcInp.addEventListener('input', () => {
         svc.supplierCcText = sCcInp.value;
+        renderEmailCcWrapChips(doc, sCcChips, svc.supplierCcText, svc.bookingEmail);
         resetSubmissionKey();
       });
-      sCcCol.append(makeRequiredLabel(doc, 'CC', false), sCcInp);
+      sCcCol.append(makeRequiredLabel(doc, 'CC', false), sCcInp, sCcChips);
       sEmailStrip.append(sToCol, sCcCol);
 
       const syncExtraSupMeta = () => {
@@ -7929,6 +8061,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   const payableTotalVal = mPayable.val;
 
   const mProfit = mkMetric('Lợi nhuận', 'data-summary-profit-value', 'Chờ NET', 'ops-v58-metric-teal');
+  mProfit.col.classList.add('ops-v58-metric-profit-box');
   const profitLine = mProfit.val;
   const profitSrPrefix = mkEl('span', 'ops-sr-only', 'Lợi nhuận: ');
   const profitAmountSpan = mkEl('span', '', 'Chờ NET');
@@ -8214,6 +8347,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     saveOnlyBtn.disabled = isPersonaReadOnly || state.submitting || qtyBlocked;
     saveAndEmailBtn.disabled = isPersonaReadOnly || state.submitting || qtyBlocked;
     serviceSendEmailBtn.disabled = isPersonaReadOnly || state.submitting || qtyBlocked;
+    mobileQuickSendEmailBtn.disabled = isPersonaReadOnly || state.submitting || qtyBlocked;
     if (!state.submitting) {
       if (isA) saveAndEmailBtn.textContent = 'Soạn email';
       else if (isC) saveAndEmailBtn.textContent = 'Soạn & gửi (Chờ gắn đơn)';
@@ -9227,8 +9361,14 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       guestNameInput.focus();
       return;
     }
+    const cleanCustomerSource = normalizeStrictOrderCustomerSourceKey(state.customerSource);
+    if (!cleanCustomerSource) {
+      showError('Vui lòng chọn Nguồn khách hàng (*).');
+      customerSourceSelect.focus();
+      return;
+    }
     if (state.customerMode === 'CTV_AGENCY' && !ctvInput.value.trim() && !state.ctvUnidentified) {
-      showError('Vui lòng chọn hoặc nhập Cộng tác viên/Đại lý.');
+      showError('Vui lòng chọn Khách hàng CTV/Đại lý (*).');
       ctvInput.focus();
       return;
     }
@@ -9597,6 +9737,9 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       agencyId: isPartnerMode && payloadCustomerType === 'AGENCY' ? (state.agencyId || state.partnerCustomerId || '') : '',
       guestRepName,
       guestPhone: state.guestPhone,
+      customerSource: cleanCustomerSource,
+      customerSourceLabel: getOrderCustomerSourceLabel(cleanCustomerSource),
+      strictCustomerSource: true,
       payerName: cleanPartnerName,
       guestNote: state.guestNote,
       internalNote: state.internalNote.trim(),
@@ -9804,6 +9947,10 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   return () => {
     destroyed = true;
     collapseQuickInlineQr();
+    if (activeCreateCustomerModal) {
+      activeCreateCustomerModal.close();
+      activeCreateCustomerModal = null;
+    }
     clearTimeout(customerSearchTimer);
     clearTimeout(retailSearchTimer);
     clearTimeout(partnerSearchTimer);

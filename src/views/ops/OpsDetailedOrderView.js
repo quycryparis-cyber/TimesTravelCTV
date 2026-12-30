@@ -54,6 +54,491 @@ import {
   validateBedConfigsSum,
   formatBedConfigsSummaryVi
 } from './OpsBedSplitHelper.js';
+import {
+  validatePaymentScheduleAgainstRemaining,
+  formatDateDdMmYyyy,
+  parseDateDdMmYyyyToIso
+} from '../../utils/OpsVatShared.js';
+
+export const ORDER_CUSTOMER_SOURCES_6 = Object.freeze([
+  Object.freeze({ key: 'company', label: 'Nguồn công ty' }),
+  Object.freeze({ key: 'personal', label: 'Nguồn cá nhân' }),
+  Object.freeze({ key: 'online_web', label: 'Nguồn online (từ Web)' }),
+  Object.freeze({ key: 'tiktok', label: 'Nguồn TikTok' }),
+  Object.freeze({ key: 'fanpage', label: 'Nguồn Fanpage' }),
+  Object.freeze({ key: 'zalo_oa', label: 'Nguồn Zalo OA' })
+]);
+
+const ORDER_CUSTOMER_SOURCE_LABELS_MAP = Object.freeze({
+  company: 'Nguồn công ty',
+  personal: 'Nguồn cá nhân',
+  online_web: 'Nguồn online (từ Web)',
+  tiktok: 'Nguồn TikTok',
+  fanpage: 'Nguồn Fanpage',
+  zalo_oa: 'Nguồn Zalo OA'
+});
+
+export function normalizeStrictOrderCustomerSourceKey(raw) {
+  const f = String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  if (!f || f === 'all' || f === 'tat ca' || f === 'outside web' || f === 'ngoai web') return '';
+  if (f === 'company' || f === 'nguon cong ty' || f === 'cong ty' || f === 'cty') return 'company';
+  if (f === 'personal' || f === 'nguon ca nhan' || f === 'ca nhan') return 'personal';
+  if (f === 'online web' || f === 'online' || f === 'web' || f === 'nguon online' || f === 'nguon online tu web' || f === 'tu web') return 'online_web';
+  if (f === 'tiktok' || f === 'nguon tiktok') return 'tiktok';
+  if (f === 'fanpage' || f === 'nguon fanpage' || f === 'facebook' || f === 'fb') return 'fanpage';
+  if (f === 'zalo oa' || f === 'nguon zalo oa' || f === 'zalo') return 'zalo_oa';
+  return '';
+}
+
+export function getOrderCustomerSourceLabel(rawKey) {
+  const k = normalizeStrictOrderCustomerSourceKey(rawKey);
+  return k ? (ORDER_CUSTOMER_SOURCE_LABELS_MAP[k] || '') : '';
+}
+
+export function resolveInitialOrderCustomerSource(params = {}) {
+  const p = params && typeof params === 'object' ? params : {};
+  if (Object.prototype.hasOwnProperty.call(p, 'customerSource')) {
+    return normalizeStrictOrderCustomerSourceKey(p.customerSource);
+  }
+  const ch = String(p.sourceChannel || '').trim().toLowerCase();
+  if (p.sourceCtvRequestId || p.fromWebRequest === true || ch === 'web' || ch === 'online_web') {
+    return 'online_web';
+  }
+  return 'company';
+}
+
+export function populateCustomerSourceSelect(doc, selectEl, selectedKey = '') {
+  if (!doc || !selectEl) return;
+  selectEl.innerHTML = '';
+  for (const src of ORDER_CUSTOMER_SOURCES_6) {
+    const opt = doc.createElement('option');
+    opt.value = src.key;
+    opt.textContent = src.label;
+    selectEl.appendChild(opt);
+  }
+  const norm = normalizeStrictOrderCustomerSourceKey(selectedKey);
+  if (norm) {
+    selectEl.value = norm;
+  } else {
+    selectEl.value = '';
+    selectEl.selectedIndex = -1;
+  }
+}
+
+export function renderEmailCcWrapChips(doc, containerEl, ccText = '', primaryTo = '') {
+  if (!doc || !containerEl) return;
+  const normalized = normalizeSupplierCcText(ccText, primaryTo);
+  const items = normalized ? normalized.split('; ').filter(Boolean) : [];
+  containerEl.innerHTML = '';
+  if (items.length < 2) {
+    containerEl.hidden = true;
+    return;
+  }
+  containerEl.hidden = false;
+  for (const email of items) {
+    const chip = doc.createElement('span');
+    chip.className = 'ops-email-cc-chip';
+    chip.textContent = email;
+    containerEl.appendChild(chip);
+  }
+}
+
+function ensureCreateCustomerModalStyles(doc) {
+  if (!doc || !doc.head) return;
+  if (doc.head.querySelector('style[data-tt-ops-inline-style="ops-create-customer-modal-t35"]')) return;
+  const st = doc.createElement('style');
+  st.setAttribute('data-tt-ops-inline-style', 'ops-create-customer-modal-t35');
+  st.textContent = [
+    '.ops-cm-backdrop{position:fixed;inset:0;z-index:1300;background:rgba(15,23,42,.48);display:flex;align-items:center;justify-content:center;padding:16px}',
+    '.ops-cm-dialog{width:100%;max-width:540px;max-height:92vh;overflow-y:auto;background:#FFFFFF;border:1px solid #E2E6E1;border-radius:16px;padding:18px 20px;box-shadow:0 20px 44px rgba(15,23,42,.22);display:flex;flex-direction:column;gap:12px;box-sizing:border-box}',
+    '.ops-cm-head{display:flex;align-items:center;justify-content:space-between;gap:12px}',
+    '.ops-cm-title{margin:0;font-size:18px;font-weight:800;color:#164637}',
+    '.ops-cm-close{border:0;background:transparent;color:#475569;font-size:22px;line-height:1;width:32px;height:32px;border-radius:8px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0}',
+    '.ops-cm-close:hover{background:#F1F5F9;color:#0F172A}',
+    '.ops-cm-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}',
+    '.ops-cm-field{display:flex;flex-direction:column;gap:4px;min-width:0}',
+    '.ops-cm-field-type,.ops-cm-field-name{grid-column:1 / -1}',
+    '@media (min-width:640px){.ops-cm-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.ops-cm-field-type,.ops-cm-field-name{grid-column:auto}}',
+    '.ops-cm-label{font-size:12.5px;font-weight:700;color:#334155}',
+    '.ops-cm-req-star{color:#C81E4E;font-weight:800}',
+    '.ops-cm-helper-req{font-size:12.5px;font-weight:700;color:#C81E4E;margin:0}',
+    '.ops-cm-helper-dup{font-size:12px;color:#64748B;margin:0}',
+    '.ops-cm-divider{border:0;border-top:1px solid #E5E7EB;margin:2px 0}',
+    '.ops-cm-foot{display:grid;grid-template-columns:minmax(84px,.32fr) minmax(0,1fr);gap:10px;align-items:center}',
+    '@media (min-width:640px){.ops-cm-foot{display:flex;justify-content:flex-end;gap:10px}}',
+    '.ops-cm-btn-cancel{border:1px solid #CBD5E1;background:#FFFFFF;color:#0F172A;font-size:13.5px;font-weight:700;border-radius:10px;padding:10px 18px;min-height:42px;cursor:pointer}',
+    '.ops-cm-btn-cancel:hover{background:#F8FAFC}',
+    '.ops-cm-btn-submit{border:0;background:#1B4D3E;color:#FFFFFF;font-size:13.5px;font-weight:800;border-radius:10px;padding:10px 22px;min-height:42px;cursor:pointer}',
+    '.ops-cm-btn-submit:hover:not(:disabled){background:#133A2E}',
+    '.ops-cm-btn-submit:disabled{opacity:.55;cursor:not-allowed}',
+    '.ops-customer-source-select{background:#E8F3EC!important;border:1px solid #8EBCA7!important;color:#164637!important;font-weight:700!important}',
+    '.ops-customer-source-select:focus{background:#E2F2E8!important;border-color:#1B4D3E!important}',
+    '.ops-email-cc-chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:4px}',
+    '.ops-email-cc-chip{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;background:#F1F5F9;border:1px solid #E2E8F0;color:#334155;font-size:11.5px;font-weight:600;max-width:100%;overflow-wrap:anywhere}'
+  ].join('\n');
+  doc.head.appendChild(st);
+}
+
+/**
+ * M35.17 (IMG_17 Desktop & Mobile): Unified in-place "+ Tạo khách mới" Modal.
+ * Strictly requires 4 fields: Loại khách *, Tên khách *, Điện thoại *, Nguồn khách * (6 canonical sources, no 'Tất cả').
+ * Calls ops-customers with strictRequired: true, enforces duplicate phone check, and fills active order form directly.
+ */
+export function openOrderCreateCustomerModal({
+  doc: docArg,
+  hostEl = null,
+  initialCustomerType = 'RETAIL',
+  initialName = '',
+  initialPhone = '',
+  initialCustomerSource = 'company',
+  client = null,
+  onSelectCustomer = () => {},
+  onToast = () => {},
+  onClose = () => {}
+} = {}) {
+  const doc = docArg || globalThis.document;
+  ensureCreateCustomerModalStyles(doc);
+  let closed = false;
+  let submitting = false;
+
+  const backdrop = doc.createElement('div');
+  backdrop.className = 'ops-cm-backdrop';
+  backdrop.setAttribute('data-create-customer-modal', 'true');
+  backdrop.setAttribute('role', 'dialog');
+  backdrop.setAttribute('aria-modal', 'true');
+  backdrop.setAttribute('aria-label', 'Tạo khách mới');
+
+  const dialog = doc.createElement('div');
+  dialog.className = 'ops-cm-dialog';
+  dialog.setAttribute('data-create-customer-dialog', 'true');
+
+  function close() {
+    if (closed) return;
+    closed = true;
+    doc.removeEventListener('keydown', onEsc);
+    if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+    onClose();
+  }
+  function onEsc(ev) {
+    if (ev.key === 'Escape') close();
+  }
+  doc.addEventListener('keydown', onEsc);
+  backdrop.addEventListener('click', (ev) => {
+    if (ev.target === backdrop) close();
+  });
+
+  const head = doc.createElement('div');
+  head.className = 'ops-cm-head';
+  const titleEl = doc.createElement('h3');
+  titleEl.className = 'ops-cm-title';
+  titleEl.textContent = 'Tạo khách mới';
+  const closeBtn = doc.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'ops-cm-close';
+  closeBtn.setAttribute('aria-label', 'Đóng');
+  closeBtn.setAttribute('data-action', 'close-create-customer-modal');
+  closeBtn.textContent = '\u00d7';
+  closeBtn.addEventListener('click', close);
+  head.append(titleEl, closeBtn);
+
+  const mkModalLabel = (text, required = false) => {
+    const lbl = doc.createElement('label');
+    lbl.className = 'ops-cm-label';
+    lbl.appendChild(doc.createTextNode(text));
+    if (required) {
+      const star = doc.createElement('span');
+      star.className = 'ops-cm-req-star ops-req-star';
+      star.setAttribute('aria-hidden', 'true');
+      star.textContent = ' *';
+      lbl.appendChild(star);
+    }
+    return lbl;
+  };
+
+  const gridEl = doc.createElement('div');
+  gridEl.className = 'ops-cm-grid';
+
+  // 1. Loại khách *
+  const typeWrap = doc.createElement('div');
+  typeWrap.className = 'ops-cm-field ops-cm-field-type';
+  const typeSel = doc.createElement('select');
+  typeSel.className = 'ops-select';
+  typeSel.setAttribute('data-modal-field', 'customerType');
+  for (const optDef of [
+    { value: 'RETAIL', label: 'Khách lẻ' },
+    { value: 'CTV', label: 'CTV/Đại lý' },
+    { value: 'AGENCY', label: 'Đại lý' }
+  ]) {
+    const o = doc.createElement('option');
+    o.value = optDef.value;
+    o.textContent = optDef.label;
+    typeSel.appendChild(o);
+  }
+  const initTypeNorm = normalizeDetailedCustomerType(initialCustomerType);
+  typeSel.value = initTypeNorm === 'AGENCY' ? 'AGENCY' : (initTypeNorm === 'CTV' ? 'CTV' : 'RETAIL');
+  typeWrap.append(mkModalLabel('Loại khách', true), typeSel);
+
+  // 2. Tên khách *
+  const nameWrap = doc.createElement('div');
+  nameWrap.className = 'ops-cm-field ops-cm-field-name';
+  const nameInp = doc.createElement('input');
+  nameInp.type = 'text';
+  nameInp.className = 'ops-input';
+  nameInp.setAttribute('data-modal-field', 'name');
+  nameInp.placeholder = 'Nguyễn Minh Anh';
+  nameInp.value = String(initialName || '').trim();
+  nameWrap.append(mkModalLabel('Tên khách', true), nameInp);
+
+  // 3. Điện thoại *
+  const phoneWrap = doc.createElement('div');
+  phoneWrap.className = 'ops-cm-field';
+  const phoneInp = doc.createElement('input');
+  phoneInp.type = 'tel';
+  phoneInp.className = 'ops-input';
+  phoneInp.setAttribute('data-modal-field', 'phone');
+  phoneInp.placeholder = 'Nhập SĐT';
+  phoneInp.value = String(initialPhone || '').trim();
+  phoneWrap.append(mkModalLabel('Điện thoại', true), phoneInp);
+
+  // 4. Nguồn khách *
+  const srcWrap = doc.createElement('div');
+  srcWrap.className = 'ops-cm-field';
+  const srcSel = doc.createElement('select');
+  srcSel.className = 'ops-select ops-customer-source-select';
+  srcSel.setAttribute('data-modal-field', 'customerSource');
+  populateCustomerSourceSelect(doc, srcSel, normalizeStrictOrderCustomerSourceKey(initialCustomerSource) || 'company');
+  srcWrap.append(mkModalLabel('Nguồn khách', true), srcSel);
+
+  // 5. Email (optional)
+  const emailWrap = doc.createElement('div');
+  emailWrap.className = 'ops-cm-field';
+  const emailInp = doc.createElement('input');
+  emailInp.type = 'email';
+  emailInp.className = 'ops-input';
+  emailInp.setAttribute('data-modal-field', 'email');
+  emailInp.placeholder = 'Nhập email';
+  emailWrap.append(mkModalLabel('Email', false), emailInp);
+
+  // 6. Ngày sinh (optional, dd/mm/yyyy)
+  const dobWrap = doc.createElement('div');
+  dobWrap.className = 'ops-cm-field';
+  const dobInp = doc.createElement('input');
+  dobInp.type = 'text';
+  dobInp.className = 'ops-input';
+  dobInp.setAttribute('data-modal-field', 'birthDate');
+  dobInp.placeholder = 'dd/mm/yyyy';
+  dobWrap.append(mkModalLabel('Ngày sinh', false), dobInp);
+
+  gridEl.append(typeWrap, nameWrap, phoneWrap, srcWrap, emailWrap, dobWrap);
+
+  const errEl = doc.createElement('div');
+  errEl.className = 'ops-alert ops-alert-red';
+  errEl.setAttribute('data-modal-error', 'true');
+  errEl.setAttribute('role', 'alert');
+  errEl.style.margin = '0';
+  errEl.hidden = true;
+
+  const dupEl = doc.createElement('div');
+  dupEl.setAttribute('data-modal-duplicate-review', 'true');
+  dupEl.hidden = true;
+
+  const helperReq = doc.createElement('p');
+  helperReq.className = 'ops-cm-helper-req';
+  helperReq.textContent = '* Thông tin bắt buộc';
+
+  const helperDup = doc.createElement('p');
+  helperDup.className = 'ops-cm-helper-dup';
+  helperDup.textContent = 'Kiểm tra trùng hồ sơ theo số điện thoại trước khi tạo.';
+
+  const divider = doc.createElement('hr');
+  divider.className = 'ops-cm-divider';
+
+  const foot = doc.createElement('div');
+  foot.className = 'ops-cm-foot';
+  const cancelBtn = doc.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'ops-cm-btn-cancel';
+  cancelBtn.setAttribute('data-action', 'cancel-create-customer-modal');
+  cancelBtn.textContent = 'Hủy';
+  cancelBtn.addEventListener('click', close);
+
+  const submitBtn = doc.createElement('button');
+  submitBtn.type = 'button';
+  submitBtn.className = 'ops-cm-btn-submit';
+  submitBtn.setAttribute('data-action', 'submit-create-customer-modal');
+  submitBtn.textContent = 'Tạo khách';
+
+  function setModalError(msg) {
+    if (!msg) {
+      errEl.hidden = true;
+      errEl.textContent = '';
+      return;
+    }
+    errEl.hidden = false;
+    errEl.textContent = msg;
+  }
+
+  submitBtn.addEventListener('click', async () => {
+    if (submitting || closed) return;
+    setModalError('');
+    dupEl.hidden = true;
+    dupEl.innerHTML = '';
+
+    const cType = String(typeSel.value || '').trim().toUpperCase();
+    const cName = nameInp.value.trim();
+    const cPhone = phoneInp.value.trim();
+    const phoneDigits = cPhone.replace(/\D+/g, '');
+    const cSource = normalizeStrictOrderCustomerSourceKey(srcSel.value);
+    const cEmail = emailInp.value.trim();
+    const cDobRaw = dobInp.value.trim();
+
+    if (!cType) {
+      setModalError('Vui lòng chọn Loại khách (*).');
+      typeSel.focus();
+      return;
+    }
+    if (!cName) {
+      setModalError('Vui lòng nhập Tên khách (*).');
+      nameInp.focus();
+      return;
+    }
+    if (phoneDigits.length < 8) {
+      setModalError('Vui lòng nhập Số điện thoại hợp lệ (tối thiểu 8 chữ số).');
+      phoneInp.focus();
+      return;
+    }
+    if (!cSource) {
+      setModalError('Vui lòng chọn Nguồn khách (*).');
+      srcSel.focus();
+      return;
+    }
+    if (cEmail && !cEmail.includes('@')) {
+      setModalError('Email khách hàng không hợp lệ.');
+      emailInp.focus();
+      return;
+    }
+    let birthDateIso = '';
+    if (cDobRaw) {
+      birthDateIso = parseDateDdMmYyyyToIso(cDobRaw);
+      if (!birthDateIso) {
+        setModalError('Ngày sinh không hợp lệ. Vui lòng nhập theo định dạng dd/mm/yyyy.');
+        dobInp.focus();
+        return;
+      }
+    }
+
+    if (!client || typeof client.createCustomer !== 'function') {
+      setModalError('Không tìm thấy API tạo khách hàng.');
+      return;
+    }
+
+    submitting = true;
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Đang tạo...';
+    try {
+      const res = await client.createCustomer({
+        strictRequired: true,
+        customerType: cType,
+        name: cName,
+        aliasName: cName,
+        defaultGuestRepName: cName,
+        ctvName: cType !== 'RETAIL' ? cName : '',
+        phone: cPhone,
+        customerSource: cSource,
+        email: cEmail,
+        birthDate: birthDateIso
+      });
+      if (closed) return;
+      const created = res?.customer || res?.data || res || {};
+      const resolvedType = normalizeDetailedCustomerType(created.customerType || cType);
+      const resolvedSource = normalizeStrictOrderCustomerSourceKey(created.customerSource || cSource) || cSource;
+      onSelectCustomer({
+        ...created,
+        customerId: created.customerId || created.id || '',
+        profileCode: created.profileCode || created.customerCode || '',
+        customerType: resolvedType,
+        aliasName: created.aliasName || created.displayName || cName,
+        defaultGuestRepName: created.defaultGuestRepName || cName,
+        ctvName: resolvedType !== 'RETAIL' ? (created.ctvName || created.name || cName) : '',
+        name: created.name || cName,
+        phone: created.phone || cPhone,
+        customerSource: resolvedSource,
+        email: created.email || cEmail,
+        birthDate: created.birthDate || birthDateIso
+      });
+      onToast?.(res?.notice || 'Đã tạo khách mới và điền thẳng vào đơn.', 'success');
+      close();
+    } catch (err) {
+      if (closed) return;
+      const errCode = String(err?.code || err?.payload?.error || '');
+      if (err?.status === 409 || errCode === 'CUSTOMER_ALREADY_IN_YOUR_LIST' || errCode === 'DUPLICATE_PHONE_REVIEW') {
+        const existingList = Array.isArray(err?.payload?.existingCustomers)
+          ? err.payload.existingCustomers
+          : (Array.isArray(err?.payload?.matches) ? err.payload.matches : []);
+        if (existingList.length) {
+          dupEl.hidden = false;
+          const warn = doc.createElement('div');
+          warn.className = 'ops-alert ops-alert-amber';
+          warn.style.margin = '0';
+          const wTitle = doc.createElement('div');
+          wTitle.style.fontWeight = '700';
+          wTitle.textContent = err?.message || 'Số điện thoại này đã tồn tại — chọn dùng hồ sơ cũ:';
+          warn.appendChild(wTitle);
+          for (const ex of existingList) {
+            const row = doc.createElement('div');
+            row.style.display = 'flex';
+            row.style.alignItems = 'center';
+            row.style.justifyContent = 'space-between';
+            row.style.gap = '8px';
+            row.style.marginTop = '6px';
+            const info = doc.createElement('span');
+            info.style.fontSize = '12.5px';
+            const exCode = ex.profileCode || ex.customerCode || ex.customerId || '';
+            const exName = ex.aliasName || ex.ctvName || ex.defaultGuestRepName || ex.name || 'Hồ sơ cũ';
+            info.textContent = `${exName} \u00b7 ${formatDetailedCustomerTypeLabel(ex.customerType)}${exCode ? ` \u00b7 ${exCode}` : ''} \u00b7 ${ex.phone || cPhone}`;
+            const useBtn = doc.createElement('button');
+            useBtn.type = 'button';
+            useBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+            useBtn.setAttribute('data-action', 'use-existing-modal-customer');
+            useBtn.textContent = 'Dùng hồ sơ này';
+            useBtn.addEventListener('click', () => {
+              onSelectCustomer(ex);
+              close();
+            });
+            row.append(info, useBtn);
+            warn.appendChild(row);
+          }
+          dupEl.appendChild(warn);
+        } else {
+          const exCode = err?.payload?.existingProfileCode ? ` (${err.payload.existingProfileCode})` : '';
+          setModalError(err?.message || `Số điện thoại này đã có trong danh sách khách hàng${exCode}. Vui lòng chọn từ ô tìm kiếm.`);
+        }
+      } else {
+        setModalError(err?.message || 'Không thể tạo hồ sơ khách hàng.');
+      }
+    } finally {
+      if (!closed) {
+        submitting = false;
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Tạo khách';
+      }
+    }
+  });
+
+  foot.append(cancelBtn, submitBtn);
+  dialog.append(head, gridEl, errEl, dupEl, helperReq, helperDup, divider, foot);
+  backdrop.appendChild(dialog);
+  (doc.body || hostEl).appendChild(backdrop);
+  if (typeof nameInp.focus === 'function') nameInp.focus();
+
+  return { close, element: backdrop, dialog };
+}
 
 export const DETAILED_SERVICE_GROUPS_V10 = Object.freeze([
   Object.freeze({
@@ -766,8 +1251,8 @@ function ensureDetailedV10Styles(doc) {
     '.ops-do-stepper input{border:0!important;box-shadow:none!important;text-align:center;width:100%;min-width:0;padding:4px 2px!important;min-height:36px;height:36px!important;font-weight:700;background:transparent}',
     '.ops-do-age-slots-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:6px}',
     '.ops-do-add-svc-wrap{display:flex;flex-direction:column;gap:10px;width:100%}',
-    '.ops-do-add-svc-btn{width:100%;border:1px solid #B7E4C7;background:#EDF8F2;color:#0F5132;padding:11px 16px;border-radius:12px;font-weight:700;font-size:14px;cursor:pointer;text-align:center}',
-    '.ops-do-add-svc-btn:hover:not(:disabled){background:#DFF3E8;border-color:#86EFAC}',
+    '.ops-do-add-svc-btn{width:100%;border:1px solid #1B4D3E;background:#1B4D3E;color:#FFFFFF;padding:11px 16px;border-radius:12px;font-weight:700;font-size:14px;cursor:pointer;text-align:center}',
+    '.ops-do-add-svc-btn:hover:not(:disabled){background:#133A2E;border-color:#133A2E}',
     '.ops-do-svc-picker{background:#FFFFFF;border:1px solid #D1D5DB;border-radius:14px;padding:14px 16px;box-shadow:0 8px 24px rgba(15,23,42,.08);display:flex;flex-direction:column;gap:12px}',
     '.ops-do-svc-picker-head{display:flex;align-items:center;justify-content:space-between;gap:8px}',
     '.ops-do-svc-picker-groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}',
@@ -821,7 +1306,16 @@ function ensureDetailedV10Styles(doc) {
     '.ops-do-util-head{display:flex;align-items:center;justify-content:space-between;gap:10px}',
     '.ops-do-util-title{font-size:14px;font-weight:800;color:#0F3D2E}',
     '.ops-do-sched-list{display:flex;flex-direction:column;gap:8px;margin-top:8px}',
-    '.ops-do-sched-row{display:grid;grid-template-columns:minmax(115px,1fr) minmax(110px,1fr) minmax(0,1.4fr) 30px;gap:6px;align-items:center}',
+    '.ops-do-sched-head-cols{display:none}',
+    '.ops-do-sched-row{display:grid;grid-template-columns:56px minmax(105px,1fr) minmax(105px,1fr) minmax(0,1.25fr) 30px;gap:6px;align-items:center}',
+    '.ops-do-sched-badge{font-size:12px;font-weight:700;color:#164637;background:#E8F3EC;border:1px solid #C5DDD0;border-radius:8px;padding:6px 6px;text-align:center;white-space:nowrap}',
+    '.ops-do-sched-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:8px 10px;border-radius:10px;background:#F3F8F5;border:1px solid #C5DDD0;font-size:12px}',
+    '.ops-do-sched-summary-item{display:flex;flex-direction:column;gap:2px;min-width:0}',
+    '.ops-do-sched-summary-item span{color:#475569;font-size:11.5px;font-weight:600}',
+    '.ops-do-sched-summary-item strong{color:#164637;font-size:13px;font-weight:800;font-variant-numeric:tabular-nums}',
+    '.ops-do-sched-summary-item.is-over strong{color:#C81E4E}',
+    '.ops-do-sched-warning{background:#FEF2F2;border:1px solid #FECACA;color:#B91C1C;border-radius:10px;padding:8px 10px;font-size:12.5px;font-weight:700}',
+    '.ops-do-sched-warning[hidden]{display:none!important}',
     '.ops-do-voucher-panel{background:#F8FAFC;border:1px solid #CBD5E1;border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:8px;margin-top:8px}',
     '.ops-do-voucher-item{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid #E2E8F0;border-radius:9px;background:#FFFFFF;cursor:pointer}',
     '.ops-do-voucher-item.is-selected{border-color:#0F766E;background:#ECFDF5}',
@@ -842,8 +1336,8 @@ function ensureDetailedV10Styles(doc) {
     '.ops-do-email-mobile-btn:disabled{opacity:.55;cursor:not-allowed}',
     '.ops-do-remaining-qr-box{background:#E8F6EE;border:1px solid #B7E4CC;border-radius:12px;padding:10px 12px;margin:4px 0;align-items:center;justify-content:space-between;gap:10px}',
     '.ops-do-remaining-qr-left{display:flex;flex-direction:column;gap:2px;min-width:0}',
-    '.ops-do-inline-qr-trigger{background:#FFFFFF;border:1px solid #76B89A;color:#0F4F3C;border-radius:10px;padding:7px 16px;font-size:13.5px;font-weight:700;cursor:pointer;white-space:nowrap;flex-shrink:0}',
-    '.ops-do-inline-qr-trigger:hover:not(:disabled){background:#F2FBF6;border-color:#0F4F3C}',
+    '.ops-do-inline-qr-trigger{background:#1B4D3E;border:1px solid #1B4D3E;color:#FFFFFF;border-radius:10px;padding:7px 16px;font-size:13.5px;font-weight:700;cursor:pointer;white-space:nowrap;flex-shrink:0}',
+    '.ops-do-inline-qr-trigger:hover:not(:disabled){background:#133A2E;border-color:#133A2E}',
     '.ops-do-inline-qr-trigger:disabled{opacity:.55;cursor:not-allowed}',
     '.ops-do-inline-qr-slot{margin:8px 0 4px}',
     '@media (max-width:1023px){.ops-do-grid{grid-template-columns:minmax(0,1fr)}.ops-do-svc-picker-groups{grid-template-columns:1fr}.ops-do-sum-toggle{display:inline-flex}.ops-do-sum-details.is-mobile-collapsed{display:none}.ops-do-rooms-total-inline{width:100%;padding-top:4px}.ops-do-sched-row{grid-template-columns:repeat(2,minmax(0,1fr))}.ops-do-svc-head-acts [data-action="toggle-service-email"]{display:none!important}}'
@@ -867,8 +1361,9 @@ function ensureDetailedDesktopT30Styles(doc) {
     '.ops-do-topbar [data-attach-later-label="true"]{width:auto!important;min-height:36px!important;font-size:12px;color:#1F2937;white-space:nowrap;flex-shrink:0}',
     '.ops-do-guest-desktop-row{display:flex;flex-direction:column;gap:10px}',
     '.ops-do-guest-row1{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}',
-    '.ops-do-guest-row2{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}',
-    '.ops-do-order-name-field{width:100%;min-width:0}',
+    '.ops-do-guest-row1 [data-guest-rep-field="true"]{grid-column:1 / -1}',
+    '.ops-do-guest-row2{display:flex;flex-direction:column;gap:10px}',
+    '.ops-do-order-name-field{width:100%;min-width:0;order:-1}',
     '.ops-do-guest-title{display:block!important;font-size:15px;font-weight:800;color:#0F3D2E}',
     '.ops-do-guest-card:not(.is-collapsed) .ops-do-guest-summary-line{display:none}',
     '.ops-do-guest-card [data-action="toggle-guest-edit"]{display:none}',
@@ -905,8 +1400,10 @@ function ensureDetailedDesktopT30Styles(doc) {
     '.ops-do-guest-summary-row{gap:10px;align-items:center}',
     '.ops-do-guest-card [data-action="quick-create-customer"]{color:#A91D3A;font-size:12.5px;font-weight:700;padding:2px 4px}',
     '.ops-do-guest-editor{margin-top:8px;gap:8px}',
-    '.ops-do-guest-desktop-row{display:grid;grid-template-columns:minmax(98px,.88fr) minmax(126px,1.22fr) minmax(134px,1.34fr) minmax(102px,.95fr) 62px 58px 58px minmax(185px,2.2fr);gap:8px;align-items:end}',
+    '.ops-do-guest-desktop-row{display:grid;grid-template-columns:minmax(90px,.84fr) minmax(116px,1.1fr) minmax(124px,1.18fr) minmax(96px,.9fr) minmax(136px,1.25fr) 54px 52px 52px minmax(136px,1.35fr);gap:8px;align-items:end}',
     '.ops-do-guest-desktop-row>.ops-do-guest-row1,.ops-do-guest-desktop-row>.ops-do-guest-row2,.ops-do-guest-desktop-row .ops-do-guest-pax-row{display:contents}',
+    '.ops-do-guest-row1 [data-guest-rep-field="true"]{grid-column:auto}',
+    '.ops-do-order-name-field{order:0}',
     '.ops-do-guest-desktop-row .ops-do-stepper{min-height:36px;height:36px;border-color:#DDD7CE;background:#F5F2EE;border-radius:9px}',
     '.ops-do-guest-desktop-row .ops-do-step-btn{display:none}',
     '.ops-do-age-slots-grid{grid-template-columns:repeat(4,minmax(0,1fr))}',
@@ -956,14 +1453,14 @@ function ensureDetailedDesktopT30Styles(doc) {
     '.ops-do-room-row.is-hotel-row .ops-do-room-calc-pill,.ops-do-room-row.is-hotel-row .ops-do-line-sub{display:none}',
     '.ops-do-rooms-total-inline{margin-left:auto;font-size:13px;color:#475569}',
     '.ops-do-rooms-total-inline strong{font-size:14.5px;color:#0F172A}',
-    '.ops-do-email-inline-bar{flex-direction:row;align-items:center;gap:12px;padding-top:10px;margin-top:4px}',
-    '.ops-do-email-head-row{display:contents}',
-    '.ops-do-email-title-desktop{display:inline-flex;align-items:center;order:1;min-width:74px}',
+    '.ops-do-email-inline-bar{flex-direction:column;align-items:stretch;gap:8px;padding-top:10px;margin-top:4px}',
+    '.ops-do-email-head-row{display:flex;align-items:center;justify-content:space-between;gap:8px}',
+    '.ops-do-email-title-desktop{display:inline-flex;align-items:center;min-width:74px}',
     '.ops-do-email-title-mobile,.ops-do-email-to-sub{display:none}',
-    '.ops-do-email-fields-grid{order:2;flex:1 1 auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:center}',
-    '.ops-do-email-field{flex-direction:row;align-items:center;gap:8px}',
+    '.ops-do-email-fields-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;align-items:center;width:100%}',
+    '.ops-do-email-field{display:grid;grid-template-columns:52px minmax(0,1fr);align-items:center;gap:8px}',
     '.ops-do-email-field .ops-label{margin:0;white-space:nowrap;flex-shrink:0}',
-    '.ops-do-email-urgent-lbl{order:3;flex-shrink:0;margin-left:4px}',
+    '.ops-do-email-urgent-lbl{flex-shrink:0;margin-left:auto}',
     '.ops-do-email-mobile-act-row{display:none!important}',
     '.ops-do-svc-collapsed-bar{grid-template-columns:minmax(180px,1.5fr) minmax(0,3.2fr) auto;gap:16px}',
     '.ops-do-svc-collapsed-meta{grid-template-columns:minmax(140px,1.35fr) minmax(105px,1fr) minmax(82px,.75fr) minmax(110px,1fr);gap:12px;align-items:center}',
@@ -1681,6 +2178,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       : '',
     guestRepName: String(params.guestRepName || ''),
     guestPhone: String(params.guestPhone || ''),
+    customerSource: resolveInitialOrderCustomerSource(params),
     ctvName: initCustomerMode === 'CTV_AGENCY' ? String(params.ctvName || '') : '',
     ctvUid: initCustomerMode === 'CTV_AGENCY' ? String(params.ctvUid || '') : '',
     ctvProfileCode: initCustomerMode === 'CTV_AGENCY' ? String(params.ctvProfileCode || '') : '',
@@ -1709,6 +2207,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     discountAmount: Math.round(Number(params.discountAmount) || 0),
     initialQuickReceivable,
     actualReceived: initialActualReceived,
+    actualPaid: Math.max(0, Math.round(Number(params.actualPaid) || 0)),
     guestEditorOpen: params.guestEditorOpen !== undefined ? Boolean(params.guestEditorOpen) : true,
     showCreateRetail: false,
     showCreatePartner: false,
@@ -2021,6 +2520,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   guestHeadActs.style.gap = '8px';
   guestHeadActs.style.flexShrink = '0';
 
+  let activeCreateCustomerModal = null;
   const quickCreateCustBtn = doc.createElement('button');
   quickCreateCustBtn.type = 'button';
   quickCreateCustBtn.className = 'ops-do-link-btn';
@@ -2029,36 +2529,48 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   quickCreateCustBtn.disabled = readOnly;
   quickCreateCustBtn.addEventListener('click', () => {
     if (readOnly) return;
+    if (activeCreateCustomerModal) {
+      activeCreateCustomerModal.close();
+      activeCreateCustomerModal = null;
+    }
     state.guestEditorOpen = true;
     syncGuestCardUi();
-    if (state.customerMode === 'CTV_AGENCY') {
-      state.showCreateRetail = false;
-      createRetailPanel.hidden = true;
-      state.showCreatePartner = !state.showCreatePartner;
-      createPartnerPanel.hidden = !state.showCreatePartner;
-      cpDupSlot.hidden = true;
-      cpDupSlot.innerHTML = '';
-      if (state.showCreatePartner) {
-        cpSubTypeSel.value = state.partnerCustomerType === 'AGENCY' ? 'AGENCY' : 'CTV';
-        cpNameInp.value = state.ctvName || '';
-        cpPhoneInp.value = '';
-        cpEmailInp.value = '';
-        cpNameInp.focus();
+    activeCreateCustomerModal = openOrderCreateCustomerModal({
+      doc,
+      hostEl,
+      initialCustomerType: state.customerMode === 'CTV_AGENCY' ? (state.partnerCustomerType || 'CTV') : 'RETAIL',
+      initialName: state.customerMode === 'CTV_AGENCY' ? (state.ctvName || '') : (state.retailCustomerName || guestRepNameInputRef.value.trim()),
+      initialPhone: state.guestPhone || '',
+      initialCustomerSource: state.customerSource || 'company',
+      client: ctx.client,
+      onToast: ctx.onToast,
+      onSelectCustomer: (cust) => {
+        const pickedSource = normalizeStrictOrderCustomerSourceKey(cust?.customerSource || cust?.sourceChannel || '');
+        if (pickedSource) {
+          state.customerSource = pickedSource;
+          customerSourceSelect.value = pickedSource;
+        }
+        const cType = normalizeDetailedCustomerType(cust?.customerType);
+        if (cType === 'RETAIL') {
+          const createdName = String(cust?.defaultGuestRepName || cust?.aliasName || cust?.name || '').trim();
+          const createdPhone = String(cust?.phone || '').trim();
+          if (createdName) {
+            state.guestRepName = createdName;
+            guestRepNameInputRef.value = createdName;
+          }
+          if (createdPhone) {
+            state.guestPhone = createdPhone;
+            guestPhoneInput.value = createdPhone;
+          }
+          applySelectedRetailCustomer(cust);
+        } else {
+          applySelectedPartner(cust);
+        }
+      },
+      onClose: () => {
+        activeCreateCustomerModal = null;
       }
-    } else {
-      state.showCreatePartner = false;
-      createPartnerPanel.hidden = true;
-      state.showCreateRetail = !state.showCreateRetail;
-      createRetailPanel.hidden = !state.showCreateRetail;
-      crDupSlot.hidden = true;
-      crDupSlot.innerHTML = '';
-      if (state.showCreateRetail) {
-        crNameInp.value = state.retailCustomerName || guestRepNameInputRef.value.trim();
-        crPhoneInp.value = state.guestPhone || '';
-        crEmailInp.value = '';
-        crNameInp.focus();
-      }
-    }
+    });
   });
 
   guestHeadActs.append(quickCreateCustBtn, guestEditBtn);
@@ -2075,6 +2587,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
 
   const guestNameField = doc.createElement('div');
   guestNameField.className = 'ops-field ops-combo-wrap';
+  guestNameField.setAttribute('data-guest-rep-field', 'true');
   const guestNameLbl = doc.createElement('label');
   guestNameLbl.className = 'ops-label';
   setRequiredLabel(doc, guestNameLbl, 'Tên khách', true);
@@ -2178,7 +2691,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   const custTypeSelect = doc.createElement('select');
   custTypeSelect.className = 'ops-select';
   custTypeSelect.setAttribute('data-field', 'customerType');
-  custTypeSelect.innerHTML = '<option value="RETAIL">Khách lẻ</option><option value="CTV_AGENCY">Cộng tác viên/Đại lý</option>';
+  custTypeSelect.innerHTML = '<option value="RETAIL">Khách lẻ</option><option value="CTV_AGENCY">CTV/Đại lý</option>';
   custTypeSelect.value = state.customerMode;
   custTypeField.append(custTypeLbl, custTypeSelect);
 
@@ -2198,6 +2711,26 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     resetSubmissionKey();
   });
   phoneField.append(phoneLbl, guestPhoneInput);
+
+  // Nguồn khách * (M35.17: mint tint, 6 canonical sources, NO 'Tất cả')
+  const customerSourceField = doc.createElement('div');
+  customerSourceField.className = 'ops-field';
+  customerSourceField.setAttribute('data-customer-source-field', 'true');
+  const customerSourceLbl = doc.createElement('label');
+  customerSourceLbl.className = 'ops-label';
+  setRequiredLabel(doc, customerSourceLbl, 'Nguồn khách', true);
+  const customerSourceSelect = doc.createElement('select');
+  customerSourceSelect.className = 'ops-select ops-customer-source-select';
+  customerSourceSelect.setAttribute('data-field', 'customerSource');
+  customerSourceSelect.setAttribute('required', 'true');
+  customerSourceSelect.disabled = readOnly;
+  populateCustomerSourceSelect(doc, customerSourceSelect, state.customerSource);
+  customerSourceSelect.addEventListener('change', () => {
+    state.customerSource = normalizeStrictOrderCustomerSourceKey(customerSourceSelect.value);
+    resetSubmissionKey();
+  });
+  customerSourceField.append(customerSourceLbl, customerSourceSelect);
+  ensureCreateCustomerModalStyles(doc);
 
   // Scoped combobox Khách lẻ (CHỈ hiện khi chọn Khách lẻ; ẩn hoàn toàn & disabled khi chọn CTV/Đại lý — M09-E: 0 nút + Tạo mới trùng)
   const retailField = doc.createElement('div');
@@ -2288,7 +2821,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   payerField.setAttribute('data-customer-picker', 'partner');
   const payerLbl = doc.createElement('label');
   payerLbl.className = 'ops-label';
-  payerLbl.textContent = 'Cộng tác viên/Đại lý';
+  setRequiredLabel(doc, payerLbl, 'Khách hàng', true);
   const payerInput = doc.createElement('input');
   payerInput.type = 'text';
   payerInput.className = 'ops-input';
@@ -2861,7 +3394,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   });
 
   payerField.append(payerLbl, payerInput, partnerDropdown, partnerStatusTxt);
-  gRow1.append(custTypeField, retailField, payerField, guestNameField, phoneField);
+  gRow1.append(custTypeField, retailField, payerField, guestNameField, phoneField, customerSourceField);
 
   custTypeSelect.addEventListener('change', () => {
     const nextMode = normalizeDetailedCustomerMode(custTypeSelect.value);
@@ -3976,6 +4509,32 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   schedPanel.setAttribute('data-payment-schedule-panel', 'true');
   schedPanel.hidden = !state.paymentScheduleOpen;
 
+  const schedSummaryBar = doc.createElement('div');
+  schedSummaryBar.className = 'ops-do-sched-summary';
+  schedSummaryBar.setAttribute('data-payment-schedule-summary', 'true');
+
+  const mkSchedMetric = (labelText, attrName) => {
+    const box = doc.createElement('div');
+    box.className = 'ops-do-sched-summary-item';
+    const lbl = doc.createElement('span');
+    lbl.textContent = labelText;
+    const val = doc.createElement('strong');
+    val.setAttribute(attrName, 'true');
+    val.textContent = '0đ';
+    box.append(lbl, val);
+    return { box, val };
+  };
+  const schedRemMetric = mkSchedMetric('Còn phải chi', 'data-sched-remaining-payable');
+  const schedTotMetric = mkSchedMetric('Tổng lịch dự kiến', 'data-sched-total');
+  const schedUnschedMetric = mkSchedMetric('Còn chưa lên lịch', 'data-sched-unscheduled');
+  schedSummaryBar.append(schedRemMetric.box, schedTotMetric.box, schedUnschedMetric.box);
+
+  const schedWarningBox = doc.createElement('div');
+  schedWarningBox.className = 'ops-do-sched-warning';
+  schedWarningBox.setAttribute('data-payment-schedule-warning', 'true');
+  schedWarningBox.setAttribute('role', 'alert');
+  schedWarningBox.hidden = true;
+
   const schedRowsHost = doc.createElement('div');
   schedRowsHost.className = 'ops-do-sched-list';
 
@@ -3988,6 +4547,41 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   addSchedRowBtn.textContent = '+ Thêm đợt thanh toán';
   addSchedRowBtn.disabled = readOnly;
 
+  function evaluateCurrentPaymentSchedule() {
+    const t = computeOrderTotals();
+    const remainingPayable = Math.max(0, Math.round((Number(t.totalNet) || 0) - (Number(state.actualPaid) || 0)));
+    const activeRows = (state.paymentSchedules || []).filter((ps) => (
+      ps && (ps.amount !== null && ps.amount !== undefined && String(ps.amount).trim() !== '')
+    ));
+    return validatePaymentScheduleAgainstRemaining({
+      schedules: activeRows,
+      remainingPayable
+    });
+  }
+
+  function isPaymentScheduleOverLimit() {
+    const hasAnyAmt = (state.paymentSchedules || []).some((ps) => Number(ps?.amount) > 0);
+    if (!hasAnyAmt) return false;
+    return evaluateCurrentPaymentSchedule().isOverLimit === true;
+  }
+
+  let detailedSaveBtnsReady = false;
+  function syncPaymentScheduleValidationUi() {
+    const ev = evaluateCurrentPaymentSchedule();
+    const hasAnyAmt = (state.paymentSchedules || []).some((ps) => Number(ps?.amount) > 0);
+    const showOver = hasAnyAmt && ev.isOverLimit;
+    schedRemMetric.val.textContent = formatVnd(ev.remainingPayable);
+    schedTotMetric.val.textContent = formatVnd(ev.scheduledTotal);
+    schedUnschedMetric.val.textContent = ev.unscheduledRemaining >= 0
+      ? formatVnd(ev.unscheduledRemaining)
+      : `Vượt ${formatVnd(ev.overAmount)}`;
+    schedTotMetric.box.classList.toggle('is-over', showOver);
+    schedUnschedMetric.box.classList.toggle('is-over', showOver);
+    schedWarningBox.hidden = !showOver;
+    schedWarningBox.textContent = showOver ? ev.warningMessage : '';
+    if (detailedSaveBtnsReady) syncSubmittingUi();
+  }
+
   const schedWidgetCleanups = [];
   function renderPaymentSchedules() {
     clearMountedWidgets(schedWidgetCleanups);
@@ -3998,6 +4592,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       ? 'Thu gọn'
       : (count > 0 ? `Sửa lịch (${count})` : '+ Đặt lịch thanh toán');
     schedPanel.hidden = !state.paymentScheduleOpen;
+    syncPaymentScheduleValidationUi();
     if (!state.paymentScheduleOpen) return;
     if (!state.paymentSchedules.length) {
       const emp = doc.createElement('div');
@@ -4011,16 +4606,30 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       row.className = 'ops-do-sched-row';
       row.setAttribute('data-payment-schedule-row', String(idx));
 
+      const batchBadge = doc.createElement('span');
+      batchBadge.className = 'ops-do-sched-badge';
+      batchBadge.setAttribute('data-sched-label', 'true');
+      batchBadge.textContent = `Đợt ${idx + 1}`;
+
       const dateInp = doc.createElement('input');
-      dateInp.type = 'date';
+      dateInp.type = 'text';
       dateInp.className = 'ops-input';
       dateInp.setAttribute('data-sched-field', 'dueDate');
-      dateInp.setAttribute('aria-label', `Hạn thanh toán đợt ${idx + 1}`);
-      dateInp.value = ps.dueDate || '';
+      dateInp.setAttribute('aria-label', `Ngày thanh toán đợt ${idx + 1} (dd/mm/yyyy)`);
+      dateInp.placeholder = 'dd/mm/yyyy';
+      dateInp.value = formatDateDdMmYyyy(ps.dueDate || '');
       dateInp.disabled = readOnly;
       dateInp.addEventListener('input', () => {
-        ps.dueDate = dateInp.value;
+        const iso = parseDateDdMmYyyyToIso(dateInp.value);
+        ps.dueDate = iso || dateInp.value.trim();
         resetSubmissionKey();
+      });
+      dateInp.addEventListener('blur', () => {
+        const iso = parseDateDdMmYyyyToIso(dateInp.value);
+        if (iso) {
+          ps.dueDate = iso;
+          dateInp.value = formatDateDdMmYyyy(iso);
+        }
       });
 
       const amtInp = doc.createElement('input');
@@ -4038,6 +4647,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         onValidChange: (val) => {
           ps.amount = val;
           resetSubmissionKey();
+          syncPaymentScheduleValidationUi();
         }
       });
       schedWidgetCleanups.push(() => amtCtrl.destroy());
@@ -4068,7 +4678,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         renderPaymentSchedules();
       });
 
-      row.append(dateInp, amtInp, noteI, delB);
+      row.append(batchBadge, dateInp, amtInp, noteI, delB);
       schedRowsHost.appendChild(row);
     });
   }
@@ -4089,7 +4699,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     renderPaymentSchedules();
   });
 
-  schedPanel.append(schedRowsHost, addSchedRowBtn);
+  schedPanel.append(schedSummaryBar, schedWarningBox, schedRowsHost, addSchedRowBtn);
   paymentSchedCard.append(schedHead, schedPanel);
   renderPaymentSchedules();
 
@@ -4438,6 +5048,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   mobileBar.append(mobileBarLeft, mobileBarActs);
   wrap.appendChild(mobileBar);
   hostEl.appendChild(wrap);
+  detailedSaveBtnsReady = true;
 
   // Live reference map per service card so typing never loses focus
   const serviceDomRefs = new Map();
@@ -4513,6 +5124,9 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     if (refs.ccInput && doc.activeElement !== refs.ccInput) {
       const nextCc = String(svc.bookingCcText || '');
       if (refs.ccInput.value !== nextCc) refs.ccInput.value = nextCc;
+    }
+    if (refs.ccChipsWrap) {
+      renderEmailCcWrapChips(doc, refs.ccChipsWrap, svc.bookingCcText, svc.bookingEmail);
     }
     if (refs.toVerifiedTag) {
       const badgeLabel = svc.verifiedSupplierEmail
@@ -4614,6 +5228,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     }
 
     mobileBarTotal.textContent = formatVnd(t.totalReceivable);
+    syncPaymentScheduleValidationUi();
   }
 
   async function loadSupplierVouchersForService(svc) {
@@ -8301,6 +8916,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
 
         const toField = doc.createElement('div');
         toField.className = 'ops-field ops-do-email-field';
+        toField.setAttribute('data-email-row', 'to');
         const toLbl = doc.createElement('label');
         toLbl.className = 'ops-label';
         const toLblTxt = doc.createElement('span');
@@ -8332,9 +8948,13 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
 
         const ccField = doc.createElement('div');
         ccField.className = 'ops-field ops-do-email-field';
+        ccField.setAttribute('data-email-row', 'cc');
         const ccLbl = doc.createElement('label');
         ccLbl.className = 'ops-label';
         ccLbl.textContent = 'CC';
+        const ccInputWrap = doc.createElement('div');
+        ccInputWrap.style.minWidth = '0';
+        ccInputWrap.style.width = '100%';
         const ccInput = doc.createElement('input');
         ccInput.type = 'text';
         ccInput.className = 'ops-input';
@@ -8342,14 +8962,21 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         ccInput.placeholder = 'sales@hotel.com';
         ccInput.value = svc.bookingCcText;
         ccInput.disabled = isLockedOrder;
+        const ccChipsWrap = doc.createElement('div');
+        ccChipsWrap.className = 'ops-email-cc-chips';
+        ccChipsWrap.setAttribute('data-email-cc-wrap-list', 'true');
+        renderEmailCcWrapChips(doc, ccChipsWrap, svc.bookingCcText, svc.bookingEmail);
         ccInput.addEventListener('input', () => {
           svc.bookingCcText = ccInput.value;
+          renderEmailCcWrapChips(doc, ccChipsWrap, svc.bookingCcText, svc.bookingEmail);
           resetSubmissionKey();
         });
-        ccField.append(ccLbl, ccInput);
+        ccInputWrap.append(ccInput, ccChipsWrap);
+        ccField.append(ccLbl, ccInputWrap);
 
         svcDomEntry.toInput = toInput;
         svcDomEntry.ccInput = ccInput;
+        svcDomEntry.ccChipsWrap = ccChipsWrap;
         svcDomEntry.toVerifiedTag = toTag;
 
         emailFieldsGrid.append(toField, ccField);
@@ -8437,6 +9064,25 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       syncGuestCardUi();
       guestRepNameInputRef.focus();
       return { ok: false, message: 'Vui lòng nhập tên khách đại diện lưu trú.' };
+    }
+    const cleanCustomerSource = normalizeStrictOrderCustomerSourceKey(state.customerSource);
+    if (!cleanCustomerSource) {
+      state.guestEditorOpen = true;
+      syncGuestCardUi();
+      customerSourceSelect.focus();
+      return { ok: false, message: 'Vui lòng chọn Nguồn khách hàng (*).' };
+    }
+    if (state.customerMode === 'CTV_AGENCY' && !payerInput.value.trim() && !state.ctvUnidentified) {
+      state.guestEditorOpen = true;
+      syncGuestCardUi();
+      payerInput.focus();
+      return { ok: false, message: 'Vui lòng chọn Khách hàng CTV/Đại lý (*).' };
+    }
+    if (isPaymentScheduleOverLimit()) {
+      const schedEval = evaluateCurrentPaymentSchedule();
+      state.paymentScheduleOpen = true;
+      renderPaymentSchedules();
+      return { ok: false, message: schedEval.warningMessage || 'Tổng lịch thanh toán dự kiến vượt quá còn phải chi.' };
     }
     if (!state.services.length) {
       return { ok: false, message: 'Đơn hàng cần có ít nhất 1 dịch vụ.' };
@@ -8696,12 +9342,16 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     const cleanPartnerName = isPartnerMode ? (state.ctvName.trim() || payerInput.value.trim()) : '';
     const orderHeader = {
       orderType: state.orderType,
+      sourceCtvRequestId: params.sourceCtvRequestId || undefined,
       sourceQuoteCode: state.sourceQuoteCode || undefined,
       sourceQuoteVersion: state.sourceQuoteVersion || undefined,
       quotedClientSellingTotal: state.quotedClientSellingTotal || undefined,
       allowReuseQuoteCode: state.allowReuseQuoteCode === true ? true : undefined,
       guestRepName,
       guestPhone: state.guestPhone.trim(),
+      customerSource: cleanCustomerSource,
+      customerSourceLabel: getOrderCustomerSourceLabel(cleanCustomerSource),
+      strictCustomerSource: true,
       customerId: isPartnerMode
         ? (state.partnerCustomerId || '')
         : (state.retailCustomerId || state.customerId || ''),
@@ -8729,11 +9379,17 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       ...(Array.isArray(state.paymentSchedules) && state.paymentSchedules.length > 0 ? {
         paymentSchedules: state.paymentSchedules
           .filter((ps) => String(ps.dueDate || '').trim() || Number(ps.amount) > 0 || String(ps.note || '').trim())
-          .map((ps) => ({
-            dueDate: String(ps.dueDate || '').trim(),
-            amount: ps.amount !== null && ps.amount !== undefined ? Math.max(0, Math.round(Number(ps.amount) || 0)) : 0,
-            note: String(ps.note || '').trim()
-          }))
+          .map((ps, idx) => {
+            const amt = ps.amount !== null && ps.amount !== undefined ? Math.max(0, Math.round(Number(ps.amount) || 0)) : 0;
+            const isoDue = parseDateDdMmYyyyToIso(ps.dueDate) || String(ps.dueDate || '').trim();
+            return {
+              label: `Đợt ${idx + 1}`,
+              dueDate: isoDue,
+              amount: amt,
+              amountVnd: amt,
+              note: String(ps.note || '').trim()
+            };
+          })
       } : {})
     };
 
@@ -8767,7 +9423,8 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   }
 
   function syncSubmittingUi() {
-    const disabled = readOnly || state.submitting || hasInvalidDetailedRoomQty();
+    const scheduleOver = isPaymentScheduleOverLimit();
+    const disabled = readOnly || state.submitting || hasInvalidDetailedRoomQty() || scheduleOver;
     saveBtnDesktop.disabled = disabled;
     saveBtnMobile.disabled = disabled;
     saveBtnDesktop.textContent = state.submitting ? 'Đang lưu...' : 'Lưu đơn';
@@ -9078,6 +9735,10 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     destroy() {
       destroyed = true;
       collapseDetailedInlineQr();
+      if (activeCreateCustomerModal) {
+        activeCreateCustomerModal.close();
+        activeCreateCustomerModal = null;
+      }
       for (const t of priceDebounceTimers.values()) clearTimeout(t);
       priceDebounceTimers.clear();
       closeDiscrepancyModal();
