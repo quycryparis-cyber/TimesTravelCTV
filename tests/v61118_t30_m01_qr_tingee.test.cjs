@@ -368,11 +368,11 @@ test('v6.11.18 [T30-M01 3/7] OpsOrderDetailView: "Tạo QR" enabled when NET mis
     assert.equal(qrBtn.disabled, false, 'Missing NET must NOT disable Tạo QR when totalReceivable & remainingReceivable > 0');
 
     qrBtn.click();
-    await sleep(30);
-    const modal = doc.querySelector('[data-tt-ops-qr-modal-backdrop="1"]');
-    assert.ok(modal, 'Clicking Tạo QR opens singleton QR modal');
-    assert.equal(modal.querySelector('[data-tingee-create-dynamic-qr="1"]').textContent, 'Tạo QR');
-    modal.remove();
+    await sleep(60);
+    assert.equal(doc.querySelector('[data-tt-ops-qr-modal-backdrop="1"]'), null, 'M35.06: Clicking Tạo QR expands inline panel, NOT modal');
+    const inlineSlot = host.querySelector('[data-order-detail-inline-qr-slot="true"]');
+    assert.ok(inlineSlot && !inlineSlot.hidden, 'Clicking Tạo QR expands inline QR slot inside OpsOrderDetailView');
+    assert.ok(inlineSlot.querySelector('[data-qr-collapse="1"]'), 'Inline QR slot exposes Thu gọn khung button');
     dispose();
   } finally {
     await win.happyDOM.close();
