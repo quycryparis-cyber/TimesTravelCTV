@@ -889,6 +889,17 @@ section.tt-stay-card-v68 .tt-stay-card-cta .tt-stay-quote-btn{min-height:44px;wh
  .tt-hdr-cart-btn{padding:.18rem .4rem;min-height:30px}
 }
 
+/* v6.11.62 M35.07: Home Favorites responsive safety + Mobile 390x844 quote bar clearance */
+.prompt4 .tt-home-fav-v2,
+.prompt4 .tt-home-fav-viewport{max-width:100%;overflow-x:hidden;box-sizing:border-box}
+.prompt4 .tt-home-fav-card{min-width:0;max-width:100%}
+@media (max-width:768px){
+ .prompt4 .tt-detail-card .tt-mobile-quote-bar{padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
+ body.prompt4:has(.tt-mobile-quote-bar) #tt-app-version-badge,
+ body.prompt4:has(.tt-mobile-quote-bar) #tt-version-badge,
+ body.prompt4:has(.tt-mobile-quote-bar) .tt-app-version-badge{bottom:calc(108px + env(safe-area-inset-bottom,0px))!important}
+}
+
 @media print{
  body.tt-printing-quote>*:not(.tt-quote-print-host){display:none!important}
  body.tt-printing-quote>.tt-quote-print-host{display:block!important;position:static;width:100%}

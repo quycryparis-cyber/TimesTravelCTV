@@ -2,7 +2,7 @@
  * - 4 tab màu có số lượng: Khách sạn · Quỹ phòng/Commit · Voucher/Top Acc · Vé đoàn/Combo
  * - Cột trái: Tìm kiếm D/Đ + Dropdown Điểm đến (kèm số lượng) + Thẻ KS có ảnh & giá "từ Xđ"
  * - Cột phải: Slider Ảnh/Video (Slide/Fade/Ken Burns) + Khuyến mãi hot & Stop Sales | Chi tiết KS với 6 nút nhanh & Thanh Cộng phí CTV 1 chạm. */
-import { normalize, publicText, formatPrice, viDate, CLOSING, specialKind, compareCommitVoucherHotels } from '../PortalData.js';
+import { normalize, publicText, formatPrice, viDate, CLOSING, specialKind, compareCommitVoucherHotels, parseHotelStars } from '../PortalData.js';
 import { FirestoreCatalog, normalizeMediaUrl, youtubeEmbedUrl, canManageVoucherCatalog, normalizeVoucherCatalogConfig } from '../FirestoreCatalog.js';
 import { bindTableImageButton, bindMirrorTableImageButton } from '../TableImageExporter.js';
 import { sanitizeRichHtml, buildLandtourPostText } from './LandtourEditor.js';
@@ -2268,6 +2268,7 @@ export function createBenchmarkHub(host, opts) {
     markup: 0,
     customMarkup: '',
     slideIndex: 0,
+    homeFavPage: 0,
     hotels: [],
     supplierMemberships: null,
     mobileShowAllHotels: false,
@@ -2283,6 +2284,7 @@ export function createBenchmarkHub(host, opts) {
   let detailRenderSeq = 0;
   let lastLeftScrollTop = 0;
   const detachImg = [];
+  const favMediaRequested = new Set();
 
   const clearImgDetachers = () => { while (detachImg.length) detachImg.pop()(); };
   const stopSlider = () => { if (slideTimer) { clearInterval(slideTimer); slideTimer = null; } };
@@ -3031,39 +3033,6 @@ export function createBenchmarkHub(host, opts) {
       }
     }
 
-    // 0. Favorite Hotels & Watched-Destination Quick Strip (PDF 2.1 + Image 5)
-    const favIds = opts.ctvStore?.favoriteIds?.() || [];
-    if (favIds.length) {
-      const favHotels = favIds.map(id => state.hotels.find(h => h.id === id)).filter(Boolean).slice(0, 6);
-      if (favHotels.length) {
-        const fSec = tagSlot(el('section', undefined, 'tt-home-fav-strip'), 'fav-strip');
-        const fHead = el('div', undefined, 'ds-sec-head');
-        fHead.append(
-          tagSlot(el('h2', `Khách sạn yêu thích của bạn (${favIds.length})`), 'sec-title', 'home-fav-head'),
-          tagSlot(btn('Mở Góc CTV', () => opts.onOpenCtvHub?.('favorites'), 'action soft'), 'fav-open-btn', 'home-fav-head')
-        );
-        fSec.append(fHead);
-        const fRow = el('div', undefined, 'tt-home-fav-row');
-        for (const fh of favHotels) {
-          const unread = opts.ctvStore?.hasUnreadUpdate?.(fh.id);
-          const fhEval = computeUnifiedCardPrice(fh, todayVnIsoHub(), { detailCache: state.detailCache });
-          const fhMnLbl = formatCardMinNightsLabel(fhEval);
-          const fhPriceTxt = (fhEval.status === 'ACTIVE' && Number.isSafeInteger(fhEval.amount))
-            ? `từ ${shortMoney(fhEval.amount)}đ${fhMnLbl ? ` (${fhMnLbl})` : ''}`
-            : (fhEval.status === 'EXPIRED' ? 'Hết hạn' : null);
-          const chip = tagSlot(btn('', () => { opts.ctvStore?.markHotelRead?.(fh); selectHotel(fh.id); }, 'tt-home-fav-chip'), 'fav-chip', fh.id);
-          chip.append(
-            tagSlot(el('strong', fh.hotelName), 'fav-title'),
-            guardPrice(el('small', [fh.province, fhPriceTxt].filter(Boolean).join(' · ')))
-          );
-          if (unread) chip.append(el('span', 'Có cập nhật mới', 'tt-update-pill'));
-          fRow.append(chip);
-        }
-        fSec.append(fRow);
-        rightPane.append(fSec);
-      }
-    }
-
     const slider = renderHeroSlider();
     if (slider) rightPane.append(slider);
 
@@ -3188,6 +3157,10 @@ export function createBenchmarkHub(host, opts) {
 
     rightPane.append(renderDealsClusterSection());
 
+    // M35.07 (v6.11.62): Favorite Hotels block directly above "Muốn Times làm gì cho bạn?"
+    const favSec = renderHomeFavoritesSection();
+    if (favSec) rightPane.append(favSec);
+
     // Compact "Muốn Times làm gì cho bạn?" block right on Home (T21-M05)
     if (typeof opts.onOpenSupport === 'function') {
       const supBlk = renderSupportHomeBlock(opts.onOpenSupport, {
@@ -3204,6 +3177,416 @@ export function createBenchmarkHub(host, opts) {
     // Zone 4: home_bottom + dynamic anchor home:bottom
     rightPane.append(createZoneContainer('home_bottom', zonesData, zOpts), makeDynAnchor('home:bottom'));
     hydratePaneOverrides(rightPane, 'home');
+  }
+
+  function createFavSvgIcon(pathD, { width = 16, height = 16, filled = false, strokeWidth = '2.2' } = {}) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', String(width));
+    svg.setAttribute('height', String(height));
+    svg.setAttribute('fill', filled ? 'currentColor' : 'none');
+    svg.setAttribute('stroke', filled ? 'none' : 'currentColor');
+    if (!filled) {
+      svg.setAttribute('stroke-width', strokeWidth);
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+    }
+    svg.setAttribute('aria-hidden', 'true');
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', pathD);
+    svg.appendChild(p);
+    return svg;
+  }
+
+  function resolveFavHotelThumbCandidates(fh) {
+    const hm = state.siteContent.design?.hotelMedia?.[fh.id] || {};
+    const mediaDoc = state.mediaCache.get(fh.id) || null;
+    const detailDoc = state.detailCache.get(fh.id) || null;
+    const ordered = resolveOrderedHotelPhotos({
+      hm,
+      mediaDoc,
+      fallbackThumbnail: fh.cardThumbUrl || fh.thumbnail || detailDoc?.thumbnail || '',
+      legacyAlbumPhotos: Array.isArray(detailDoc?.albumPhotos)
+        ? detailDoc.albumPhotos
+        : (Array.isArray(fh.albumPhotos) ? fh.albumPhotos : []),
+      manualImgs: Array.isArray(hm.gallery) ? hm.gallery : [],
+      hotelName: fh.hotelName || ''
+    });
+    const orderedUrls = ordered
+      .map((item) => String(item?.thumb || item?.url || '').trim())
+      .filter(Boolean);
+    const fallbackUrls = resolveHotelCardThumbCandidates(fh, hm, mediaDoc);
+    const merged = [];
+    const seen = new Set();
+    for (const raw of [...orderedUrls, ...fallbackUrls]) {
+      const norm = normalizeMediaUrl(raw) || raw;
+      if (!norm || !isValidCardImageUrl(norm) || seen.has(norm)) continue;
+      seen.add(norm);
+      merged.push(norm);
+    }
+    return { candidates: merged, hm };
+  }
+
+  function renderHomeFavoritesSection() {
+    const readFavHotels = () => {
+      const ids = opts.ctvStore?.favoriteIds?.() || [];
+      const seenIds = new Set();
+      const list = [];
+      for (const id of ids) {
+        if (!id || seenIds.has(id)) continue;
+        const found = state.hotels.find((h) => h && h.id === id);
+        if (!found) continue;
+        seenIds.add(id);
+        list.push(found);
+      }
+      return list;
+    };
+
+    const initialHotels = readFavHotels();
+    if (!initialHotels.length) return null;
+
+    const HEART_PATH = 'M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z';
+    const CHEV_LEFT_PATH = 'M15 18l-6-6 6-6';
+    const CHEV_RIGHT_PATH = 'M9 18l6-6-6-6';
+
+    const fSec = tagSlot(el('section', undefined, 'tt-home-fav-strip tt-home-fav-v2'), 'fav-strip');
+    fSec.setAttribute('data-tt-home-fav', '1');
+    fSec.setAttribute('aria-label', 'Khách sạn yêu thích của bạn');
+
+    const renderFavContent = () => {
+      const favHotels = readFavHotels();
+      if (!favHotels.length) {
+        fSec.remove();
+        return;
+      }
+
+      const mobileMode = isHubMobileViewport();
+      const total = favHotels.length;
+      const pageSize = mobileMode ? 2 : 3;
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      const curPage = Math.min(Math.max(0, Number(state.homeFavPage) || 0), totalPages - 1);
+      state.homeFavPage = curPage;
+
+      const startIdx = curPage * pageSize;
+      const endIdx = Math.min(total, startIdx + pageSize);
+      const pageItems = favHotels.slice(startIdx, endIdx);
+      const isSingleDesktop = !mobileMode && total === 1;
+      const rangeCore = (startIdx + 1 === endIdx)
+        ? `${endIdx} / ${total}`
+        : `${startIdx + 1}–${endIdx} / ${total}`;
+      const canPrev = curPage > 0;
+      const canNext = curPage < totalPages - 1;
+
+      fSec.setAttribute('data-fav-count', String(total));
+      fSec.setAttribute('data-fav-device', mobileMode ? 'mobile' : 'desktop');
+      fSec.setAttribute('data-fav-layout', isSingleDesktop ? 'single' : 'grid');
+      fSec.setAttribute('data-fav-page', String(curPage));
+      fSec.setAttribute('data-fav-pages', String(totalPages));
+      fSec.replaceChildren();
+
+      const buildNavButtons = () => {
+        const prevBtn = el('button', undefined, 'tt-home-fav-nav prev');
+        prevBtn.type = 'button';
+        prevBtn.setAttribute('data-fav-nav', 'prev');
+        prevBtn.setAttribute('aria-label', 'Xem các khách sạn yêu thích trước');
+        prevBtn.disabled = !canPrev;
+        prevBtn.append(createFavSvgIcon(CHEV_LEFT_PATH, { width: 16, height: 16, filled: false }));
+        prevBtn.onclick = () => {
+          if (state.homeFavPage > 0) {
+            state.homeFavPage -= 1;
+            renderFavContent();
+          }
+        };
+
+        const nextBtn = el('button', undefined, 'tt-home-fav-nav next');
+        nextBtn.type = 'button';
+        nextBtn.setAttribute('data-fav-nav', 'next');
+        nextBtn.setAttribute('aria-label', 'Xem các khách sạn yêu thích tiếp theo');
+        nextBtn.disabled = !canNext;
+        nextBtn.append(createFavSvgIcon(CHEV_RIGHT_PATH, { width: 16, height: 16, filled: false }));
+        nextBtn.onclick = () => {
+          if (state.homeFavPage < totalPages - 1) {
+            state.homeFavPage += 1;
+            renderFavContent();
+          }
+        };
+        return { prevBtn, nextBtn };
+      };
+
+      // Row 1: Header (Icon + Title + Count badge | Desktop controls + Action button)
+      const head = el('div', undefined, 'tt-home-fav-head');
+      const headLeft = el('div', undefined, 'tt-home-fav-head-left');
+      const iconBox = el('span', undefined, 'tt-home-fav-icon-box');
+      iconBox.setAttribute('aria-hidden', 'true');
+      iconBox.append(createFavSvgIcon(HEART_PATH, { width: 18, height: 18, filled: true }));
+
+      const heading = el('h2', undefined, 'tt-home-fav-title');
+      heading.append(
+        document.createTextNode('Khách sạn yêu thích'),
+        el('span', ' của bạn', 'tt-fav-title-suffix')
+      );
+      tagSlot(heading, 'sec-title', 'home-fav-head');
+
+      const countBadge = el('span', String(total), 'tt-home-fav-count');
+      countBadge.setAttribute('data-fav-count-badge', String(total));
+      headLeft.append(iconBox, heading, countBadge);
+
+      const headRight = el('div', undefined, 'tt-home-fav-head-right');
+      if (!mobileMode && total >= 2) {
+        const rangeEl = el('span', rangeCore, 'tt-home-fav-range');
+        rangeEl.setAttribute('data-fav-range', '1');
+        const { prevBtn, nextBtn } = buildNavButtons();
+        const navGrp = el('div', undefined, 'tt-home-fav-nav-group');
+        navGrp.append(prevBtn, nextBtn);
+        headRight.append(rangeEl, navGrp);
+      }
+      const openBtn = tagSlot(
+        btn(mobileMode ? 'Xem tất cả' : 'Mở Góc CTV', () => opts.onOpenCtvHub?.('favorites'), 'tt-home-fav-open-btn'),
+        'fav-open-btn',
+        'home-fav-head'
+      );
+      openBtn.setAttribute('data-fav-open-hub', '1');
+      headRight.append(openBtn);
+      head.append(headLeft, headRight);
+      fSec.append(head);
+
+      // Row 2 (Mobile >= 2 hotels): Range counter + Prev/Next buttons
+      if (mobileMode && total >= 2) {
+        const subNav = el('div', undefined, 'tt-home-fav-subnav');
+        const rangeEl = el('span', `${rangeCore} khách sạn`, 'tt-home-fav-range');
+        rangeEl.setAttribute('data-fav-range', '1');
+        const { prevBtn, nextBtn } = buildNavButtons();
+        const navGrp = el('div', undefined, 'tt-home-fav-nav-group');
+        navGrp.append(prevBtn, nextBtn);
+        subNav.append(rangeEl, navGrp);
+        fSec.append(subNav);
+      }
+
+      const activeMembershipMap = getActiveSupplierMembershipMap();
+      const todayIso = todayVnIsoHub();
+
+      const buildThumbNode = (fh, clsName) => {
+        const wrap = el('div', undefined, clsName);
+        const { candidates, hm } = resolveFavHotelThumbCandidates(fh);
+        const focal = normalizeCoverFocal(hm);
+        if (candidates.length) {
+          let idx = 0;
+          const img = el('img', undefined, 'tt-home-fav-img');
+          img.src = candidates[0];
+          img.alt = fh.hotelName || 'Khách sạn yêu thích';
+          img.loading = 'lazy';
+          img.style.objectFit = focal.coverFit;
+          img.style.objectPosition = focal.coverPosition;
+          img.onerror = () => {
+            idx += 1;
+            if (idx < candidates.length) {
+              img.src = candidates[idx];
+            } else {
+              img.remove();
+              wrap.classList.add('is-monogram');
+              const starsFb = parseHotelStars(fh);
+              wrap.append(el('span', starsFb ? `${starsFb} sao` : 'TT', 'tt-home-fav-monogram'));
+            }
+          };
+          wrap.append(img);
+        } else {
+          wrap.classList.add('is-monogram');
+          const starsFb = parseHotelStars(fh);
+          wrap.append(el('span', starsFb ? `${starsFb} sao` : 'TT', 'tt-home-fav-monogram'));
+          if (typeof opts.loadMedia === 'function' && !state.mediaCache.has(fh.id) && !favMediaRequested.has(fh.id)) {
+            favMediaRequested.add(fh.id);
+            Promise.resolve(opts.loadMedia(fh.id)).then((mDoc) => {
+              if (mDoc) {
+                state.mediaCache.set(fh.id, mDoc);
+                if (fSec.isConnected) renderFavContent();
+              }
+            }).catch(() => {});
+          }
+        }
+        return wrap;
+      };
+
+      const buildUnheartBtn = (fh, extraCls) => {
+        const heartBtn = el('button', undefined, `tt-home-fav-heart ${extraCls}`);
+        heartBtn.type = 'button';
+        heartBtn.setAttribute('data-fav-unheart', fh.id);
+        heartBtn.setAttribute('aria-label', `Bỏ yêu thích ${fh.hotelName || 'khách sạn'}`);
+        heartBtn.setAttribute('aria-pressed', 'true');
+        heartBtn.title = 'Bỏ khỏi danh sách yêu thích';
+        heartBtn.append(createFavSvgIcon(HEART_PATH, { width: 16, height: 16, filled: true }));
+        heartBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          opts.onToggleFavorite?.(fh);
+          if (fSec.isConnected) renderFavContent();
+        };
+        return heartBtn;
+      };
+
+      const resolveFavPriceText = (fh) => {
+        const fhEval = computeUnifiedCardPrice(fh, todayIso, { detailCache: state.detailCache });
+        if (fhEval.status === 'ACTIVE' && Number.isSafeInteger(fhEval.amount) && fhEval.amount > 0) {
+          return `từ ${shortMoney(fhEval.amount)}đ`;
+        }
+        return 'Liên hệ Sales';
+      };
+
+      const openHotelFromFav = (fh) => {
+        opts.ctvStore?.markHotelRead?.(fh);
+        selectHotel(fh.id);
+      };
+
+      const buildProgramBadges = (fh) => {
+        const badges = resolveHotelFundBadges(fh, activeMembershipMap);
+        if (!badges.length) return null;
+        const row = el('div', undefined, 'tt-home-fav-badges');
+        for (const fb of badges) {
+          const pill = el('span', fb.label, `tt-home-fav-prog-badge is-${fb.key}`);
+          pill.setAttribute('data-tt-fund-badge', fb.key);
+          row.append(pill);
+        }
+        return row;
+      };
+
+      const viewport = el('div', undefined, 'tt-home-fav-viewport');
+      viewport.setAttribute('data-fav-viewport', '1');
+
+      // Touch swipe navigation strictly inside the favorites viewport
+      let touchStartX = 0;
+      let touchStartY = 0;
+      let touchActive = false;
+      viewport.addEventListener('touchstart', (ev) => {
+        const t = ev.touches?.[0];
+        if (!t || totalPages <= 1) return;
+        touchStartX = t.clientX;
+        touchStartY = t.clientY;
+        touchActive = true;
+      }, { passive: true });
+      viewport.addEventListener('touchend', (ev) => {
+        if (!touchActive || totalPages <= 1) return;
+        touchActive = false;
+        const t = ev.changedTouches?.[0];
+        if (!t) return;
+        const dx = t.clientX - touchStartX;
+        const dy = t.clientY - touchStartY;
+        if (Math.abs(dx) < 36 || Math.abs(dx) <= Math.abs(dy)) return;
+        if (dx < 0 && state.homeFavPage < totalPages - 1) {
+          state.homeFavPage += 1;
+          renderFavContent();
+        } else if (dx > 0 && state.homeFavPage > 0) {
+          state.homeFavPage -= 1;
+          renderFavContent();
+        }
+      }, { passive: true });
+
+      if (isSingleDesktop) {
+        // IMG_01: Desktop 1-hotel horizontal card
+        const fh = pageItems[0];
+        const card = tagSlot(el('article', undefined, 'tt-home-fav-card is-single'), 'fav-chip', fh.id);
+        card.setAttribute('data-fav-card', fh.id);
+        card.setAttribute('data-fav-card-mode', 'horizontal');
+
+        const thumb = buildThumbNode(fh, 'tt-home-fav-thumb');
+        thumb.onclick = () => openHotelFromFav(fh);
+
+        const mid = el('div', undefined, 'tt-home-fav-info');
+        const titleEl = tagSlot(el('strong', fh.hotelName || 'Khách sạn', 'tt-home-fav-name'), 'fav-title');
+        titleEl.onclick = () => openHotelFromFav(fh);
+        const starsNum = parseHotelStars(fh);
+        const metaStr = [fh.province || fh.area, starsNum > 0 ? `${starsNum} sao` : null].filter(Boolean).join(' · ');
+        const metaEl = el('div', metaStr, 'tt-home-fav-meta');
+        mid.append(titleEl, metaEl);
+        const badgeRow = buildProgramBadges(fh);
+        if (badgeRow) mid.append(badgeRow);
+
+        const side = el('div', undefined, 'tt-home-fav-side');
+        const heartBtn = buildUnheartBtn(fh, 'is-inline');
+        const priceEl = guardPrice(el('div', resolveFavPriceText(fh), 'tt-home-fav-price'));
+        priceEl.setAttribute('data-fav-price', '1');
+        const ctaBtn = btn('Xem bảng giá', () => openHotelFromFav(fh), 'tt-home-fav-cta');
+        ctaBtn.setAttribute('data-fav-cta', fh.id);
+        side.append(heartBtn, priceEl, ctaBtn);
+
+        card.append(thumb, mid, side);
+        viewport.append(card);
+      } else {
+        // IMG_02 (Desktop >=2: max 3 cols, 2 cols when total===2) & IMG_03 (Mobile: 1 full-width or 2 cols)
+        const gridCols = mobileMode ? (total === 1 ? 1 : 2) : (total === 2 ? 2 : 3);
+        const grid = el('div', undefined, 'tt-home-fav-grid');
+        grid.setAttribute('data-fav-cols', String(gridCols));
+
+        for (const fh of pageItems) {
+          const cardCls = `tt-home-fav-card is-grid${mobileMode ? ' is-mobile' : ''}${mobileMode && total === 1 ? ' is-mobile-single' : ''}`;
+          const card = tagSlot(el('article', undefined, cardCls), 'fav-chip', fh.id);
+          card.setAttribute('data-fav-card', fh.id);
+          card.setAttribute('data-fav-card-mode', mobileMode ? (total === 1 ? 'mobile-single' : 'mobile-grid') : 'desktop-grid');
+
+          const mediaWrap = el('div', undefined, 'tt-home-fav-media');
+          const thumb = buildThumbNode(fh, 'tt-home-fav-thumb');
+          thumb.onclick = () => openHotelFromFav(fh);
+          const heartBtn = buildUnheartBtn(fh, 'is-overlay');
+          mediaWrap.append(thumb, heartBtn);
+
+          const body = el('div', undefined, 'tt-home-fav-body');
+          const titleEl = tagSlot(el('strong', fh.hotelName || 'Khách sạn', 'tt-home-fav-name'), 'fav-title');
+          titleEl.onclick = () => openHotelFromFav(fh);
+          const starsNum = parseHotelStars(fh);
+          const metaStr = [fh.province || fh.area, starsNum > 0 ? `${starsNum} sao` : null].filter(Boolean).join(' · ');
+          const metaEl = el('div', metaStr, 'tt-home-fav-meta');
+          body.append(titleEl, metaEl);
+          const badgeRow = buildProgramBadges(fh);
+          if (badgeRow) body.append(badgeRow);
+
+          const foot = el('div', undefined, 'tt-home-fav-foot');
+          const priceEl = guardPrice(el('div', resolveFavPriceText(fh), 'tt-home-fav-price'));
+          priceEl.setAttribute('data-fav-price', '1');
+          foot.append(priceEl);
+
+          if (mobileMode) {
+            const ctaLink = el('button', undefined, 'tt-home-fav-link-cta');
+            ctaLink.type = 'button';
+            ctaLink.setAttribute('data-fav-cta', fh.id);
+            ctaLink.append(
+              document.createTextNode('Xem bảng giá'),
+              createFavSvgIcon(CHEV_RIGHT_PATH, { width: 14, height: 14, filled: false, strokeWidth: '2.4' })
+            );
+            ctaLink.onclick = () => openHotelFromFav(fh);
+            foot.append(ctaLink);
+          } else {
+            const ctaBtn = btn('Xem giá', () => openHotelFromFav(fh), 'tt-home-fav-cta');
+            ctaBtn.setAttribute('data-fav-cta', fh.id);
+            foot.append(ctaBtn);
+          }
+
+          body.append(foot);
+          card.append(mediaWrap, body);
+          grid.append(card);
+        }
+        viewport.append(grid);
+      }
+
+      fSec.append(viewport);
+    };
+
+    renderFavContent();
+
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      try {
+        const mq = window.matchMedia('(max-width: 768px)');
+        const onViewportChange = () => {
+          if (fSec.isConnected) renderFavContent();
+        };
+        if (typeof mq.addEventListener === 'function') {
+          mq.addEventListener('change', onViewportChange);
+          detachImg.push(() => mq.removeEventListener('change', onViewportChange));
+        } else if (typeof mq.addListener === 'function') {
+          mq.addListener(onViewportChange);
+          detachImg.push(() => mq.removeListener(onViewportChange));
+        }
+      } catch (_) {}
+    }
+
+    return fSec;
   }
 
   function renderDealsClusterSection() {
