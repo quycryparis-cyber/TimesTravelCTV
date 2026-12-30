@@ -4802,6 +4802,113 @@ export async function onRequestPost(context) {
   }
 }
 
+function escapeOAuthHtml(raw) {
+  return String(raw ?? '').replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[ch]));
+}
+
+function buildOAuthCallbackErrorResponse({
+  request,
+  status = 400,
+  code = 'OAUTH_CALLBACK_FAILED',
+  message = '',
+  detail = '',
+  email = ''
+}) {
+  const wantsJson = String(request?.headers?.get('Accept') || '').includes('application/json');
+  if (wantsJson) {
+    return jsonResponse({
+      ok: false,
+      error: code,
+      ...(message ? { message } : {}),
+      ...(detail ? { detail } : {}),
+      ...(email ? { email } : {})
+    }, status);
+  }
+
+  const normalizedDetail = sanitizeOpsText(detail || '', 240);
+  const detailLower = normalizedDetail.toLowerCase();
+  const codeLower = String(code || '').trim().toLowerCase();
+
+  let titleVi = 'Không thể kết nối hộp thư Gmail công ty';
+  let reasonVi = sanitizeOpsText(message || '', 300) || 'Quá trình xác thực Google OAuth gặp sự cố.';
+  let guideVi = 'Vui lòng đóng cửa sổ này, quay lại Khu làm việc Times Travel và bấm kết nối lại bằng đúng tài khoản Google Workspace @timestravel.vn.';
+
+  if (code === 'OAUTH_USER_DENIED') {
+    if (detailLower.includes('org_internal')) {
+      titleVi = 'Tài khoản không thuộc tổ chức Google Workspace @timestravel.vn';
+      reasonVi = 'Google đã chặn đăng nhập vì tài khoản bạn chọn nằm ngoài tổ chức Google Workspace timestravel.vn.';
+      guideVi = 'Vui lòng đóng cửa sổ này, bấm kết nối lại và chọn đúng tài khoản công ty @timestravel.vn trong Google Workspace (không chọn @gmail.com cá nhân).';
+    } else if (detailLower.includes('access_denied')) {
+      titleVi = 'Google từ chối hoặc bạn đã hủy cấp quyền';
+      reasonVi = 'Quá trình cấp quyền Gmail đã bị hủy hoặc tài khoản vừa chọn chưa được phép kết nối.';
+      guideVi = 'Vui lòng đóng cửa sổ này, bấm kết nối lại, chọn đúng tài khoản @timestravel.vn trong Google Workspace và bấm Cho phép.';
+    } else if (detailLower.includes('admin_policy_enforced')) {
+      titleVi = 'Chính sách Google Workspace đang chặn ứng dụng';
+      reasonVi = 'Quản trị viên Google Workspace chưa bật quyền truy cập cho ứng dụng kết nối Gmail này.';
+      guideVi = 'Vui lòng báo Quản trị viên kiểm tra App Access Control trong Google Admin Console cho miền timestravel.vn.';
+    } else {
+      titleVi = 'Google trả về lỗi xác thực OAuth';
+      reasonVi = `Google trả về mã lỗi xác thực: ${normalizedDetail || 'unknown_error'}.`;
+      guideVi = 'Vui lòng đóng cửa sổ này, bấm kết nối lại và chọn đúng tài khoản @timestravel.vn trong Google Workspace.';
+    }
+  } else if (code === 'INVALID_COMPANY_MAILBOX') {
+    titleVi = 'Chỉ cho phép kết nối hộp thư công ty @timestravel.vn';
+    reasonVi = email
+      ? `Tài khoản ${email} không thuộc miền công ty @timestravel.vn nên hệ thống đã từ chối lưu kết nối.`
+      : 'Chỉ cho phép kết nối hộp thư công ty @timestravel.vn.';
+    guideVi = 'Vui lòng đóng cửa sổ này, bấm kết nối lại và chọn đúng tài khoản @timestravel.vn trong Google Workspace (không chọn hộp thư cá nhân).';
+  } else if (code === 'MISSING_REFRESH_TOKEN_FROM_GOOGLE') {
+    titleVi = 'Google không cấp mã làm mới phiên (Refresh Token)';
+    reasonVi = 'Tài khoản này đã từng cấp quyền trước đó nên Google không gửi lại Refresh Token mới để duy trì kết nối lâu dài.';
+    guideVi = 'Vui lòng mở trang Bảo mật tài khoản Google (Quyền truy cập của bên thứ ba), gỡ quyền ứng dụng Times Travel, sau đó quay lại bấm Kết nối lại và chọn Cho phép.';
+  } else if (
+    code === 'GOOGLE_OAUTH_EXCHANGE_FAILED'
+    || codeLower === 'invalid_grant'
+    || codeLower === 'redirect_uri_mismatch'
+    || codeLower === 'invalid_client'
+  ) {
+    titleVi = 'Không thể đổi mã xác thực với Google';
+    reasonVi = codeLower === 'redirect_uri_mismatch'
+      ? 'Đường dẫn Redirect URI cấu hình trên Google Cloud không khớp với địa chỉ hệ thống.'
+      : 'Mã xác thực từ Google đã hết hạn, đã được dùng lại hoặc không thể trao đổi token với máy chủ Google.';
+    guideVi = 'Vui lòng đóng cửa sổ này và bấm nút Kết nối Gmail công ty lại từ đầu bằng tài khoản @timestravel.vn. Nếu lỗi lặp lại, hãy báo Quản trị viên kiểm tra cấu hình Google OAuth.';
+  } else if (code === 'INVALID_OAUTH_STATE') {
+    titleVi = 'Phiên kết nối đã hết hạn hoặc không hợp lệ';
+    reasonVi = 'Mã xác thực phiên (state) đã hết hiệu lực quá 10 phút hoặc bạn đang mở lại một đường dẫn cũ.';
+    guideVi = 'Vui lòng đóng cửa sổ này, quay lại Khu làm việc Times Travel và bấm nút Kết nối lại để tạo phiên mới.';
+  } else if (code === 'MISSING_OAUTH_CODE_OR_STATE') {
+    titleVi = 'Thiếu tham số xác thực từ Google';
+    reasonVi = 'Đường dẫn phản hồi từ Google thiếu mã xác thực (code) hoặc mã phiên (state).';
+    guideVi = 'Vui lòng không truy cập trực tiếp đường dẫn này; hãy bấm nút Kết nối hộp thư trong Khu làm việc Times Travel.';
+  }
+
+  const safeTitle = escapeOAuthHtml(titleVi);
+  const safeReason = escapeOAuthHtml(reasonVi);
+  const safeGuide = escapeOAuthHtml(guideVi);
+  const safeCode = escapeOAuthHtml(code);
+  const safeDetail = normalizedDetail ? escapeOAuthHtml(normalizedDetail) : '';
+  const safeEmail = email ? escapeOAuthHtml(email) : '';
+  const emailBlock = safeEmail
+    ? `<p style="margin:8px 0 0;font-size:13px;color:#6b7280;">Tài khoản vừa chọn: <strong>${safeEmail}</strong></p>`
+    : '';
+  const detailBlock = safeDetail
+    ? `<p style="margin:8px 0 0;font-size:13px;color:#6b7280;">Chi tiết từ Google: <code>${safeDetail}</code></p>`
+    : '';
+
+  const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${safeTitle}</title></head><body style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:24px;color:#111827;background:#f9fafb;margin:0;"><main style="max-width:560px;margin:24px auto;background:#ffffff;border:1px solid #fecaca;border-radius:12px;padding:24px;box-shadow:0 4px 14px rgba(0,0,0,0.05);"><div style="display:inline-block;padding:4px 10px;border-radius:999px;background:#fef2f2;color:#b91c1c;font-size:12px;font-weight:700;letter-spacing:0.02em;">LỖI KẾT NỐI GMAIL (${safeCode})</div><h2 style="margin:12px 0 8px;font-size:20px;color:#991b1b;">${safeTitle}</h2><p style="margin:0 0 12px;line-height:1.55;color:#1f2937;">${safeReason}</p>${emailBlock}${detailBlock}<div style="margin-top:16px;padding:12px 14px;border-radius:8px;background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;font-size:14px;line-height:1.5;"><strong>Cách khắc phục:</strong> ${safeGuide}</div><p style="margin-top:18px;"><button type="button" onclick="window.close()" style="padding:10px 18px;border:0;border-radius:8px;background:#0f766e;color:#fff;font-size:14px;font-weight:600;cursor:pointer;">Đóng cửa sổ</button></p></main></body></html>`;
+
+  return new Response(html, {
+    status,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff'
+    }
+  });
+}
+
 export async function onRequestGet(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -4814,20 +4921,38 @@ export async function onRequestGet(context) {
 
   const oauthError = url.searchParams.get('error');
   if (oauthError) {
-    return jsonResponse({ ok: false, error: 'OAUTH_USER_DENIED', detail: sanitizeOpsText(oauthError, 120) }, 400);
+    const oauthErrDesc = url.searchParams.get('error_description') || '';
+    const detailText = sanitizeOpsText(
+      oauthErrDesc ? `${oauthError}: ${oauthErrDesc}` : oauthError,
+      200
+    );
+    return buildOAuthCallbackErrorResponse({
+      request,
+      status: 400,
+      code: 'OAUTH_USER_DENIED',
+      detail: detailText
+    });
   }
 
   const code = String(url.searchParams.get('code') || '').trim();
   const state = String(url.searchParams.get('state') || '').trim();
   if (!code || !state) {
-    return jsonResponse({ ok: false, error: 'MISSING_OAUTH_CODE_OR_STATE' }, 400);
+    return buildOAuthCallbackErrorResponse({
+      request,
+      status: 400,
+      code: 'MISSING_OAUTH_CODE_OR_STATE'
+    });
   }
 
   try {
     const masterKey = requireOAuthMasterKey(env);
     const statePayload = await verifyHmacToken(state, masterKey);
     if (!statePayload || statePayload.purpose !== 'ops_gmail_oauth' || !statePayload.actorEmail) {
-      return jsonResponse({ ok: false, error: 'INVALID_OAUTH_STATE' }, 400);
+      return buildOAuthCallbackErrorResponse({
+        request,
+        status: 400,
+        code: 'INVALID_OAUTH_STATE'
+      });
     }
 
     const redirectUri = getOAuthCallbackUrl(request, env);
@@ -4836,12 +4961,13 @@ export async function onRequestGet(context) {
     const companyEmail = profile.emailAddress;
 
     if (!companyEmail.endsWith(COMPANY_DOMAIN)) {
-      return jsonResponse({
-        ok: false,
-        error: 'INVALID_COMPANY_MAILBOX',
+      return buildOAuthCallbackErrorResponse({
+        request,
+        status: 403,
+        code: 'INVALID_COMPANY_MAILBOX',
         message: 'Chỉ cho phép kết nối hộp thư công ty @timestravel.vn.',
         email: companyEmail
-      }, 403);
+      });
     }
 
     const saToken = await getSaToken(env, fetcher);
@@ -4852,7 +4978,11 @@ export async function onRequestGet(context) {
       refreshTokenToStore = String(prev?.payload?.refreshToken || '');
     }
     if (!refreshTokenToStore) {
-      return jsonResponse({ ok: false, error: 'MISSING_REFRESH_TOKEN_FROM_GOOGLE' }, 400);
+      return buildOAuthCallbackErrorResponse({
+        request,
+        status: 400,
+        code: 'MISSING_REFRESH_TOKEN_FROM_GOOGLE'
+      });
     }
 
     const encryptedTokens = await encryptSecretPayload(
@@ -4929,9 +5059,7 @@ export async function onRequestGet(context) {
       });
     }
 
-    const safeEmailHtml = String(companyEmail || '').replace(/[&<>"']/g, (ch) => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    }[ch]));
+    const safeEmailHtml = escapeOAuthHtml(companyEmail);
     const safeEmailJs = JSON.stringify(String(companyEmail || '')).replace(/</g, '\\u003c');
     const warnLine = exchanged.tokenHealth?.isTestingModeWarning
       ? '<p style="color:#b45309;font-weight:600;">Cảnh báo: Ứng dụng Google OAuth đang ở chế độ Testing (hết hạn sau ~7 ngày). Hãy chuyển sang Internal hoặc Production.</p>'
@@ -4948,6 +5076,16 @@ export async function onRequestGet(context) {
   } catch (err) {
     const status = Number(err?.status) || 500;
     const code = err?.code || err?.message || 'OAUTH_CALLBACK_FAILED';
-    return jsonResponse({ ok: false, error: code, message: err?.message || code }, status);
+    const detail = sanitizeOpsText(
+      err?.detail || (err?.message && err.message !== code ? err.message : ''),
+      240
+    );
+    return buildOAuthCallbackErrorResponse({
+      request,
+      status,
+      code,
+      message: err?.message || code,
+      detail
+    });
   }
 }
