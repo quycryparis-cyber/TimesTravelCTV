@@ -8418,8 +8418,8 @@ async function handleUnifiedSummaryReport(env, saToken, actor, body, config, fet
     scopedPaymentAllocs.push({ allocationId: row.id, ...d });
   }
 
-  const effectiveOffice = clamped.branch
-    ? normalizeUnifiedOfficeFilter(clamped.branch)
+  const effectiveOffice = (clamped.branchCode || clamped.branchFilter)
+    ? normalizeUnifiedOfficeFilter(clamped.branchCode || clamped.branchFilter)
     : normalizeUnifiedOfficeFilter(body?.office || body?.branch || 'ALL');
 
   const report = computeUnifiedSummaryReport({

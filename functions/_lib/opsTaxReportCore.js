@@ -280,7 +280,7 @@ export function classifyPayerEntity({
       continue;
     }
     const legacyPayer = sanitizeOpsText(
-      v.payerName || v.senderName || v.remitterName || v.counterpartyName || v.partnerName || '',
+      v.senderName || v.payerName || v.remitterName || v.counterpartyName || v.partnerName || '',
       160
     );
     if (legacyPayer) {
@@ -497,13 +497,23 @@ function expandVoucherReceiptAllocations(v, targetOrderCode = '') {
 
 export function isConfirmedReceiptForTax(v) {
   if (!v || typeof v !== 'object') return false;
-  if (v.isDeleted === true || v.isVerified === false || v.waitingBankStatement === true || v.isFundTransfer === true) {
+  if (
+    v.isDeleted === true
+    || v.isVerified === false
+    || v.isReconciled === false
+    || v.waitingBankStatement === true
+    || v.isFundTransfer === true
+  ) {
     return false;
   }
   const st = String(v.status || '').trim().toLowerCase();
   if (st && UNVERIFIED_RECEIPT_STATUSES.has(st)) return false;
   const verSt = String(v.verificationStatus || '').trim().toLowerCase();
   if (verSt && UNVERIFIED_RECEIPT_STATUSES.has(verSt)) return false;
+  const recSt = String(v.reconcileStatus || '').trim().toLowerCase();
+  if (recSt && (UNVERIFIED_RECEIPT_STATUSES.has(recSt) || recSt === 'unreconciled' || recSt === 'unmatched')) {
+    return false;
+  }
 
   const voucherNo = String(v.voucherNo || v.voucherId || '').trim().toUpperCase();
   if (/^(?:PTC|CQ|DNC|PC|PAYREQ|ADV)/i.test(voucherNo)) return false;
@@ -858,7 +868,7 @@ export function projectTaxSafeOrderRow(
           || v.bankCounterpartyName
           || (verSt === 'unverified_qr' || verSt === 'unverified_statement'
             ? ''
-            : (v.payerName || v.senderName || v.remitterName || v.counterpartyName || v.partnerName || '')),
+            : (v.senderName || v.payerName || v.remitterName || v.counterpartyName || v.partnerName || '')),
         140
       );
       if (payer && !payerNameSet.has(payer)) {
