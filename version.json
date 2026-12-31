@@ -1,6 +1,6 @@
 {
-  "version": "6.11.76",
-  "releasedAt": "2026-12-31T11:25:00Z",
-  "build": "v6.11.76-pro-1",
-  "notes": "v6.11.76: Tăng tốc đẩy ảnh 1 chạm từ điện thoại lên Cloudflare R2: chuyển sang tải binary trực tiếp (multipart/form-data, bỏ phình Base64 +33% trên đường mạng), tự nhận diện trình duyệt tối ưu nén cho cả iPhone/Safari lẫn Android (bỏ lỗi nén PNG thừa & giảm đọc RAM), đẩy song song 3 ảnh/lần (Album khách sạn & Design Studio), tự nén ảnh chứng từ UNC trước khi tải lên R2, và tối ưu bộ đệm kiểm tra quyền ngắn hạn (10s) kèm đo thời gian Server-Timing."
+  "version": "6.11.77",
+  "releasedAt": "2026-12-31T13:02:00Z",
+  "build": "v6.11.77-pro-1",
+  "notes": "v6.11.77 (Thẻ 36 — Trọn bộ 24 mục M01–M24): Ưu tiên P0 File Đối soát 2027 đủ 4 nguồn sao kê + công thức Sheet 2027 & 12/12 ca C01–C12; sửa lỗi Live hằng ngày (M18 Nguồn khách bắt buộc, M20 dấu phẩy Excel động #,##0 & lời chú II. Chi phí, M21 Thông tin KS + 2 nút Gửi CODE & Gửi CODE + thanh toán, M22 ảnh mới lên đầu & giữ crop đúng ảnh, M23 sửa cụt KOI RE / Ngọc B đơn TIMESBK4926); M24 Giao diện Tết Đinh Mùi 2027 Khu Làm Việc Sales (0 chạm Cổng CTV); M19 AI đọc CODE NCC đạt 19/19 đề; M10–M12 KPI 01/2027 + 2 cột LN + Lan Anh lưu KPI + Hoa hồng 2027; M13–M17 Công nợ Giám đốc 2 chiều CNGD-2027-001, Quỹ dự phòng hết lệch 1đ không trừ kép & Báo cáo tháng V3–V10."
 }
