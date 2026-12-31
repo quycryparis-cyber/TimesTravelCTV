@@ -750,11 +750,15 @@ export function resolveVerifiedStaffIdentity(actorEmailOrId, mappings = []) {
   let queryEmail = '';
   let queryId = '';
   let queryUid = '';
+  let queryStableKey = '';
+  let queryNameNorm = '';
 
   if (actorEmailOrId && typeof actorEmailOrId === 'object') {
     queryEmail = normalizeMappingEmail(actorEmailOrId.email || actorEmailOrId.companyEmail || actorEmailOrId.supportEmail || '');
     queryId = cleanText(actorEmailOrId.staffId || actorEmailOrId.staff_id || '', 48).toUpperCase();
     queryUid = cleanText(actorEmailOrId.webStaffUid || actorEmailOrId.uid || '', 80);
+    queryStableKey = cleanText(actorEmailOrId.stableKey || '', 64).toUpperCase();
+    queryNameNorm = foldStaffNameNorm(actorEmailOrId.fullName || actorEmailOrId.staffName || actorEmailOrId.name || '');
   } else {
     const raw = cleanText(actorEmailOrId || '', 160);
     if (raw.includes('@')) {
@@ -784,20 +788,45 @@ export function resolveVerifiedStaffIdentity(actorEmailOrId, mappings = []) {
     };
   }
 
-  // Hard deny locked historical codes (e.g. NV024) even before or without table lookup
+  // Hard deny locked historical codes (e.g. NV024) UNLESS mappings contain an ACTIVE_VERIFIED
+  // Founder-approved composite-split record (e.g. NV024 Nguyễn Thị Thu Hiền) and the query
+  // is not explicitly targeting the frozen departed record (HIST:NV024:29 / uid_hist_nv024_row29).
   if (queryId && LOCKED_HISTORICAL_STAFF_IDS.includes(queryId)) {
-    const histRec = list.find((m) => cleanText(m?.staffId || '', 48).toUpperCase() === queryId) || null;
-    return {
-      ok: false,
-      allowed: false,
-      canGrantPermission: false,
-      status: MAPPING_RECORD_STATUS.LOCKED_HISTORICAL_DEPARTED,
-      reasonCode: MAPPING_RECORD_STATUS.LOCKED_HISTORICAL_DEPARTED,
-      staffId: queryId,
-      webStaffUid: cleanText(histRec?.webStaffUid || '', 80),
-      email: '',
-      record: histRec
-    };
+    const splitRule = HISTORICAL_COMPOSITE_SPLIT_RULES[queryId] || null;
+    const isExplicitHistoricalQuery = Boolean(
+      splitRule && (
+        (queryStableKey && queryStableKey === splitRule.historicalStableKey)
+        || (queryUid && queryUid === splitRule.historicalWebStaffUid)
+        || (queryNameNorm && queryNameNorm === splitRule.historicalDepartedNameNorm)
+      )
+    );
+    const activeCompositeSplitRec = !isExplicitHistoricalQuery
+      ? list.find((m) => (
+          m
+          && typeof m === 'object'
+          && cleanText(m.staffId || m.staff_id || '', 48).toUpperCase() === queryId
+          && cleanText(m.status || '', 48).toUpperCase() === MAPPING_RECORD_STATUS.ACTIVE_VERIFIED
+          && m.readOnlyHistory !== true
+          && isFounderApprovedCompositeActiveSplit(m)
+          && (!queryEmail || collectRowEmails(m).includes(queryEmail))
+          && (!queryNameNorm || queryNameNorm === splitRule?.approvedActiveNameNorm)
+        )) || null
+      : null;
+
+    if (!activeCompositeSplitRec) {
+      const histRec = list.find((m) => cleanText(m?.staffId || '', 48).toUpperCase() === queryId) || null;
+      return {
+        ok: false,
+        allowed: false,
+        canGrantPermission: false,
+        status: MAPPING_RECORD_STATUS.LOCKED_HISTORICAL_DEPARTED,
+        reasonCode: MAPPING_RECORD_STATUS.LOCKED_HISTORICAL_DEPARTED,
+        staffId: queryId,
+        webStaffUid: cleanText(histRec?.webStaffUid || '', 80),
+        email: '',
+        record: histRec
+      };
+    }
   }
 
   const matched = [];
@@ -806,13 +835,15 @@ export function resolveVerifiedStaffIdentity(actorEmailOrId, mappings = []) {
     const mSid = cleanText(m.staffId || m.staff_id || '', 48).toUpperCase();
     const mHistCode = cleanText(m.historicalCashflowCode || m.legacyCashflowCode || '', 48).toUpperCase();
     const mUid = cleanText(m.webStaffUid || '', 80);
+    const mStableKey = cleanText(m.stableKey || '', 64).toUpperCase();
     const mEmails = collectRowEmails(m);
 
     const hitByEmail = Boolean(queryEmail && mEmails.includes(queryEmail));
     const hitById = Boolean(queryId && (mSid === queryId || mHistCode === queryId));
     const hitByUid = Boolean(queryUid && mUid && mUid === queryUid);
+    const hitByStableKey = Boolean(queryStableKey && mStableKey && mStableKey === queryStableKey);
 
-    if (hitByEmail || hitById || hitByUid) {
+    if (hitByEmail || hitById || hitByUid || hitByStableKey) {
       matched.push(m);
     }
   }
@@ -851,10 +882,30 @@ export function resolveVerifiedStaffIdentity(actorEmailOrId, mappings = []) {
     };
   }
 
-  const rec = matched.find(
-    (m) => cleanText(m.status || '', 48).toUpperCase() === MAPPING_RECORD_STATUS.ACTIVE_VERIFIED
-      && isFounderApprovedCompositeActiveSplit(m)
-  ) || matched[0];
+  const isTargetingHistoricalSplit = Boolean(
+    matched.some((m) => {
+      const mSid = cleanText(m.staffId || m.staff_id || '', 48).toUpperCase();
+      const splitRule = HISTORICAL_COMPOSITE_SPLIT_RULES[mSid];
+      if (!splitRule) return false;
+      return (
+        (queryStableKey && queryStableKey === splitRule.historicalStableKey)
+        || (queryUid && queryUid === splitRule.historicalWebStaffUid)
+        || (queryNameNorm && queryNameNorm === splitRule.historicalDepartedNameNorm)
+      );
+    })
+  );
+
+  const rec = isTargetingHistoricalSplit
+    ? (matched.find(
+        (m) => cleanText(m.status || '', 48).toUpperCase() === MAPPING_RECORD_STATUS.LOCKED_HISTORICAL_DEPARTED
+          || m.readOnlyHistory === true
+      ) || matched[0])
+    : (matched.find(
+        (m) => cleanText(m.status || '', 48).toUpperCase() === MAPPING_RECORD_STATUS.ACTIVE_VERIFIED
+          && m.readOnlyHistory !== true
+          && isFounderApprovedCompositeActiveSplit(m)
+          && (!queryEmail || collectRowEmails(m).includes(queryEmail))
+      ) || matched[0]);
   const recStatus = cleanText(rec.status || '', 48).toUpperCase();
   const recSid = cleanText(rec.staffId || rec.staff_id || '', 48).toUpperCase();
   const recEmail = normalizeMappingEmail(rec.email || collectRowEmails(rec)[0] || '');

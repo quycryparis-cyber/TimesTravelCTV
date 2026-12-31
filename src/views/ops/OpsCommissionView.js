@@ -109,6 +109,22 @@ const V6110_SCOPED_CSS = `
 .ops-comm-setup-pill { padding:7px 12px; border-radius:999px; border:1px solid #DCE2DF; background:#FFFFFF; color:#3F4F4A; font-size:12.5px; font-weight:700; cursor:pointer; white-space:nowrap; }
 .ops-comm-setup-pill.is-active { background:#9F1239; border-color:#9F1239; color:#FFFFFF; }
 .ops-comm-kpi-grid-4 { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+.ops-comm-kpi-grid-5 { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px; }
+@media (max-width: 1120px) { .ops-comm-kpi-grid-5 { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@media (max-width: 640px) { .ops-comm-kpi-grid-5 { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+.ops-comm-kpi-inline-badge { display:inline-flex; align-items:center; gap:4px; margin-top:3px; padding:2px 7px; border-radius:999px; font-size:10.5px; font-weight:700; white-space:nowrap; }
+.ops-comm-kpi-inline-badge.is-waiting-service { background:#EFF6FF; border:1px solid #BFDBFE; color:#1D4ED8; }
+.ops-comm-kpi-inline-badge.is-missing-net { background:#FEF3C7; border:1px solid #FDE68A; color:#92400E; }
+.ops-comm-kpi-inline-badge.is-retro { background:#F3E8FF; border:1px solid #DDD6FE; color:#6D28D9; }
+.ops-comm-kpi-mob-card { display:flex; flex-direction:column; gap:7px; background:#FFFFFF; border:1px solid #DDE5E0; border-radius:12px; padding:10px 12px; cursor:pointer; }
+.ops-comm-kpi-mob-card:active { background:#F5FAF7; }
+.ops-comm-kpi-mob-card-top { display:flex; align-items:flex-start; justify-content:space-between; gap:8px; }
+.ops-comm-kpi-mob-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; padding-top:6px; border-top:1px solid #EEF2F0; }
+.ops-comm-kpi-mob-metric { display:flex; flex-direction:column; gap:1px; min-width:0; }
+.ops-comm-kpi-mob-metric-lbl { font-size:10.5px; color:#5C6B66; font-weight:600; }
+.ops-comm-kpi-mob-metric-val { font-size:12.5px; font-weight:800; color:#112A22; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.ops-comm-kpi-mob-badges { display:flex; flex-wrap:wrap; gap:5px; }
+.ops-comm-kpi-editor-inline { background:#FAFCFB; border:1px solid #CFE0D7; border-radius:14px; padding:12px; display:flex; flex-direction:column; gap:10px; }
 .ops-comm-kpi-box { background:#FFFFFF; border:1px solid #E2E7E4; border-radius:14px; padding:13px 14px; display:flex; flex-direction:column; gap:3px; min-width:0; }
 .ops-comm-kpi-box.is-mint { background:#EAF4EE; border-color:#C6E0D1; }
 .ops-comm-kpi-label { font-size:12px; font-weight:600; color:#5C6B66; }
@@ -977,6 +993,187 @@ function buildKpiDraftKey(staffId = '', branchCode = '') {
   return br ? `${sid}__${br}` : sid;
 }
 
+/**
+ * M10 (Thẻ 36): Period-scoped draft key `${ym}::${compositeKey}` so 01/2027 NEVER leaks 12/2026 values.
+ */
+export function buildPeriodKpiDraftKey(periodYm = '', compositeKey = '') {
+  const ym = String(periodYm || '').trim();
+  const ck = String(compositeKey || '').trim().toUpperCase();
+  return `${ym}::${ck}`;
+}
+
+/**
+ * M11 (Thẻ 36): Builds KPI & Commission Excel workbook sheets including:
+ *   1. KPI_<month>: Kỳ, Mã NV, Nhân viên, Văn phòng, Chỉ tiêu KPI, LN dự kiến, LN thực tế, LN đủ điều kiện, % Đạt KPI, Chênh lệch, Chờ NET, Đã thu đủ / chờ dịch vụ, Truy lĩnh kỳ cũ, Trạng thái
+ *   2. ChiTietDon_KPI_<month>: Order-level detail & exclusion sheet (Chờ NET / Đã thu đủ / chờ dịch vụ / Chưa thu đủ PT / Truy lĩnh kỳ cũ)
+ *   3. HoaHong_<month>: Monthly commission payout sheet
+ */
+export function buildCommissionKpiExportSheets({
+  periodYm = '',
+  kpiRows = [],
+  monthlyRows = [],
+  isRowPendingFormulaFn = (r) => Boolean(r && (r.statusCode === 'PENDING_FORMULA' || r.statusCode === 'RULE_MISSING')),
+  getRowDisplayStatusLabelFn = (r) => String(r?.statusLabel || 'Chờ chốt')
+} = {}) {
+  const cleanYm = String(periodYm || 'Thang').trim() || 'Thang';
+  const kRows = Array.isArray(kpiRows) ? kpiRows : [];
+  const mRows = Array.isArray(monthlyRows) ? monthlyRows : [];
+
+  const kpiExportRows = kRows.map((r) => {
+    const missingNetCount = Math.max(0, Number(r.missingNetCount || 0) || 0);
+    const paidWaitingServiceCount = Math.max(0, Number(r.paidWaitingServiceCount || 0) || 0);
+    const priorRetroVnd = Math.max(0, Number(r.priorPeriodRetroProfitVnd || 0) || 0);
+    const statusTags = [];
+    if (r.kpiTargetVnd === null || r.kpiTargetVnd === undefined) statusTags.push('Chưa giao KPI');
+    if (missingNetCount > 0) statusTags.push(`Chờ NET (${missingNetCount})`);
+    if (paidWaitingServiceCount > 0) statusTags.push(`Đã thu đủ / chờ dịch vụ (${paidWaitingServiceCount})`);
+    if (priorRetroVnd > 0) statusTags.push('Có truy lĩnh kỳ cũ');
+    if (statusTags.length === 0) statusTags.push('Đủ điều kiện');
+
+    return {
+      periodYm: cleanYm,
+      staffId: r.staffId || '',
+      staffName: r.staffName || '',
+      branchLabel: r.branchLabel || r.branchCode || '',
+      kpiTargetVnd: r.kpiTargetVnd ?? '',
+      expectedProfitVnd: Number(r.expectedProfitVnd ?? r.projectedProfitVnd ?? r.eligibleProfitVnd ?? 0) || 0,
+      actualProfitVnd: Number(r.actualProfitVnd ?? r.eligibleProfitVnd ?? 0) || 0,
+      eligibleProfitVnd: Number(r.eligibleProfitVnd ?? 0) || 0,
+      kpiPct: r.kpiPct !== null && r.kpiPct !== undefined ? `${r.kpiPct}%` : 'Chưa giao KPI',
+      diffVnd: r.diffVnd ?? '',
+      missingNetCount,
+      paidWaitingServiceCount,
+      priorPeriodRetroProfitVnd: priorRetroVnd,
+      kpiTrackingStatus: statusTags.join(' · ')
+    };
+  });
+
+  const orderDetailRows = [];
+  const seenOrderStaff = new Set();
+  for (const r of kRows) {
+    const orders = Array.isArray(r.orders) ? r.orders : [];
+    for (const o of orders) {
+      const dedup = `${r.staffId}::${o.orderCode || ''}`;
+      if (o.orderCode && seenOrderStaff.has(dedup)) continue;
+      if (o.orderCode) seenOrderStaff.add(dedup);
+      const isMissingNet = o.missingNet === true;
+      const isWaitingService = o.paidWaitingService === true;
+      const isPriorRetro = o.isPriorPeriodRetro === true;
+      const kpiOrderStatus = isMissingNet
+        ? 'Chờ NET'
+        : (o.isFullyCollected === true || o.eligibilityStatus === 'eligible'
+          ? (isWaitingService ? 'Đã thu đủ / chờ dịch vụ' : (isPriorRetro ? 'Truy lĩnh kỳ cũ' : 'Đủ điều kiện'))
+          : 'Chưa thu đủ PT xác minh');
+      const exclusionNote = o.exclusionReason
+        || (isMissingNet
+          ? 'Thiếu giá vốn NET (Chờ NET)'
+          : (isWaitingService
+            ? 'Đã tính KPI (đủ PT + NET + không hủy); theo dõi chờ check-out'
+            : (isPriorRetro
+              ? `Truy lĩnh kỳ ${o.bookingMonth || ''} (tách riêng khỏi KPI kỳ ${cleanYm})`
+              : (o.eligibilityStatus === 'pending_collection' ? 'Chưa thu đủ 100% qua Phiếu thu ngân hàng xác minh' : ''))));
+      orderDetailRows.push({
+        periodYm: cleanYm,
+        staffId: r.staffId || '',
+        staffName: r.staffName || '',
+        orderCode: o.orderCode || '',
+        bookedDate: o.bookedDate || '',
+        bookingMonth: o.bookingMonth || '',
+        checkOut: o.checkOut || '',
+        totalReceivable: Number.isFinite(Number(o.totalReceivable)) ? Number(o.totalReceivable) : '',
+        totalPayable: isMissingNet || o.totalPayable === null || o.totalPayable === undefined ? 'Chờ NET' : Number(o.totalPayable),
+        baseProfit: isMissingNet || o.baseProfit === null || o.baseProfit === undefined ? 'Chờ NET' : Number(o.baseProfit),
+        actualReceived: Number.isFinite(Number(o.verifiedPtReceivedVnd ?? o.actualReceived)) ? Number(o.verifiedPtReceivedVnd ?? o.actualReceived) : '',
+        kpiOrderStatus,
+        exclusionNote
+      });
+    }
+  }
+
+  const staffRows = mRows.map((r) => ({
+    periodYm: cleanYm,
+    staffId: r.staffId || '',
+    staffName: r.staffName || '',
+    branchLabel: r.branchLabel || r.branchCode || '',
+    expectedProfitVnd: Number(r.expectedProfitVnd ?? r.projectedProfitVnd ?? r.eligibleProfitVnd ?? 0) || 0,
+    actualProfitVnd: Number(r.actualProfitVnd ?? r.eligibleProfitVnd ?? 0) || 0,
+    eligibleProfitVnd: r.eligibleProfitVnd ?? '',
+    kpiPct: r.kpiPct !== null && r.kpiPct !== undefined ? `${r.kpiPct}%` : 'Chưa giao KPI',
+    fullTierCommission: isRowPendingFormulaFn(r) ? 'Chưa có công thức' : (r.fullTierCommission ?? ''),
+    kpiBonusVnd: isRowPendingFormulaFn(r) ? '' : Number(r.kpiBonusVnd || 0),
+    branchManagerBonusVnd: isRowPendingFormulaFn(r) ? '' : Number(r.branchManagerBonusVnd || 0),
+    retroactiveAdjustmentVnd: isRowPendingFormulaFn(r) ? '' : Number(r.retroactiveAdjustmentVnd || 0),
+    qrTingeeRewardVnd: Number(r.qrTingeeRewardVnd || 0),
+    retentionAmount: isRowPendingFormulaFn(r) ? '' : (r.retained5PctVnd ?? r.retentionAmount ?? ''),
+    netPayout: isRowPendingFormulaFn(r) ? 'Chưa có công thức' : (r.netPayableThisPeriodVnd ?? r.netPayout ?? ''),
+    statusLabel: getRowDisplayStatusLabelFn(r)
+  }));
+
+  return [
+    {
+      name: `KPI_${cleanYm}`,
+      columns: [
+        { key: 'periodYm', header: 'Kỳ', type: 'string', width: 11 },
+        { key: 'staffId', header: 'Mã NV', type: 'string', width: 11 },
+        { key: 'staffName', header: 'Nhân viên', type: 'string', width: 22 },
+        { key: 'branchLabel', header: 'Văn phòng', type: 'string', width: 15 },
+        { key: 'kpiTargetVnd', header: 'Chỉ tiêu KPI', type: 'number', width: 16 },
+        { key: 'expectedProfitVnd', header: 'LN dự kiến', type: 'number', width: 16 },
+        { key: 'actualProfitVnd', header: 'LN thực tế', type: 'number', width: 16 },
+        { key: 'eligibleProfitVnd', header: 'LN đủ điều kiện', type: 'number', width: 16 },
+        { key: 'kpiPct', header: '% Đạt KPI', type: 'string', width: 13 },
+        { key: 'diffVnd', header: 'Chênh lệch', type: 'number', width: 16 },
+        { key: 'missingNetCount', header: 'Chờ NET (đơn)', type: 'number', width: 14 },
+        { key: 'paidWaitingServiceCount', header: 'Đã thu đủ / chờ dịch vụ', type: 'number', width: 22 },
+        { key: 'priorPeriodRetroProfitVnd', header: 'Truy lĩnh kỳ cũ', type: 'number', width: 16 },
+        { key: 'kpiTrackingStatus', header: 'Trạng thái', type: 'string', width: 28 }
+      ],
+      rows: kpiExportRows
+    },
+    {
+      name: `ChiTietDon_KPI_${cleanYm}`,
+      columns: [
+        { key: 'periodYm', header: 'Kỳ báo cáo', type: 'string', width: 12 },
+        { key: 'staffId', header: 'Mã NV', type: 'string', width: 11 },
+        { key: 'staffName', header: 'Nhân viên', type: 'string', width: 20 },
+        { key: 'orderCode', header: 'Mã đơn', type: 'string', width: 16 },
+        { key: 'bookedDate', header: 'Ngày đặt', type: 'string', width: 13 },
+        { key: 'bookingMonth', header: 'Kỳ đặt', type: 'string', width: 11 },
+        { key: 'checkOut', header: 'Check-out', type: 'string', width: 13 },
+        { key: 'totalReceivable', header: 'Phải thu', type: 'number', width: 15 },
+        { key: 'totalPayable', header: 'Giá vốn NET', type: 'number', width: 15 },
+        { key: 'baseProfit', header: 'LN đơn', type: 'number', width: 15 },
+        { key: 'actualReceived', header: 'Đã thu PT xác minh', type: 'number', width: 18 },
+        { key: 'kpiOrderStatus', header: 'Trạng thái KPI', type: 'string', width: 24 },
+        { key: 'exclusionNote', header: 'Lý do loại trừ / Ghi chú', type: 'string', width: 34 }
+      ],
+      rows: orderDetailRows
+    },
+    {
+      name: `HoaHong_${cleanYm}`,
+      columns: [
+        { key: 'periodYm', header: 'Kỳ', type: 'string', width: 11 },
+        { key: 'staffId', header: 'Mã NV', type: 'string', width: 12 },
+        { key: 'staffName', header: 'Nhân viên', type: 'string', width: 22 },
+        { key: 'branchLabel', header: 'Văn phòng', type: 'string', width: 16 },
+        { key: 'expectedProfitVnd', header: 'LN dự kiến', type: 'number', width: 16 },
+        { key: 'actualProfitVnd', header: 'LN thực tế', type: 'number', width: 16 },
+        { key: 'eligibleProfitVnd', header: 'LN đủ ĐK', type: 'number', width: 16 },
+        { key: 'kpiPct', header: 'KPI', type: 'string', width: 12 },
+        { key: 'fullTierCommission', header: 'Hoa hồng', type: 'number', width: 16 },
+        { key: 'kpiBonusVnd', header: 'Thưởng vượt KPI (+5%)', type: 'number', width: 18 },
+        { key: 'branchManagerBonusVnd', header: 'Thưởng VPĐN (+2%)', type: 'number', width: 16 },
+        { key: 'retroactiveAdjustmentVnd', header: 'Truy lĩnh kỳ cũ', type: 'number', width: 16 },
+        { key: 'qrTingeeRewardVnd', header: 'Thưởng điểm QR Tingee', type: 'number', width: 18 },
+        { key: 'retentionAmount', header: 'Giữ lại 5%', type: 'number', width: 14 },
+        { key: 'netPayout', header: 'Thực nhận', type: 'number', width: 16 },
+        { key: 'statusLabel', header: 'Trạng thái', type: 'string', width: 18 }
+      ],
+      rows: staffRows
+    }
+  ];
+}
+
 function normalizePositiveKpiTargetUi(raw) {
   if (raw === null || raw === undefined || raw === '') return null;
   const n = Number(raw);
@@ -1006,9 +1203,15 @@ function normalizeSingleKpiRow(item, { targetsMap, compositeTargetsMap, monthlyB
           : (tObj?.targetVnd ?? mRow?.kpiTargetVnd ?? null))));
   const numTarget = normalizePositiveKpiTargetUi(rawTarget);
   const eligibleProfitVnd = item.eligibleProfitVnd ?? item.actualProfitVnd ?? item.actualVnd ?? mRow?.eligibleProfitVnd ?? 0;
-  const projectedProfitVnd = item.projectedProfitVnd ?? item.expectedProfitVnd ?? mRow?.projectedProfitVnd ?? eligibleProfitVnd;
+  const actualProfitRaw = item.actualProfitVnd ?? mRow?.actualProfitVnd ?? eligibleProfitVnd;
+  const expectedProfitRaw = item.expectedProfitVnd ?? item.projectedProfitVnd ?? mRow?.expectedProfitVnd ?? mRow?.projectedProfitVnd ?? eligibleProfitVnd;
   const numEligible = Math.max(0, Number(eligibleProfitVnd) || 0);
-  const numProjected = Math.max(numEligible, Number(projectedProfitVnd) || 0);
+  const numActual = Math.max(0, Number(actualProfitRaw) || 0);
+  const numExpected = Math.max(numActual, Number(expectedProfitRaw) || 0);
+  const missingNetCount = Math.max(0, Number(item.missingNetCount ?? mRow?.missingNetCount ?? 0) || 0);
+  const paidWaitingServiceCount = Math.max(0, Number(item.paidWaitingServiceCount ?? mRow?.paidWaitingServiceCount ?? 0) || 0);
+  const paidWaitingServiceProfitVnd = Math.max(0, Number(item.paidWaitingServiceProfitVnd ?? mRow?.paidWaitingServiceProfitVnd ?? 0) || 0);
+  const priorPeriodRetroProfitVnd = Math.max(0, Number(item.priorPeriodRetroProfitVnd ?? mRow?.priorPeriodRetroProfitVnd ?? 0) || 0);
   const kpiPct = numTarget === null
     ? null
     : (item.kpiPct !== undefined && item.kpiPct !== null
@@ -1041,16 +1244,24 @@ function normalizeSingleKpiRow(item, { targetsMap, compositeTargetsMap, monthlyB
     kpiTargetVnd: numTarget,
     hasKpi: numTarget !== null,
     kpiStatusLabel: numTarget !== null ? 'Đã giao KPI' : 'Chưa giao KPI',
+    expectedProfitVnd: numExpected,
+    projectedProfitVnd: numExpected,
+    actualProfitVnd: numActual,
     eligibleProfitVnd: numEligible,
-    projectedProfitVnd: numProjected,
-    pendingProfitVnd: Math.max(0, numProjected - numEligible),
+    pendingProfitVnd: Math.max(0, numExpected - numActual),
+    missingNetCount,
+    paidWaitingServiceCount,
+    paidWaitingServiceProfitVnd,
+    priorPeriodRetroProfitVnd,
     kpiPct,
     diffVnd: numTarget !== null ? (numEligible - numTarget) : null,
     sheetSyncState,
     lastSyncedSheetTargetVnd,
     lastSyncedSheetAt: String(item.lastSyncedSheetAt || tObj?.lastSyncedSheetAt || ''),
     orders: Array.isArray(item.orders) ? item.orders : (Array.isArray(mRow?.orders) ? mRow.orders : []),
-    priorAdjustments: Array.isArray(item.priorAdjustments) ? item.priorAdjustments : []
+    priorAdjustments: Array.isArray(item.priorAdjustments) && item.priorAdjustments.length > 0
+      ? item.priorAdjustments
+      : (Array.isArray(mRow?.priorAdjustments) ? mRow.priorAdjustments : [])
   };
 }
 
@@ -1261,7 +1472,9 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     )
   );
   const canSeeT27Audit = canSeeTechnicalBlocks;
-  const canEditKpiTargets = isFounder && actor.isPersonaReadOnly !== true;
+  // M10 (Chốt A): Open separate KPI target edit/copy/save permission for BOTH Founder AND Lan Anh (NV005 / accountant_general),
+  // while keeping Commission Policy / Rules / Mentor / Retention configuration strictly Founder-only!
+  const canEditKpiTargets = (isFounder || isGeneralAccountant) && actor.isPersonaReadOnly !== true;
   const canEditPolicies = isFounder && actor.isPersonaReadOnly !== true;
   const canLockPeriod = (isFounder || isGeneralAccountant) && actor.isPersonaReadOnly !== true;
   const canMutate = canActorMutateFinanceVouchers(actor);
@@ -1351,9 +1564,11 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   let policyPreviewResult = null;
   let policyDraft = createPolicyDraftForStaff(null, { staffId: 'ALL', staffName: 'Quy chế chung' });
 
-  // KPI Targets editor state (M03-04) & 2-way Row 68 Sheet Sync state
-  let kpiTargetDrafts = {}; // compositeKey (or staffId) -> string million value
-  const kpiClearedKeys = new Set();
+  // KPI Targets editor state (M03-04 + M10 period-scoped drafts) & 2-way Row 68 Sheet Sync state
+  let kpiTargetDrafts = {}; // `${ym}::${compositeKey}` -> string million value
+  const kpiClearedKeys = new Set(); // `${ym}::${compositeKey}`
+  const kpiUserEditedKeys = new Set(); // `${ym}::${compositeKey}` (explicitly typed or copied via button in current period)
+  let kpiTargetEditorOpen = false; // Inline KPI target editor panel on KPI tab for Lan Anh (NV005)
   let savingKpiTargets = false;
   let retryingKpiWriteback = false;
   let kpiSheetWriteWarning = '';
@@ -1455,6 +1670,19 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     return buildFallbackMonthlyFromLegacyBoard(boardResponse || {}, filters.month, ruleConfigured);
   }
 
+  function setSelectedMonth(nextYm) {
+    const clean = String(nextYm || '').trim();
+    filters.month = clean;
+    kpiTargetDrafts = {};
+    kpiClearedKeys.clear();
+    kpiUserEditedKeys.clear();
+    kpiSheetWriteWarning = '';
+    kpiPage = 1;
+    commPage = 1;
+    orderPageState.resetVisibleLimit();
+    loadBoard();
+  }
+
   function syncDraftsFromLoadedData(opts = {}) {
     const forceSettings = opts?.forceFromSettings === true;
     const monthlyData = getEffectiveMonthlyData();
@@ -1462,18 +1690,19 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     const kpiRows = kpiPayload.salesKpiRows;
     const allEditableKpiRows = [...kpiPayload.salesKpiRows, ...kpiPayload.managerKpiRows];
 
-    // Populate KPI target drafts keyed by Dual-Key compositeKey (never auto-filling 0 for null)
+    // M10 (Chốt A): Populate KPI target drafts strictly keyed by `${ym}::${compositeKey}`
+    // Never preserve stale values from another month; never pre-fill 12/2026 into 01/2027!
+    const currentYm = String(filters.month || '').trim();
     const nextTargets = {};
     for (const r of allEditableKpiRows) {
       const dk = r.compositeKey || buildKpiDraftKey(r.staffId, r.branchCode);
-      if (kpiTargetDrafts[dk] !== undefined) {
-        nextTargets[dk] = kpiTargetDrafts[dk];
-      } else if (kpiTargetDrafts[r.staffId] !== undefined && dk !== r.staffId) {
-        nextTargets[dk] = kpiTargetDrafts[r.staffId];
+      const pKey = buildPeriodKpiDraftKey(currentYm, dk);
+      if (kpiUserEditedKeys.has(pKey) && kpiTargetDrafts[pKey] !== undefined) {
+        nextTargets[pKey] = kpiTargetDrafts[pKey];
       } else if (r.kpiTargetVnd !== null && r.kpiTargetVnd !== undefined) {
-        nextTargets[dk] = String(Math.round((Number(r.kpiTargetVnd) / 1_000_000) * 100) / 100);
+        nextTargets[pKey] = String(Math.round((Number(r.kpiTargetVnd) / 1_000_000) * 100) / 100);
       } else {
-        nextTargets[dk] = '';
+        nextTargets[pKey] = '';
       }
     }
     kpiTargetDrafts = nextTargets;
@@ -2159,64 +2388,21 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     const monthlyData = getEffectiveMonthlyData();
     try {
       const xlsxMod = await import('../../utils/OpsXlsxBuilder.js');
-      const kpiRows = normalizeKpiBoardRows(kpiResponse, monthlyData);
-      const staffRows = (monthlyData.rows || []).map((r) => ({
-        staffId: r.staffId || '',
-        staffName: r.staffName || '',
-        branchLabel: r.branchLabel || r.branchCode || '',
-        eligibleProfitVnd: r.eligibleProfitVnd ?? '',
-        kpiPct: r.kpiPct !== null && r.kpiPct !== undefined ? `${r.kpiPct}%` : '—',
-        fullTierCommission: isRowPendingFormula(r) ? 'Chưa có công thức' : (r.fullTierCommission ?? ''),
-        qrTingeeRewardVnd: Number(r.qrTingeeRewardVnd || 0),
-        retentionAmount: isRowPendingFormula(r) ? '' : (r.retained5PctVnd ?? r.retentionAmount ?? ''),
-        netPayout: isRowPendingFormula(r) ? 'Chưa có công thức' : (r.netPayableThisPeriodVnd ?? r.netPayout ?? ''),
-        statusLabel: getRowDisplayStatusLabel(r)
-      }));
-      const kpiExportRows = kpiRows.map((r) => ({
-        staffId: r.staffId,
-        staffName: r.staffName,
-        branchLabel: r.branchLabel,
-        kpiTargetVnd: r.kpiTargetVnd ?? '',
-        eligibleProfitVnd: r.eligibleProfitVnd,
-        kpiPct: r.kpiPct !== null ? `${r.kpiPct}%` : 'Chưa giao KPI',
-        diffVnd: r.diffVnd ?? ''
-      }));
+      const kpiPayload = normalizeKpiBoardPayload(kpiResponse, monthlyData);
+      const kpiRows = [...kpiPayload.salesKpiRows, ...kpiPayload.managerKpiRows];
+      const sheets = buildCommissionKpiExportSheets({
+        periodYm: filters.month || 'Thang',
+        kpiRows,
+        monthlyRows: monthlyData.rows || [],
+        isRowPendingFormulaFn: isRowPendingFormula,
+        getRowDisplayStatusLabelFn: getRowDisplayStatusLabel
+      });
 
       const bytes = xlsxMod.buildOpsWorkbookXlsx({
         canViewFinancialColumns: true,
         canViewNet: true,
         canViewCommission: true,
-        sheets: [
-          {
-            name: `KPI_${filters.month || 'Thang'}`,
-            columns: [
-              { key: 'staffId', header: 'Mã NV', type: 'string', width: 12 },
-              { key: 'staffName', header: 'Nhân viên', type: 'string', width: 22 },
-              { key: 'branchLabel', header: 'Văn phòng', type: 'string', width: 16 },
-              { key: 'kpiTargetVnd', header: 'Chỉ tiêu KPI', type: 'number', width: 16 },
-              { key: 'eligibleProfitVnd', header: 'LN đủ điều kiện', type: 'number', width: 16 },
-              { key: 'kpiPct', header: '% đạt', type: 'string', width: 12 },
-              { key: 'diffVnd', header: 'Chênh lệch', type: 'number', width: 16 }
-            ],
-            rows: kpiExportRows
-          },
-          {
-            name: `HoaHong_${filters.month || 'Thang'}`,
-            columns: [
-              { key: 'staffId', header: 'Mã NV', type: 'string', width: 12 },
-              { key: 'staffName', header: 'Nhân viên', type: 'string', width: 22 },
-              { key: 'branchLabel', header: 'Văn phòng', type: 'string', width: 16 },
-              { key: 'eligibleProfitVnd', header: 'LN đủ ĐK', type: 'number', width: 16 },
-              { key: 'kpiPct', header: 'KPI', type: 'string', width: 10 },
-              { key: 'fullTierCommission', header: 'Hoa hồng', type: 'number', width: 16 },
-              { key: 'qrTingeeRewardVnd', header: 'Thưởng điểm QR Tingee', type: 'number', width: 18 },
-              { key: 'retentionAmount', header: 'Giữ lại 5%', type: 'number', width: 14 },
-              { key: 'netPayout', header: 'Thực nhận', type: 'number', width: 16 },
-              { key: 'statusLabel', header: 'Trạng thái', type: 'string', width: 18 }
-            ],
-            rows: staffRows
-          }
-        ]
+        sheets
       });
       if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
         const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
@@ -2513,14 +2699,16 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       const allEditableRows = [...kpiPayload.salesKpiRows, ...kpiPayload.managerKpiRows];
       const targets = [];
 
+      const targetSourceTag = isFounder ? 'founder_web_row68' : 'accountant_general_web_row68';
       for (const r of allEditableRows) {
         const dk = r.compositeKey || buildKpiDraftKey(r.staffId, r.branchCode);
-        const rawMillion = String(kpiTargetDrafts[dk] ?? kpiTargetDrafts[r.staffId] ?? '').trim().replace(',', '.');
+        const pKey = buildPeriodKpiDraftKey(filters.month, dk);
+        const rawMillion = String(kpiTargetDrafts[pKey] ?? '').trim().replace(',', '.');
         const expectedLastSynced = r.lastSyncedSheetTargetVnd !== undefined ? r.lastSyncedSheetTargetVnd : r.kpiTargetVnd;
 
         if (!rawMillion) {
           // Support explicitly clearing an assigned KPI target back to null ("Chưa giao KPI")
-          if (r.kpiTargetVnd !== null || kpiClearedKeys.has(dk)) {
+          if (r.kpiTargetVnd !== null || kpiClearedKeys.has(pKey)) {
             targets.push({
               staffId: r.staffId,
               staffName: r.staffName,
@@ -2534,7 +2722,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
               targetVnd: null,
               clearToNull: true,
               expectedLastSyncedSheetTargetVnd: expectedLastSynced,
-              source: 'founder_web_row68'
+              source: targetSourceTag
             });
           }
           continue;
@@ -2555,7 +2743,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
           kpiTargetVnd: vnd,
           targetVnd: vnd,
           expectedLastSyncedSheetTargetVnd: expectedLastSynced,
-          source: 'founder_web_row68'
+          source: targetSourceTag
         });
       }
 
@@ -2590,6 +2778,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
         || Number(res?.pendingWritebackCount) > 0
       );
       kpiClearedKeys.clear();
+      kpiUserEditedKeys.clear();
       if (isPendingWriteback) {
         kpiSheetWriteWarning = String(
           res?.sheetWriteWarning
@@ -2645,8 +2834,10 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       for (const pr of prevRows) {
         if (pr.kpiTargetVnd !== null && pr.kpiTargetVnd > 0) {
           const dk = pr.compositeKey || buildKpiDraftKey(pr.staffId, pr.branchCode);
-          kpiTargetDrafts[dk] = String(Math.round((pr.kpiTargetVnd / 1_000_000) * 100) / 100);
-          kpiClearedKeys.delete(dk);
+          const pKey = buildPeriodKpiDraftKey(filters.month, dk);
+          kpiTargetDrafts[pKey] = String(Math.round((pr.kpiTargetVnd / 1_000_000) * 100) / 100);
+          kpiUserEditedKeys.add(pKey);
+          kpiClearedKeys.delete(pKey);
           copied += 1;
         }
       }
@@ -3295,16 +3486,18 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     mInp.style.flex = '1 1 180px';
     mInp.setAttribute('aria-label', 'Chọn kỳ KPI');
     mInp.addEventListener('change', () => {
-      filters.month = mInp.value;
-      loadBoard();
+      setSelectedMonth(mInp.value);
     });
     periodRow.appendChild(mInp);
     wrap.appendChild(periodRow);
 
     const targetVnd = kpiRow?.kpiTargetVnd ?? null;
     const eligibleVnd = Number(kpiRow?.eligibleProfitVnd || 0);
-    const projectedVnd = Math.max(eligibleVnd, Number(kpiRow?.projectedProfitVnd || 0));
-    const pendingVnd = Math.max(0, projectedVnd - eligibleVnd);
+    const actualVnd = Number(kpiRow?.actualProfitVnd ?? eligibleVnd) || 0;
+    const expectedVnd = Math.max(actualVnd, Number(kpiRow?.expectedProfitVnd ?? kpiRow?.projectedProfitVnd ?? 0) || 0);
+    const pendingVnd = Math.max(0, expectedVnd - actualVnd);
+    const missingNetCount = Math.max(0, Number(kpiRow?.missingNetCount || 0) || 0);
+    const waitingServiceCount = Math.max(0, Number(kpiRow?.paidWaitingServiceCount || 0) || 0);
     const pct = kpiRow?.kpiPct ?? (targetVnd ? Number(((eligibleVnd / targetVnd) * 100).toFixed(1)) : null);
     const remainVnd = targetVnd !== null ? Math.max(0, targetVnd - eligibleVnd) : null;
 
@@ -3339,18 +3532,36 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     heroCard.append(bigRow, track, el(doc, 'div', 'ops-comm-forest-note', noteText));
     wrap.appendChild(heroCard);
 
-    // 2-col card: LN dự kiến | LN đủ điều kiện
+    // 2-col card: LN dự kiến | LN thực tế (LN đủ ĐK)
     const twoCol = el(doc, 'div', 'ops-comm-two-col');
     const cProj = el(doc, 'div', 'ops-comm-kpi-box');
+    cProj.setAttribute('data-kpi-personal-card', 'expectedProfit');
     cProj.append(
       el(doc, 'div', 'ops-comm-kpi-label', 'LN dự kiến'),
-      el(doc, 'div', 'ops-comm-kpi-val', formatMillionVi(projectedVnd)),
-      el(doc, 'div', 'ops-comm-kpi-sub', pendingVnd > 0 ? `${formatMillionVi(pendingVnd)} chờ đủ điều kiện` : 'Toàn bộ đã đủ điều kiện')
+      el(doc, 'div', 'ops-comm-kpi-val', formatMillionVi(expectedVnd)),
+      el(
+        doc,
+        'div',
+        'ops-comm-kpi-sub',
+        [
+          pendingVnd > 0 ? `${formatMillionVi(pendingVnd)} chờ PT xác minh` : 'Đã thu đủ PT',
+          missingNetCount > 0 ? `${missingNetCount} đơn Chờ NET` : ''
+        ].filter(Boolean).join(' · ')
+      )
     );
     const cElig = el(doc, 'div', 'ops-comm-kpi-box');
+    cElig.setAttribute('data-kpi-personal-card', 'actualProfit');
     cElig.append(
-      el(doc, 'div', 'ops-comm-kpi-label', 'LN đủ điều kiện'),
-      el(doc, 'div', 'ops-comm-kpi-val', formatMillionVi(eligibleVnd))
+      el(doc, 'div', 'ops-comm-kpi-label', 'LN thực tế'),
+      el(doc, 'div', 'ops-comm-kpi-val', formatMillionVi(actualVnd)),
+      el(
+        doc,
+        'div',
+        'ops-comm-kpi-sub',
+        waitingServiceCount > 0
+          ? `LN đủ ĐK · ${waitingServiceCount} đơn Đã thu đủ / chờ dịch vụ`
+          : 'LN đủ điều kiện (PT ngân hàng + NET)'
+      )
     );
     twoCol.append(cProj, cElig);
     wrap.appendChild(twoCol);
@@ -3407,20 +3618,25 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
         const card = el(doc, 'div', 'ops-comm-my-order-card');
         card.setAttribute('data-kpi-order-code', ord.orderCode);
         const left = el(doc, 'div', '');
+        const ordPillLabel = ord.missingNet
+          ? 'Chờ NET'
+          : (ord.paidWaitingService
+            ? 'Đã thu đủ / chờ dịch vụ'
+            : (ord.isPriorPeriodRetro
+              ? `Truy lĩnh kỳ ${ord.bookingMonth || ''}`
+              : (ord.eligibilityStatus === 'eligible' ? 'Đủ điều kiện' : 'Chờ thu đủ')));
+        const ordPillCls = ord.missingNet || ord.eligibilityStatus !== 'eligible'
+          ? 'is-amber'
+          : (ord.paidWaitingService ? 'is-neutral' : 'is-mint');
         left.append(
           el(doc, 'strong', '', ord.orderCode || '—'),
           el(doc, 'div', 'ops-help', [ord.bookedDate ? formatIsoToDdMmYyyy(ord.bookedDate).slice(0, 5) : '', ord.guestRepName || ord.primaryServiceName || 'Booking'].filter(Boolean).join(' · ')),
-          el(
-            doc,
-            'span',
-            `ops-comm-status-pill ${ord.missingNet || ord.eligibilityStatus !== 'eligible' ? 'is-amber' : 'is-mint'}`,
-            ord.missingNet ? 'Thiếu NET' : (ord.eligibilityStatus === 'eligible' ? 'Đủ điều kiện' : 'Chờ thu đủ')
-          )
+          el(doc, 'span', `ops-comm-status-pill ${ordPillCls}`, ordPillLabel)
         );
         const right = el(doc, 'div', '');
         right.style.textAlign = 'right';
         right.append(
-          el(doc, 'strong', 'ops-comm-kpi-val', ord.missingNet ? '—' : formatMillionVi(ord.baseProfit)),
+          el(doc, 'strong', 'ops-comm-kpi-val', ord.missingNet ? 'Chờ NET' : formatMillionVi(ord.baseProfit)),
           el(doc, 'div', 'ops-comm-link-cta', 'Chi tiết \u203a')
         );
         right.firstChild.style.fontSize = '15px';
@@ -3524,9 +3740,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     iMonth.value = filters.month;
     iMonth.setAttribute('data-kpi-filter', 'month');
     iMonth.addEventListener('change', () => {
-      filters.month = iMonth.value;
-      kpiPage = 1;
-      loadBoard();
+      setSelectedMonth(iMonth.value);
     });
     filterRow.appendChild(iMonth);
 
@@ -3586,7 +3800,38 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       loadBoard();
     });
     filterRow.appendChild(kpiPageSel);
+
+    // M10 (Chốt A): Dedicated KPI target edit/copy/save button on KPI tab for Lan Anh (NV005 / accountant_general)
+    // without exposing Founder-only Commission Policy / Rules Thiết lập tab!
+    if (canEditKpiTargets && !isFounder) {
+      const kpiEditBtn = el(
+        doc,
+        'button',
+        `ops-comm-btn is-sm${kpiTargetEditorOpen ? ' is-forest' : ' is-burgundy'}`,
+        kpiTargetEditorOpen ? 'Đóng nhập KPI kỳ' : 'Giao & lưu KPI kỳ'
+      );
+      kpiEditBtn.type = 'button';
+      kpiEditBtn.setAttribute('data-action', 'toggle-kpi-target-editor');
+      kpiEditBtn.addEventListener('click', () => {
+        kpiTargetEditorOpen = !kpiTargetEditorOpen;
+        render();
+      });
+      filterRow.appendChild(kpiEditBtn);
+    }
     sec.appendChild(filterRow);
+
+    if (canEditKpiTargets && !isFounder && kpiTargetEditorOpen) {
+      const editorBox = el(doc, 'section', 'ops-comm-kpi-editor-inline');
+      editorBox.setAttribute('data-kpi-accountant-editor', 'true');
+      editorBox.appendChild(el(
+        doc,
+        'div',
+        'ops-help',
+        'Quyền Kế toán tổng hợp (NV005): nhập, sao chép kỳ cũ và lưu Chỉ tiêu KPI theo kỳ (Quy chế hoa hồng vẫn do Founder quản trị riêng).'
+      ));
+      editorBox.appendChild(buildSetupTargetsSubpanel(monthlyData));
+      sec.appendChild(editorBox);
+    }
 
     if (kpiFilterOpen) {
       const pRow = el(doc, 'div', 'ops-comm-status-pills');
@@ -3628,7 +3873,10 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     const unassignedCnt = filtered.length - assignedRows.length;
     const totalTargetVnd = assignedRows.reduce((s, r) => s + Number(r.kpiTargetVnd), 0);
     const totalEligibleForRateVnd = assignedRows.reduce((s, r) => s + (Number(r.eligibleProfitVnd) || 0), 0);
-    const totalEligibleVnd = filtered.reduce((s, r) => s + (Number(r.eligibleProfitVnd) || 0), 0);
+    const totalExpectedVnd = filtered.reduce((s, r) => s + (Number(r.expectedProfitVnd ?? r.projectedProfitVnd ?? r.eligibleProfitVnd) || 0), 0);
+    const totalActualVnd = filtered.reduce((s, r) => s + (Number(r.actualProfitVnd ?? r.eligibleProfitVnd) || 0), 0);
+    const totalMissingNetCnt = filtered.reduce((s, r) => s + (Number(r.missingNetCount) || 0), 0);
+    const totalWaitingSvcCnt = filtered.reduce((s, r) => s + (Number(r.paidWaitingServiceCount) || 0), 0);
     const overallPct = totalTargetVnd > 0 ? Number(((totalEligibleForRateVnd / totalTargetVnd) * 100).toFixed(1)) : null;
     const overallShortfallVnd = Math.max(0, totalTargetVnd - totalEligibleForRateVnd);
     const achievedCnt = assignedRows.filter((r) => r.kpiPct !== null && r.kpiPct >= 100).length;
@@ -3640,9 +3888,9 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     const conflictWarn = buildExcludedConflictStaffWarning(excludedConflictStaff);
     if (conflictWarn) sec.appendChild(conflictWarn);
 
-    // Desktop 4 KPI summary cards (M03-02 & M35.13)
-    const desk4 = el(doc, 'div', 'ops-comm-kpi-grid-4 is-kpi-desktop-4');
-    desk4.setAttribute('data-kpi-summary-desktop', 'true');
+    // Desktop 5 KPI summary cards (M11: Chỉ tiêu KPI | LN dự kiến | LN thực tế | Hoàn thành | Còn thiếu)
+    const desk5 = el(doc, 'div', 'ops-comm-kpi-grid-5 is-kpi-desktop-4');
+    desk5.setAttribute('data-kpi-summary-desktop', 'true');
     const mkBox = (key, lbl, val, cls = '', sub = '') => {
       const box = el(doc, 'div', 'ops-comm-kpi-box');
       box.setAttribute('data-kpi-summary-card', key);
@@ -3653,23 +3901,35 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     const targetSub = totalTargetVnd > 0
       ? `${assignedRows.length} chỉ tiêu · ${formatVnd(totalTargetVnd)}`
       : 'Chưa có chỉ tiêu kỳ này';
-    desk4.append(
+    const expectedSub = totalMissingNetCnt > 0
+      ? `${totalMissingNetCnt} đơn Chờ NET`
+      : 'Đơn kỳ đặt (đủ NET, không hủy)';
+    const actualSub = totalWaitingSvcCnt > 0
+      ? `LN đủ ĐK · ${totalWaitingSvcCnt} đơn Đã thu đủ / chờ dịch vụ`
+      : 'LN đủ điều kiện (PT xác minh + NET)';
+    desk5.append(
       mkBox('target', 'Chỉ tiêu KPI', totalTargetVnd > 0 ? formatMillionVi(totalTargetVnd) : 'Chưa giao KPI', '', targetSub),
-      mkBox('eligible', 'LN đủ điều kiện', formatMillionVi(totalEligibleVnd)),
+      mkBox('expected', 'LN dự kiến', formatMillionVi(totalExpectedVnd), '', expectedSub),
+      mkBox('actual', 'LN thực tế', formatMillionVi(totalActualVnd), '', actualSub),
       mkBox('pct', 'Hoàn thành', overallPct !== null ? formatPctVi(overallPct) : 'Chưa giao KPI'),
       mkBox('shortfall', 'Còn thiếu', totalTargetVnd > 0 ? formatMillionVi(overallShortfallVnd) : '—', overallShortfallVnd > 0 ? 'is-amber' : '')
     );
-    sec.appendChild(desk4);
+    sec.appendChild(desk5);
 
-    // Mobile compact KPI summary card (03-KPI-mobile-gon / M03-01)
+    // Mobile compact KPI summary card (M11: KPI + LN dự kiến + LN thực tế, 0 horizontal scroll)
     const mobSum = el(doc, 'section', 'ops-comm-kpi-mobile-summary');
     mobSum.setAttribute('data-kpi-summary-mobile', 'true');
-    const mobTop = el(doc, 'div', 'ops-comm-kpi-mob-top');
-    const mL = el(doc, 'div', 'ops-comm-kpi-mob-col');
-    mL.append(el(doc, 'div', 'ops-comm-kpi-label', 'Chỉ tiêu KPI'), el(doc, 'div', 'ops-comm-kpi-val', totalTargetVnd > 0 ? formatMillionVi(totalTargetVnd) : 'Chưa giao KPI'));
-    const mR = el(doc, 'div', 'ops-comm-kpi-mob-col');
-    mR.append(el(doc, 'div', 'ops-comm-kpi-label', 'LN đủ điều kiện'), el(doc, 'div', 'ops-comm-kpi-val', formatMillionVi(totalEligibleVnd)));
-    mobTop.append(mL, mR);
+    const mobTop = el(doc, 'div', 'ops-comm-kpi-mob-metrics');
+    const mkMobCol = (lbl, val) => {
+      const c = el(doc, 'div', 'ops-comm-kpi-mob-metric');
+      c.append(el(doc, 'div', 'ops-comm-kpi-mob-metric-lbl', lbl), el(doc, 'div', 'ops-comm-kpi-mob-metric-val', val));
+      return c;
+    };
+    mobTop.append(
+      mkMobCol('Chỉ tiêu KPI', totalTargetVnd > 0 ? formatMillionVi(totalTargetVnd) : 'Chưa giao KPI'),
+      mkMobCol('LN dự kiến', formatMillionVi(totalExpectedVnd)),
+      mkMobCol('LN thực tế', formatMillionVi(totalActualVnd))
+    );
     const mTrack = el(doc, 'div', 'ops-comm-progress-track');
     const mFill = el(doc, 'div', `ops-comm-progress-fill ${kpiBarToneClass(overallPct)}`);
     mFill.style.width = `${Math.max(0, Math.min(100, Number(overallPct) || 0))}%`;
@@ -3684,7 +3944,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       doc,
       'div',
       'ops-comm-kpi-mob-counts',
-      `${achievedCnt} đạt \u00b7 ${belowCnt + nearCnt} dưới 95%${unassignedCnt > 0 ? ` \u00b7 ${unassignedCnt} chưa giao KPI` : ''}`
+      `${achievedCnt} đạt \u00b7 ${belowCnt + nearCnt} dưới 95%${unassignedCnt > 0 ? ` \u00b7 ${unassignedCnt} chưa giao KPI` : ''}${totalWaitingSvcCnt > 0 ? ` \u00b7 ${totalWaitingSvcCnt} đã thu đủ / chờ dịch vụ` : ''}`
     );
     mobSum.append(mobTop, mTrack, mLine, mCounts);
     sec.appendChild(mobSum);
@@ -3714,7 +3974,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       }
     }));
 
-    // Desktop 1-row/NV KPI Table (M03-02)
+    // Desktop 1-row/NV KPI Table (M03-02 + M11: LN dự kiến & LN thực tế alongside KPI)
     const tableCard = el(doc, 'div', 'ops-comm-table-card');
     const tableScroll = el(doc, 'div', 'ops-comm-table-scroll');
     const table = el(doc, 'table', 'ops-comm-monthly-table');
@@ -3722,14 +3982,19 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     const thead = doc.createElement('thead');
     const htr = doc.createElement('tr');
     [
-      { label: 'Nhân viên / VP', num: false },
-      { label: 'KPI (trđ)', num: true },
-      { label: 'LN đủ ĐK (trđ)', num: true },
-      { label: '% đạt', num: true },
-      { label: 'Tiến độ', num: false },
-      { label: 'Chênh lệch', num: true },
-      { label: '', num: false }
-    ].forEach((c) => htr.appendChild(el(doc, 'th', c.num ? 'ops-comm-num' : '', c.label)));
+      { label: 'Nhân viên / VP', num: false, col: 'staff' },
+      { label: 'KPI (trđ)', num: true, col: 'kpi' },
+      { label: 'LN dự kiến (trđ)', num: true, col: 'expectedProfit' },
+      { label: 'LN thực tế (trđ)', num: true, col: 'actualProfit' },
+      { label: '% đạt', num: true, col: 'kpiPct' },
+      { label: 'Tiến độ', num: false, col: 'progress' },
+      { label: 'Chênh lệch', num: true, col: 'diff' },
+      { label: '', num: false, col: 'action' }
+    ].forEach((c) => {
+      const th = el(doc, 'th', c.num ? 'ops-comm-num' : '', c.label);
+      th.setAttribute('data-kpi-col', c.col);
+      htr.appendChild(th);
+    });
     thead.appendChild(htr);
     table.appendChild(thead);
 
@@ -3737,7 +4002,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     if (!paged.items.length) {
       const tr = doc.createElement('tr');
       const td = el(doc, 'td', 'ops-fin-empty', 'Chưa có dữ liệu KPI nhân viên trong kỳ này.');
-      td.colSpan = 7;
+      td.colSpan = 8;
       tr.appendChild(td);
       tbody.appendChild(tr);
     } else {
@@ -3760,6 +4025,11 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
           pTag.setAttribute('data-kpi-sync-state', 'pending_writeback');
           tdStaff.appendChild(pTag);
         }
+        if (r.priorPeriodRetroProfitVnd > 0) {
+          const retroTag = el(doc, 'div', 'ops-comm-kpi-inline-badge is-retro', `Truy lĩnh kỳ cũ: +${formatMillionVi(r.priorPeriodRetroProfitVnd)}`);
+          retroTag.setAttribute('data-kpi-prior-retro', 'true');
+          tdStaff.appendChild(retroTag);
+        }
         const tdTarget = doc.createElement('td');
         tdTarget.className = 'ops-comm-num';
         if (r.kpiTargetVnd === null) {
@@ -3769,7 +4039,24 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
         } else {
           tdTarget.textContent = formatMillionPlain(r.kpiTargetVnd);
         }
-        const tdActual = el(doc, 'td', 'ops-comm-num', formatMillionPlain(r.eligibleProfitVnd));
+        const tdExpected = doc.createElement('td');
+        tdExpected.className = 'ops-comm-num';
+        tdExpected.setAttribute('data-kpi-col', 'expectedProfit');
+        tdExpected.appendChild(el(doc, 'div', '', formatMillionPlain(r.expectedProfitVnd ?? r.projectedProfitVnd ?? r.eligibleProfitVnd)));
+        if (r.missingNetCount > 0) {
+          const mnTag = el(doc, 'span', 'ops-comm-kpi-inline-badge is-missing-net', `Chờ NET (${r.missingNetCount})`);
+          mnTag.setAttribute('data-kpi-missing-net-badge', 'true');
+          tdExpected.appendChild(mnTag);
+        }
+        const tdActual = doc.createElement('td');
+        tdActual.className = 'ops-comm-num';
+        tdActual.setAttribute('data-kpi-col', 'actualProfit');
+        tdActual.appendChild(el(doc, 'div', '', formatMillionPlain(r.actualProfitVnd ?? r.eligibleProfitVnd)));
+        if (r.paidWaitingServiceCount > 0) {
+          const wsTag = el(doc, 'span', 'ops-comm-kpi-inline-badge is-waiting-service', `Đã thu đủ / chờ dịch vụ (${r.paidWaitingServiceCount})`);
+          wsTag.setAttribute('data-kpi-waiting-service-badge', 'true');
+          tdActual.appendChild(wsTag);
+        }
         const tdPct = el(doc, 'td', 'ops-comm-num', r.kpiTargetVnd === null ? 'Chưa giao KPI' : formatPctVi(r.kpiPct));
         tdPct.style.fontWeight = '800';
         const tdBar = doc.createElement('td');
@@ -3784,7 +4071,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
         btn.type = 'button';
         tdAct.appendChild(btn);
 
-        tr.append(tdStaff, tdTarget, tdActual, tdPct, tdBar, tdDiff, tdAct);
+        tr.append(tdStaff, tdTarget, tdExpected, tdActual, tdPct, tdBar, tdDiff, tdAct);
         tbody.appendChild(tr);
       }
     }
@@ -3793,32 +4080,56 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     tableCard.appendChild(tableScroll);
     sec.appendChild(tableCard);
 
-    // Mobile compact KPI rows (03-KPI-mobile-gon — 0 horizontal scroll, crisp 4-col strip)
+    // Mobile compact KPI cards (M11: KPI + LN dự kiến + LN thực tế + % đạt, 0 horizontal scroll)
     const mobList = el(doc, 'div', 'ops-comm-mobile-list');
     mobList.setAttribute('data-kpi-mobile-cards', 'true');
-    const mobHdr = el(doc, 'div', 'ops-comm-kpi-mob-hdr');
-    ['Nhân viên / VP', 'KPI', 'LN', '% đạt'].forEach((h) => mobHdr.appendChild(el(doc, 'span', '', h)));
-    mobList.appendChild(mobHdr);
     for (const r of paged.items) {
-      const card = el(doc, 'article', 'ops-comm-kpi-mob-row');
+      const card = el(doc, 'article', 'ops-comm-kpi-mob-card');
       card.setAttribute('data-kpi-mobile-staff', r.staffId);
       card.addEventListener('click', () => {
         selectedKpiDetailStaffId = r.staffId;
         kpiDetailSubTab = 'current_orders';
         render();
       });
+      const topRow = el(doc, 'div', 'ops-comm-kpi-mob-card-top');
       const left = el(doc, 'div', '');
       left.append(
         el(doc, 'span', 'ops-comm-staff-name', r.staffName),
         el(doc, 'span', 'ops-comm-staff-branch', r.branchLabel || r.branchCode || '—')
       );
-      const kpiCol = el(doc, 'span', 'ops-comm-kpi-mob-num', r.kpiTargetVnd !== null ? formatMillionVi(r.kpiTargetVnd) : '—');
-      const lnCol = el(doc, 'span', 'ops-comm-kpi-mob-num', formatMillionPlain(r.eligibleProfitVnd));
       const pctCol = el(doc, 'span', 'ops-comm-kpi-mob-pct');
-      const pctTxt = el(doc, 'span', '', r.kpiTargetVnd === null ? '—' : formatPctVi(r.kpiPct));
+      const pctTxt = el(doc, 'span', '', r.kpiTargetVnd === null ? 'Chưa giao KPI' : formatPctVi(r.kpiPct));
       pctTxt.style.color = r.kpiTargetVnd === null ? '#475569' : (r.kpiPct !== null && r.kpiPct >= 100 ? '#16794B' : (r.kpiPct !== null && r.kpiPct >= 95 ? '#B45309' : '#113B2B'));
       pctCol.append(pctTxt, el(doc, 'span', 'ops-comm-kpi-mob-chev', '\u203A'));
-      card.append(left, kpiCol, lnCol, pctCol);
+      topRow.append(left, pctCol);
+
+      const metricsRow = el(doc, 'div', 'ops-comm-kpi-mob-metrics');
+      const mkMetric = (colKey, lbl, val) => {
+        const m = el(doc, 'div', 'ops-comm-kpi-mob-metric');
+        m.setAttribute('data-kpi-mobile-col', colKey);
+        m.append(el(doc, 'span', 'ops-comm-kpi-mob-metric-lbl', lbl), el(doc, 'span', 'ops-comm-kpi-mob-metric-val', val));
+        return m;
+      };
+      metricsRow.append(
+        mkMetric('kpi', 'KPI', r.kpiTargetVnd !== null ? formatMillionVi(r.kpiTargetVnd) : 'Chưa giao'),
+        mkMetric('expectedProfit', 'LN dự kiến', formatMillionVi(r.expectedProfitVnd ?? r.projectedProfitVnd ?? r.eligibleProfitVnd)),
+        mkMetric('actualProfit', 'LN thực tế', formatMillionVi(r.actualProfitVnd ?? r.eligibleProfitVnd))
+      );
+      card.append(topRow, metricsRow);
+
+      if (r.missingNetCount > 0 || r.paidWaitingServiceCount > 0 || r.priorPeriodRetroProfitVnd > 0) {
+        const badges = el(doc, 'div', 'ops-comm-kpi-mob-badges');
+        if (r.missingNetCount > 0) {
+          badges.appendChild(el(doc, 'span', 'ops-comm-kpi-inline-badge is-missing-net', `Chờ NET (${r.missingNetCount})`));
+        }
+        if (r.paidWaitingServiceCount > 0) {
+          badges.appendChild(el(doc, 'span', 'ops-comm-kpi-inline-badge is-waiting-service', `Đã thu đủ / chờ dịch vụ (${r.paidWaitingServiceCount})`));
+        }
+        if (r.priorPeriodRetroProfitVnd > 0) {
+          badges.appendChild(el(doc, 'span', 'ops-comm-kpi-inline-badge is-retro', `Truy lĩnh: +${formatMillionVi(r.priorPeriodRetroProfitVnd)}`));
+        }
+        card.appendChild(badges);
+      }
       mobList.appendChild(card);
     }
     sec.appendChild(mobList);
@@ -4016,8 +4327,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     mInp.style.flex = '1 1 180px';
     mInp.setAttribute('aria-label', 'Chọn kỳ hoa hồng');
     mInp.addEventListener('change', () => {
-      filters.month = mInp.value;
-      loadBoard();
+      setSelectedMonth(mInp.value);
     });
     periodRow.appendChild(mInp);
     wrap.appendChild(periodRow);
@@ -4220,10 +4530,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     iMonth.value = filters.month;
     iMonth.setAttribute('data-filter', 'month');
     iMonth.addEventListener('change', () => {
-      filters.month = iMonth.value;
-      commPage = 1;
-      orderPageState.resetVisibleLimit();
-      loadBoard();
+      setSelectedMonth(iMonth.value);
     });
     filterStrip.appendChild(iMonth);
 
@@ -5178,12 +5485,9 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     iMonth.type = 'month';
     iMonth.className = 'ops-input';
     iMonth.value = filters.month;
+    iMonth.setAttribute('data-setup-kpi-month', 'true');
     iMonth.addEventListener('change', () => {
-      filters.month = iMonth.value;
-      kpiTargetDrafts = {};
-      kpiClearedKeys.clear();
-      kpiSheetWriteWarning = '';
-      loadBoard();
+      setSelectedMonth(iMonth.value);
     });
     const sBranch = doc.createElement('select');
     sBranch.className = 'ops-select';
@@ -5253,8 +5557,9 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
 
     function renderTargetEditorRow(r, { totalContainerCard = null, totalRowList = null } = {}) {
       const dk = r.compositeKey || buildKpiDraftKey(r.staffId, r.branchCode);
-      const curStr = kpiTargetDrafts[dk] !== undefined
-        ? kpiTargetDrafts[dk]
+      const pKey = buildPeriodKpiDraftKey(filters.month, dk);
+      const curStr = kpiTargetDrafts[pKey] !== undefined
+        ? kpiTargetDrafts[pKey]
         : (r.kpiTargetVnd !== null && r.kpiTargetVnd !== undefined
           ? String(Math.round((r.kpiTargetVnd / 1_000_000) * 100) / 100)
           : '');
@@ -5265,6 +5570,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       rowEl.style.alignItems = 'center';
       rowEl.setAttribute('data-kpi-target-row', r.staffId);
       rowEl.setAttribute('data-kpi-composite-key', dk);
+      rowEl.setAttribute('data-kpi-period-draft-key', pKey);
       if (!hasVal) rowEl.setAttribute('data-kpi-unassigned', 'true');
 
       const lWrap = el(doc, 'div', '');
@@ -5293,6 +5599,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       inp.placeholder = 'Chưa giao KPI';
       inp.setAttribute('data-kpi-target-input', r.staffId);
       inp.setAttribute('data-kpi-composite-key', dk);
+      inp.setAttribute('data-kpi-period-draft-key', pKey);
       inp.setAttribute('aria-label', `Chỉ tiêu KPI (trđ) cho ${r.staffName}`);
       inp.disabled = !canEditKpiTargets || isHistLocked;
 
@@ -5308,12 +5615,13 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
         const valTrim = String(inp.value || '').trim();
         const numV = Number(valTrim.replace(',', '.'));
         const nowHasVal = Boolean(valTrim && Number.isFinite(numV) && numV > 0);
-        kpiTargetDrafts[dk] = inp.value;
+        kpiTargetDrafts[pKey] = inp.value;
+        kpiUserEditedKeys.add(pKey);
         if (!nowHasVal) {
-          kpiClearedKeys.add(dk);
+          kpiClearedKeys.add(pKey);
           rowEl.setAttribute('data-kpi-unassigned', 'true');
         } else {
-          kpiClearedKeys.delete(dk);
+          kpiClearedKeys.delete(pKey);
           rowEl.removeAttribute('data-kpi-unassigned');
         }
         statusBadge.style.display = nowHasVal ? 'none' : 'inline-flex';
@@ -5324,10 +5632,13 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
             let sum = 0;
             for (const rowItem of totalRowList) {
               const rKey = rowItem.compositeKey || buildKpiDraftKey(rowItem.staffId, rowItem.branchCode);
-              const v = Number(String(kpiTargetDrafts[rKey] ?? '').replace(',', '.'));
+              const rPKey = buildPeriodKpiDraftKey(filters.month, rKey);
+              const v = Number(String(kpiTargetDrafts[rPKey] ?? '').replace(',', '.'));
               if (Number.isFinite(v) && v > 0) sum += v;
             }
-            totalEl.textContent = `${String(Math.round(sum * 100) / 100).replace('.', ',')} trđ`;
+            totalEl.textContent = sum > 0
+              ? `${String(Math.round(sum * 100) / 100).replace('.', ',')} trđ`
+              : 'Chưa giao KPI';
           }
         }
       };

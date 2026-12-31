@@ -989,6 +989,26 @@ const THONG_SO_2027_VALID_KPI_GROUPS = new Set([
   'KPI_ELIGIBILITY_GATE'
 ]);
 
+const THONG_SO_2027_KPI_BONUS_5PCT_GROUPS = new Set([
+  'PENALTY_95',
+  'KPI_PENALTY_95',
+  'HARD_GATE_100',
+  'REWARD_OVER_5PCT',
+  'PENALTY_95_100',
+  'REWARD_ONLY_NO_PENALTY',
+  'KPI_ELIGIBILITY_GATE'
+]);
+
+/**
+ * M12 (Thẻ 36): Default exceed-KPI bonus percentage (+5% * (LN - KPI)) for KPI-bearing groups
+ * when THONG_SO_HOA_HONG_2027 does not carry an explicit kpiBonusPct column.
+ */
+export function resolveDefaultKpiBonusPct(kpiGroup = '') {
+  const g = String(kpiGroup || '').trim().toUpperCase();
+  if (!g || g === 'NO_KPI') return 0;
+  return THONG_SO_2027_KPI_BONUS_5PCT_GROUPS.has(g) ? 5 : 0;
+}
+
 const THONG_SO_2027_VALID_EXCEPTIONS = new Set([
   'NONE',
   'COMPANY_NET_PROFIT_1PCT',
@@ -1478,6 +1498,11 @@ export function validateThongSoHoaHong2027Rows(rows = [], { identityMappings = [
     const rawMentorStart = sanitizeOpsText(f.mentor_start_date ?? '', 20);
     const mentorStartDate = rawMentorStart && isStrictIsoDate(rawMentorStart) ? rawMentorStart : '';
     const approvedByAccountant = sanitizeOpsText(f.approved_by_accountant ?? '', 120);
+    const kpiBonusPct = resolveDefaultKpiBonusPct(kpiGroup);
+    const isBranchManager = role === 'manager'
+      || role === 'branch_manager'
+      || exceptionCode === 'BRANCH_MANAGER_2PCT'
+      || canonicalStaffId === 'NV013';
 
     const normalizedRow = {
       rowNumber: entry.rowNumber,
@@ -1500,7 +1525,10 @@ export function validateThongSoHoaHong2027Rows(rows = [], { identityMappings = [
       effective_to: effectiveTo,
       kpiGroup,
       kpi_group: kpiGroup,
+      kpiBonusPct,
       noPenaltyException,
+      isBranchManager,
+      ...(isBranchManager ? { branchManagerBonusPct: 2, branchManagerMinHeadcount: 6 } : {}),
       mentorStartDate,
       approvedByAccountant,
       tiers,
@@ -1514,7 +1542,9 @@ export function validateThongSoHoaHong2027Rows(rows = [], { identityMappings = [
       retentionEnabled: retentionPct > 0,
       exceptionCode,
       exception_code: exceptionCode,
-      exceptionType: exceptionCode === 'COMPANY_NET_PROFIT_1PCT' ? 'COMPANY_NET_PROFIT_1PCT' : 'NONE',
+      exceptionType: exceptionCode === 'COMPANY_NET_PROFIT_1PCT'
+        ? 'COMPANY_NET_PROFIT_1PCT'
+        : (exceptionCode === 'BRANCH_MANAGER_2PCT' ? 'BRANCH_MANAGER_2PCT' : 'NONE'),
       policyMissing: !isReady,
       ruleStatus: isReady ? 'READY' : 'PENDING_FORMULA',
       ruleStatusLabel: isReady ? 'Sẵn sàng chốt' : 'Chờ công thức'

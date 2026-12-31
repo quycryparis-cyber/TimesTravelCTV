@@ -16,7 +16,8 @@ import {
   isOrderExcludedFromReporting,
   isRecordTestData,
   computeActiveOrderMetricsForReporting,
-  computeLockCommissionCombo
+  computeLockCommissionCombo,
+  canActorSaveKpiTargets
 } from '../_lib/opsSchema.js';
 import { canManageTestDataFlagActor } from '../_lib/opsPolicyGuards.js';
 import {
@@ -45,6 +46,10 @@ import {
   COMMISSION_2027_ENGINE_STATUSES,
   COMMISSION_2027_ENGINE_LABELS,
   COMMISSION_6_STATES,
+  VOUCHER_TYPES,
+  normalizeVoucherType,
+  isVerifiedBankCashVoucher,
+  getVerifiedVoucherCashAmountVnd,
   computeCommissionForOrder,
   normalizeCommissionPolicyPayload,
   createLockedPeriodAdjustment,
@@ -68,6 +73,7 @@ import {
   THONG_SO_HOA_HONG_2027_LIVE_SHEET_COLUMNS,
   THONG_SO_HOA_HONG_2027_TARGET_COLLECTION,
   validateThongSoHoaHong2027Rows,
+  resolveDefaultKpiBonusPct,
   mergeCommissionPolicyPreservingRetention,
   readThongSoHoaHong2027FromSheet,
   runCommission2027MockAcceptanceMatrix
@@ -716,6 +722,18 @@ async function syncCommissionPolicies2027FromSheet({
       }
 
       const finalRetPct = Number(mergedRet.retentionPct || 0);
+      const effectiveSyncKpiBonusPct = Number.isFinite(Number(item.row.kpiBonusPct))
+        ? Number(item.row.kpiBonusPct)
+        : (Number.isFinite(Number(existing?.kpiBonusPct))
+          ? Number(existing.kpiBonusPct)
+          : resolveDefaultKpiBonusPct(item.row.kpiGroup));
+      const isSyncBranchMgr = Boolean(
+        item.row.isBranchManager === true
+        || existing?.isBranchManager === true
+        || item.row.role === 'manager'
+        || item.row.exceptionCode === 'BRANCH_MANAGER_2PCT'
+        || item.row.staffId === 'NV013'
+      );
       const policyDoc = {
         docType: 'policy',
         policyId: item.policyId,
@@ -728,12 +746,19 @@ async function syncCommissionPolicies2027FromSheet({
         ...(item.row.isApprovedCompositeSplit ? { isApprovedCompositeSplit: true } : {}),
         staffName: item.row.staffName,
         role: item.row.role,
-        branchCode: item.row.branchCode || existing?.branchCode || '',
-        branch: item.row.branchCode || existing?.branch || '',
+        branchCode: item.row.branchCode || existing?.branchCode || (item.row.staffId === 'NV013' ? 'VPĐN' : ''),
+        branch: item.row.branchCode || existing?.branch || (item.row.staffId === 'NV013' ? 'VPĐN' : ''),
         effectiveFrom: item.row.effectiveFrom || '2027-01-01',
         effectiveTo: item.row.effectiveTo || '',
         kpiGroup: item.row.kpiGroup || '',
+        kpiBonusPct: effectiveSyncKpiBonusPct,
         noPenaltyException: item.row.noPenaltyException === true,
+        isBranchManager: isSyncBranchMgr,
+        ...(isSyncBranchMgr ? {
+          branchManagerBonusPct: Number.isFinite(Number(existing?.branchManagerBonusPct)) ? Number(existing.branchManagerBonusPct) : 2,
+          branchManagerMinHeadcount: Number.isFinite(Number(existing?.branchManagerMinHeadcount)) ? Number(existing.branchManagerMinHeadcount) : 6,
+          ...(existing?.branchKpiTargetVnd !== undefined ? { branchKpiTargetVnd: existing.branchKpiTargetVnd } : {})
+        } : {}),
         mentorStartDate: item.row.mentorStartDate || existing?.mentorStartDate || '',
         approvedByAccountant: item.row.approvedByAccountant || '',
         profitTiers: isPending ? [] : (Array.isArray(item.row.tiers) ? item.row.tiers : []),
@@ -3787,7 +3812,8 @@ async function computeMonthlyCommissionDataset({
     closureRows,
     adjustmentRows,
     qrSummaryRows,
-    qrLedgerRows
+    qrLedgerRows,
+    voucherCashRows
   ] = await Promise.all([
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher),
     loadPrivatePoliciesAndSettings(env, saToken, targetEnv, ym, fetcher),
@@ -3797,8 +3823,52 @@ async function computeMonthlyCommissionDataset({
     listCollectionBounded(env, saToken, COMMISSION_CLOSURES_COLLECTION, fetcher, 2, 100).catch(() => []),
     listCollectionBounded(env, saToken, COMMISSION_ADJUSTMENTS_COLLECTION, fetcher, 2, 200).catch(() => []),
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.SALES_POINTS_SUMMARY, fetcher, 2, 250).catch(() => []),
-    listCollectionBounded(env, saToken, OPS_COLLECTIONS.SALES_POINTS_LEDGER, fetcher, 2, 400).catch(() => [])
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.SALES_POINTS_LEDGER, fetcher, 2, 400).catch(() => []),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher, 4, 500).catch(() => [])
   ]);
+
+  // M11/M12: Build verified bank PT collection map from ops_vouchers_cash (3-tier hasActiveVoucherLedger rule).
+  // Strictly accepts ONLY bank-statement-verified PT receipts (NEVER UNC, PTC, waiting_statement, offset, or drafts).
+  const envVoucherRows = [];
+  const verifiedPtReceivedByOrder = new Map();
+  for (const vRow of (Array.isArray(voucherCashRows) ? voucherCashRows : [])) {
+    const vd = vRow?.data || {};
+    const vEnv = vd.dataEnv === 'live' ? 'live' : 'pilot';
+    if (vEnv !== targetEnv) continue;
+    if (!includeTestData && isRecordTestData(vd)) continue;
+    envVoucherRows.push({ id: vRow.id, data: vd });
+
+    if (normalizeVoucherType(vd.voucherType) !== VOUCHER_TYPES.RECEIPT) continue;
+    if (!isVerifiedBankCashVoucher(vd)) continue;
+
+    const ptCode = sanitizeOpsText(vd.voucherNo || vd.voucherId || vRow.id || '', 40);
+    const vDate = toVnIsoDate(vd.bankStatementDate || vd.txDate || vd.voucherDate || vd.verifiedAt || vd.createdAt || '');
+    const allocs = Array.isArray(vd.allocations) && vd.allocations.length > 0 ? vd.allocations : null;
+
+    const creditOrderPt = (rawOrderCode, amtVnd) => {
+      const oc = String(rawOrderCode || '').trim().toUpperCase();
+      const amt = Math.max(0, Math.round(Number(amtVnd) || 0));
+      if (!oc || amt <= 0) return;
+      const cur = verifiedPtReceivedByOrder.get(oc) || { verifiedAmountVnd: 0, latestVoucherDate: '', ptCodes: [] };
+      cur.verifiedAmountVnd += amt;
+      if (vDate && (!cur.latestVoucherDate || vDate > cur.latestVoucherDate)) {
+        cur.latestVoucherDate = vDate;
+      }
+      if (ptCode && !cur.ptCodes.includes(ptCode)) cur.ptCodes.push(ptCode);
+      verifiedPtReceivedByOrder.set(oc, cur);
+    };
+
+    if (allocs) {
+      for (const al of allocs) {
+        if (!al || typeof al !== 'object') continue;
+        creditOrderPt(al.orderCode || al.orderId || '', al.amountVnd ?? al.amount ?? 0);
+      }
+    } else if (vd.orderCode) {
+      creditOrderPt(vd.orderCode, getVerifiedVoucherCashAmountVnd(vd));
+    }
+  }
+  const hasActiveVoucherLedger = envVoucherRows.length > 0;
+  const todayVnIso = getVnDateParts().isoDate;
 
   const resolvedOwnStaffId = ownStaffId || resolveActorOwnStaffId(actor, staffRows);
   const ownEmail = String(actor?.email || '').trim().toLowerCase();
@@ -3894,6 +3964,12 @@ async function computeMonthlyCommissionDataset({
         isDeparted: prof?.isDeparted === true,
         employmentStatus: prof?.employmentStatus || 'active',
         kpiTargetVnd: kpiTargetsByStaff.get(finalSid) || prof?.kpiTargetVnd || null,
+        expectedProfitVnd: 0,
+        actualProfitVnd: 0,
+        paidWaitingServiceCount: 0,
+        paidWaitingServiceProfitVnd: 0,
+        priorPeriodRetroProfitVnd: 0,
+        priorPeriodRetroOrders: [],
         orders: [],
         alreadyCreditedFromOrders: 0,
         paidFromOrders: 0
@@ -3979,25 +4055,80 @@ async function computeMonthlyCommissionDataset({
         ? Math.max(0, Math.round(Number(effectiveOrder.orderProfit) - directCosts))
         : Math.max(0, totalReceivable - (totalPayable || 0) - directCosts));
 
-    const hasExplicitReceived = order.actualReceived !== undefined && order.actualReceived !== null;
-    const actualReceived = hasExplicitReceived ? Math.max(0, Math.round(Number(order.actualReceived) || 0)) : totalReceivable;
+    const hasExplicitReceived = order.actualReceived !== undefined && order.actualReceived !== null && order.actualReceived !== '';
+    const explicitReceivedVnd = hasExplicitReceived ? Math.max(0, Math.round(Number(order.actualReceived) || 0)) : 0;
     const rawCommStatus = String(order.commissionStatus || 'pending').trim().toLowerCase();
     const approvalStatus = rawCommStatus === 'rejected'
       ? 'rejected'
       : ((rawCommStatus === 'approved' || rawCommStatus === 'locked' || rawCommStatus === 'paid') ? 'approved' : 'pending');
     const payoutStatus = String(order.commissionPayoutStatus || 'unpaid').trim().toLowerCase();
 
-    const isFullyCollected = order.isFullyPaid === true
-      || (order.isFullyPaid !== false && (!hasExplicitReceived || totalReceivable <= 0 || actualReceived >= totalReceivable))
-      || approvalStatus === 'approved'
-      || payoutStatus === 'paid';
+    // M11/M12: 3-tier Fail-Closed collection verification (NEVER defaults missing actualReceived to totalReceivable!).
+    // Tier 1 (hasActiveVoucherLedger === true, Production Live 2027): ONLY verified bank PT in ops_vouchers_cash counts!
+    // Tier 2 (hasActiveVoucherLedger === false && ym <= '2026-12'): requires explicit actualReceived >= totalReceivable.
+    // Tier 3 (hasActiveVoucherLedger === false && ym >= '2027-01', isolated unit tests): requires explicit actualReceived >= totalReceivable
+    //         and explicitly rejects UNC-only / PTC-only / unverified flags (zero fallback to totalReceivable).
+    const verifiedPtInfo = verifiedPtReceivedByOrder.get(orderCode) || null;
+    const verifiedPtReceivedVnd = verifiedPtInfo ? verifiedPtInfo.verifiedAmountVnd : 0;
+    const verifiedPtCodes = verifiedPtInfo ? verifiedPtInfo.ptCodes : [];
+    const paymentVerifyFlag = String(order.paymentVerificationStatus || order.collectionVerificationStatus || '').trim().toLowerCase();
+    const isMarkedUncOrPtcOnly = Boolean(
+      order.hasUnverifiedUncOnly === true
+      || order.hasPtcOnly === true
+      || paymentVerifyFlag === 'unc_only'
+      || paymentVerifyFlag === 'ptc_waiting'
+      || paymentVerifyFlag === 'unverified_unc'
+    );
+
+    let actualReceived = 0;
+    let isFullyCollected = false;
+    let collectionVerificationSource = 'unverified';
+
+    if (hasActiveVoucherLedger) {
+      actualReceived = verifiedPtReceivedVnd;
+      isFullyCollected = totalReceivable > 0
+        && verifiedPtReceivedVnd >= totalReceivable
+        && order.isFullyPaid !== false
+        && !isMarkedUncOrPtcOnly;
+      collectionVerificationSource = isFullyCollected ? 'verified_bank_pt' : 'unverified_or_insufficient_pt';
+    } else if (ym <= '2026-12') {
+      actualReceived = explicitReceivedVnd;
+      isFullyCollected = !isMarkedUncOrPtcOnly && (
+        (totalReceivable > 0 && hasExplicitReceived && explicitReceivedVnd >= totalReceivable && order.isFullyPaid !== false)
+        || (order.isFullyPaid === true && (!hasExplicitReceived || explicitReceivedVnd >= totalReceivable))
+      );
+      collectionVerificationSource = isFullyCollected ? 'historical_pre2027_explicit' : 'unverified';
+    } else {
+      actualReceived = explicitReceivedVnd;
+      isFullyCollected = !isMarkedUncOrPtcOnly && (
+        (totalReceivable > 0 && hasExplicitReceived && explicitReceivedVnd >= totalReceivable && order.isFullyPaid !== false)
+        || (order.isFullyPaid === true && (!hasExplicitReceived || explicitReceivedVnd >= totalReceivable))
+      );
+      collectionVerificationSource = isFullyCollected ? 'isolated_explicit_received' : 'unverified';
+    }
 
     const explicitEligibleDate = toVnIsoDate(order.eligibleDate || order.fullPaymentConfirmedAt || '');
-    const eligibleDate = isFullyCollected ? (explicitEligibleDate || bookedDate) : '';
+    const verifiedPtDate = verifiedPtInfo?.latestVoucherDate || '';
+    const eligibleDate = isFullyCollected ? (verifiedPtDate || explicitEligibleDate || bookedDate) : '';
     const eligibleMonth = isFullyCollected ? (normalizeIsoMonth(order.eligibleMonth || eligibleDate) || bookingMonth) : '';
 
+    // M11 Chốt B: KPI records immediately on 3 conditions (100% verified PT + complete NET + not cancelled),
+    // WITHOUT waiting for check-out; if collected before check-out, tag 'Đã thu đủ / chờ dịch vụ' for tracking!
+    const checkOutIso = String(order.checkOut || '').slice(0, 10);
+    const serviceStatusLower = String(order.serviceStatus || '').trim().toLowerCase();
+    const paidWaitingService = Boolean(
+      isFullyCollected
+      && !hasMissingNet
+      && checkOutIso
+      && /^\d{4}-\d{2}-\d{2}$/.test(checkOutIso)
+      && checkOutIso > todayVnIso
+      && serviceStatusLower !== 'completed'
+    );
+
     // Include orders relevant to ym (current bookingMonth OR late payment eligible in ym OR earlier same-bookingMonth for ledger reconstruction)
-    const isRelevantForPeriod = bookingMonth === ym || eligibleMonth === ym;
+    const isCurrentBookingPeriod = bookingMonth === ym;
+    const isPriorPeriodRetro = Boolean(bookingMonth && ym && bookingMonth < ym && eligibleMonth === ym);
+    const isRelevantForPeriod = isCurrentBookingPeriod || isPriorPeriodRetro;
     const isEarlierForCatchUp = Boolean(bookingMonth && ym && bookingMonth < ym && eligibleMonth && eligibleMonth < ym);
     if (!isRelevantForPeriod && !isEarlierForCatchUp) continue;
 
@@ -4035,6 +4166,28 @@ async function computeMonthlyCommissionDataset({
         eligibleMonth: eligibleMonth || ym
       });
 
+      // M11: Separate current booking-period KPI (LN dự kiến / LN thực tế) vs prior-period retroactive collection (Truy lĩnh kỳ cũ)
+      if (isCurrentBookingPeriod && !hasMissingNet && baseProfit !== null) {
+        bucket.expectedProfitVnd += baseProfit;
+        if (isFullyCollected) {
+          bucket.actualProfitVnd += baseProfit;
+          if (paidWaitingService) {
+            bucket.paidWaitingServiceCount += 1;
+            bucket.paidWaitingServiceProfitVnd += baseProfit;
+          }
+        }
+      } else if (isPriorPeriodRetro && isFullyCollected && !hasMissingNet && baseProfit !== null) {
+        bucket.priorPeriodRetroProfitVnd += baseProfit;
+        bucket.priorPeriodRetroOrders.push({
+          orderCode,
+          bookingMonth,
+          eligibleMonth,
+          eligibleDate,
+          profitVnd: baseProfit,
+          reason: `Truy lĩnh đơn kỳ ${bookingMonth} thu đủ qua PT xác minh trong kỳ ${ym} (tách riêng khỏi KPI kỳ ${ym})`
+        });
+      }
+
       const orderCredited = Math.max(0, Math.round(Number(order.alreadyCreditedCommission ?? order.previousPaidCommission ?? 0) || 0));
       if (orderCredited > 0) bucket.alreadyCreditedFromOrders += orderCredited;
       if (payoutStatus === 'paid' && Number(order.salesCommissionAmount) > 0) {
@@ -4044,6 +4197,18 @@ async function computeMonthlyCommissionDataset({
       const eligibilityStatus = hasMissingNet
         ? 'missing_net'
         : (isFullyCollected ? 'eligible' : 'pending_collection');
+      const collectionServiceTag = hasMissingNet
+        ? 'Chờ NET'
+        : (isFullyCollected
+          ? (paidWaitingService ? 'Đã thu đủ / chờ dịch vụ' : 'Đủ điều kiện')
+          : 'Chờ thu đủ');
+      const exclusionReason = hasMissingNet
+        ? 'Thiếu giá vốn NET (Chờ NET)'
+        : (!isFullyCollected
+          ? (isMarkedUncOrPtcOnly
+            ? 'Chỉ có UNC/PTC chờ — chưa có Phiếu thu ngân hàng xác minh'
+            : 'Chưa thu đủ 100% qua Phiếu thu ngân hàng xác minh')
+          : (isPriorPeriodRetro ? `Truy lĩnh kỳ ${bookingMonth} (không cộng trùng KPI kỳ ${ym})` : ''));
 
       bucket.orders.push({
         orderCode,
@@ -4053,16 +4218,23 @@ async function computeMonthlyCommissionDataset({
         bookingMonth,
         eligibleDate,
         eligibleMonth,
+        isPriorPeriodRetro,
         checkIn: String(order.checkIn || '').slice(0, 10),
-        checkOut: String(order.checkOut || '').slice(0, 10),
+        checkOut: checkOutIso,
         status: String(order.status || 'confirmed'),
         totalReceivable,
         actualReceived,
+        verifiedPtReceivedVnd,
+        verifiedPtCodes,
+        collectionVerificationSource,
         totalPayable,
         baseProfit,
         missingNet: hasMissingNet,
         netMissingCount: hasMissingNet ? Math.max(1, Number(order.netMissingCount || 1)) : 0,
         isFullyCollected,
+        paidWaitingService,
+        collectionServiceTag,
+        exclusionReason,
         eligibilityStatus,
         isLocked: order.isLocked === true,
         approvalStatus,
@@ -4111,11 +4283,71 @@ async function computeMonthlyCommissionDataset({
   const policyInfoByStaff = new Map();
   const combinedMentorshipPairs = [...(policyBundle.mentorshipPairs || [])];
 
+  // M12 (Chốt A): Pre-compute branch KPI target sum strictly from official non-manager Sales/OP staff
+  // (e.g. 6 official Đà Nẵng Sales/OP, excluding managers like NV013) so NV013 +2% branch bonus evaluates accurately.
+  const officialBranchKpiTargetMap = new Map();
+  const resolvedPolicyContextByStaff = new Map();
   for (const bucket of staffBuckets.values()) {
     const policyInfo = resolveEffectivePolicyForStaff(envPolicies, ym, bucket.staffId, bucket.salesEmail);
     policyInfoByStaff.set(bucket.staffId, policyInfo);
     const policy = policyInfo.policy;
     const effectiveKpiTarget = bucket.kpiTargetVnd || policy?.kpiTargetVnd || null;
+    const rawPolKpiGroup = String(policy?.kpiGroup || '').trim().toUpperCase();
+    // Preserve REWARD_ONLY_NO_PENALTY when noPenaltyException === true (only NO_KPI removes KPI!)
+    const effectiveKpiGroup = rawPolKpiGroup === 'NO_KPI'
+      ? 'NO_KPI'
+      : (policy?.noPenaltyException === true
+        ? (rawPolKpiGroup === 'REWARD_OVER_5PCT' ? 'REWARD_OVER_5PCT' : 'REWARD_ONLY_NO_PENALTY')
+        : rawPolKpiGroup);
+    const effectiveRole = String(policy?.role || bucket.role || 'sales').trim().toLowerCase();
+    const isBranchMgr = Boolean(
+      policy?.isBranchManager === true
+      || policy?.exceptionCode === 'BRANCH_MANAGER_2PCT'
+      || policy?.exceptionType === 'BRANCH_MANAGER_2PCT'
+      || effectiveRole === 'manager'
+      || effectiveRole === 'branch_manager'
+      || bucket.staffId === 'NV013'
+    );
+    const effectiveBranch = bucket.branchCode
+      || formatCanonicalBranchCode(policy?.branchCode || policy?.branch || '')
+      || (bucket.staffId === 'NV013' ? 'VPĐN' : '');
+    const isProbation = policy?.isProbation === true || bucket.isProbation === true || String(policy?.employmentStatus || bucket.employmentStatus || '').toLowerCase() === 'probation';
+
+    resolvedPolicyContextByStaff.set(bucket.staffId, {
+      policyInfo,
+      policy,
+      effectiveKpiTarget,
+      effectiveKpiGroup,
+      effectiveRole,
+      isBranchMgr,
+      effectiveBranch,
+      isProbation
+    });
+
+    const isOfficialSalesOrOp = ['sales', 'tour_operator', 'operator', 'ops_sales'].includes(effectiveRole);
+    if (
+      effectiveBranch
+      && !isBranchMgr
+      && !isProbation
+      && isOfficialSalesOrOp
+      && effectiveKpiGroup !== 'NO_KPI'
+      && Number.isFinite(Number(effectiveKpiTarget))
+      && Number(effectiveKpiTarget) > 0
+    ) {
+      officialBranchKpiTargetMap.set(
+        effectiveBranch,
+        (officialBranchKpiTargetMap.get(effectiveBranch) || 0) + Math.round(Number(effectiveKpiTarget))
+      );
+    }
+  }
+
+  for (const bucket of staffBuckets.values()) {
+    const ctxPol = resolvedPolicyContextByStaff.get(bucket.staffId);
+    const policy = ctxPol?.policy || null;
+    const effectiveKpiTarget = ctxPol?.effectiveKpiTarget ?? null;
+    const effectiveKpiGroup = ctxPol?.effectiveKpiGroup || '';
+    const isBranchMgr = ctxPol?.isBranchMgr === true;
+    const effectiveBranch = ctxPol?.effectiveBranch || '';
     const retOverride = policyBundle.retentionByStaff?.[bucket.staffId];
     const retentionEnabled = retOverride
       ? retOverride.retentionEnabled === true
@@ -4140,15 +4372,27 @@ async function computeMonthlyCommissionDataset({
       ? policy.profitTiers
       : (Array.isArray(policy?.tiers) ? policy.tiers : []);
 
+    // M12: Restore +5% exceed-KPI bonus when THONG_SO_HOA_HONG_2027 omits explicit kpiBonusPct
+    const hasExplicitBonusPct = policy?.kpiBonusPct !== undefined && policy?.kpiBonusPct !== null && policy?.kpiBonusPct !== '';
+    const effectiveKpiBonusPct = hasExplicitBonusPct
+      ? Number(policy.kpiBonusPct)
+      : resolveDefaultKpiBonusPct(effectiveKpiGroup);
+
+    const computedBranchKpiTargetVnd = isBranchMgr
+      ? (policy?.branchKpiTargetVnd !== undefined && policy?.branchKpiTargetVnd !== null && Number(policy.branchKpiTargetVnd) > 0
+        ? Math.round(Number(policy.branchKpiTargetVnd))
+        : (officialBranchKpiTargetMap.get(effectiveBranch) || null))
+      : null;
+
     engineRules.push({
       staffId: bucket.staffId,
       staffName: bucket.staffName,
       role: policy?.role || bucket.role || 'sales',
-      branch: bucket.branchCode || policy?.branchCode || policy?.branch || '',
-      branchCode: bucket.branchCode || policy?.branchCode || '',
-      kpiGroup: policy?.noPenaltyException === true ? 'NO_KPI' : (policy?.kpiGroup || ''),
+      branch: effectiveBranch || policy?.branch || '',
+      branchCode: effectiveBranch,
+      kpiGroup: effectiveKpiGroup,
       kpiTargetVnd: effectiveKpiTarget,
-      kpiBonusPct: policy?.kpiBonusPct ?? null,
+      kpiBonusPct: effectiveKpiBonusPct,
       kpiPenaltyThresholdPct: policy?.kpiPenaltyThresholdPct,
       kpiPenaltyRatePct: policy?.kpiPenaltyRatePct,
       tiers,
@@ -4156,8 +4400,8 @@ async function computeMonthlyCommissionDataset({
       flatRatePct: policy?.flatRatePct ?? policy?.baseRatePct ?? null,
       exceptionType: policy?.exceptionType || 'NONE',
       exceptionRatePct: policy?.exceptionRatePct ?? 1,
-      isBranchManager: policy?.isBranchManager === true || bucket.role === 'manager' || bucket.staffId === 'NV013',
-      branchKpiTargetVnd: policy?.branchKpiTargetVnd ?? null,
+      isBranchManager: isBranchMgr,
+      branchKpiTargetVnd: computedBranchKpiTargetVnd,
       branchManagerBonusPct: policy?.branchManagerBonusPct ?? 2,
       branchManagerMinHeadcount: policy?.branchManagerMinHeadcount ?? 6,
       mentorStaffId: policy?.mentorStaffId || '',
@@ -4165,7 +4409,7 @@ async function computeMonthlyCommissionDataset({
       retentionEnabled,
       retentionPct,
       employmentStatus: policy?.employmentStatus || bucket.employmentStatus || 'active',
-      isProbation: policy?.isProbation === true || bucket.isProbation === true,
+      isProbation: ctxPol?.isProbation === true,
       policyMissing: !policy
     });
   }
@@ -4262,8 +4506,8 @@ async function computeMonthlyCommissionDataset({
       : (liveFullTierCommission !== null ? (liveFullTierCommission - priorCredited) : null);
 
     const enrichedOrders = bucket.orders.map((o) => {
-      let eligibilityLabel = 'Đủ tiền · chờ chốt';
-      if (o.missingNet) eligibilityLabel = 'Thiếu NET';
+      let eligibilityLabel = o.paidWaitingService ? 'Đã thu đủ / chờ dịch vụ' : 'Đủ tiền · chờ chốt';
+      if (o.missingNet) eligibilityLabel = 'Chờ NET';
       else if (o.eligibilityStatus === 'pending_collection') eligibilityLabel = 'Chưa đủ thu';
       else if (isPeriodLocked) eligibilityLabel = 'Đã chốt kỳ';
       else if (o.payoutStatus === 'paid') eligibilityLabel = 'Đã chi';
@@ -4280,6 +4524,31 @@ async function computeMonthlyCommissionDataset({
         estimatedCommissionVnd: estComm
       };
     }).sort((a, b) => String(b.bookedDate || b.orderCode).localeCompare(String(a.bookedDate || a.orderCode)));
+
+    const rowPriorAdjustments = [
+      ...(Array.isArray(engRow.retroactiveDetails) ? engRow.retroactiveDetails.map((rd) => ({
+        orderCode: `Kỳ ${rd.bookingMonth}`,
+        periodKey: rd.bookingMonth,
+        bookingMonth: rd.bookingMonth,
+        payoutPeriod: rd.payoutPeriod,
+        lateProfitVnd: rd.lateProfitVnd,
+        deltaVnd: rd.deltaVnd,
+        reason: `Truy lĩnh chênh lệch hoa hồng kỳ ${rd.bookingMonth} (không tính lại phạt KPI kỳ đã đóng)`
+      })) : []),
+      ...bucket.priorPeriodRetroOrders.map((po) => ({
+        orderCode: po.orderCode,
+        periodKey: po.bookingMonth,
+        bookingMonth: po.bookingMonth,
+        eligibleDate: po.eligibleDate,
+        profitVnd: po.profitVnd,
+        deltaVnd: 0,
+        reason: po.reason
+      }))
+    ];
+    const staffCtxPol = resolvedPolicyContextByStaff.get(bucket.staffId);
+    const staffBranchKpiTargetVnd = staffCtxPol?.isBranchMgr
+      ? (policy?.branchKpiTargetVnd ?? officialBranchKpiTargetMap.get(staffCtxPol.effectiveBranch) ?? null)
+      : null;
 
     const paidCommissionVnd = Math.max(
       0,
@@ -4313,7 +4582,7 @@ async function computeMonthlyCommissionDataset({
         detectedVariances.push(varianceDraft);
       }
 
-      const rLockedKpiGroup = String(policy?.noPenaltyException === true ? 'NO_KPI' : (policy?.kpiGroup || '')).trim().toUpperCase();
+      const rLockedKpiGroup = String(staffCtxPol?.effectiveKpiGroup || '').trim().toUpperCase();
       const rLockedTarget = lockedSnap.kpiTargetVnd ?? engRow.kpiTargetVnd;
       const rLockedHasKpi = rLockedTarget !== null && rLockedTarget !== undefined && Number(rLockedTarget) > 0 && rLockedKpiGroup !== 'NO_KPI';
       rows.push({
@@ -4327,10 +4596,19 @@ async function computeMonthlyCommissionDataset({
         policyScope: lockedSnap.policyScope || policyInfo.policyScope,
         policySourceLabel: lockedSnap.policySourceLabel || policyInfo.policySourceLabel,
         kpiGroup: rLockedKpiGroup || null,
-        isBranchManager: policy?.isBranchManager === true || bucket.role === 'manager',
+        isBranchManager: staffCtxPol?.isBranchMgr === true,
+        branchKpiTargetVnd: staffBranchKpiTargetVnd,
         hasKpi: rLockedHasKpi,
         kpiStatusLabel: rLockedHasKpi ? ((lockedSnap.kpiPct ?? engRow.kpiPct) !== null && (lockedSnap.kpiPct ?? engRow.kpiPct) !== undefined ? `${lockedSnap.kpiPct ?? engRow.kpiPct}%` : 'Đã giao KPI') : 'Chưa giao KPI',
+        expectedProfitVnd: bucket.expectedProfitVnd,
+        projectedProfitVnd: bucket.expectedProfitVnd,
+        actualProfitVnd: lockedSnap.actualProfitVnd ?? lockedSnap.eligibleProfitVnd ?? bucket.actualProfitVnd,
         eligibleProfitVnd: lockedSnap.eligibleProfitVnd ?? 0,
+        paidWaitingServiceCount: bucket.paidWaitingServiceCount,
+        paidWaitingServiceProfitVnd: bucket.paidWaitingServiceProfitVnd,
+        priorPeriodRetroProfitVnd: bucket.priorPeriodRetroProfitVnd,
+        priorAdjustments: rowPriorAdjustments,
+        hasActiveVoucherLedger,
         kpiTargetVnd: rLockedTarget,
         kpiPct: lockedSnap.kpiPct ?? engRow.kpiPct,
         appliedRatePct: lockedSnap.appliedRatePct ?? null,
@@ -4379,7 +4657,7 @@ async function computeMonthlyCommissionDataset({
       + (Number(engRow.branchManagerBonusVnd) || 0);
     const totalPenaltyForUi = Number(engRow.kpiPenaltyVnd) || 0;
 
-    const rowKpiGroup = String(policy?.noPenaltyException === true ? 'NO_KPI' : (policy?.kpiGroup || '')).trim().toUpperCase();
+    const rowKpiGroup = String(staffCtxPol?.effectiveKpiGroup || '').trim().toUpperCase();
     const rowHasKpi = engRow.kpiTargetVnd !== null && engRow.kpiTargetVnd !== undefined && Number(engRow.kpiTargetVnd) > 0 && rowKpiGroup !== 'NO_KPI';
 
     rows.push({
@@ -4398,10 +4676,19 @@ async function computeMonthlyCommissionDataset({
         historicalDepartedNote: 'Nhân sự đã nghỉ — giữ lịch sử kỳ đủ điều kiện (cần Kế toán tổng hợp đối chiếu, không mở thêm quyền).'
       } : {}),
       kpiGroup: rowKpiGroup || null,
-      isBranchManager: policy?.isBranchManager === true || bucket.role === 'manager',
+      isBranchManager: staffCtxPol?.isBranchMgr === true,
+      branchKpiTargetVnd: staffBranchKpiTargetVnd,
       hasKpi: rowHasKpi,
       kpiStatusLabel: rowHasKpi ? (engRow.kpiPct !== null && engRow.kpiPct !== undefined ? `${engRow.kpiPct}%` : 'Đã giao KPI') : 'Chưa giao KPI',
+      expectedProfitVnd: bucket.expectedProfitVnd,
+      projectedProfitVnd: bucket.expectedProfitVnd,
+      actualProfitVnd: bucket.actualProfitVnd,
       eligibleProfitVnd: engRow.statusCode === COMMISSION_2027_ENGINE_STATUSES.MISSING_NET ? null : engRow.orderProfitVnd,
+      paidWaitingServiceCount: bucket.paidWaitingServiceCount,
+      paidWaitingServiceProfitVnd: bucket.paidWaitingServiceProfitVnd,
+      priorPeriodRetroProfitVnd: bucket.priorPeriodRetroProfitVnd,
+      priorAdjustments: rowPriorAdjustments,
+      hasActiveVoucherLedger,
       appliedRatePct: engRow.tierRatePct,
       appliedTierLabel: engRow.tierLabel,
       projectedCommission: liveProjectedCommission,
@@ -4508,6 +4795,11 @@ async function computeMonthlyCommissionDataset({
   let lockedCommission = 0;
   let paidCommission = 0;
   let totalEligibleProfitVnd = 0;
+  let totalExpectedProfitVnd = 0;
+  let totalActualProfitVnd = 0;
+  let totalPaidWaitingServiceCount = 0;
+  let totalPaidWaitingServiceProfitVnd = 0;
+  let totalPriorPeriodRetroProfitVnd = 0;
   let totalBaseCommissionVndSum = 0;
   let totalBonusVnd = 0;
   let totalPenaltyVnd = 0;
@@ -4527,6 +4819,15 @@ async function computeMonthlyCommissionDataset({
     if (r.eligibleProfitVnd !== null && Number.isFinite(Number(r.eligibleProfitVnd))) {
       totalEligibleProfitVnd += Number(r.eligibleProfitVnd);
     }
+    if (Number.isFinite(Number(r.expectedProfitVnd))) {
+      totalExpectedProfitVnd += Math.max(0, Number(r.expectedProfitVnd));
+    }
+    if (Number.isFinite(Number(r.actualProfitVnd))) {
+      totalActualProfitVnd += Math.max(0, Number(r.actualProfitVnd));
+    }
+    totalPaidWaitingServiceCount += Math.max(0, Number(r.paidWaitingServiceCount) || 0);
+    totalPaidWaitingServiceProfitVnd += Math.max(0, Number(r.paidWaitingServiceProfitVnd) || 0);
+    totalPriorPeriodRetroProfitVnd += Math.max(0, Number(r.priorPeriodRetroProfitVnd) || 0);
     const rGroup = String(r.kpiGroup || '').trim().toUpperCase();
     const rTarget = (r.kpiTargetVnd !== null && r.kpiTargetVnd !== undefined && Number(r.kpiTargetVnd) > 0)
       ? Math.round(Number(r.kpiTargetVnd))
@@ -4609,6 +4910,19 @@ async function computeMonthlyCommissionDataset({
     ym
   });
 
+  const mentorConfiguredCount = combinedMentorshipPairs.length
+    + envPolicies.filter((p) => Boolean(p?.mentorStartDate)).length;
+  const retentionConfiguredCount = Object.values(policyBundle.retentionByStaff || {}).filter((x) => x?.retentionEnabled === true || Number(x?.retentionPct) > 0).length
+    + envPolicies.filter((p) => Number(p?.retentionPct) > 0).length;
+  const configReadiness = {
+    ym,
+    ingestionAllowedFrom2027: ym >= '2027-01',
+    payoutFinalizationLocked: config?.financeLiveConfig?.commission2027LiveEnabled !== true,
+    mentorConfigured: mentorConfiguredCount > 0,
+    retentionConfigured: retentionConfiguredCount > 0,
+    hasActiveVoucherLedger
+  };
+
   return {
     ym,
     periodClosure,
@@ -4617,6 +4931,8 @@ async function computeMonthlyCommissionDataset({
     displayStatusLabel,
     formulaEffectiveNote,
     policySyncStatus: readThroughSync,
+    hasActiveVoucherLedger,
+    configReadiness,
     rows,
     staffDirectory,
     adjustments,
@@ -4635,6 +4951,12 @@ async function computeMonthlyCommissionDataset({
       paidCommission,
       sixStatesSummary,
       totalEligibleProfitVnd,
+      totalExpectedProfitVnd,
+      totalActualProfitVnd,
+      totalPaidWaitingServiceCount,
+      totalPaidWaitingServiceProfitVnd,
+      totalPriorPeriodRetroProfitVnd,
+      hasActiveVoucherLedger,
       totalBaseCommissionVnd,
       totalBonusVnd,
       totalPenaltyVnd,
@@ -4747,11 +5069,14 @@ async function handleMonthlyBoard(env, saToken, actor, body, config, fetcher, co
     hasFormulaCount: dataset.summary.hasFormulaCount,
     formulaEffectiveNote: dataset.formulaEffectiveNote,
     commission2027LiveEnabled: config?.financeLiveConfig?.commission2027LiveEnabled === true,
+    configReadiness: dataset.configReadiness,
+    hasActiveVoucherLedger: dataset.hasActiveVoucherLedger,
     policySyncStatus: dataset.policySyncStatus,
     periodClosure: dataset.periodClosure,
     effectiveFrom: COMMISSION_2027_EFFECTIVE_DATE,
     canLockPeriod: isCommissionLockOrApprovalAuthority(actor, targetEnv),
     canReviewAdjustments: isCommissionLockOrApprovalAuthority(actor, targetEnv),
+    canSaveKpiTargets: canActorSaveKpiTargets(actor),
     canEditPolicies: canActorEditPoliciesStrict(actor, rbac),
     projectedCommission: dataset.summary.projectedCommission,
     eligibleCommission: dataset.summary.eligibleCommission,
