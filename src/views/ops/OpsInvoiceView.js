@@ -373,6 +373,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
   const formState = {
     orderCode: String(params.orderCode || '').trim().toUpperCase(),
     buyerType: VAT_BUYER_TYPES.BUSINESS,
+    selectedSavedIdx: '',
     taxCode: '',
     companyName: '',
     companyAddress: '',
@@ -559,6 +560,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       return;
     }
     formState.buyerType = normalizeVatBuyerType(existing.buyerType);
+    formState.selectedSavedIdx = '';
     formState.taxCode = String(existing.taxCode || '').trim();
     formState.companyName = String(existing.companyName || existing.buyerName || '').trim();
     formState.companyAddress = String(existing.companyAddress || '').trim();
@@ -765,31 +767,50 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
               { key: 'checkIn', header: 'Check-in', type: 'date', width: 14 },
               { key: 'checkOut', header: 'Check-out', type: 'date', width: 14 },
               { key: 'serviceSummary', header: 'Dịch vụ / NCC', type: 'string', width: 30 },
+              { key: 'roomSummary', header: 'Hạng phòng', type: 'string', width: 20 },
+              { key: 'roomCountDisplay', header: 'Số phòng', type: 'number', width: 10 },
               { key: 'guestRepName', header: 'Khách đại diện', type: 'string', width: 22 },
               { key: 'buyerName', header: 'Đơn vị mua hàng', type: 'string', width: 26 },
               { key: 'taxCode', header: 'MST', type: 'string', width: 16 },
               { key: 'totalReceivable', header: 'Tổng thu', type: 'number', width: 16 },
+              { key: 'actualReceived', header: 'Đã thu', type: 'number', width: 16 },
+              { key: 'requestedInvoiceAmount', header: 'Số tiền yêu cầu VAT', type: 'number', width: 18 },
               { key: 'vatStatusLabel', header: 'Trạng thái VAT', type: 'string', width: 18 },
               { key: 'invoiceNumber', header: 'Số hóa đơn', type: 'string', width: 16 },
               { key: 'payerAlert', header: 'Cảnh báo người CK', type: 'string', width: 24 },
               { key: 'salesName', header: 'Nhân viên phụ trách', type: 'string', width: 20 }
             ],
-            rows: [...requests, ...unrequestedCompanyQueue].map((r, idx) => ({
-              stt: idx + 1,
-              orderCode: r.orderCode || '',
-              bookedDate: r.bookedDate || '',
-              checkIn: r.checkIn || '',
-              checkOut: r.checkOut || '',
-              serviceSummary: r.serviceSummary || '',
-              guestRepName: r.guestRepName || '',
-              buyerName: r.companyName || r.buyerName || r.guestRepName || '',
-              taxCode: r.taxCode || '',
-              totalReceivable: Number.isFinite(Number(r.totalReceivable)) ? Math.round(Number(r.totalReceivable)) : 0,
-              vatStatusLabel: STATUS_META[normalizeStatus(r.status)]?.label || 'Chưa yêu cầu VAT',
-              invoiceNumber: r.invoiceNumber || '',
-              payerAlert: r.payerMismatchWarning ? (r.payerMismatchReason || 'Cảnh báo lệch người CK') : '',
-              salesName: r.salesName || ''
-            }))
+            rows: [...requests, ...unrequestedCompanyQueue].map((r, idx) => {
+              const stNorm = normalizeStatus(r.status);
+              const isUnrequested = String(r.status || '').trim().toLowerCase() === 'unrequested';
+              const hasActiveReq = !isUnrequested
+                && r.requestedBySales !== false
+                && stNorm !== 'rejected'
+                && stNorm !== 'withdrawn';
+              const reqAmtRaw = hasActiveReq ? Number(r.requestedInvoiceAmount ?? r.requestedAmount ?? r.totalAmount) : NaN;
+              return {
+                stt: idx + 1,
+                orderCode: r.orderCode || '',
+                bookedDate: r.bookedDate || '',
+                checkIn: r.checkIn || '',
+                checkOut: r.checkOut || '',
+                serviceSummary: r.serviceSummary || '',
+                roomSummary: r.roomSummary || '',
+                roomCountDisplay: (r.roomCountDisplay !== '' && r.roomCountDisplay !== null && r.roomCountDisplay !== undefined && Number(r.roomCountDisplay) > 0)
+                  ? Math.floor(Number(r.roomCountDisplay))
+                  : '',
+                guestRepName: r.guestRepName || '',
+                buyerName: r.companyName || r.buyerName || r.guestRepName || '',
+                taxCode: r.taxCode || '',
+                totalReceivable: Number.isFinite(Number(r.totalReceivable)) ? Math.max(0, Math.round(Number(r.totalReceivable))) : 0,
+                actualReceived: Number.isFinite(Number(r.actualReceived)) ? Math.max(0, Math.round(Number(r.actualReceived))) : 0,
+                requestedInvoiceAmount: Number.isFinite(reqAmtRaw) && reqAmtRaw >= 0 ? Math.round(reqAmtRaw) : null,
+                vatStatusLabel: isUnrequested ? 'TK Công ty chưa yêu cầu VAT' : (STATUS_META[stNorm]?.label || 'Chưa yêu cầu VAT'),
+                invoiceNumber: r.invoiceNumber || '',
+                payerAlert: r.payerMismatchWarning ? (r.payerMismatchReason || 'Cảnh báo lệch người CK') : '',
+                salesName: r.salesName || ''
+              };
+            })
           },
           payload?.tab2 || {
             name: 'CHI TIẾT XUẤT HÓA ĐƠN',
@@ -808,7 +829,11 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
               { key: 'invoiceSymbol', header: 'Ký hiệu HĐ', type: 'string', width: 14 },
               { key: 'invoiceNumber', header: 'Số hóa đơn', type: 'string', width: 16 }
             ],
-            rows: requests.filter((r) => normalizeStatus(r.status) !== 'rejected' && normalizeStatus(r.status) !== 'withdrawn').map((r, idx) => {
+            rows: requests.filter((r) => (
+              r.requestedBySales !== false
+              && normalizeStatus(r.status) !== 'rejected'
+              && normalizeStatus(r.status) !== 'withdrawn'
+            )).map((r, idx) => {
               const rawAmt = Number(r.requestedInvoiceAmount ?? r.totalAmount ?? r.totalReceivable);
               const totalAmt = Number.isFinite(rawAmt) ? Math.round(rawAmt) : 0;
               const rate = Number.isFinite(Number(r.vatRateApplied)) ? Number(r.vatRateApplied) : 8;
@@ -1823,14 +1848,27 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     const buyerLabels = getVatBuyerFieldLabels(activeBuyerType);
     const isIndividualBuyer = activeBuyerType === VAT_BUYER_TYPES.INDIVIDUAL;
 
-    // 0. M35.09 Buyer type selector: Doanh nghiệp (default) | Cá nhân
+    // 0. M35.09 / Item 10a Buyer type selector: Doanh nghiệp (default) | Cá nhân
     const buyerTypeToggle = renderVatBuyerTypeToggle({
       doc,
       value: activeBuyerType,
       disabled: isReadOnlyIssued,
       onChange: (nextType) => {
-        formState.buyerType = normalizeVatBuyerType(nextType);
-        if (formState.buyerType === VAT_BUYER_TYPES.INDIVIDUAL && formState.lookupStatus === 'failed' && !formState.taxCode.trim()) {
+        const prevType = normalizeVatBuyerType(formState.buyerType);
+        const resolvedNext = normalizeVatBuyerType(nextType);
+        formState.buyerType = resolvedNext;
+        if (prevType === VAT_BUYER_TYPES.BUSINESS && resolvedNext === VAT_BUYER_TYPES.INDIVIDUAL) {
+          formState.companyName = '';
+          formState.taxCode = '';
+          formState.companyAddress = '';
+          formState.selectedSavedIdx = '';
+          formState.verificationStatus = '';
+          formState.lookupStatus = '';
+          formState.lookupSource = '';
+          formState.lookupReason = '';
+          formState.lookupMessage = '';
+          formState.manualCompanyMode = false;
+        } else if (resolvedNext === VAT_BUYER_TYPES.INDIVIDUAL && formState.lookupStatus === 'failed' && !formState.taxCode.trim()) {
           formState.lookupStatus = '';
           formState.lookupMessage = '';
           formState.verificationStatus = '';
@@ -1861,9 +1899,11 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
         opt.textContent = `${c.taxCode ? `[${c.taxCode}] ` : ''}${c.companyName}`;
         savedSel.appendChild(opt);
       });
+      savedSel.value = formState.selectedSavedIdx || '';
       savedSel.addEventListener('change', () => {
+        formState.selectedSavedIdx = savedSel.value;
         const idx = Number(savedSel.value);
-        if (Number.isInteger(idx) && savedCompanies[idx]) {
+        if (savedSel.value !== '' && Number.isInteger(idx) && savedCompanies[idx]) {
           const picked = savedCompanies[idx];
           formState.buyerType = VAT_BUYER_TYPES.BUSINESS;
           formState.taxCode = picked.taxCode || '';
@@ -2359,6 +2399,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     clearBtn.disabled = busy || isReadOnlyIssued;
     clearBtn.addEventListener('click', () => {
       formState.buyerType = VAT_BUYER_TYPES.BUSINESS;
+      formState.selectedSavedIdx = '';
       formState.taxCode = '';
       formState.companyName = '';
       formState.companyAddress = '';
