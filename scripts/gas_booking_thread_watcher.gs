@@ -1,11 +1,11 @@
 /**
- * Times Travel CTV v6.8.13 - Google Apps Script "Booking Thread Watcher" (0 VND, no external library).
+ * Times Travel CTV v6.9 - Google Apps Script "Booking Thread Watcher" (0 VND, no external library).
  *
  * Purpose
- *   1) pollActiveBookingThreads()  : every ~3 minutes asks the Ops API to check the (max 4) oldest
- *      un-polled booking email threads waiting for a supplier reply, extract the confirmation CODE
- *      and (only when the reply is CLEAR and exactly 1 Commit fund matches) confirm the service and
- *      deduct the Commit fund atomically on the server.
+ *   1) pollActiveBookingThreads()  : every 5 minutes (catch-up watcher when Web is closed) asks the Ops API
+ *      to check the oldest un-polled booking email threads waiting for a supplier reply, extract the confirmation
+ *      CODE (auto-filling empty supplierCodeRef with "Gợi ý" badge & sending a Sales bell notification, NEVER
+ *      overwriting an existing CODE) and deduct the Commit fund atomically on the server.
  *   2) drainMaturedLoyaltyDaily() : once a day at 00:30 (GMT+7) asks the Loyalty API to credit the
  *      points that have matured after check-out.
  *
@@ -27,21 +27,22 @@ var TT_GAS_CONFIG = {
   POLL_ACTION: 'gas_poll_active_threads',
   LOYALTY_PATH: '/api/loyalty-ledger',
   LOYALTY_ACTION: 'gas_drain_matured_loyalty',
-  POLL_MIN_INTERVAL_MS: 3 * 60 * 1000,
+  POLL_EVERY_MINUTES: 5,
+  POLL_MIN_INTERVAL_MS: 5 * 60 * 1000,
   LAST_POLL_PROP: 'TT_LAST_POLL_AT_MS',
   TIMEZONE: 'Asia/Ho_Chi_Minh',
   FETCH_RETRIES: 2
 };
 
 /**
- * Trigger target (installed every 1 minute, self-throttled to ~3 minutes because
- * Apps Script time triggers only support 1, 5, 10, 15 or 30 minute steps).
+ * Trigger target (installed natively at 5-minute interval for reliable catch-up when Web is closed,
+ * with a self-throttle guard to avoid overlapping duplicate runs).
  */
 function pollActiveBookingThreads() {
   var props = PropertiesService.getScriptProperties();
   var now = Date.now();
   var last = Number(props.getProperty(TT_GAS_CONFIG.LAST_POLL_PROP) || 0);
-  if (last && now - last < TT_GAS_CONFIG.POLL_MIN_INTERVAL_MS - 5000) {
+  if (last && now - last < TT_GAS_CONFIG.POLL_MIN_INTERVAL_MS - 15000) {
     return { skipped: true, reason: 'THROTTLED' };
   }
 
@@ -78,8 +79,15 @@ function drainMaturedLoyaltyDaily() {
 
 /**
  * One-touch trigger installer. Safe to run repeatedly.
+ * Installs pollActiveBookingThreads every 5 minutes (native Apps Script 5-min trigger)
+ * and drainMaturedLoyaltyDaily at 00:30 GMT+7.
  */
-function installTriggers() {
+function installTriggers(pollIntervalMinutes) {
+  var interval = Number(pollIntervalMinutes) || TT_GAS_CONFIG.POLL_EVERY_MINUTES;
+  if (interval !== 1 && interval !== 5 && interval !== 10 && interval !== 15 && interval !== 30) {
+    interval = 5;
+  }
+
   var handlers = { pollActiveBookingThreads: true, drainMaturedLoyaltyDaily: true };
   ScriptApp.getProjectTriggers().forEach(function (trigger) {
     if (handlers[trigger.getHandlerFunction()]) {
@@ -89,7 +97,7 @@ function installTriggers() {
 
   ScriptApp.newTrigger('pollActiveBookingThreads')
     .timeBased()
-    .everyMinutes(1)
+    .everyMinutes(interval)
     .create();
 
   ScriptApp.newTrigger('drainMaturedLoyaltyDaily')
@@ -100,7 +108,7 @@ function installTriggers() {
     .inTimezone(TT_GAS_CONFIG.TIMEZONE)
     .create();
 
-  Logger.log('Triggers installed: pollActiveBookingThreads (1 min, throttled to 3 min) + drainMaturedLoyaltyDaily (00:30 GMT+7).');
+  Logger.log('Triggers installed: pollActiveBookingThreads (every ' + interval + ' min) + drainMaturedLoyaltyDaily (00:30 GMT+7).');
 }
 
 /**

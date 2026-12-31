@@ -225,10 +225,12 @@ function penaltyScore(mod, size) {
 
 export const OFFICIAL_COMPANY_PAYMENT_ACCOUNT = Object.freeze({
   bankBin: '970422',
-  bankName: 'MB Bank',
+  bankName: 'MB Bank – Chi nhánh Việt Trì',
+  bankBranch: 'Chi nhánh Việt Trì',
+  accountNo: '9991995119999',
   accountNumber: '9991995119999',
-  accountName: 'CÔNG TY TNHH TIMES TRAVEL VIỆT NAM',
-  accountHolder: 'CÔNG TY TNHH TIMES TRAVEL VIỆT NAM'
+  accountName: 'CTY TNHH TIMES TRAVEL VIET NAM',
+  accountHolder: 'CTY TNHH TIMES TRAVEL VIET NAM'
 });
 
 function tlv(id, value) {

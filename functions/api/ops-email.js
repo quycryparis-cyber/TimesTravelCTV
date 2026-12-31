@@ -31,6 +31,7 @@ import {
   OPS_ITEM_STATUSES,
   ORDER_PRICING_STATUSES,
   buildBookingEmailPayload,
+  buildDeterministicNotificationId,
   buildSupplierVoucherEmailLine,
   buildGasWatchIndexDocId,
   buildSenderHistoryDocId,
@@ -95,8 +96,13 @@ import {
   gmailGetThread,
   gmailSendRawMessage,
   normalizeEmailList,
-  refreshGmailAccessToken
+  refreshGmailAccessToken,
+  validateEmailAttachments
 } from '../_lib/opsGmailAdapter.js';
+import {
+  buildCustomerConfirmationEmail,
+  scrubCustomerEmailForbiddenContent
+} from '../_lib/opsEmailTemplates.js';
 import {
   applyCommitDeductionInTx,
   buildCommitDeductionMark,
@@ -1589,6 +1595,7 @@ async function completePilotSimulatedBookingSend({
   forcedCc,
   subject,
   bodyText,
+  attachments = [],
   outboxId,
   nowIso,
   requestedSenderCompanyEmail,
@@ -1605,6 +1612,10 @@ async function completePilotSimulatedBookingSend({
   const prevMessages = Array.isArray(existingThreadDoc?.data?.messages) ? existingThreadDoc.data.messages : [];
   const simThreadId = existingThreadDoc?.data?.gmailThreadId || `pilot_thr_${threadDocId}`;
   const simMessageId = `pilot_msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const salesEmail = normalizeValidEmail(order?.salesEmail || order?.createdByEmail || actor.email || '');
+  const attachmentNames = Array.isArray(attachments) ? attachments.map((a) => a.filename).filter(Boolean) : [];
+  const lastRfcMessageId = existingThreadDoc?.data?.lastRfcMessageId || `<${simMessageId}@pilot.timestravel.vn>`;
+  const references = existingThreadDoc?.data?.references || lastRfcMessageId;
 
   const safeBodyText = ensureSupplierVoucherLineInBody(bodyText, targetItem);
   const targetVouchers = Array.isArray(targetItem.supplierVouchers) && targetItem.supplierVouchers.length > 0
@@ -1625,6 +1636,8 @@ async function completePilotSimulatedBookingSend({
     cc: forcedCc,
     subject,
     bodyText: safeBodyText,
+    attachmentCount: attachmentNames.length,
+    attachmentNames,
     actualActorLoginEmail: actor.email,
     senderCompanyEmail,
     sentAt: nowIso
@@ -1670,10 +1683,14 @@ async function completePilotSimulatedBookingSend({
       kind: 'booking',
       orderCode: order.orderCode,
       itemId: targetItem.itemId,
+      serviceItemId: targetItem.itemId,
+      salesEmail,
       to: toEmail,
       cc: forcedCc,
       subject,
       bodyText: safeBodyText,
+      attachmentCount: attachmentNames.length,
+      attachmentNames,
       sendMode: 'pilot_simulated',
       deliveryMode: 'PILOT_SIMULATED',
       simulated: true,
@@ -1692,10 +1709,18 @@ async function completePilotSimulatedBookingSend({
       dataEnv: 'pilot',
       orderCode: order.orderCode,
       itemId: targetItem.itemId,
+      serviceItemId: targetItem.itemId,
+      salesEmail,
+      supplierCode: cleanOpsDocId(targetItem.supplierCode || '', 40).toUpperCase(),
+      supplierName: sanitizeOpsText(targetItem.supplierName || targetItem.title || '', 160),
+      guestRepName: sanitizeOpsText(order.guestRepName || '', 120),
+      checkIn: String(targetItem.checkIn || order.checkIn || '').slice(0, 10),
+      checkOut: String(targetItem.checkOut || order.checkOut || '').slice(0, 10),
+      roomName: sanitizeOpsText(targetItem.roomName || targetItem.roomLines?.[0]?.roomName || '', 120),
       gmailThreadId: simThreadId,
       lastGmailMessageId: simMessageId,
-      lastRfcMessageId: existingThreadDoc?.data?.lastRfcMessageId || `<${simMessageId}@pilot.timestravel.vn>`,
-      references: existingThreadDoc?.data?.references || `<${simMessageId}@pilot.timestravel.vn>`,
+      lastRfcMessageId,
+      references,
       subject,
       to: toEmail,
       cc: forcedCc,
@@ -1751,6 +1776,7 @@ async function completePilotSimulatedBookingSend({
         deliveryMode: 'PILOT_SIMULATED',
         to: toEmail,
         cc: forcedCc,
+        attachmentCount: attachmentNames.length,
         actualActorLoginEmail: actor.email,
         senderCompanyEmail
       }
@@ -1762,7 +1788,16 @@ async function completePilotSimulatedBookingSend({
     threadDocId,
     orderCode: order.orderCode,
     itemId: targetItem.itemId,
+    serviceItemId: targetItem.itemId,
+    salesEmail,
+    supplierName: sanitizeOpsText(targetItem.supplierName || targetItem.title || '', 160),
+    guestRepName: sanitizeOpsText(order.guestRepName || '', 120),
+    checkIn: String(targetItem.checkIn || order.checkIn || '').slice(0, 10),
+    checkOut: String(targetItem.checkOut || order.checkOut || '').slice(0, 10),
+    roomName: sanitizeOpsText(targetItem.roomName || targetItem.roomLines?.[0]?.roomName || '', 120),
     gmailThreadId: simThreadId,
+    lastRfcMessageId,
+    references,
     senderCompanyEmail,
     supplierCode: cleanOpsDocId(targetItem.supplierCode || '', 40).toUpperCase(),
     simulated: true,
@@ -1783,15 +1818,19 @@ async function completePilotSimulatedBookingSend({
     gmailMessageId: simMessageId,
     orderCode: order.orderCode,
     itemId: targetItem.itemId,
+    serviceItemId: targetItem.itemId,
     itemStatus: OPS_ITEM_STATUSES.WAITING_SUPPLIER,
     item: updatedItem,
     to: toEmail,
     cc: forcedCc,
     subject,
     bodyText: safeBodyText,
+    attachmentCount: attachmentNames.length,
+    attachmentNames,
     issuedVoucherKeys,
     senderCompanyEmail,
     actualActorLoginEmail: actor.email,
+    salesEmail,
     delegationMode,
     message: 'Đã ghi nhận gửi email trên môi trường Pilot (PILOT_SIMULATED, không gửi thư thật ra Gmail ngoài).'
   }, 200, corsHeaders);
@@ -1860,6 +1899,19 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
     ensureSupplierVoucherLineInBody(String(body.bodyText ?? fallbackBuilt.bodyText), targetItem),
     order?.accountingNote
   );
+  // Fail-closed attachment validation BEFORE touching Gmail or Firestore
+  let validatedAttachments = [];
+  try {
+    validatedAttachments = validateEmailAttachments(body.attachments).attachments;
+  } catch (attErr) {
+    return jsonResponse({
+      ok: false,
+      error: attErr?.code || 'INVALID_ATTACHMENT',
+      message: attErr?.message || 'Tệp đính kèm không hợp lệ.'
+    }, attErr?.status || 400, corsHeaders);
+  }
+  const attachmentNames = validatedAttachments.map((a) => a.filename);
+  const salesEmail = normalizeValidEmail(order?.salesEmail || order?.createdByEmail || actor.email || '');
   const dataEnv = order.dataEnv === 'live' ? 'live' : 'pilot';
   const sendMode = config.gmailSendMode;
   const nowIso = new Date().toISOString();
@@ -1881,6 +1933,7 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
         forcedCc,
         subject,
         bodyText,
+        attachments: validatedAttachments,
         outboxId,
         nowIso,
         requestedSenderCompanyEmail: body.senderCompanyEmail,
@@ -1966,6 +2019,7 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
           forcedCc,
           subject,
           bodyText,
+          attachments: validatedAttachments,
           outboxId,
           nowIso,
           requestedSenderCompanyEmail: body.senderCompanyEmail,
@@ -2021,7 +2075,8 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
     subject,
     bodyText: composed.bodyText,
     bodyHtml: composed.signatureApplied ? composed.bodyHtml : '',
-    inlineImages: composed.inlineImages
+    inlineImages: composed.inlineImages,
+    attachments: validatedAttachments
   });
 
   let gmailResult;
@@ -2093,6 +2148,8 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
   const threadDocId = buildThreadDocId(order.orderCode, targetItem.itemId);
   const existingThreadDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.EMAIL_THREADS, threadDocId, fetcher).catch(() => null);
   const prevMessages = Array.isArray(existingThreadDoc?.data?.messages) ? existingThreadDoc.data.messages : [];
+  const lastRfcMessageId = existingThreadDoc?.data?.lastRfcMessageId || `<${gmailResult.id}@mail.gmail.com>`;
+  const references = existingThreadDoc?.data?.references || lastRfcMessageId;
   const nextMessageEntry = {
     direction: 'outbound',
     kind: 'booking',
@@ -2103,6 +2160,8 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
     cc: builtMime.cc,
     subject: builtMime.subject,
     bodyText,
+    attachmentCount: attachmentNames.length,
+    attachmentNames,
     actualActorLoginEmail: actor.email,
     senderCompanyEmail: cred.companyEmail,
     sentAt: nowIso
@@ -2133,10 +2192,14 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
       kind: 'booking',
       orderCode: order.orderCode,
       itemId: targetItem.itemId,
+      serviceItemId: targetItem.itemId,
+      salesEmail,
       to: toEmail,
       cc: builtMime.cc,
       subject: builtMime.subject,
       bodyText,
+      attachmentCount: attachmentNames.length,
+      attachmentNames,
       sendMode,
       sendStatus: 'sent',
       gmailMessageId: gmailResult.id,
@@ -2153,10 +2216,18 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
       dataEnv,
       orderCode: order.orderCode,
       itemId: targetItem.itemId,
+      serviceItemId: targetItem.itemId,
+      salesEmail,
+      supplierCode: cleanOpsDocId(targetItem.supplierCode || '', 40).toUpperCase(),
+      supplierName: sanitizeOpsText(targetItem.supplierName || targetItem.title || '', 160),
+      guestRepName: sanitizeOpsText(order.guestRepName || '', 120),
+      checkIn: String(targetItem.checkIn || order.checkIn || '').slice(0, 10),
+      checkOut: String(targetItem.checkOut || order.checkOut || '').slice(0, 10),
+      roomName: sanitizeOpsText(targetItem.roomName || targetItem.roomLines?.[0]?.roomName || '', 120),
       gmailThreadId: gmailResult.threadId,
       lastGmailMessageId: gmailResult.id,
-      lastRfcMessageId: existingThreadDoc?.data?.lastRfcMessageId || `<${gmailResult.id}@mail.gmail.com>`,
-      references: existingThreadDoc?.data?.references || `<${gmailResult.id}@mail.gmail.com>`,
+      lastRfcMessageId,
+      references,
       subject: builtMime.subject,
       to: toEmail,
       cc: builtMime.cc,
@@ -2242,7 +2313,16 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
     threadDocId,
     orderCode: order.orderCode,
     itemId: targetItem.itemId,
+    serviceItemId: targetItem.itemId,
+    salesEmail,
+    supplierName: sanitizeOpsText(targetItem.supplierName || targetItem.title || '', 160),
+    guestRepName: sanitizeOpsText(order.guestRepName || '', 120),
+    checkIn: String(targetItem.checkIn || order.checkIn || '').slice(0, 10),
+    checkOut: String(targetItem.checkOut || order.checkOut || '').slice(0, 10),
+    roomName: sanitizeOpsText(targetItem.roomName || targetItem.roomLines?.[0]?.roomName || '', 120),
     gmailThreadId: gmailResult.threadId,
+    lastRfcMessageId,
+    references,
     senderCompanyEmail: cred.companyEmail,
     supplierCode: cleanOpsDocId(targetItem.supplierCode || '', 40).toUpperCase(),
     simulated: false,
@@ -2258,15 +2338,19 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
     threadDocId,
     orderCode: order.orderCode,
     itemId: targetItem.itemId,
+    serviceItemId: targetItem.itemId,
     itemStatus: OPS_ITEM_STATUSES.WAITING_SUPPLIER,
     gmailMessageId: gmailResult.id,
     gmailThreadId: gmailResult.threadId,
     to: toEmail,
     cc: builtMime.cc,
     bodyText,
+    attachmentCount: attachmentNames.length,
+    attachmentNames,
     issuedVoucherKeys,
     senderCompanyEmail: cred.companyEmail,
     actualActorLoginEmail: actor.email,
+    salesEmail,
     delegationMode,
     tokenHealthWarning: Boolean(refreshed.tokenHealth?.isTestingModeWarning)
   });
@@ -2566,7 +2650,11 @@ async function handleSendCancelReplyAll({ env, saToken, actor, config, body, fet
     threadDocId,
     orderCode: order.orderCode,
     itemId: targetItem.itemId,
+    serviceItemId: targetItem.itemId,
+    salesEmail: normalizeValidEmail(order?.salesEmail || thread?.salesEmail || actor.email || ''),
     gmailThreadId: gmailResult.threadId,
+    lastRfcMessageId: thread.lastRfcMessageId || `<${gmailResult.id}@mail.gmail.com>`,
+    references: builtMime.references || thread.references || '',
     senderCompanyEmail: cred.companyEmail,
     supplierCode: cleanOpsDocId(targetItem.supplierCode || '', 40).toUpperCase(),
     simulated: false,
@@ -2591,6 +2679,483 @@ async function handleSendCancelReplyAll({ env, saToken, actor, config, body, fet
     actualActorLoginEmail: actor.email,
     cancelHistory: nextCancelHistory
   });
+}
+
+/**
+ * v6.9 — Reply All to an existing supplier Gmail thread (exact threadId + In-Reply-To + References)
+ * from the exact Sales sender mailbox, enforcing mandatory 3 internal CCs deduped with NCC CCs,
+ * real multipart/mixed attachments (fail-closed validation), and optional confirmCode flag.
+ */
+async function handleReplySupplierThread({ env, saToken, actor, config, body, fetcher, corsHeaders }) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  const { order, items, targetItem } = await loadOrderAndItems(env, saToken, body.orderCode, body.itemId, fetcher);
+  if (!order) return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404, corsHeaders);
+  const replyStaffBranchByEmail = isBranchScopedManager(actor)
+    && !formatCanonicalBranchCode(order.branchCode || order.branch || '')
+    ? await loadStaffBranchByEmail(env, saToken, fetcher)
+    : null;
+  if (!canActorAccessOrder(actor, order, { staffBranchByEmail: replyStaffBranchByEmail })) {
+    return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403, corsHeaders);
+  }
+  if (!targetItem) return jsonResponse({ ok: false, error: 'ORDER_ITEM_NOT_FOUND' }, 404, corsHeaders);
+
+  enforceOrderNotLocked(order);
+
+  // Fail-closed attachment validation BEFORE touching Gmail or Firestore
+  let validatedAttachments = [];
+  try {
+    validatedAttachments = validateEmailAttachments(body.attachments).attachments;
+  } catch (attErr) {
+    return jsonResponse({
+      ok: false,
+      error: attErr?.code || 'INVALID_ATTACHMENT',
+      message: attErr?.message || 'Tệp đính kèm không hợp lệ.'
+    }, attErr?.status || 400, corsHeaders);
+  }
+  const attachmentNames = validatedAttachments.map((a) => a.filename);
+
+  const threadDocId = cleanOpsDocId(
+    body.threadDocId || targetItem.emailThreadDocId || buildThreadDocId(order.orderCode, targetItem.itemId),
+    128
+  );
+  const threadDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.EMAIL_THREADS, threadDocId, fetcher).catch(() => null);
+  const thread = threadDoc?.data || {};
+
+  const gmailThreadId = String(body.gmailThreadId || thread.gmailThreadId || targetItem.gmailThreadId || '').trim();
+  const inReplyTo = String(body.inReplyTo || thread.lastRfcMessageId || '').trim();
+  const references = String(body.references || thread.references || inReplyTo || '').trim();
+
+  const toList = normalizeEmailList(
+    body.to !== undefined && String(body.to || '').trim()
+      ? body.to
+      : (thread.to || targetItem.bookingEmailOverride || targetItem.verifiedSupplierEmail || '')
+  );
+  if (!toList.length) {
+    return jsonResponse({ ok: false, error: 'MISSING_RECIPIENT_EMAIL', message: 'Thiếu email người nhận hợp lệ để trả lời NCC.' }, 400, corsHeaders);
+  }
+
+  // Reply All + Mandatory 3 CC enforced and deduplicated via enforceMandatoryCc
+  const rawCcSource = body.cc !== undefined
+    ? normalizeEmailList(body.cc)
+    : normalizeEmailList(thread.cc || []);
+  const forcedCc = enforceMandatoryCc(rawCcSource);
+
+  const defaultBaseSubj = sanitizeOpsText(thread.subject || buildBookingEmailPayload({ order: stripAccountingNote(order), item: stripAccountingNote(targetItem) }).subject, 400);
+  const defaultReplySubj = /^re:/i.test(defaultBaseSubj) ? defaultBaseSubj : `Re: ${defaultBaseSubj}`;
+  const subject = stripAccountingNoteFromEmailText(
+    sanitizeOpsText(body.subject || defaultReplySubj, 500),
+    order?.accountingNote
+  );
+  const rawBodyInput = body.body !== undefined ? body.body : (body.bodyText !== undefined ? body.bodyText : '');
+  const bodyText = stripAccountingNoteFromEmailText(String(rawBodyInput || ''), order?.accountingNote).trim();
+  if (!bodyText) {
+    return jsonResponse({ ok: false, error: 'EMPTY_REPLY_BODY', message: 'Vui lòng nhập nội dung trả lời nhà cung cấp.' }, 400, corsHeaders);
+  }
+
+  const dataEnv = order.dataEnv === 'live' ? 'live' : 'pilot';
+  const sendMode = config.gmailSendMode;
+  const nowIso = new Date().toISOString();
+  const outboxId = buildOutboxId(order.orderCode, targetItem.itemId, 'reply_ncc');
+  const salesEmail = normalizeValidEmail(order?.salesEmail || thread?.salesEmail || order?.createdByEmail || actor.email || '');
+
+  // Optional confirmCode flag (true or explicit CODE string)
+  const wantsConfirmCode = body.confirmCode === true || (typeof body.confirmCode === 'string' && body.confirmCode.trim().length > 0);
+  const confirmedCodeValue = wantsConfirmCode
+    ? sanitizeOpsText(
+      typeof body.confirmCode === 'string' && body.confirmCode.trim()
+        ? body.confirmCode
+        : (targetItem.supplierCodeRef || targetItem.suggestedSupplierCode || targetItem.emailCodeSuggestion?.bestCode || ''),
+      40
+    ).toUpperCase()
+    : '';
+
+  const applyConfirmCodeToItem = (itemObj) => {
+    if (!wantsConfirmCode || !confirmedCodeValue) return itemObj;
+    return {
+      ...itemObj,
+      supplierCodeRef: confirmedCodeValue,
+      suggestedSupplierCode: confirmedCodeValue,
+      supplierCodeSource: 'confirmed',
+      codeSource: 'manual',
+      codeSuggestionBadge: '',
+      codeSuggestionPending: false,
+      codeConfirmedBySales: true,
+      codeConfirmedAt: nowIso,
+      codeConfirmedBy: actor.email,
+      supplierCodeUpdatedAt: nowIso,
+      supplierCodeUpdatedBy: actor.email,
+      itemStatus: itemObj.itemStatus === OPS_ITEM_STATUSES.COMPLETED ? OPS_ITEM_STATUSES.COMPLETED : OPS_ITEM_STATUSES.CONFIRMED,
+      updatedAt: nowIso
+    };
+  };
+
+  const requestedMailbox = String(body.senderCompanyEmail || thread.senderCompanyEmail || '').trim().toLowerCase();
+  const isPilotSim = (sendMode === 'preview_only' && dataEnv === 'pilot')
+    || (sendMode === 'pilot_allowlist' && dataEnv === 'pilot' && !(await resolveSenderMailboxCredential(env, saToken, actor, requestedMailbox, fetcher).catch(() => null))?.encryptedTokens);
+
+  if (isPilotSim || (sendMode === 'preview_only' && dataEnv === 'live')) {
+    const optCred = await resolveSenderMailboxCredential(env, saToken, actor, requestedMailbox, fetcher).catch(() => null);
+    const senderCompanyEmail = optCred?.companyEmail || requestedMailbox || actor.email;
+    const delegationMode = optCred ? resolveDelegationMode(optCred, actor) : (isPilotSim ? 'pilot_simulated' : 'none');
+    const simMessageId = `pilot_reply_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const nextGmailThreadId = gmailThreadId || `pilot_thr_${threadDocId}`;
+    const nextRfcId = `<${simMessageId}@pilot.timestravel.vn>`;
+    const nextRefs = [references, nextRfcId].filter(Boolean).join(' ');
+
+    let updatedItem = targetItem;
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      tx.set(OPS_COLLECTIONS.OUTBOUND_OUTBOX, outboxId, {
+        outboxId,
+        dataEnv,
+        kind: 'reply_supplier_thread',
+        orderCode: order.orderCode,
+        itemId: targetItem.itemId,
+        serviceItemId: targetItem.itemId,
+        salesEmail,
+        to: toList.join(', '),
+        cc: forcedCc,
+        subject,
+        bodyText,
+        attachmentCount: attachmentNames.length,
+        attachmentNames,
+        gmailThreadId: nextGmailThreadId,
+        inReplyTo,
+        references: nextRefs,
+        sendMode: isPilotSim ? 'pilot_simulated' : 'preview_only',
+        sendStatus: isPilotSim ? 'pilot_simulated_sent' : 'preview_blocked',
+        actualActorLoginEmail: actor.email,
+        senderCompanyEmail,
+        delegationMode,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      });
+
+      if (isPilotSim) {
+        const prevMessages = Array.isArray(thread.messages) ? thread.messages : [];
+        tx.set(OPS_COLLECTIONS.EMAIL_THREADS, threadDocId, {
+          ...thread,
+          threadDocId,
+          dataEnv,
+          orderCode: order.orderCode,
+          itemId: targetItem.itemId,
+          serviceItemId: targetItem.itemId,
+          salesEmail,
+          gmailThreadId: nextGmailThreadId,
+          lastGmailMessageId: simMessageId,
+          lastRfcMessageId: nextRfcId,
+          references: nextRefs,
+          subject,
+          to: toList.join(', '),
+          cc: forcedCc,
+          senderCompanyEmail,
+          actualActorLoginEmail: actor.email,
+          delegationMode,
+          deliveryMode: 'PILOT_SIMULATED',
+          simulated: true,
+          messages: [
+            ...prevMessages,
+            {
+              direction: 'outbound',
+              kind: 'reply_supplier_thread',
+              deliveryMode: 'PILOT_SIMULATED',
+              simulated: true,
+              gmailMessageId: simMessageId,
+              gmailThreadId: nextGmailThreadId,
+              from: senderCompanyEmail,
+              to: toList.join(', '),
+              cc: forcedCc,
+              subject,
+              bodyText,
+              attachmentCount: attachmentNames.length,
+              attachmentNames,
+              actualActorLoginEmail: actor.email,
+              senderCompanyEmail,
+              sentAt: nowIso
+            }
+          ].slice(-40),
+          messageCount: prevMessages.length + 1,
+          lastOutboundAt: nowIso,
+          createdAt: thread.createdAt || nowIso,
+          updatedAt: nowIso
+        });
+
+        if (wantsConfirmCode && confirmedCodeValue) {
+          updatedItem = applyConfirmCodeToItem(targetItem);
+          tx.set(OPS_COLLECTIONS.ORDER_ITEMS, targetItem.itemId, updatedItem);
+          const nextItems = items.map((it) => (it.itemId === targetItem.itemId ? updatedItem : it));
+          const nextOrderStatus = deriveOrderStatusFromItems(order, nextItems);
+          await syncOrderAndIndexInTx(tx, env, {
+            ...order,
+            status: nextOrderStatus,
+            primarySupplierCodeRef: order.primarySupplierCodeRef || confirmedCodeValue
+          });
+        }
+      }
+
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: isPilotSim ? 'email_supplier_reply_pilot_simulated' : 'email_supplier_reply_preview_blocked',
+        entityType: 'order_item',
+        entityId: targetItem.itemId,
+        dataEnv,
+        detail: {
+          orderCode: order.orderCode,
+          threadDocId,
+          gmailThreadId: nextGmailThreadId,
+          to: toList,
+          cc: forcedCc,
+          attachmentCount: attachmentNames.length,
+          codeConfirmed: Boolean(wantsConfirmCode && confirmedCodeValue),
+          confirmedCodeValue,
+          senderCompanyEmail
+        }
+      });
+    }, { fetcher });
+
+    return jsonResponse({
+      ok: true,
+      sent: isPilotSim,
+      simulated: isPilotSim,
+      deliveryMode: isPilotSim ? 'PILOT_SIMULATED' : 'PREVIEW_ONLY',
+      sendStatus: isPilotSim ? 'pilot_simulated_sent' : 'preview_blocked',
+      outboxId,
+      threadDocId,
+      orderCode: order.orderCode,
+      itemId: targetItem.itemId,
+      serviceItemId: targetItem.itemId,
+      gmailThreadId: nextGmailThreadId,
+      gmailMessageId: isPilotSim ? simMessageId : '',
+      inReplyTo,
+      references: nextRefs,
+      to: toList,
+      cc: forcedCc,
+      subject,
+      attachmentCount: attachmentNames.length,
+      attachmentNames,
+      codeConfirmed: Boolean(wantsConfirmCode && confirmedCodeValue),
+      supplierCodeRef: updatedItem.supplierCodeRef || '',
+      senderCompanyEmail,
+      actualActorLoginEmail: actor.email
+    }, 200, corsHeaders);
+  }
+
+  if (sendMode === 'live') {
+    const ksBlocked = await checkRealEmailKillSwitch(env, saToken, config, fetcher, corsHeaders);
+    if (ksBlocked) return ksBlocked;
+    enforcePilotFirewall(dataEnv, 'send_live_gmail');
+    enforcePilotFirewall(config.activeDataEnv, 'send_live_gmail');
+  } else if (sendMode === 'pilot_allowlist') {
+    const ksBlocked = await checkRealEmailKillSwitch(env, saToken, config, fetcher, corsHeaders);
+    if (ksBlocked) return ksBlocked;
+    const allowlist = Array.isArray(config.pilotEmailAllowlist) ? config.pilotEmailAllowlist : [];
+    const disallowedRecipients = [...toList, ...forcedCc].filter((addr) => addr && !allowlist.includes(addr));
+    if (disallowedRecipients.length > 0) {
+      return jsonResponse({
+        ok: false,
+        error: 'PILOT_ALLOWLIST_BLOCKED',
+        message: 'Có địa chỉ người nhận hoặc CC không nằm trong danh sách cho phép thử nghiệm.',
+        disallowedRecipients
+      }, 403, corsHeaders);
+    }
+  } else {
+    return jsonResponse({ ok: false, error: 'UNSUPPORTED_GMAIL_SEND_MODE', mode: sendMode }, 400, corsHeaders);
+  }
+
+  const cred = await resolveSenderMailboxCredential(env, saToken, actor, requestedMailbox, fetcher);
+  if (!cred) {
+    return jsonResponse({
+      ok: false,
+      error: 'MAILBOX_NOT_AUTHORIZED',
+      message: 'Tài khoản đăng nhập chưa được cấp quyền gửi từ hộp thư @timestravel.vn đã xác minh.'
+    }, 403, corsHeaders);
+  }
+
+  const delegationMode = resolveDelegationMode(cred, actor);
+  const refreshed = await getRefreshedMailboxAccessToken(env, saToken, cred, fetcher);
+  const composed = await composeEmailWithSalesSignature({
+    env,
+    saToken,
+    actor,
+    bodyText,
+    fetcher
+  });
+  const actorReplyTo = String(actor.email || '').trim().toLowerCase().endsWith(COMPANY_DOMAIN)
+    ? actor.email
+    : (cred.companyEmail || actor.email);
+
+  const builtMime = buildRfc2822RawEmail({
+    from: cred.companyEmail,
+    to: toList,
+    cc: forcedCc,
+    replyTo: actorReplyTo,
+    subject,
+    bodyText: composed.bodyText,
+    bodyHtml: composed.signatureApplied ? composed.bodyHtml : '',
+    inlineImages: composed.inlineImages,
+    attachments: validatedAttachments,
+    inReplyTo,
+    references
+  });
+
+  const gmailResult = await gmailSendRawMessage(
+    refreshed.accessToken,
+    { raw: builtMime.raw, threadId: gmailThreadId },
+    fetcher
+  );
+
+  const nextRfcId = `<${gmailResult.id}@mail.gmail.com>`;
+  const nextRefs = [builtMime.references, nextRfcId].filter(Boolean).join(' ');
+  let updatedItem = targetItem;
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    tx.set(OPS_COLLECTIONS.OUTBOUND_OUTBOX, outboxId, {
+      outboxId,
+      dataEnv,
+      kind: 'reply_supplier_thread',
+      orderCode: order.orderCode,
+      itemId: targetItem.itemId,
+      serviceItemId: targetItem.itemId,
+      salesEmail,
+      to: toList.join(', '),
+      cc: builtMime.cc,
+      subject: builtMime.subject,
+      bodyText,
+      attachmentCount: attachmentNames.length,
+      attachmentNames,
+      gmailThreadId: gmailResult.threadId,
+      gmailMessageId: gmailResult.id,
+      inReplyTo: builtMime.inReplyTo,
+      references: nextRefs,
+      sendMode,
+      sendStatus: 'sent',
+      actualActorLoginEmail: actor.email,
+      senderCompanyEmail: cred.companyEmail,
+      delegationMode,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+
+    const prevMessages = Array.isArray(thread.messages) ? thread.messages : [];
+    tx.set(OPS_COLLECTIONS.EMAIL_THREADS, threadDocId, {
+      ...thread,
+      threadDocId,
+      dataEnv,
+      orderCode: order.orderCode,
+      itemId: targetItem.itemId,
+      serviceItemId: targetItem.itemId,
+      salesEmail,
+      gmailThreadId: gmailResult.threadId,
+      lastGmailMessageId: gmailResult.id,
+      lastRfcMessageId: nextRfcId,
+      references: nextRefs,
+      subject: builtMime.subject,
+      to: toList.join(', '),
+      cc: builtMime.cc,
+      senderCompanyEmail: cred.companyEmail,
+      actualActorLoginEmail: actor.email,
+      delegationMode,
+      messages: [
+        ...prevMessages,
+        {
+          direction: 'outbound',
+          kind: 'reply_supplier_thread',
+          gmailMessageId: gmailResult.id,
+          gmailThreadId: gmailResult.threadId,
+          from: cred.companyEmail,
+          to: toList.join(', '),
+          cc: builtMime.cc,
+          subject: builtMime.subject,
+          bodyText,
+          attachmentCount: attachmentNames.length,
+          attachmentNames,
+          actualActorLoginEmail: actor.email,
+          senderCompanyEmail: cred.companyEmail,
+          sentAt: nowIso
+        }
+      ].slice(-40),
+      messageCount: prevMessages.length + 1,
+      lastOutboundAt: nowIso,
+      createdAt: thread.createdAt || nowIso,
+      updatedAt: nowIso
+    });
+
+    if (wantsConfirmCode && confirmedCodeValue) {
+      updatedItem = applyConfirmCodeToItem(targetItem);
+      tx.set(OPS_COLLECTIONS.ORDER_ITEMS, targetItem.itemId, updatedItem);
+      const nextItems = items.map((it) => (it.itemId === targetItem.itemId ? updatedItem : it));
+      const nextOrderStatus = deriveOrderStatusFromItems(order, nextItems);
+      await syncOrderAndIndexInTx(tx, env, {
+        ...order,
+        status: nextOrderStatus,
+        primarySupplierCodeRef: order.primarySupplierCodeRef || confirmedCodeValue
+      });
+    }
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'email_supplier_reply_sent',
+      entityType: 'order_item',
+      entityId: targetItem.itemId,
+      dataEnv,
+      detail: {
+        orderCode: order.orderCode,
+        threadDocId,
+        gmailThreadId: gmailResult.threadId,
+        gmailMessageId: gmailResult.id,
+        to: toList,
+        cc: builtMime.cc,
+        attachmentCount: attachmentNames.length,
+        codeConfirmed: Boolean(wantsConfirmCode && confirmedCodeValue),
+        confirmedCodeValue,
+        actualActorLoginEmail: actor.email,
+        senderCompanyEmail: cred.companyEmail
+      }
+    });
+  }, { fetcher });
+
+  await writeGasWatchIndexBestEffort(env, saToken, fetcher, {
+    dataEnv,
+    threadDocId,
+    orderCode: order.orderCode,
+    itemId: targetItem.itemId,
+    serviceItemId: targetItem.itemId,
+    salesEmail,
+    gmailThreadId: gmailResult.threadId,
+    lastRfcMessageId: nextRfcId,
+    references: nextRefs,
+    senderCompanyEmail: cred.companyEmail,
+    supplierCode: cleanOpsDocId(targetItem.supplierCode || '', 40).toUpperCase(),
+    simulated: false,
+    nowIso
+  });
+
+  return jsonResponse({
+    ok: true,
+    sent: true,
+    deliveryMode: 'GMAIL',
+    mode: sendMode,
+    sendStatus: 'sent',
+    outboxId,
+    threadDocId,
+    orderCode: order.orderCode,
+    itemId: targetItem.itemId,
+    serviceItemId: targetItem.itemId,
+    gmailThreadId: gmailResult.threadId,
+    gmailMessageId: gmailResult.id,
+    inReplyTo: builtMime.inReplyTo,
+    references: nextRefs,
+    to: toList,
+    cc: builtMime.cc,
+    subject: builtMime.subject,
+    attachmentCount: attachmentNames.length,
+    attachmentNames,
+    codeConfirmed: Boolean(wantsConfirmCode && confirmedCodeValue),
+    supplierCodeRef: updatedItem.supplierCodeRef || '',
+    senderCompanyEmail: cred.companyEmail,
+    actualActorLoginEmail: actor.email,
+    delegationMode
+  }, 200, corsHeaders);
 }
 
 /* ==================== v6.8.13 (#2): SUPPLIER REPLY PIPELINE (5 statuses + auto CODE + atomic Commit deduction) ==================== */
@@ -2749,16 +3314,46 @@ function buildSimulatedPilotReply(thread, spec, nowIso) {
   };
 }
 
-function buildWatchDoc({ dataEnv, threadDocId, orderCode = '', itemId = '', gmailThreadId = '', senderCompanyEmail = '', supplierCode = '', pendingAttach = false, simulated = false, nowIso }) {
+function buildWatchDoc({
+  dataEnv,
+  threadDocId,
+  orderCode = '',
+  itemId = '',
+  serviceItemId = '',
+  salesEmail = '',
+  supplierName = '',
+  guestRepName = '',
+  checkIn = '',
+  checkOut = '',
+  roomName = '',
+  gmailThreadId = '',
+  lastRfcMessageId = '',
+  references = '',
+  senderCompanyEmail = '',
+  supplierCode = '',
+  pendingAttach = false,
+  simulated = false,
+  nowIso
+}) {
   const env = dataEnv === 'live' ? 'live' : 'pilot';
+  const cleanItemId = String(serviceItemId || itemId || '');
   return {
     docId: buildGasWatchIndexDocId(env, threadDocId),
     kind: 'booking_thread_watch',
     dataEnv: env,
     threadDocId,
     orderCode,
-    itemId,
+    itemId: cleanItemId,
+    serviceItemId: cleanItemId,
+    salesEmail: normalizeValidEmail(salesEmail),
+    supplierName: sanitizeOpsText(supplierName || '', 160),
+    guestRepName: sanitizeOpsText(guestRepName || '', 120),
+    checkIn: String(checkIn || '').slice(0, 10),
+    checkOut: String(checkOut || '').slice(0, 10),
+    roomName: sanitizeOpsText(roomName || '', 120),
     gmailThreadId,
+    lastRfcMessageId: String(lastRfcMessageId || ''),
+    references: String(references || ''),
     senderCompanyEmail,
     supplierCode,
     pendingAttach: Boolean(pendingAttach),
@@ -2797,10 +3392,164 @@ function buildLightWatchPatch(dataEnv, threadDocId, fields) {
   return { collection: OPS_COLLECTIONS.LOOKUP_INDEX, docId: data.docId, data, mask: Object.keys(data) };
 }
 
+const INTERNAL_VOUCHER_CODE_RE = /^(?:TIMES(?:BK|DVL|STD)[A-Z0-9]*|PT\d+|PC\d+|PTC\d+|DNC\d+|VOUCHER[A-Z0-9\-/]*|VC\d+|UNC[A-Z0-9\-]*|GD\d+|BG\d+|NCC-?\d+|HD\d+)$/i;
+
+/**
+ * Strictly filter supplier CODE candidates for an exact service item:
+ *   - Reject internal/voucher codes (TIMESBK*, PT*, PC*, DNC*, VOUCHER*, UNC*, attached voucher numbers)
+ *   - Detect explicit cross-order mismatch (e.g. reply cites a different TIMESBK orderCode)
+ *   - Verify strict context binding against exact itemId / NCC / guest / CI-CO / room
+ */
+export function filterSupplierCodeSuggestionForItem(rawSuggestion = {}, combinedInboundText = '', { order = null, item = null, thread = null } = {}) {
+  const text = String(combinedInboundText || '');
+  const orderCode = String(order?.orderCode || thread?.orderCode || '').trim().toUpperCase();
+  const attachedVoucherSet = new Set();
+  const rawVouchers = [
+    ...(Array.isArray(item?.supplierVouchers) ? item.supplierVouchers : []),
+    ...(Array.isArray(item?.attachedSupplierVouchers) ? item.attachedSupplierVouchers : []),
+    ...(Array.isArray(item?.supplierVoucherCodes) ? item.supplierVoucherCodes : [])
+  ];
+  for (const v of rawVouchers) {
+    const codeStr = typeof v === 'string' ? v : (v?.code || v?.voucherCode || v?.voucherNumber || '');
+    const norm = String(codeStr || '').trim().toUpperCase();
+    if (norm) attachedVoucherSet.add(norm);
+  }
+
+  const rawCandidates = Array.isArray(rawSuggestion.candidates) ? rawSuggestion.candidates : [];
+  const filtered = [];
+  const rejected = [];
+  for (const rawCand of rawCandidates) {
+    const cand = String(rawCand || '').trim().toUpperCase();
+    if (!cand) continue;
+    if (
+      cand === orderCode
+      || INTERNAL_VOUCHER_CODE_RE.test(cand)
+      || attachedVoucherSet.has(cand)
+    ) {
+      rejected.push(cand);
+      continue;
+    }
+    if (!filtered.includes(cand)) filtered.push(cand);
+  }
+
+  // Strict cross-order guard: if reply explicitly mentions a different TIMESBK code and NOT this orderCode
+  const mentionedOrders = (text.match(/\bTIMES(?:BK|DVL|STD)\d{3,10}\b/gi) || []).map((x) => x.toUpperCase());
+  const uniqueMentionedOrders = [...new Set(mentionedOrders)];
+  let contextMismatch = false;
+  let mismatchReason = '';
+  if (orderCode && uniqueMentionedOrders.length > 0 && !uniqueMentionedOrders.includes(orderCode)) {
+    contextMismatch = true;
+    mismatchReason = 'DIFFERENT_ORDER_CODE';
+  }
+
+  // Strict check-in date conflict guard: only triggers if reply explicitly writes "nhận phòng / check-in: DD/MM/YYYY"
+  // with a DIFFERENT date than item.checkIn (and never mentions item.checkIn)
+  const itemCheckIn = String(item?.checkIn || thread?.checkIn || order?.checkIn || '').slice(0, 10);
+  if (!contextMismatch && /^\d{4}-\d{2}-\d{2}$/.test(itemCheckIn)) {
+    const [, y, m, d] = /^(\d{4})-(\d{2})-(\d{2})$/.exec(itemCheckIn);
+    const expectedDmy = `${d}/${m}/${y}`;
+    const explicitCiMatch = /(?:nh[aậ]n\s*ph[oò]ng|check[\s-]*in)\s*[:\-]?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{4}|\d{4}-\d{2}-\d{2})/i.exec(text);
+    if (explicitCiMatch) {
+      const rawFound = explicitCiMatch[1].replace(/-/g, '/');
+      let normFoundIso = '';
+      if (/^\d{4}\/\d{2}\/\d{2}$/.test(rawFound)) {
+        normFoundIso = rawFound.replace(/\//g, '-');
+      } else {
+        const parts = rawFound.split('/');
+        if (parts.length === 3) {
+          normFoundIso = `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
+        }
+      }
+      if (normFoundIso && normFoundIso !== itemCheckIn && !text.includes(expectedDmy) && !text.includes(itemCheckIn)) {
+        contextMismatch = true;
+        mismatchReason = 'CHECKIN_DATE_MISMATCH';
+      }
+    }
+  }
+
+  const existingCode = String(item?.supplierCodeRef || '').trim().toUpperCase();
+  const hasAmbiguousCue = rawSuggestion.confirmationClarity === 'ambiguous' && rawCandidates.length === 1 && filtered.length === 1;
+  const bestCode = !contextMismatch && filtered.length === 1 ? filtered[0] : '';
+  const isClear = Boolean(bestCode) && !hasAmbiguousCue && !contextMismatch;
+
+  return {
+    candidates: filtered,
+    rejectedCandidates: rejected,
+    bestCode,
+    confidence: isClear ? 'high' : (filtered.length > 0 ? 'ambiguous' : 'none'),
+    confirmationClarity: isClear ? 'clear' : (filtered.length > 0 || contextMismatch ? 'ambiguous' : 'none'),
+    multipleFound: filtered.length > 1,
+    conflictWithManual: Boolean(existingCode && filtered.length > 0 && !filtered.includes(existingCode)),
+    conflictWithExisting: Boolean(existingCode && filtered.length > 0 && !filtered.includes(existingCode)),
+    contextMismatch,
+    mismatchReason
+  };
+}
+
+function buildCodeVerificationBellNotificationDoc({
+  dataEnv,
+  orderCode,
+  itemId,
+  suggestedCode,
+  supplierName = '',
+  targetSalesEmail = '',
+  branchCode = '',
+  actor = null,
+  nowIso = new Date().toISOString(),
+  isConflictWithExisting = false
+}) {
+  const targetEmail = normalizeValidEmail(targetSalesEmail);
+  const cleanOrder = cleanOpsDocId(orderCode || '', 40).toUpperCase();
+  const cleanItem = cleanOpsDocId(itemId || '', 96);
+  const cleanCode = sanitizeOpsText(suggestedCode || '', 40).toUpperCase();
+  if (!targetEmail || !cleanOrder || !cleanCode) return null;
+
+  const eventId = cleanOpsDocId(`${cleanOrder}_${cleanItem || 'item'}_${cleanCode}`, 48);
+  const notificationId = buildDeterministicNotificationId(eventId, targetEmail, 'code_verification');
+  const cleanSupplier = sanitizeOpsText(supplierName || '', 120);
+  const title = isConflictWithExisting
+    ? `NCC gửi CODE khác · ${cleanOrder}`
+    : `CODE NCC gợi ý · ${cleanOrder}`;
+  const message = isConflictWithExisting
+    ? `${cleanSupplier ? `${cleanSupplier}: ` : ''}NCC vừa phản hồi mã ${cleanCode} (khác CODE hiện tại) — bấm để kiểm tra đơn ${cleanOrder}.`
+    : `${cleanSupplier ? `${cleanSupplier}: ` : ''}Đã tự điền CODE gợi ý ${cleanCode} — bấm để kiểm tra và gửi khách đơn ${cleanOrder}.`;
+
+  return {
+    notificationId,
+    dataEnv: dataEnv === 'live' ? 'live' : 'pilot',
+    eventId,
+    type: 'code_verification',
+    kind: 'code_verification',
+    audience: 'internal',
+    internalOnly: true,
+    orderCode: cleanOrder,
+    itemId: cleanItem,
+    serviceItemId: cleanItem,
+    suggestedCode: cleanCode,
+    supplierName: cleanSupplier,
+    title: sanitizeOpsText(title, 140),
+    message: sanitizeOpsText(message, 320),
+    targetEmail,
+    targetRole: '',
+    branchCode: sanitizeOpsText(branchCode || '', 16),
+    actorEmail: String(actor?.email || '').trim().toLowerCase(),
+    actorName: sanitizeOpsText(actor?.name || actor?.email || 'Hệ thống Email', 80),
+    isRead: false,
+    readBy: [],
+    linkUrl: `/KLV?order=${encodeURIComponent(cleanOrder)}${cleanItem ? `&item=${encodeURIComponent(cleanItem)}` : ''}`,
+    createdAt: nowIso
+  };
+}
+
 /**
  * Auto-confirm ONE order item from a CLEAR supplier reply, inside ONE transaction:
- * item -> confirmed + supplierCodeRef (only when no manual code), order status re-derive, atomic Commit deduction.
- * Never overwrites a manual supplierCodeRef; never treats CODE as a payment confirmation.
+ *   - If supplierCodeRef is EMPTY: auto-fills supplierCodeRef = code, suggestedSupplierCode = code,
+ *     supplierCodeSource = 'email_suggested', codeSuggestionBadge = 'Gợi ý' (Excel exports immediately
+ *     & Sales can edit directly without forced approval!), deducts Commit atomically if applicable,
+ *     and writes deterministic Sales bell notification (kind: 'code_verification').
+ *   - If supplierCodeRef ALREADY EXISTS with a DIFFERENT code: NEVER overwrites supplierCodeRef!
+ *     Saves suggestedSupplierCode / emailCodeSuggestion as pending suggestion + writes Sales bell alert.
+ *   - Never treats CODE as a payment confirmation.
  */
 async function autoConfirmItemInTx({ env, saToken, actor, fetcher, thread, itemId, orderCode, dataEnv, suggestion, emailCodeSuggestion, latestInbound, nowIso, supplierCodeHint }) {
   return runFirestoreTransaction(env, saToken, async (tx) => {
@@ -2817,18 +3566,61 @@ async function autoConfirmItemInTx({ env, saToken, actor, fetcher, thread, itemI
     const item = { itemId, ...itemSnap.data };
     const order = { orderCode, ...orderSnap.data };
 
+    const code = sanitizeOpsText(suggestion.bestCode, 40).toUpperCase();
+    const existingCode = String(item.supplierCodeRef || '').trim().toUpperCase();
     const existingSource = resolveItemCodeSource(item);
-    if (existingSource === 'manual') {
-      return { replyCheckStatus: REPLY_CHECK_STATUSES.MANUAL_KEPT, codeSource: 'manual', supplierCodeRef: item.supplierCodeRef };
-    }
-    if (existingSource === 'email_suggested') {
+    const targetSalesEmail = normalizeValidEmail(
+      order.salesEmail || thread.salesEmail || order.createdByEmail || thread.actualActorLoginEmail || ''
+    );
+    const supplierName = sanitizeOpsText(item.supplierName || item.title || thread.supplierName || '', 140);
+
+    // NEVER overwrite an existing supplierCodeRef (whether manual or previously set)!
+    if (existingCode) {
+      let bellNotificationId = '';
+      if (code && code !== existingCode) {
+        const conflictSuggestion = {
+          ...emailCodeSuggestion,
+          bestCode: code,
+          conflictWithExisting: true
+        };
+        tx.set(OPS_COLLECTIONS.ORDER_ITEMS, itemId, {
+          suggestedSupplierCode: code,
+          emailCodeSuggestion: conflictSuggestion,
+          codeSuggestionPending: true,
+          lastSupplierReplyAt: latestInbound?.internalDateMs ? new Date(latestInbound.internalDateMs).toISOString() : nowIso,
+          updatedAt: nowIso
+        }, { updateMask: ['suggestedSupplierCode', 'emailCodeSuggestion', 'codeSuggestionPending', 'lastSupplierReplyAt', 'updatedAt'] });
+
+        const bellDoc = buildCodeVerificationBellNotificationDoc({
+          dataEnv,
+          orderCode,
+          itemId,
+          suggestedCode: code,
+          supplierName,
+          targetSalesEmail,
+          branchCode: order.branchCode || thread.branchCode || '',
+          actor,
+          nowIso,
+          isConflictWithExisting: true
+        });
+        if (bellDoc) {
+          tx.set(OPS_COLLECTIONS.NOTIFICATIONS, bellDoc.notificationId, bellDoc);
+          bellNotificationId = bellDoc.notificationId;
+        }
+      }
       return {
-        replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED,
-        codeSource: 'email_suggested',
-        supplierCodeRef: item.supplierCodeRef,
-        commitDeduction: item.commitDeduction || null
+        replyCheckStatus: existingSource === 'manual' ? REPLY_CHECK_STATUSES.MANUAL_KEPT : REPLY_CHECK_STATUSES.CONFIRMED,
+        codeSource: existingSource || 'manual',
+        supplierCodeRef: existingCode,
+        suggestedSupplierCode: (code && code !== existingCode) ? code : (item.suggestedSupplierCode || existingCode),
+        codeSuggestionPending: Boolean(code && code !== existingCode),
+        commitDeduction: item.commitDeduction || null,
+        bellNotificationId,
+        salesAlertEmail: bellNotificationId ? targetSalesEmail : '',
+        wrote: Boolean(code && code !== existingCode)
       };
     }
+
     if (
       order.isLocked === true
       || order.isDeleted === true
@@ -2840,7 +3632,6 @@ async function autoConfirmItemInTx({ env, saToken, actor, fetcher, thread, itemI
       return { replyCheckStatus: REPLY_CHECK_STATUSES.NEEDS_REVIEW, reason: 'ORDER_OR_ITEM_NOT_OPEN' };
     }
 
-    const code = sanitizeOpsText(suggestion.bestCode, 40).toUpperCase();
     const orderItemIds = (Array.isArray(order.itemIds) ? order.itemIds : [])
       .map((id) => cleanOpsDocId(id, 96)).filter(Boolean);
     const otherNames = orderItemIds.filter((id) => id !== itemId).map((id) => fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, id));
@@ -2849,8 +3640,11 @@ async function autoConfirmItemInTx({ env, saToken, actor, fetcher, thread, itemI
     const nextItem = {
       ...item,
       supplierCodeRef: code,
+      suggestedSupplierCode: code,
       supplierCodeSource: 'email_suggested',
       codeSource: 'email_suggested',
+      codeSuggestionBadge: 'Gợi ý',
+      codeSuggestionPending: false,
       supplierCodeUpdatedBy: actor.email,
       supplierCodeUpdatedAt: nowIso,
       confirmedByEmailAt: nowIso,
@@ -2892,6 +3686,25 @@ async function autoConfirmItemInTx({ env, saToken, actor, fetcher, thread, itemI
       primarySupplierCodeRef: order.primarySupplierCodeRef || code
     });
 
+    // Write deterministic Sales bell alert targeting the exact Sales owner
+    let bellNotificationId = '';
+    const bellDoc = buildCodeVerificationBellNotificationDoc({
+      dataEnv,
+      orderCode,
+      itemId,
+      suggestedCode: code,
+      supplierName,
+      targetSalesEmail,
+      branchCode: order.branchCode || thread.branchCode || '',
+      actor,
+      nowIso,
+      isConflictWithExisting: false
+    });
+    if (bellDoc) {
+      tx.set(OPS_COLLECTIONS.NOTIFICATIONS, bellDoc.notificationId, bellDoc);
+      bellNotificationId = bellDoc.notificationId;
+    }
+
     tx.set(OPS_COLLECTIONS.EMAIL_THREADS, thread.threadDocId, {
       lastReplyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED,
       updatedAt: nowIso
@@ -2910,6 +3723,9 @@ async function autoConfirmItemInTx({ env, saToken, actor, fetcher, thread, itemI
         itemId,
         threadDocId: thread.threadDocId,
         code,
+        codeSuggestionBadge: 'Gợi ý',
+        bellNotificationId,
+        salesAlertEmail: bellNotificationId ? targetSalesEmail : '',
         commitStatus: deduction?.commitStatus || 'not_applicable',
         fundId: deduction?.fundId || '',
         qtyRoomNights: deduction?.qtyRoomNights || 0,
@@ -2920,10 +3736,15 @@ async function autoConfirmItemInTx({ env, saToken, actor, fetcher, thread, itemI
     return {
       replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED,
       codeSource: 'email_suggested',
+      supplierCodeSource: 'email_suggested',
+      codeSuggestionBadge: 'Gợi ý',
       supplierCodeRef: code,
+      suggestedSupplierCode: code,
       itemStatus: nextItem.itemStatus,
       orderStatus: nextOrderStatus,
       commitDeduction: nextItem.commitDeduction || null,
+      bellNotificationId,
+      salesAlertEmail: bellNotificationId ? targetSalesEmail : '',
       wrote: true
     };
   }, { fetcher });
@@ -3024,10 +3845,15 @@ async function processSupplierReplyThreads({
   const confirmJobs = [];
   let confirmedWrites = 0;
 
-  const itemThreads = threads.filter((t) => t.itemId && !isPendingAttachThread(t));
-  const itemSnapMap = itemThreads.length
-    ? await fsBatchGetDocs(env, saToken, itemThreads.map((t) => fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, t.itemId)), null, fetcher)
+  const itemThreads = threads.filter((t) => (t.serviceItemId || t.itemId) && !isPendingAttachThread(t));
+  const uniqueOrderCodes = [...new Set(itemThreads.map((t) => String(t.orderCode || '').trim().toUpperCase()).filter(Boolean))];
+  const itemDocNames = itemThreads.map((t) => fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, t.serviceItemId || t.itemId));
+  const orderDocNames = uniqueOrderCodes.map((oc) => fsDocName(env, OPS_COLLECTIONS.ORDERS, oc));
+  const preloadMap = (itemDocNames.length || orderDocNames.length)
+    ? await fsBatchGetDocs(env, saToken, [...itemDocNames, ...orderDocNames], null, fetcher)
     : new Map();
+  const itemSnapMap = preloadMap;
+  const orderSnapMap = preloadMap;
 
   const needsGmail = threads.filter((t) => !isSimulatedThread(t) && !injectedByThread.has(t.threadDocId));
   const uniqueMailboxes = [...new Set(needsGmail.map((t) => String(t.senderCompanyEmail || '').trim().toLowerCase()).filter(Boolean))];
@@ -3040,11 +3866,16 @@ async function processSupplierReplyThreads({
     const dataEnv = thread.dataEnv === 'live' ? 'live' : 'pilot';
     const pending = isPendingAttachThread(thread);
     const simulated = isSimulatedThread(thread);
-    const itemSnap = !pending && thread.itemId ? itemSnapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, thread.itemId)) : null;
-    const item = itemSnap?.exists ? { itemId: thread.itemId, ...itemSnap.data } : null;
+    const effectiveItemId = String(thread.serviceItemId || thread.itemId || '').trim();
+    const effectiveOrderCode = String(thread.orderCode || '').trim().toUpperCase();
+    const itemSnap = !pending && effectiveItemId ? itemSnapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, effectiveItemId)) : null;
+    const item = itemSnap?.exists ? { itemId: effectiveItemId, ...itemSnap.data } : null;
+    const orderSnap = !pending && effectiveOrderCode ? orderSnapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, effectiveOrderCode)) : null;
+    const order = orderSnap?.exists ? { orderCode: effectiveOrderCode, ...orderSnap.data } : null;
     const base = {
-      orderCode: thread.orderCode || '',
-      itemId: thread.itemId || '',
+      orderCode: effectiveOrderCode,
+      itemId: effectiveItemId,
+      serviceItemId: effectiveItemId,
       threadDocId: thread.threadDocId,
       pendingAttach: pending,
       simulated,
@@ -3136,12 +3967,16 @@ async function processSupplierReplyThreads({
     const latestMsg = parsedMessages[parsedMessages.length - 1] || null;
     const hasInbound = inbound.length > 0;
     const itemSource = resolveItemCodeSource(item);
+    const existingItemCode = String(item?.supplierCodeRef || '').trim().toUpperCase();
     const pendingConfirmed = pending && String(thread.confirmedCode || '').trim();
-    const existingManualCode = itemSource === 'manual' ? String(item.supplierCodeRef || '') : '';
+    const existingManualCode = itemSource === 'manual' ? existingItemCode : '';
     const combinedInboundText = inbound.map((m) => `${m.subject || ''}\n${m.bodyText || ''}`).join('\n\n');
-    const suggestion = hasInbound
-      ? extractSupplierCodeSuggestion(combinedInboundText, { orderCode: thread.orderCode || '', existingManualCode })
+    const rawSuggestion = hasInbound
+      ? extractSupplierCodeSuggestion(combinedInboundText, { orderCode: effectiveOrderCode, existingManualCode })
       : { candidates: [], bestCode: '', confidence: 'none', confirmationClarity: 'none', multipleFound: false, conflictWithManual: false };
+    const suggestion = hasInbound
+      ? filterSupplierCodeSuggestionForItem(rawSuggestion, combinedInboundText, { order, item, thread })
+      : { candidates: [], bestCode: '', confidence: 'none', confirmationClarity: 'none', multipleFound: false, conflictWithManual: false, conflictWithExisting: false, contextMismatch: false, mismatchReason: '' };
     const emailCodeSuggestion = {
       candidates: suggestion.candidates,
       bestCode: suggestion.bestCode,
@@ -3149,6 +3984,9 @@ async function processSupplierReplyThreads({
       confirmationClarity: suggestion.confirmationClarity,
       multipleFound: suggestion.multipleFound,
       conflictWithManual: suggestion.conflictWithManual,
+      conflictWithExisting: Boolean(suggestion.conflictWithExisting),
+      contextMismatch: Boolean(suggestion.contextMismatch),
+      mismatchReason: suggestion.mismatchReason || '',
       sourceMessageId: latestInbound?.gmailMessageId || '',
       extractedAt: nowIso,
       syncedBy: actor.email
@@ -3159,7 +3997,7 @@ async function processSupplierReplyThreads({
     if (!pending && item && hasInbound) {
       metaPatches.push({
         collection: OPS_COLLECTIONS.ORDER_ITEMS,
-        docId: thread.itemId,
+        docId: effectiveItemId,
         data: { emailCodeSuggestion, lastSupplierReplyAt, updatedAt: nowIso },
         mask: ['emailCodeSuggestion', 'lastSupplierReplyAt', 'updatedAt']
       });
@@ -3188,6 +4026,8 @@ async function processSupplierReplyThreads({
       emailCodeSuggestion,
       codeSource: itemSource,
       supplierCodeRef: item?.supplierCodeRef || '',
+      suggestedSupplierCode: item?.suggestedSupplierCode || '',
+      codeSuggestionBadge: item?.codeSuggestionBadge || '',
       commitDeduction: item?.commitDeduction || thread.commitDeduction || null,
       status: hasInbound ? 'synced' : 'no_inbound_reply',
       codeIsPaymentConfirmation: false
@@ -3207,16 +4047,61 @@ async function processSupplierReplyThreads({
       if (!pending && item && item.replyCheckStatus !== replyCheckStatus) {
         lightWrites.push({
           collection: OPS_COLLECTIONS.ORDER_ITEMS,
-          docId: thread.itemId,
+          docId: effectiveItemId,
           data: { replyCheckStatus, updatedAt: nowIso },
           mask: ['replyCheckStatus', 'updatedAt']
         });
       }
     };
 
+    const targetSalesEmail = normalizeValidEmail(
+      order?.salesEmail || thread.salesEmail || order?.createdByEmail || thread.actualActorLoginEmail || ''
+    );
+    const pushPendingSuggestionAndBell = (suggestedCode) => {
+      if (!pending && item && suggestedCode && suggestedCode !== existingItemCode) {
+        lightWrites.push({
+          collection: OPS_COLLECTIONS.ORDER_ITEMS,
+          docId: effectiveItemId,
+          data: {
+            suggestedSupplierCode: suggestedCode,
+            codeSuggestionPending: true,
+            updatedAt: nowIso
+          },
+          mask: ['suggestedSupplierCode', 'codeSuggestionPending', 'updatedAt']
+        });
+        result.suggestedSupplierCode = suggestedCode;
+        result.codeSuggestionPending = true;
+        const bellDoc = buildCodeVerificationBellNotificationDoc({
+          dataEnv,
+          orderCode: effectiveOrderCode,
+          itemId: effectiveItemId,
+          suggestedCode,
+          supplierName: item.supplierName || item.title || thread.supplierName || '',
+          targetSalesEmail,
+          branchCode: order?.branchCode || thread.branchCode || '',
+          actor,
+          nowIso,
+          isConflictWithExisting: true
+        });
+        if (bellDoc) {
+          lightWrites.push({
+            collection: OPS_COLLECTIONS.NOTIFICATIONS,
+            docId: bellDoc.notificationId,
+            data: bellDoc,
+            mask: Object.keys(bellDoc)
+          });
+          result.bellNotificationId = bellDoc.notificationId;
+          result.salesAlertEmail = targetSalesEmail;
+        }
+      }
+    };
+
     if (itemSource === 'manual') {
       result.replyCheckStatus = REPLY_CHECK_STATUSES.MANUAL_KEPT;
       lightWrites.push(...metaPatches);
+      if (hasInbound && suggestion.bestCode && suggestion.bestCode !== existingItemCode) {
+        pushPendingSuggestionAndBell(suggestion.bestCode);
+      }
       pushItemStatus(result.replyCheckStatus);
       pushWatch('manual_kept', result.replyCheckStatus);
       results.push(result);
@@ -3229,6 +4114,9 @@ async function processSupplierReplyThreads({
       if (pendingConfirmed) {
         result.supplierCodeRef = thread.confirmedCode;
         result.commitDeduction = thread.commitDeduction || null;
+      } else if (hasInbound && suggestion.bestCode && suggestion.bestCode !== existingItemCode) {
+        // NEVER overwrite an existing CODE even when previous source was email_suggested!
+        pushPendingSuggestionAndBell(suggestion.bestCode);
       }
       lightWrites.push(...metaPatches);
       pushWatch('confirmed', result.replyCheckStatus);
@@ -3302,7 +4190,7 @@ async function processSupplierReplyThreads({
           actor,
           fetcher,
           thread: job.thread,
-          itemId: job.thread.itemId,
+          itemId: job.thread.serviceItemId || job.thread.itemId,
           orderCode: String(job.thread.orderCode || '').toUpperCase(),
           dataEnv: job.dataEnv,
           suggestion: job.suggestion,
@@ -3318,7 +4206,13 @@ async function processSupplierReplyThreads({
     Object.assign(target, {
       replyCheckStatus: out.replyCheckStatus,
       codeSource: out.codeSource ?? target.codeSource,
+      supplierCodeSource: out.supplierCodeSource ?? target.supplierCodeSource,
+      codeSuggestionBadge: out.codeSuggestionBadge ?? target.codeSuggestionBadge,
       supplierCodeRef: out.supplierCodeRef ?? target.supplierCodeRef,
+      suggestedSupplierCode: out.suggestedSupplierCode ?? target.suggestedSupplierCode,
+      codeSuggestionPending: out.codeSuggestionPending ?? target.codeSuggestionPending,
+      bellNotificationId: out.bellNotificationId || target.bellNotificationId || '',
+      salesAlertEmail: out.salesAlertEmail || target.salesAlertEmail || '',
       commitDeduction: out.commitDeduction ?? target.commitDeduction,
       itemStatus: out.itemStatus || undefined,
       error: out.error || undefined,
@@ -3483,11 +4377,21 @@ async function listGasWatchCandidates(env, saToken, fetcher, scanLimit = 60) {
 
 function watchDocToThread(doc) {
   const d = doc.data || {};
+  const itemId = String(d.serviceItemId || d.itemId || '');
   return {
     threadDocId: String(d.threadDocId || ''),
     orderCode: String(d.orderCode || ''),
-    itemId: String(d.itemId || ''),
+    itemId,
+    serviceItemId: itemId,
+    salesEmail: String(d.salesEmail || ''),
+    supplierName: String(d.supplierName || ''),
+    guestRepName: String(d.guestRepName || ''),
+    checkIn: String(d.checkIn || ''),
+    checkOut: String(d.checkOut || ''),
+    roomName: String(d.roomName || ''),
     gmailThreadId: String(d.gmailThreadId || ''),
+    lastRfcMessageId: String(d.lastRfcMessageId || ''),
+    references: String(d.references || ''),
     senderCompanyEmail: String(d.senderCompanyEmail || ''),
     supplierCode: String(d.supplierCode || ''),
     pendingAttach: d.pendingAttach === true,
@@ -4004,20 +4908,32 @@ async function handlePreviewCustomerEmail({ env, saToken, actor, config, body, f
   const pricingStatus = String(order.pricingStatus || (hasSell ? ORDER_PRICING_STATUSES.COMPLETE : ORDER_PRICING_STATUSES.PENDING_PRICE)).toUpperCase();
   const canAttachQr = Boolean(hasSell && remainingReceivable > 0 && pricingStatus !== ORDER_PRICING_STATUSES.PENDING_PRICE);
 
-  let includeQr = body.includeQr !== false && canAttachQr;
+  const requestedItemId = cleanOpsDocId(body.itemId || body.serviceItemId || '', 96);
+  const targetItem = (requestedItemId && items.find((it) => it && it.itemId === requestedItemId))
+    || items.find((it) => it && it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED)
+    || items[0]
+    || {};
+
+  const wantsPaymentTemplate = body.includePayment === true
+    || String(body.templateMode || '').trim().toLowerCase() === 'payment'
+    || body.includeQr === true;
+  let includeQr = body.includeQr === true && canAttachQr;
   let qrAmount = 0;
-  if (includeQr) {
-    const reqAmt = body.qrAmount !== undefined && body.qrAmount !== null && String(body.qrAmount).trim() !== ''
-      ? Math.round(Number(body.qrAmount) || 0)
+  let requestedAmount = 0;
+  if (wantsPaymentTemplate && canAttachQr) {
+    const rawReq = body.requestedAmount ?? body.qrAmount;
+    const reqAmt = rawReq !== undefined && rawReq !== null && String(rawReq).trim() !== ''
+      ? Math.round(Number(rawReq) || 0)
       : remainingReceivable;
     if (reqAmt <= 0) {
-      return jsonResponse({ ok: false, error: 'INVALID_QR_AMOUNT', message: 'Số tiền tạo mã QR phải lớn hơn 0đ.' }, 400, corsHeaders);
+      return jsonResponse({ ok: false, error: 'INVALID_QR_AMOUNT', message: 'Số tiền yêu cầu thanh toán phải lớn hơn 0đ.' }, 400, corsHeaders);
     }
     if (reqAmt > remainingReceivable) {
-      return jsonResponse({ ok: false, error: 'AMOUNT_EXCEEDS_REMAINING', message: 'Số tiền tạo QR không được vượt quá số còn phải thu.' }, 400, corsHeaders);
+      return jsonResponse({ ok: false, error: 'AMOUNT_EXCEEDS_REMAINING', message: 'Số tiền yêu cầu thanh toán không được vượt quá số còn phải thu.' }, 400, corsHeaders);
     }
-    qrAmount = reqAmt;
-  } else {
+    requestedAmount = reqAmt;
+    if (includeQr) qrAmount = reqAmt;
+  } else if (body.includeQr === true) {
     includeQr = false;
   }
 
@@ -4028,23 +4944,49 @@ async function handlePreviewCustomerEmail({ env, saToken, actor, config, body, f
   ]);
   const mailboxPreview = buildSenderMailboxesPreview(mailboxes, actor, preferred);
 
-  const built = buildCustomerEmailTemplate({ order, items, includeQr, qrAmount, remainingReceivable });
-  const safeCustomerBody = stripAccountingNoteFromEmailText(
-    stripSupplierVoucherLinesFromCustomerText(built.bodyText),
-    order?.accountingNote
+  const built = buildCustomerConfirmationEmail({
+    order: stripAccountingNote(order),
+    items,
+    targetItem,
+    includePayment: wantsPaymentTemplate && requestedAmount > 0,
+    requestedAmount,
+    includeQr: false,
+    qrVerified: false,
+    editableIntro: body.editableIntro || '',
+    customNote: body.customNote || '',
+    destination: body.destination || ''
+  });
+  const safeCustomerBody = scrubCustomerEmailForbiddenContent(
+    stripAccountingNoteFromEmailText(
+      stripSupplierVoucherLinesFromCustomerText(built.bodyText),
+      order?.accountingNote
+    ),
+    { accountingNote: order?.accountingNote }
   );
   const toEmail = normalizeValidEmail(body.to || order.customerEmail || order.ctvEmail || '');
-  const ccList = ensureFounderInCc(body.cc || []);
+  // Customer email internal CC is OPTIONAL (no forced founder@ when unchecked)
+  const ccList = normalizeEmailList([
+    ...(Array.isArray(body.selectedInternalCc) ? body.selectedInternalCc : []),
+    ...(Array.isArray(body.cc) ? body.cc : (body.cc ? String(body.cc).split(/[,;]/) : []))
+  ]).filter((addr) => addr !== toEmail);
 
   return jsonResponse({
     ok: true,
     orderCode: order.orderCode,
+    itemId: targetItem?.itemId || '',
     dataEnv,
     to: toEmail,
     cc: ccList,
-    mandatoryCc: ensureFounderInCc([]),
+    mandatoryCc: [],
+    internalCcOptions: [...OPS_DEFAULT_CC],
     subject: built.subject,
     bodyText: safeCustomerBody,
+    bodyHtml: built.bodyHtml,
+    templateType: built.templateType,
+    hasConfirmedCode: built.hasConfirmedCode,
+    supplierCodeRef: built.supplierCodeRef,
+    includePayment: built.paymentIncluded,
+    requestedAmount: built.paymentAmount,
     pricingStatus,
     totalReceivable,
     actualReceived,
@@ -4079,13 +5021,37 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
   }
   enforceOrderNotLocked(order);
 
+  // Fail-closed attachment validation BEFORE touching Gmail or Firestore
+  let validatedAttachments = [];
+  try {
+    validatedAttachments = validateEmailAttachments(body.attachments).attachments;
+  } catch (attErr) {
+    return jsonResponse({
+      ok: false,
+      error: attErr?.code || 'INVALID_ATTACHMENT',
+      message: attErr?.message || 'Tệp đính kèm không hợp lệ.'
+    }, attErr?.status || 400, corsHeaders);
+  }
+  const attachmentNames = validatedAttachments.map((a) => a.filename);
+
   const toList = normalizeEmailList(body.to || order.customerEmail || '');
   if (!toList.length) {
     return jsonResponse({ ok: false, error: 'MISSING_RECIPIENT_EMAIL', message: 'Vui lòng nhập email khách hàng hợp lệ.' }, 400, corsHeaders);
   }
   const toEmail = toList[0];
-  // Customer email CC: ONLY Founder mandatory CC (NEVER auto-CC supplier or internal ops desk)
-  const forcedCc = ensureFounderInCc(body.cc || []);
+
+  // v6.9: Customer email internal CC is OPTIONAL — honor selectedInternalCc + custom cc;
+  // NEVER force founder@timestravel.vn if user unchecked all 3!
+  const customerCc = normalizeEmailList([
+    ...(Array.isArray(body.selectedInternalCc) ? body.selectedInternalCc : []),
+    ...(Array.isArray(body.cc) ? body.cc : (body.cc ? String(body.cc).split(/[,;]/) : []))
+  ]).filter((addr) => addr !== toEmail);
+
+  const requestedItemId = cleanOpsDocId(body.itemId || body.serviceItemId || '', 96);
+  const targetItem = (requestedItemId && items.find((it) => it && it.itemId === requestedItemId))
+    || items.find((it) => it && it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED)
+    || items[0]
+    || {};
 
   const hasSell = hasValidSellPrice(order);
   const totalReceivable = hasSell ? Math.max(0, Math.round(Number(order.totalReceivable) || 0)) : null;
@@ -4098,6 +5064,10 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
   const canAttachQr = Boolean(hasSell && remainingReceivable > 0 && pricingStatus !== ORDER_PRICING_STATUSES.PENDING_PRICE);
 
   const wantsQr = body.includeQr === true;
+  const wantsPayment = body.includePayment === true
+    || String(body.templateMode || '').trim().toLowerCase() === 'payment'
+    || wantsQr;
+
   if (wantsQr && !canAttachQr) {
     const errCode = !hasSell || pricingStatus === ORDER_PRICING_STATUSES.PENDING_PRICE
       ? 'ORDER_PENDING_PRICE'
@@ -4111,58 +5081,106 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
     }, 400, corsHeaders);
   }
 
+  let requestedAmount = 0;
+  if (wantsPayment) {
+    const rawReqAmt = body.requestedAmount !== undefined && body.requestedAmount !== null && String(body.requestedAmount).trim() !== ''
+      ? Math.round(Number(body.requestedAmount) || 0)
+      : (body.qrAmount !== undefined && body.qrAmount !== null && String(body.qrAmount).trim() !== ''
+        ? Math.round(Number(body.qrAmount) || 0)
+        : remainingReceivable);
+    if (!Number.isSafeInteger(rawReqAmt) || rawReqAmt <= 0) {
+      return jsonResponse({ ok: false, error: 'INVALID_QR_AMOUNT', message: 'Số tiền yêu cầu thanh toán phải lớn hơn 0đ.' }, 400, corsHeaders);
+    }
+    if (hasSell && rawReqAmt > remainingReceivable) {
+      return jsonResponse({ ok: false, error: 'AMOUNT_EXCEEDS_REMAINING', message: 'Số tiền tạo mã QR không được vượt quá số còn phải thu.' }, 400, corsHeaders);
+    }
+    requestedAmount = rawReqAmt;
+  }
+
   let qrAmount = 0;
   let qrPngBytes = null;
   let qrEmvPayload = '';
+  let qrVerified = false;
   if (wantsQr) {
-    const rawAmt = body.qrAmount !== undefined && body.qrAmount !== null && String(body.qrAmount).trim() !== ''
+    const rawQrAmt = body.qrAmount !== undefined && body.qrAmount !== null && String(body.qrAmount).trim() !== ''
       ? Math.round(Number(body.qrAmount) || 0)
-      : remainingReceivable;
-    if (!Number.isSafeInteger(rawAmt) || rawAmt <= 0) {
+      : requestedAmount;
+    if (!Number.isSafeInteger(rawQrAmt) || rawQrAmt <= 0) {
       return jsonResponse({ ok: false, error: 'INVALID_QR_AMOUNT', message: 'Số tiền tạo mã QR phải lớn hơn 0đ.' }, 400, corsHeaders);
     }
-    if (rawAmt > remainingReceivable) {
+    if (rawQrAmt > remainingReceivable) {
       return jsonResponse({ ok: false, error: 'AMOUNT_EXCEEDS_REMAINING', message: 'Số tiền tạo mã QR không được vượt quá số còn phải thu.' }, 400, corsHeaders);
     }
-    qrAmount = rawAmt;
+    // Fail closed if QR amount does not match requestedAmount or verified qrMeta
+    if (requestedAmount > 0 && rawQrAmt !== requestedAmount) {
+      return jsonResponse({
+        ok: false,
+        error: 'QR_AMOUNT_MISMATCH',
+        message: 'Số tiền trên mã QR không khớp với số tiền yêu cầu thanh toán. Vui lòng tạo lại mã QR trước khi gửi.'
+      }, 400, corsHeaders);
+    }
+    if (body.qrMeta && typeof body.qrMeta === 'object') {
+      if (body.qrMeta.amount !== undefined && Math.round(Number(body.qrMeta.amount) || 0) !== rawQrAmt) {
+        return jsonResponse({
+          ok: false,
+          error: 'QR_AMOUNT_MISMATCH',
+          message: 'Mã QR đang gắn không khớp số tiền yêu cầu thanh toán mới. Vui lòng cập nhật QR trước khi gửi.'
+        }, 400, corsHeaders);
+      }
+      if (body.qrMeta.orderCode && String(body.qrMeta.orderCode).trim().toUpperCase() !== order.orderCode) {
+        return jsonResponse({
+          ok: false,
+          error: 'QR_ORDER_MISMATCH',
+          message: 'Mã QR không khớp mã đơn hàng hiện tại.'
+        }, 400, corsHeaders);
+      }
+    }
+    qrAmount = rawQrAmt;
     // Server-authoritative ONLY: ALWAYS generate VietQR from hardcoded MB 9991995119999 (ignore any client QR/STK!)
     qrEmvPayload = buildCompanyVietQrPayloadEdge({ amount: qrAmount, purpose: order.orderCode });
     qrPngBytes = renderQrPngBytesEdge(qrEmvPayload, { moduleSize: 5, quietModules: 4 });
+    qrVerified = Boolean(qrEmvPayload && qrPngBytes && qrPngBytes.byteLength > 0);
   }
 
-  const builtTpl = buildCustomerEmailTemplate({
-    order,
+  const qrCid = 'tt-payment-qr@timestravel.vn';
+  const builtTpl = buildCustomerConfirmationEmail({
+    order: stripAccountingNote(order),
     items,
+    targetItem,
+    includePayment: wantsPayment,
+    requestedAmount,
     includeQr: wantsQr,
-    qrAmount,
-    remainingReceivable
+    qrVerified,
+    qrCid: qrVerified ? qrCid : '',
+    editableIntro: body.editableIntro || '',
+    customNote: body.customNote || '',
+    destination: body.destination || ''
   });
-  const subject = stripAccountingNoteFromEmailText(sanitizeOpsText(body.subject || builtTpl.subject, 500), order?.accountingNote);
-  const bodyText = stripAccountingNoteFromEmailText(
-    stripSupplierVoucherLinesFromCustomerText(String(body.bodyText ?? builtTpl.bodyText)),
-    order?.accountingNote
+
+  const subject = scrubCustomerEmailForbiddenContent(
+    stripAccountingNoteFromEmailText(sanitizeOpsText(body.subject || builtTpl.subject, 500), order?.accountingNote),
+    { accountingNote: order?.accountingNote }
+  );
+  const bodyText = scrubCustomerEmailForbiddenContent(
+    stripAccountingNoteFromEmailText(
+      stripSupplierVoucherLinesFromCustomerText(String(body.bodyText ?? builtTpl.bodyText)),
+      order?.accountingNote
+    ),
+    { accountingNote: order?.accountingNote }
   );
 
   const extraInlineImages = [];
-  let htmlBody = bytesToSimpleHtml(bodyText);
-  if (wantsQr && qrPngBytes) {
+  if (wantsQr && qrVerified && qrPngBytes) {
     extraInlineImages.push({
-      cid: 'tt-payment-qr@timestravel.vn',
+      cid: qrCid,
       mimeType: 'image/png',
       bytes: qrPngBytes,
       filename: `vietqr_${order.orderCode}.png`
     });
-    htmlBody += [
-      '<div style="margin-top:16px;padding:14px;border:1px solid #e2e8f0;border-radius:10px;background:#fafaf9;max-width:340px;">',
-      '<div style="font-weight:700;font-size:13px;color:#881337;margin-bottom:8px;">MÃ VIETQR THANH TOÁN CÔNG TY TIMES TRAVEL</div>',
-      `<img src="cid:tt-payment-qr@timestravel.vn" alt="VietQR ${order.orderCode}" width="220" height="220" style="display:block;border:1px solid #e2e8f0;border-radius:6px;background:#ffffff;">`,
-      `<div style="margin-top:8px;font-size:12px;color:#334155;line-height:1.5;">`,
-      `<strong>${OFFICIAL_COMPANY_PAYMENT_ACCOUNT.bankName}</strong> · STK: <strong>${OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNumber}</strong><br>`,
-      `${OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountName}<br>`,
-      `Số tiền: <strong>${formatVndOps(qrAmount)}</strong> · Nội dung: <strong>${order.orderCode}</strong>`,
-      '</div></div>'
-    ].join('');
   }
+
+  // Always use the verified CHOT HTML body template (scrubbed of forbidden content)
+  const htmlBody = builtTpl.bodyHtml;
 
   const composed = await composeEmailWithSalesSignature({
     env,
@@ -4182,12 +5200,14 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
   const builtMimePreview = buildRfc2822RawEmail({
     from: actor.email,
     to: toEmail,
-    cc: forcedCc,
+    cc: customerCc,
     replyTo: actor.email,
     subject,
     bodyText: composed.bodyText,
     bodyHtml: composed.bodyHtml,
-    inlineImages: composed.inlineImages
+    inlineImages: composed.inlineImages,
+    attachments: validatedAttachments,
+    enforceFounderCc: false
   });
 
   const shouldSimulatePilot = (sendMode === 'preview_only' && dataEnv === 'pilot')
@@ -4201,15 +5221,21 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
         dataEnv,
         kind: 'customer_email',
         orderCode: order.orderCode,
+        itemId: targetItem?.itemId || '',
         to: toEmail,
-        cc: forcedCc,
+        cc: customerCc,
         subject,
         bodyText: composed.bodyText,
+        templateType: builtTpl.templateType,
+        includePayment: wantsPayment,
+        requestedAmount,
         includeQr: wantsQr,
         qrAmount,
         qrAccountNumber: wantsQr ? OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNumber : '',
         qrPngByteLength: qrPngBytes ? qrPngBytes.byteLength : 0,
         inlineImageCount: builtMimePreview.inlineImageCount,
+        attachmentCount: attachmentNames.length,
+        attachmentNames,
         signatureApplied: composed.signatureApplied,
         sendMode: isPilotSim ? 'pilot_simulated' : 'preview_only',
         sendStatus: isPilotSim ? 'pilot_simulated_sent' : 'preview_blocked',
@@ -4227,11 +5253,15 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
         detail: {
           outboxId,
           to: toEmail,
-          cc: forcedCc,
+          cc: customerCc,
+          templateType: builtTpl.templateType,
+          includePayment: wantsPayment,
+          requestedAmount,
           includeQr: wantsQr,
           qrAmount,
           qrAccountNumber: wantsQr ? OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNumber : '',
           inlineImageCount: builtMimePreview.inlineImageCount,
+          attachmentCount: attachmentNames.length,
           signatureApplied: composed.signatureApplied
         }
       });
@@ -4246,13 +5276,19 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
       outboxId,
       orderCode: order.orderCode,
       to: toEmail,
-      cc: forcedCc,
+      cc: customerCc,
       subject,
+      bodyHtml: builtTpl.bodyHtml,
+      templateType: builtTpl.templateType,
+      includePayment: wantsPayment,
+      requestedAmount,
       includeQr: wantsQr,
       qrAmount,
       qrAccountNumber: wantsQr ? OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNumber : '',
       qrPngByteLength: qrPngBytes ? qrPngBytes.byteLength : 0,
       inlineImageCount: builtMimePreview.inlineImageCount,
+      attachmentCount: attachmentNames.length,
+      attachmentNames,
       signatureApplied: composed.signatureApplied,
       itemStatusMutated: false,
       message: isPilotSim
@@ -4270,7 +5306,7 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
     const ksBlocked = await checkRealEmailKillSwitch(env, saToken, config, fetcher, corsHeaders);
     if (ksBlocked) return ksBlocked;
     const allowlist = Array.isArray(config.pilotEmailAllowlist) ? config.pilotEmailAllowlist : [];
-    const disallowed = [toEmail, ...forcedCc].filter((addr) => addr && !allowlist.includes(addr));
+    const disallowed = [toEmail, ...customerCc].filter((addr) => addr && !allowlist.includes(addr));
     if (disallowed.length > 0) {
       return jsonResponse({
         ok: false,
@@ -4297,12 +5333,14 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
   const builtMime = buildRfc2822RawEmail({
     from: cred.companyEmail,
     to: toEmail,
-    cc: forcedCc,
+    cc: customerCc,
     replyTo: actor.email || cred.companyEmail,
     subject,
     bodyText: composed.bodyText,
     bodyHtml: composed.bodyHtml,
-    inlineImages: composed.inlineImages
+    inlineImages: composed.inlineImages,
+    attachments: validatedAttachments,
+    enforceFounderCc: false
   });
 
   const gmailResult = await gmailSendRawMessage(refreshed.accessToken, { raw: builtMime.raw }, fetcher);
@@ -4313,15 +5351,21 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
       dataEnv,
       kind: 'customer_email',
       orderCode: order.orderCode,
+      itemId: targetItem?.itemId || '',
       to: toEmail,
       cc: builtMime.cc,
       subject: builtMime.subject,
       bodyText: composed.bodyText,
+      templateType: builtTpl.templateType,
+      includePayment: wantsPayment,
+      requestedAmount,
       includeQr: wantsQr,
       qrAmount,
       qrAccountNumber: wantsQr ? OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNumber : '',
       qrPngByteLength: qrPngBytes ? qrPngBytes.byteLength : 0,
       inlineImageCount: builtMime.inlineImageCount,
+      attachmentCount: attachmentNames.length,
+      attachmentNames,
       signatureApplied: composed.signatureApplied,
       gmailMessageId: gmailResult.id,
       gmailThreadId: gmailResult.threadId,
@@ -4347,10 +5391,14 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
         gmailThreadId: gmailResult.threadId,
         to: toEmail,
         cc: builtMime.cc,
+        templateType: builtTpl.templateType,
+        includePayment: wantsPayment,
+        requestedAmount,
         includeQr: wantsQr,
         qrAmount,
         qrAccountNumber: wantsQr ? OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNumber : '',
         inlineImageCount: builtMime.inlineImageCount,
+        attachmentCount: attachmentNames.length,
         signatureApplied: composed.signatureApplied
       }
     });
@@ -4368,11 +5416,17 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
     to: toEmail,
     cc: builtMime.cc,
     subject: builtMime.subject,
+    bodyHtml: builtTpl.bodyHtml,
+    templateType: builtTpl.templateType,
+    includePayment: wantsPayment,
+    requestedAmount,
     includeQr: wantsQr,
     qrAmount,
     qrAccountNumber: wantsQr ? OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNumber : '',
     qrPngByteLength: qrPngBytes ? qrPngBytes.byteLength : 0,
     inlineImageCount: builtMime.inlineImageCount,
+    attachmentCount: attachmentNames.length,
+    attachmentNames,
     signatureApplied: composed.signatureApplied,
     itemStatusMutated: false
   }, 200, corsHeaders);
@@ -4839,6 +5893,7 @@ export async function onRequestPost(context) {
     if (action === 'set_preferred_mailbox') return await handleSetPreferredMailbox(ctx);
     if (action === 'simulate_pilot_send') return await handleSimulatePilotSend(ctx);
     if (action === 'send_item_email') return await handleSendItemEmail(ctx);
+    if (action === 'reply_supplier_thread') return await handleReplySupplierThread(ctx);
     if (action === 'send_cancel_reply_all') return await handleSendCancelReplyAll(ctx);
     if (action === 'sync_supplier_replies') return await handleSyncSupplierReplies(ctx);
     if (action === 'send_pending_attach_email') return await handleSendPendingAttachEmail(ctx);

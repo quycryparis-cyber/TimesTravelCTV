@@ -277,6 +277,162 @@ function generateMimeBoundary(prefix = 'tt_mime') {
 
 const ALLOWED_INLINE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
+export const MAX_ATTACHMENT_FILE_BYTES = 5 * 1024 * 1024; // 5 MB per file
+export const MAX_ATTACHMENTS_TOTAL_BYTES = 15 * 1024 * 1024; // 15 MB total
+export const MAX_ATTACHMENTS_COUNT = 10;
+
+const ALLOWED_ATTACHMENT_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'text/csv'
+]);
+
+const BLOCKED_ATTACHMENT_EXT_RE = /\.(?:exe|bat|cmd|sh|js|mjs|cjs|vbs|ps1|msi|dll|scr|html?|svg|jar|com|pif|hta|php|py|rb)$/i;
+
+function computeBase64DecodedByteLength(cleanB64) {
+  const len = cleanB64.length;
+  if (!len || (len % 4) === 1) return -1;
+  let padding = 0;
+  if (cleanB64.endsWith('==')) padding = 2;
+  else if (cleanB64.endsWith('=')) padding = 1;
+  return Math.floor((len * 3) / 4) - padding;
+}
+
+function encodeRfc5987Value(str) {
+  return encodeURIComponent(String(str || ''))
+    .replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+/**
+ * Strictly validate email file attachments (fail closed).
+ * Accepts [{ filename, mimeType, base64 }] (also contentBase64 / dataBase64 / bytesBase64 / bytes).
+ */
+export function validateEmailAttachments(attachments = []) {
+  if (attachments === undefined || attachments === null) return { attachments: [], totalBytes: 0 };
+  if (!Array.isArray(attachments)) {
+    throw Object.assign(new Error('INVALID_ATTACHMENTS_LIST'), {
+      code: 'INVALID_ATTACHMENTS_LIST',
+      status: 400
+    });
+  }
+  if (attachments.length === 0) return { attachments: [], totalBytes: 0 };
+  if (attachments.length > MAX_ATTACHMENTS_COUNT) {
+    throw Object.assign(new Error(`Tối đa ${MAX_ATTACHMENTS_COUNT} tệp đính kèm cho mỗi email.`), {
+      code: 'TOO_MANY_ATTACHMENTS',
+      status: 400
+    });
+  }
+
+  const normalized = [];
+  let totalBytes = 0;
+
+  for (let i = 0; i < attachments.length; i += 1) {
+    const item = attachments[i];
+    if (!item || typeof item !== 'object') {
+      throw Object.assign(new Error(`Tệp đính kèm #${i + 1} không hợp lệ.`), {
+        code: 'INVALID_ATTACHMENT',
+        status: 400
+      });
+    }
+
+    const rawFilename = sanitizeHeaderValue(item.filename || item.name || '', 160);
+    // Strip path segments and forbidden header/path characters
+    const baseName = rawFilename.split(/[\\/]/).pop() || '';
+    const cleanFilename = baseName.replace(/["<>|:*?\r\n\x00-\x1F\x7F]+/g, '_').trim();
+    if (!cleanFilename || cleanFilename === '.' || cleanFilename === '..' || !cleanFilename.includes('.')) {
+      throw Object.assign(new Error(`Tên tệp đính kèm #${i + 1} không hợp lệ.`), {
+        code: 'INVALID_ATTACHMENT_FILENAME',
+        status: 400
+      });
+    }
+    if (BLOCKED_ATTACHMENT_EXT_RE.test(cleanFilename)) {
+      throw Object.assign(new Error(`Định dạng tệp "${cleanFilename}" không được phép đính kèm.`), {
+        code: 'UNSUPPORTED_ATTACHMENT_MIME',
+        status: 400
+      });
+    }
+
+    const rawMime = sanitizeHeaderValue(item.mimeType || item.type || '', 120).toLowerCase().split(';')[0].trim();
+    const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+    if (!mimeType || !ALLOWED_ATTACHMENT_MIMES.has(mimeType)) {
+      throw Object.assign(new Error(`Loại tệp "${mimeType || 'unknown'}" không được hỗ trợ đính kèm.`), {
+        code: 'UNSUPPORTED_ATTACHMENT_MIME',
+        status: 400
+      });
+    }
+
+    let cleanB64 = '';
+    let byteLength = 0;
+    const rawB64 = item.base64 ?? item.contentBase64 ?? item.dataBase64 ?? item.bytesBase64;
+    if (typeof rawB64 === 'string' && rawB64.trim()) {
+      cleanB64 = rawB64.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+      if (!cleanB64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleanB64) || (cleanB64.length % 4) !== 0) {
+        throw Object.assign(new Error(`Dữ liệu tệp "${cleanFilename}" bị lỗi hoặc không đúng chuẩn Base64.`), {
+          code: 'INVALID_ATTACHMENT_DATA',
+          status: 400
+        });
+      }
+      byteLength = computeBase64DecodedByteLength(cleanB64);
+    } else if (item.bytes instanceof Uint8Array && item.bytes.byteLength > 0) {
+      byteLength = item.bytes.byteLength;
+      cleanB64 = toStandardBase64(item.bytes);
+    } else if (item.bytes instanceof ArrayBuffer && item.bytes.byteLength > 0) {
+      const view = new Uint8Array(item.bytes);
+      byteLength = view.byteLength;
+      cleanB64 = toStandardBase64(view);
+    } else {
+      throw Object.assign(new Error(`Thiếu nội dung tệp đính kèm "${cleanFilename}".`), {
+        code: 'INVALID_ATTACHMENT_DATA',
+        status: 400
+      });
+    }
+
+    if (byteLength <= 0) {
+      throw Object.assign(new Error(`Tệp đính kèm "${cleanFilename}" rỗng.`), {
+        code: 'INVALID_ATTACHMENT_DATA',
+        status: 400
+      });
+    }
+    if (byteLength > MAX_ATTACHMENT_FILE_BYTES) {
+      throw Object.assign(new Error(`Tệp "${cleanFilename}" vượt quá giới hạn 5 MB mỗi tệp.`), {
+        code: 'ATTACHMENT_TOO_LARGE',
+        status: 400
+      });
+    }
+    totalBytes += byteLength;
+    if (totalBytes > MAX_ATTACHMENTS_TOTAL_BYTES) {
+      throw Object.assign(new Error('Tổng dung lượng tệp đính kèm vượt quá giới hạn 15 MB.'), {
+        code: 'ATTACHMENTS_TOTAL_TOO_LARGE',
+        status: 400
+      });
+    }
+
+    const safeAsciiName = cleanFilename
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[đĐ]/g, 'd')
+      .replace(/[^A-Za-z0-9._ -]/g, '_')
+      .replace(/\s+/g, '_') || `attachment_${i + 1}`;
+
+    normalized.push({
+      filename: cleanFilename,
+      safeAsciiName,
+      mimeType,
+      base64: cleanB64,
+      byteLength
+    });
+  }
+
+  return { attachments: normalized, totalBytes };
+}
+
 function normalizeInlineImages(inlineImages = []) {
   if (!Array.isArray(inlineImages) || inlineImages.length === 0) return [];
   const out = [];
@@ -326,8 +482,10 @@ function normalizeReplyToHeader(rawReplyTo) {
 /**
  * Build a UTF-8 RFC 2822 email encoded as base64url for Gmail REST API (`raw`).
  * Supports In-Reply-To, References, Reply-To, UTF-8 MIME encoded-word Subject, HTML body,
- * and 2-level RFC 2387/2046 MIME (multipart/alternative -> multipart/related CID inline images).
- * ALWAYS enforces founder@timestravel.vn in the Cc header server-side.
+ * 2-level RFC 2387/2046 MIME (multipart/alternative -> multipart/related CID inline images),
+ * and real file attachments wrapped in outer multipart/mixed.
+ * Enforces founder@timestravel.vn in Cc by default (`enforceFounderCc = true`);
+ * customer emails explicitly pass `enforceFounderCc: false` for optional internal CC.
  */
 export function buildRfc2822RawEmail({
   from = '',
@@ -338,8 +496,10 @@ export function buildRfc2822RawEmail({
   bodyText = '',
   bodyHtml = '',
   inlineImages = [],
+  attachments = [],
   inReplyTo = '',
-  references = ''
+  references = '',
+  enforceFounderCc = true
 } = {}) {
   const toList = normalizeEmailList(to);
   if (!toList.length) {
@@ -348,7 +508,9 @@ export function buildRfc2822RawEmail({
       status: 400
     });
   }
-  const finalCc = ensureFounderInCc(cc);
+  const { attachments: validAttachments, totalBytes: attachmentsTotalBytes } = validateEmailAttachments(attachments);
+
+  const finalCc = enforceFounderCc !== false ? ensureFounderInCc(cc) : normalizeEmailList(cc);
   const cleanFrom = sanitizeHeaderValue(from, 254);
   const cleanReplyTo = normalizeReplyToHeader(replyTo);
   const cleanSubject = sanitizeHeaderValue(subject, 500);
@@ -365,7 +527,7 @@ export function buildRfc2822RawEmail({
   const headers = [];
   if (cleanFrom) headers.push(`From: ${cleanFrom}`);
   headers.push(`To: ${toList.join(', ')}`);
-  headers.push(`Cc: ${finalCc.join(', ')}`);
+  if (finalCc.length > 0) headers.push(`Cc: ${finalCc.join(', ')}`);
   if (cleanReplyTo) headers.push(`Reply-To: ${cleanReplyTo}`);
   headers.push(`Subject: ${encodedSubject}`);
   if (cleanInReplyTo) headers.push(`In-Reply-To: ${cleanInReplyTo}`);
@@ -376,18 +538,21 @@ export function buildRfc2822RawEmail({
   const validInlineImages = normalizeInlineImages(inlineImages);
   const hasHtmlBody = Boolean(String(bodyHtml || '').trim());
 
-  let mimeText = '';
+  let bodyContentTypeHeader = '';
+  let bodyTransferHeader = '';
+  let innerBodyPayload = '';
+
   if (validInlineImages.length > 0) {
     // 2-level RFC 2387/2046 MIME:
-    //   Outer: multipart/alternative (Part 1: text/plain Base64, Part 2: multipart/related)
-    //   Inner: multipart/related; type="text/html" (Part 2a: text/html Base64, Part 2b..n: inline CID images)
+    //   multipart/alternative (Part 1: text/plain Base64, Part 2: multipart/related)
+    //   multipart/related; type="text/html" (Part 2a: text/html Base64, Part 2b..n: inline CID images)
     const altBoundary = generateMimeBoundary('tt_alt');
     const relBoundary = generateMimeBoundary('tt_rel');
     const htmlContent = hasHtmlBody ? String(bodyHtml) : escapePlainTextToSimpleHtml(bodyText);
     const plainB64 = wrapBase64Lines(toStandardBase64(enc.encode(normalizedPlain)));
     const htmlB64 = wrapBase64Lines(toStandardBase64(enc.encode(htmlContent)));
 
-    headers.push(`Content-Type: multipart/alternative; boundary="${altBoundary}"`);
+    bodyContentTypeHeader = `Content-Type: multipart/alternative; boundary="${altBoundary}"`;
     const relatedParts = [
       `--${relBoundary}\r\nContent-Type: text/html; charset="UTF-8"\r\nContent-Transfer-Encoding: base64\r\n\r\n${htmlB64}`
     ];
@@ -408,22 +573,49 @@ export function buildRfc2822RawEmail({
       `--${altBoundary}\r\nContent-Type: multipart/related; type="text/html"; boundary="${relBoundary}"\r\n\r\n${relatedParts.join('\r\n')}`,
       `--${altBoundary}--`
     ];
-    mimeText = `${headers.join('\r\n')}\r\n\r\n${bodyParts.join('\r\n')}`;
+    innerBodyPayload = bodyParts.join('\r\n');
   } else if (hasHtmlBody) {
     const altBoundary = generateMimeBoundary('tt_alt');
     const plainB64 = wrapBase64Lines(toStandardBase64(enc.encode(normalizedPlain)));
     const htmlB64 = wrapBase64Lines(toStandardBase64(enc.encode(String(bodyHtml))));
-    headers.push(`Content-Type: multipart/alternative; boundary="${altBoundary}"`);
+    bodyContentTypeHeader = `Content-Type: multipart/alternative; boundary="${altBoundary}"`;
     const bodyParts = [
       `--${altBoundary}\r\nContent-Type: text/plain; charset="UTF-8"\r\nContent-Transfer-Encoding: base64\r\n\r\n${plainB64}`,
       `--${altBoundary}\r\nContent-Type: text/html; charset="UTF-8"\r\nContent-Transfer-Encoding: base64\r\n\r\n${htmlB64}`,
       `--${altBoundary}--`
     ];
-    mimeText = `${headers.join('\r\n')}\r\n\r\n${bodyParts.join('\r\n')}`;
+    innerBodyPayload = bodyParts.join('\r\n');
   } else {
-    headers.push('Content-Type: text/plain; charset="UTF-8"');
-    headers.push('Content-Transfer-Encoding: 8bit');
-    mimeText = `${headers.join('\r\n')}\r\n\r\n${normalizedPlain}`;
+    bodyContentTypeHeader = 'Content-Type: text/plain; charset="UTF-8"';
+    bodyTransferHeader = 'Content-Transfer-Encoding: 8bit';
+    innerBodyPayload = normalizedPlain;
+  }
+
+  let mimeText = '';
+  if (validAttachments.length > 0) {
+    const mixBoundary = generateMimeBoundary('tt_mix');
+    headers.push(`Content-Type: multipart/mixed; boundary="${mixBoundary}"`);
+    const innerPartHeaders = [bodyContentTypeHeader, ...(bodyTransferHeader ? [bodyTransferHeader] : [])].join('\r\n');
+    const mixedParts = [
+      `--${mixBoundary}\r\n${innerPartHeaders}\r\n\r\n${innerBodyPayload}`
+    ];
+    for (const att of validAttachments) {
+      const encodedName = encodeMimeUtf8Word(att.filename) || att.safeAsciiName;
+      const rfc5987Name = encodeRfc5987Value(att.filename);
+      mixedParts.push(
+        `--${mixBoundary}\r\n`
+        + `Content-Type: ${att.mimeType}; name="${encodedName}"\r\n`
+        + `Content-Disposition: attachment; filename="${att.safeAsciiName}"; filename*=UTF-8''${rfc5987Name}\r\n`
+        + `Content-Transfer-Encoding: base64\r\n\r\n`
+        + `${wrapBase64Lines(att.base64)}`
+      );
+    }
+    mixedParts.push(`--${mixBoundary}--`);
+    mimeText = `${headers.join('\r\n')}\r\n\r\n${mixedParts.join('\r\n')}`;
+  } else {
+    headers.push(bodyContentTypeHeader);
+    if (bodyTransferHeader) headers.push(bodyTransferHeader);
+    mimeText = `${headers.join('\r\n')}\r\n\r\n${innerBodyPayload}`;
   }
 
   const raw = b64uEncodeBytes(enc.encode(mimeText));
@@ -437,7 +629,9 @@ export function buildRfc2822RawEmail({
     subject: cleanSubject,
     inReplyTo: cleanInReplyTo,
     references: cleanRefs,
-    inlineImageCount: validInlineImages.length
+    inlineImageCount: validInlineImages.length,
+    attachmentCount: validAttachments.length,
+    attachmentsTotalBytes
   };
 }
 
