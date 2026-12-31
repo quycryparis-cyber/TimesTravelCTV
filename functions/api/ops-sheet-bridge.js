@@ -66,16 +66,22 @@ import {
   RECONCILE_2027_ROW_COLORS,
   RECONCILE_2027_V23_1_MAPPING,
   buildCanonicalTxFingerprints,
+  buildCanonicalTxLockId,
   computeFundLedgerDelta,
   isOfficeIncomeCategory,
   mergeKpiRowsPreservingValid,
   normalizeKpiTargetRow,
   normalizeReconcile2027Category,
+  normalizeReconcileTxRef,
   normalizeReserveFundCode,
   parseMultiOrderAllocationCell,
   parseReconcile2027AllocationCell,
-  validateReconcile2027CategoryDirection
+  validateReconcile2027CategoryDirection,
+  validateReconcile2027Row
 } from '../_lib/opsFinanceSchema.js';
+import {
+  extractPcVoucherCodeFromRow
+} from '../_lib/debitAutoPcEngine.js';
 import {
   appendOpsAuditInTx,
   assertNotForbiddenTemplateSheet,
@@ -1709,10 +1715,25 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
   const reserveFundCodeAJ = normalizeReserveFundCode(rawReserveAJ, { allowDynamic: true });
   const sheetRowIndex = Math.max(0, Math.floor(Number(r.sheetRowIndex ?? r.rowIndex ?? 0) || 0));
   const bankTxRef = sanitizeOpsText(r.bankTxRef || r.txRef || '', 120);
+  const txRefNormalized = normalizeReconcileTxRef(bankTxRef);
   const missingTxRef = !bankTxRef;
   if (r.requireTxRef === true && missingTxRef) {
     return { ok: false, error: 'MISSING_TX_REF' };
   }
+
+  // Strictly extract bankPayerName from col H (3 standard tabs) / col O (TK PL) — NEVER inferred from email!
+  const bankPayerName = sanitizeOpsText(
+    isPl
+      ? (r.O ?? r.colO ?? r.bankPayerName ?? r.partnerName ?? r.payerName ?? '')
+      : (r.H ?? r.colH ?? r.bankPayerName ?? r.partnerName ?? r.payerName ?? ''),
+    160
+  );
+  const postingDate = !isPl ? parseBridgeReconcileDateIso(r.D ?? r.colD ?? r.postingDate ?? '') : '';
+  const targetYear = Math.floor(Number(defaults.targetYear ?? r.targetYear ?? 2027) || 2027);
+  const txYear = Number(txDate.slice(0, 4));
+  const wrongYearNot2027 = Boolean(Number.isFinite(txYear) && txYear !== targetYear);
+  const rowDataEnv = defaults.dataEnv === 'pilot' || r.dataEnv === 'pilot' ? 'pilot' : 'live';
+  const canonicalTxLockId = txRefNormalized ? buildCanonicalTxLockId(tabMeta.id, txRefNormalized, rowDataEnv) : '';
 
   const legacyDirectorMatch = foldVi(rawCategory30) === 'cong no linh huy'
     || foldVi(rawCategory30) === 'cong_no_linh_huy'
@@ -1729,8 +1750,17 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
     || foldVi(r.effectiveSourceGroup || r.sourceGroup || '').includes('supplier_fund_offset');
   const effectiveSourceGroup = isSupplierFundOffset ? 'SUPPLIER_FUND_OFFSET' : tabMeta.id;
 
+  // Match-First PCxxxx extraction for debit/outflow rows (Founder 14:45 supplement)
+  const pcExtract = direction === 'OUT'
+    ? extractPcVoucherCodeFromRow({
+        confirmedCodeCell,
+        description: sanitizeOpsText(r.description || r.memo || '', 500)
+      })
+    : { pcNo: '', candidates: [], ambiguous: false, source: '' };
+  const matchedPcCode = pcExtract.pcNo || '';
+
   let allocParse = null;
-  if (confirmedCodeCell) {
+  if (confirmedCodeCell && !matchedPcCode) {
     allocParse = parseReconcile2027AllocationCell(confirmedCodeCell, {
       expectedAmount: amount,
       allowPartialSurplus: true,
@@ -1740,7 +1770,7 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
   }
 
   let rowColorState = 'white';
-  if ((categoryValidation && !categoryValidation.ok) || (allocParse && !allocParse.ok)) {
+  if (wrongYearNot2027 || (categoryValidation && !categoryValidation.ok) || (allocParse && !allocParse.ok)) {
     rowColorState = 'red';
   } else if (allocParse?.isPartialSurplus) {
     rowColorState = 'green_partial_surplus';
@@ -1760,6 +1790,9 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
     sheetRowIndex,
     sourceConfirmColumn: isPl ? 'W' : 'L',
     sourceSuggestColumn: isPl ? 'X' : 'M',
+    partnerCol: isPl ? 'O' : 'H',
+    bankPayerName,
+    postingDate,
     categoryCol: tabCols?.categoryCol || (isPl ? 'Y' : 'N'),
     voucherCodeCol: tabCols?.voucherCodeCol || (isPl ? 'AC' : 'U'),
     voucherStatusCol: tabCols?.voucherStatusCol || (isPl ? 'AD' : 'V'),
@@ -1769,10 +1802,16 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
     bankTabSourceGroup: tabMeta.id,
     isSupplierFundOffset,
     txDate,
+    wrongYearNot2027,
     direction,
     amount,
     bankTxRef,
+    txRefNormalized,
+    canonicalTxLockId,
     missingTxRef,
+    matchedPcCode,
+    pcCandidates: pcExtract.candidates || [],
+    pcCodeAmbiguous: Boolean(pcExtract.ambiguous),
     bankAccount: sanitizeOpsText(r.bankAccount || tabMeta.label, 160),
     description: sanitizeOpsText(r.description || r.memo || '', 500),
     confirmedCodeCell,
@@ -1813,13 +1852,17 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
   assertNotForbiddenTemplateSheet(workbookId, env);
 
   const rows = Array.isArray(body.rows) ? body.rows : [];
+  const explicitErrorRows = Array.isArray(body.errorRows) ? body.errorRows : [];
+  const forceUpsert = body?.forceUpsert === true || body?.meta?.forceUpsert === true;
   const nowIso = new Date().toISOString();
   const defaultTab = body?.meta?.sheetTab || body?.meta?.tabName || body?.sheetTab || body?.tabName || '';
   const defaultSource = body?.meta?.sourceGroup || body?.sourceGroup || '';
 
   const occurrenceCounters = new Map();
+  const seenCanonicalLocks = new Set();
   const validTxs = [];
   const rejectedRows = [];
+  const reviewQueueItems = [];
   const tabRowCounts = {
     COMPANY_BANK: 0,
     PL_ACCOUNT: 0,
@@ -1831,12 +1874,86 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
   let normalizedLegacyDirectorCategoryCount = 0;
   let suggestionOnlySkippedAutoIssueCount = 0;
 
+  const pushBridgeReviewItem = (rawRow, idx, errorCode, extra = {}) => {
+    const rObj = rawRow && typeof rawRow === 'object' ? rawRow : {};
+    const tabMeta = resolveReconcile2027BridgeTab(
+      rObj.sourceTabGid ?? rObj.gid ?? rObj.sheetTab ?? rObj.tabName ?? rObj.sourceTab ?? rObj.sourceGroup ?? defaultTab ?? defaultSource
+    );
+    const isPl = tabMeta?.columnLayout === 'PL';
+    const sourceGroup = tabMeta?.id || 'COMPANY_BANK';
+    const sheetTab = tabMeta?.sheetTab || sanitizeOpsText(rObj.sheetTab || defaultTab || 'TK công ty', 80);
+    const sheetRowIndex = Math.max(0, Math.floor(Number(rObj.sheetRowIndex ?? rObj.rowIndex ?? (idx + 2)) || (idx + 2)));
+    const bankPayerName = sanitizeOpsText(
+      isPl
+        ? (rObj.O ?? rObj.colO ?? rObj.bankPayerName ?? rObj.partnerName ?? '')
+        : (rObj.H ?? rObj.colH ?? rObj.bankPayerName ?? rObj.partnerName ?? ''),
+      160
+    );
+    const rawTxRef = sanitizeOpsText(rObj.bankTxRef || rObj.txRef || '', 120);
+    const itemId = cleanOpsDocId(
+      `rec27_bridge_err_${dataEnv}_${sourceGroup}_r${sheetRowIndex}_${normalizeReconcileTxRef(rawTxRef) || idx}`,
+      96
+    );
+    reviewQueueItems.push({
+      itemId,
+      dataEnv,
+      status: 'pending',
+      sourceType: 'reconcile_2027_v23_bridge',
+      sourceWorkbookId: workbookId,
+      sheetTab,
+      sourceGroup,
+      sheetRowIndex,
+      txDate: extra.txDate || '',
+      rawDate: sanitizeOpsText(rObj.rawDate ?? rObj.txDate ?? rObj.date ?? '', 64),
+      txRef: rawTxRef,
+      bankTxRef: rawTxRef,
+      direction: extra.direction || sanitizeOpsText(rObj.direction || '', 16),
+      amount: Math.max(0, Math.round(Number(extra.amount ?? rObj.amountVnd ?? rObj.amount ?? rObj.credit ?? rObj.debit) || 0)),
+      bankPayerName,
+      description: sanitizeOpsText(rObj.description || rObj.memo || '', 500),
+      confirmedCodeCell: sanitizeOpsText(rObj.confirmedCode || rObj.L || rObj.W || '', 200),
+      errorCode,
+      reason: errorCode,
+      rowColorState: errorCode === 'MISSING_TX_REF' || errorCode === 'MISSING_TX_DATE' ? 'white' : 'red',
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+  };
+
   rows.forEach((rawRow, idx) => {
-    const parsed = parseReconcile2027V23BridgeRow(rawRow, { sheetTab: defaultTab, sourceGroup: defaultSource });
+    const parsed = parseReconcile2027V23BridgeRow(rawRow, { sheetTab: defaultTab, sourceGroup: defaultSource, dataEnv });
     if (!parsed.ok) {
       rejectedRows.push({ index: idx, error: parsed.error });
+      if (parsed.error !== 'INVALID_RECONCILE_2027_TAB') {
+        const vCheck = validateReconcile2027Row(rawRow, rawRow?.sheetTab || defaultTab || 'TK công ty', { dataEnv });
+        const queueCode = vCheck.errors?.[0]?.upperCode || parsed.error;
+        pushBridgeReviewItem(rawRow, idx, queueCode);
+      }
       return;
     }
+
+    // M03 Year-2027 Guard: non-2027 rows are routed into ops_reconcile_review_queue instead of posting as 2027 bank_transactions!
+    if (parsed.wrongYearNot2027 && body?.allowNon2027 !== true) {
+      rejectedRows.push({ index: idx, error: 'WRONG_YEAR_NOT_2027' });
+      pushBridgeReviewItem(rawRow, idx, 'WRONG_YEAR_NOT_2027', {
+        txDate: parsed.txDate,
+        direction: parsed.direction,
+        amount: parsed.amount
+      });
+      return;
+    }
+
+    // Intra-batch duplicate CanonicalTxLockId guard
+    if (parsed.canonicalTxLockId && seenCanonicalLocks.has(parsed.canonicalTxLockId)) {
+      rejectedRows.push({ index: idx, error: 'DUPLICATE_TX_REF' });
+      pushBridgeReviewItem(rawRow, idx, 'DUPLICATE_TX_REF', {
+        txDate: parsed.txDate,
+        direction: parsed.direction,
+        amount: parsed.amount
+      });
+      return;
+    }
+    if (parsed.canonicalTxLockId) seenCanonicalLocks.add(parsed.canonicalTxLockId);
 
     if (parsed.legacyDirectorLabelNormalized) normalizedLegacyDirectorCategoryCount += 1;
     if (parsed.suggestionOnlyNoConfirm) suggestionOnlySkippedAutoIssueCount += 1;
@@ -1880,10 +1997,16 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       sheetRowIndex: parsed.sheetRowIndex,
       sourceConfirmColumn: parsed.sourceConfirmColumn,
       sourceSuggestColumn: parsed.sourceSuggestColumn,
+      partnerCol: parsed.partnerCol,
+      bankPayerName: parsed.bankPayerName,
+      payerName: parsed.bankPayerName,
+      postingDate: parsed.postingDate,
       categoryCol: parsed.categoryCol,
       voucherCodeCol: parsed.voucherCodeCol,
       voucherStatusCol: parsed.voucherStatusCol,
       txFingerprint,
+      canonicalTxLockId: parsed.canonicalTxLockId,
+      matchedPcCode: parsed.matchedPcCode,
       accountGroup: parsed.effectiveSourceGroup,
       fundAccountGroup: parsed.effectiveSourceGroup,
       effectiveSourceGroup: parsed.effectiveSourceGroup,
@@ -1893,6 +2016,7 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       direction: parsed.direction,
       amount: parsed.amount,
       bankTxRef: parsed.bankTxRef,
+      txRef: parsed.txRefNormalized || parsed.bankTxRef,
       bankAccount: parsed.bankAccount,
       description: parsed.description,
       confirmedCodeCell: parsed.confirmedCodeCell,
@@ -1929,24 +2053,57 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
     });
   });
 
+  // Forward explicit errorRows sent by GAS directly into ops_reconcile_review_queue (0 silent drop!)
+  explicitErrorRows.forEach((errRow, idx) => {
+    const code = sanitizeOpsText(errRow?.errorCode || errRow?.reason || 'INCOMPLETE_STATEMENT_ROW', 64).toUpperCase();
+    pushBridgeReviewItem(errRow, rows.length + idx, code);
+  });
+
+  // Check shared CanonicalTxLockId in ops_reconcile_locks so bridge NEVER duplicates or clobbers already-issued PT/PC
+  let skippedExistingLockCount = 0;
+  const lockIdsToCheck = Array.from(new Set(validTxs.map((t) => t.canonicalTxLockId).filter(Boolean)));
+  const existingLockSet = new Set();
+  if (lockIdsToCheck.length > 0) {
+    const lockDocNames = lockIdsToCheck.map((id) => fsDocName(env, 'ops_reconcile_locks', id));
+    const lockSnaps = await fsBatchGetDocs(env, saToken, lockDocNames, null, fetcher).catch(() => new Map());
+    for (let i = 0; i < lockIdsToCheck.length; i += 1) {
+      const snap = lockSnaps.get(lockDocNames[i]);
+      if (snap?.exists && snap.data && snap.data.voucherType !== 'PTC') {
+        existingLockSet.add(lockIdsToCheck[i]);
+      }
+    }
+  }
+  const txsToWrite = [];
+  for (const txItem of validTxs) {
+    if (txItem.canonicalTxLockId && existingLockSet.has(txItem.canonicalTxLockId)) {
+      skippedExistingLockCount += 1;
+      continue;
+    }
+    txsToWrite.push(txItem);
+  }
+
   const wipeCheck = await checkZeroWipeGuard({
     env,
     saToken,
     domain: 'reconcile_2027_v23',
-    incomingValidCount: validTxs.length,
-    forceAllowShrink,
+    incomingValidCount: validTxs.length + reviewQueueItems.length,
+    forceAllowShrink: forceAllowShrink || forceUpsert,
     fetcher
   });
   if (wipeCheck.blocked) {
     return { status: 409, payload: { ok: false, error: 'ABORT_SUSPECTED_WIPE', domain: 'reconcile_2027_v23', ...wipeCheck } };
   }
 
+  const writeOps = [
+    ...txsToWrite.map((item) => ({ col: OPS_COLLECTIONS.BANK_TRANSACTIONS, id: item.txId, data: item })),
+    ...reviewQueueItems.map((item) => ({ col: OPS_COLLECTIONS.RECONCILE_REVIEW_QUEUE, id: item.itemId, data: item }))
+  ];
   const chunkLimit = Math.min(175, BRIDGE_CHUNK_SIZE);
-  for (let i = 0; i < validTxs.length; i += chunkLimit) {
-    const chunk = validTxs.slice(i, i + chunkLimit);
+  for (let i = 0; i < writeOps.length; i += chunkLimit) {
+    const chunk = writeOps.slice(i, i + chunkLimit);
     await runFirestoreTransaction(env, saToken, async (tx) => {
-      for (const item of chunk) {
-        tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, item.txId, item);
+      for (const op of chunk) {
+        tx.set(op.col, op.id, op.data);
       }
     }, { fetcher });
   }
@@ -1957,10 +2114,12 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
     cursorId: wipeCheck.cursorId,
     domain: 'reconcile_2027_v23',
     workbookId,
-    validCount: validTxs.length,
+    validCount: validTxs.length + reviewQueueItems.length,
     nonce,
     detail: {
-      txCount: validTxs.length,
+      txCount: txsToWrite.length,
+      queuedReviewCount: reviewQueueItems.length,
+      skippedExistingLockCount,
       rejectedCount: rejectedRows.length,
       tabRowCounts,
       offsetRowsCount,
@@ -1980,7 +2139,9 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       domain: 'reconcile_2027_v23',
       workbookId,
       dataEnv,
-      txCount: validTxs.length,
+      txCount: txsToWrite.length,
+      queuedReviewCount: reviewQueueItems.length,
+      skippedExistingLockCount,
       rejectedCount: rejectedRows.length,
       rejectedRows: rejectedRows.slice(0, 100),
       tabRowCounts,

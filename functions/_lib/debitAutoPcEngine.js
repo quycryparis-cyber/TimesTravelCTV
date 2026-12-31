@@ -37,11 +37,22 @@ import {
   OUTSIDE_PC_DISBURSEMENT_STATUSES,
   OUTSIDE_VOUCHER_STATUS_LABELS,
   VOUCHER_SCOPES,
-  VOUCHER_TYPES
+  VOUCHER_TYPES,
+  buildCanonicalTxLockId,
+  normalizeReconcileTxRef
 } from './opsFinanceSchema.js';
 
 export const PC_VOUCHER_CODE_REGEX = /\b(PC\d{4,})\b/i;
 const PC_VOUCHER_CODE_GLOBAL_REGEX = /\b(PC\d{4,})\b/gi;
+
+/**
+ * Shared CanonicalTxLockId helper (Wave 0 parity with tingee-webhook, ops-sheet-bridge & ops-reconcile).
+ */
+export function buildDebitCanonicalTxLockId(sourceGroup = 'COMPANY_BANK', txRef = '', dataEnv = 'live') {
+  const norm = normalizeReconcileTxRef(txRef);
+  if (!norm) return '';
+  return buildCanonicalTxLockId(sourceGroup, norm, dataEnv);
+}
 
 export const MATCHABLE_EXISTING_PC_STATUSES = Object.freeze([
   DISBURSEMENT_PROPOSAL_STATUSES.APPROVED_PENDING_TRANSFER,
@@ -395,11 +406,14 @@ export function buildAutoPcVoucherDoc({
   const amount = Math.max(0, Math.round(Number(evalResult.amount ?? row.amount) || 0));
   const rawTxDate = String(row.txDate || '').trim().slice(0, 10);
   const statementDate = /^\d{4}-\d{2}-\d{2}$/.test(rawTxDate) ? rawTxDate : nowIso.slice(0, 10);
+  const bankPayerName = sanitizeOpsText(row.bankPayerName || row.partnerName || '', 160);
   const receiverName = sanitizeOpsText(
-    row.receiverName || row.supplierName || order.primarySupplierName || order.primaryServiceName || 'Nhà cung cấp',
+    bankPayerName || row.receiverName || row.supplierName || order.primarySupplierName || order.primaryServiceName || 'Nhà cung cấp',
     160
   );
   const fundAccountGroup = evalResult.fundAccountGroup || row.fundAccountGroup || 'COMPANY_BANK';
+  const canonicalTxLockId = evalResult.canonicalTxLockId
+    || buildDebitCanonicalTxLockId(fundAccountGroup, row.bankTxRef || row.txRef || txKey || '', targetEnv);
 
   return {
     voucherNo: pcNo,
@@ -420,6 +434,7 @@ export function buildAutoPcVoucherDoc({
     linkedBankTxId: gdCode,
     bankTxKey: String(txKey || row.txKey || '').trim(),
     bankTxRef: sanitizeOpsText(row.bankTxRef || row.txRef || '', 120),
+    canonicalTxLockId,
     txAllocOutKey: evalResult.txAllocOutKey || '',
     orderTotalPayableAtIssue: Math.max(0, Math.round(Number(evalResult.totalPayable ?? order.totalPayable) || 0)),
     actualPaidBefore: Math.max(0, Math.round(Number(evalResult.actualPaidBefore) || 0)),
@@ -428,8 +443,10 @@ export function buildAutoPcVoucherDoc({
     amount,
     signedAmount: -amount,
     partyName: receiverName,
+    bankPayerName,
     payerName: '',
     receiverName,
+    webVoucherLink: `https://ctv.timestravel.vn/?opsView=reconcile&voucher=${encodeURIComponent(pcNo)}`,
     reason: sanitizeOpsText(row.reason || `Chi thanh toán NCC cho đơn hàng ${orderCode}`, 240),
     paymentMethod: 'bank_transfer',
     bankAccount: sanitizeOpsText(row.bankAccount || '', 160),
@@ -487,6 +504,8 @@ export function extractPcVoucherCodeFromRow(row = {}) {
   const explicitFields = [
     row.pcVoucherNo,
     row.confirmedVoucherNo,
+    row.confirmedCodeCell,
+    row.confirmedCode,
     row.voucherNo,
     row.linkedVoucherNo
   ];
@@ -663,7 +682,8 @@ export function evaluateDebitStatementRowMatchFirst(
     dataEnv = 'pilot',
     strictSource = false,
     requirePositivePayable = true,
-    allowFallbackAutoCreate = true
+    allowFallbackAutoCreate = true,
+    enforceTargetYear = 0
   } = {}
 ) {
   const targetEnv = String(dataEnv || 'pilot').trim().toLowerCase() === 'live' ? 'live' : 'pilot';
@@ -678,6 +698,23 @@ export function evaluateDebitStatementRowMatchFirst(
       reviewReason: 'INVALID_DIRECTION',
       statusLabel: 'Chờ đối soát'
     };
+  }
+
+  const reqYear = Math.floor(Number(enforceTargetYear) || 0);
+  if (reqYear >= 2020 && reqYear <= 2100) {
+    const rawDateStr = String(row?.txDate || row?.txDateIso || '').trim();
+    const yrMatch = /^(\d{4})-\d{2}-\d{2}/.exec(rawDateStr);
+    if (!yrMatch || Number(yrMatch[1]) !== reqYear) {
+      return {
+        matchMode: 'HOLD_REVIEW',
+        matched: false,
+        matchedExistingPc: false,
+        shouldCreateNewPc: false,
+        holdInReviewQueue: true,
+        reviewReason: !yrMatch ? 'INVALID_TX_DATE' : 'WRONG_YEAR_NOT_2027',
+        statusLabel: !yrMatch ? 'Sai định dạng ngày' : `Sai năm đối soát (không phải ${reqYear})`
+      };
+    }
   }
 
   const amount = Math.round(Math.abs(Number(row?.amount) || 0));
@@ -892,15 +929,27 @@ export function evaluateDebitStatementRowMatchFirst(
       : DISBURSEMENT_PROPOSAL_STATUSES.PARTIAL_PAID;
     const nextStatusLabel = DISBURSEMENT_PROPOSAL_STATUS_LABELS[nextStatus] || nextStatus;
 
+    const isCustomerRefund = pc.businessCategory === BUSINESS_CATEGORIES.CUSTOMER_REFUND;
+    const canonicalTxLockId = buildDebitCanonicalTxLockId(
+      srcCheck.fundAccountGroup,
+      row?.bankTxRef || row?.txRef || txFp,
+      targetEnv
+    );
+    const webVoucherLink = `https://ctv.timestravel.vn/?opsView=reconcile&voucher=${encodeURIComponent(pcNo)}`;
+
     return {
       matchMode: isFullMatch ? 'MATCH_EXISTING_PC_FULL' : 'MATCH_EXISTING_PC_PARTIAL',
       matched: true,
       matchedExistingPc: true,
       shouldCreateNewPc: false,
       isPartialPayment: !isFullMatch,
+      isCustomerRefund,
       holdInReviewQueue: false,
       reviewReason: '',
       pcNo,
+      webVoucherLink,
+      canonicalTxLockId,
+      bankPayerName: sanitizeOpsText(row?.bankPayerName || row?.partnerName || '', 160),
       linkedDncNo,
       orderCode: orderCheck.orderCode,
       amount,
@@ -985,10 +1034,23 @@ export function applyMatchedDebitToExistingPcDoc({
 
   const prevTxIds = Array.isArray(pcDoc.linkedBankTxIds) ? pcDoc.linkedBankTxIds.filter(Boolean) : [];
   const linkedBankTxIds = gdCode && !prevTxIds.includes(gdCode) ? [...prevTxIds, gdCode] : prevTxIds;
+  const voucherNoUpper = String(pcDoc.voucherNo || matchResult.pcNo || '').trim().toUpperCase();
+  const bankPayerName = sanitizeOpsText(row.bankPayerName || row.partnerName || matchResult.bankPayerName || pcDoc.bankPayerName || '', 160);
+  const canonicalTxLockId = matchResult.canonicalTxLockId
+    || buildDebitCanonicalTxLockId(
+      matchResult.fundAccountGroup || pcDoc.fundAccountGroup || 'COMPANY_BANK',
+      row.bankTxRef || row.txRef || txKey || '',
+      targetEnv
+    );
+  const webVoucherLink = matchResult.webVoucherLink
+    || `https://ctv.timestravel.vn/?opsView=reconcile&voucher=${encodeURIComponent(voucherNoUpper)}`;
 
   const updatedPcDoc = {
     ...pcDoc,
-    voucherNo: String(pcDoc.voucherNo || matchResult.pcNo || '').trim().toUpperCase(),
+    voucherNo: voucherNoUpper,
+    webVoucherLink,
+    canonicalTxLockId: canonicalTxLockId || pcDoc.canonicalTxLockId || '',
+    ...(bankPayerName ? { bankPayerName } : {}),
     status: nextStatus,
     statusLabel: nextStatusLabel,
     disbursementStatus: nextDisbStatus,
