@@ -5256,9 +5256,22 @@ export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existin
     else if (foldedTitle.includes('ke toan tong hop')) staffRole = 'accountant_general';
     else if (foldedTitle.includes('ke toan thanh toan') || foldedTitle.includes('agm')) staffRole = 'accountant_payment';
     else if (foldedTitle.includes('ke toan thue')) staffRole = 'accountant_tax';
+    else if (foldedTitle.includes('assistant director') || /\bados\b/.test(foldedTitle)) staffRole = 'sales';
     else if (foldedTitle.includes('director') || foldedTitle.includes('sales manager')) staffRole = 'manager';
     else if (foldedTitle === 'op' || foldedTitle.includes('tour operator')) staffRole = 'operator';
     else if (foldedTitle.includes('sales')) staffRole = 'sales';
+  }
+
+  // v6.11.65 (Item #13): Hard separation between Phuong Linh's 2 emails (ADOS = sales own vs AGM = accountant_payment)
+  const isPhuongLinhAdosEmail = email === 'ados@timestravel.vn';
+  const isPhuongLinhAgmEmail = email === 'agm.timestravel@gmail.com' || email.startsWith('agm.');
+  if (isPhuongLinhAdosEmail) {
+    staffRole = 'sales';
+    permissions.ops_payment_only = false;
+    permissions.canManagePaymentUnc = false;
+    permissions.col_BL = false;
+  } else if (isPhuongLinhAgmEmail) {
+    staffRole = 'accountant_payment';
   }
 
   const active = isProtected ? true : Boolean(r.loginAllowed && r.isWorking && !r.isPaused && !r.isDeparted);
@@ -5277,7 +5290,7 @@ export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existin
     staffRole,
     layoutRole: r.layoutRole || '',
     orderScope: r.orderScope || '',
-    dataScope: r.dataScope || (active ? 'own' : 'none'),
+    dataScope: isPhuongLinhAdosEmail ? 'own' : (r.dataScope || (active ? 'own' : 'none')),
     status: r.status || '',
     employmentStatus: r.employmentStatus || (active ? 'active' : 'paused'),
     active,
