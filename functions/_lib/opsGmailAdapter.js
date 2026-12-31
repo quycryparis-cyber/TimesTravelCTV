@@ -837,11 +837,67 @@ export async function gmailGetThread(accessToken, threadId, { format = 'full' } 
   const data = await res.json().catch(() => null);
   if (!res.ok || !data) {
     throw Object.assign(new Error(`GMAIL_GET_THREAD_FAILED_${res.status}`), {
-      code: 'GMAIL_GET_THREAD_FAILED',
+      code: res.status === 401 || res.status === 403 ? 'GMAIL_AUTH_REVOKED' : 'GMAIL_GET_THREAD_FAILED',
       status: res.status || 502
     });
   }
   return data;
+}
+
+export const MAX_OCR_STREAM_ATTACHMENT_BYTES = Math.floor(3.5 * 1024 * 1024); // 3.5 MB hard streaming cap
+
+/**
+ * Stream a single Gmail message attachment by attachmentId (Zero-Storage: decoded directly in memory).
+ */
+export async function gmailGetAttachment(
+  accessToken,
+  messageId,
+  attachmentId,
+  { maxBytes = MAX_OCR_STREAM_ATTACHMENT_BYTES } = {},
+  fetcher = fetch
+) {
+  const cleanMsgId = String(messageId || '').trim();
+  const cleanAttId = String(attachmentId || '').trim();
+  if (!cleanMsgId || !cleanAttId) {
+    throw Object.assign(new Error('MISSING_ATTACHMENT_ID'), { code: 'MISSING_ATTACHMENT_ID', status: 400 });
+  }
+  const url = `${GMAIL_API_BASE}/messages/${encodeURIComponent(cleanMsgId)}/attachments/${encodeURIComponent(cleanAttId)}`;
+  const res = await fetcher(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${accessToken}` }
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) {
+    throw Object.assign(new Error(`GMAIL_GET_ATTACHMENT_FAILED_${res.status}`), {
+      code: res.status === 401 || res.status === 403 ? 'GMAIL_AUTH_REVOKED' : 'GMAIL_GET_ATTACHMENT_FAILED',
+      status: res.status || 502
+    });
+  }
+  const declaredSize = Number(data.size) || 0;
+  if (maxBytes > 0 && declaredSize > maxBytes) {
+    throw Object.assign(new Error('ATTACHMENT_TOO_LARGE'), {
+      code: 'ATTACHMENT_TOO_LARGE',
+      status: 413,
+      size: declaredSize,
+      maxBytes
+    });
+  }
+  const rawB64u = String(data.data || '').replace(/\s+/g, '');
+  const bytes = rawB64u ? b64uDecodeBytes(rawB64u) : new Uint8Array(0);
+  if (maxBytes > 0 && bytes.byteLength > maxBytes) {
+    throw Object.assign(new Error('ATTACHMENT_TOO_LARGE'), {
+      code: 'ATTACHMENT_TOO_LARGE',
+      status: 413,
+      size: bytes.byteLength,
+      maxBytes
+    });
+  }
+  return {
+    messageId: cleanMsgId,
+    attachmentId: cleanAttId,
+    size: bytes.byteLength || declaredSize,
+    bytes
+  };
 }
 
 function getGmailHeader(headers = [], name) {
@@ -863,32 +919,60 @@ function decodeGmailBodyData(rawData) {
   }
 }
 
-function collectPlainTextFromPayload(payload) {
-  if (!payload || typeof payload !== 'object') return '';
-  const mime = String(payload.mimeType || '').toLowerCase();
-  if (mime === 'text/plain' && payload.body?.data) {
-    return decodeGmailBodyData(payload.body.data);
+function collectPartsFromPayload(payload, acc = null) {
+  const out = acc || { plainParts: [], htmlParts: [], attachments: [] };
+  if (!payload || typeof payload !== 'object') return out;
+
+  const mime = String(payload.mimeType || '').toLowerCase().split(';')[0].trim();
+  const filename = sanitizeHeaderValue(payload.filename || '', 200);
+  const headers = Array.isArray(payload.headers) ? payload.headers : [];
+  const disposition = getGmailHeader(headers, 'Content-Disposition').toLowerCase();
+  const contentId = getGmailHeader(headers, 'Content-ID').replace(/[<>]/g, '').trim();
+  const attachmentId = String(payload.body?.attachmentId || '').trim();
+  const size = Math.max(0, Number(payload.body?.size) || 0);
+  const hasAttachmentBinary = Boolean(
+    attachmentId
+    || (filename && (mime === 'application/pdf' || mime.startsWith('image/') || disposition.includes('attachment')))
+  );
+
+  if (hasAttachmentBinary) {
+    const isInline = Boolean(
+      (disposition.startsWith('inline') || Boolean(contentId))
+      && !disposition.startsWith('attachment')
+    );
+    out.attachments.push({
+      partId: String(payload.partId || ''),
+      attachmentId,
+      filename: filename || (mime === 'application/pdf' ? `attachment_${out.attachments.length + 1}.pdf` : `attachment_${out.attachments.length + 1}`),
+      mimeType: mime === 'image/jpg' ? 'image/jpeg' : (mime || 'application/octet-stream'),
+      size,
+      contentId,
+      disposition,
+      isInline,
+      inlineDataBase64: !attachmentId && payload.body?.data ? String(payload.body.data) : ''
+    });
+  } else if (mime === 'text/plain' && payload.body?.data) {
+    out.plainParts.push(decodeGmailBodyData(payload.body.data));
+  } else if (mime === 'text/html' && payload.body?.data) {
+    out.htmlParts.push(decodeGmailBodyData(payload.body.data));
   }
+
   if (Array.isArray(payload.parts) && payload.parts.length) {
-    const plainParts = [];
-    const htmlParts = [];
     for (const part of payload.parts) {
-      const pMime = String(part?.mimeType || '').toLowerCase();
-      if (pMime === 'text/plain' && part.body?.data) {
-        plainParts.push(decodeGmailBodyData(part.body.data));
-      } else if (pMime === 'text/html' && part.body?.data) {
-        htmlParts.push(decodeGmailBodyData(part.body.data));
-      } else if (Array.isArray(part?.parts)) {
-        const nested = collectPlainTextFromPayload(part);
-        if (nested) plainParts.push(nested);
-      }
-    }
-    if (plainParts.length) return plainParts.join('\n');
-    if (htmlParts.length) {
-      return htmlParts.join('\n').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      collectPartsFromPayload(part, out);
     }
   }
-  if (payload.body?.data) {
+  return out;
+}
+
+function collectPlainTextFromPayload(payload) {
+  const parts = collectPartsFromPayload(payload);
+  if (parts.plainParts.length) return parts.plainParts.join('\n');
+  if (parts.htmlParts.length) {
+    return parts.htmlParts.join('\n').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+  if (payload?.body?.data) {
+    const mime = String(payload.mimeType || '').toLowerCase();
     const raw = decodeGmailBodyData(payload.body.data);
     return mime === 'text/html' ? raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : raw;
   }
@@ -896,13 +980,19 @@ function collectPlainTextFromPayload(payload) {
 }
 
 /**
- * Parse Gmail thread messages into clean normalized objects for thread viewer & 3-tier CODE extraction.
+ * Parse Gmail thread messages into clean normalized objects for thread viewer & 6-stage CODE extraction.
+ * Preserves BOTH `bodyText` and `bodyHtml` (so HTML tables are never dropped when stub text/plain exists),
+ * extracts attachment metadata for 3-Tier OCR Relay, and sorts ascending by `internalDateMs`.
  */
 export function extractMessagesFromGmailThread(threadJson = {}) {
   const rawMsgs = Array.isArray(threadJson?.messages) ? threadJson.messages : [];
-  return rawMsgs.map((msg) => {
+  const mapped = rawMsgs.map((msg, idx) => {
     const headers = msg?.payload?.headers || [];
-    const bodyText = collectPlainTextFromPayload(msg?.payload) || String(msg?.snippet || '');
+    const collected = collectPartsFromPayload(msg?.payload);
+    const bodyHtml = collected.htmlParts.join('\n');
+    const bodyText = collected.plainParts.length
+      ? collected.plainParts.join('\n')
+      : (collectPlainTextFromPayload(msg?.payload) || String(msg?.snippet || ''));
     return {
       gmailMessageId: String(msg?.id || ''),
       gmailThreadId: String(msg?.threadId || threadJson?.id || ''),
@@ -916,7 +1006,18 @@ export function extractMessagesFromGmailThread(threadJson = {}) {
       date: getGmailHeader(headers, 'Date'),
       internalDateMs: Number(msg?.internalDate) || 0,
       snippet: String(msg?.snippet || ''),
-      bodyText
+      bodyText,
+      bodyHtml,
+      attachments: collected.attachments,
+      _origIdx: idx
     };
+  });
+  mapped.sort((a, b) => {
+    if (a.internalDateMs !== b.internalDateMs) return a.internalDateMs - b.internalDateMs;
+    return a._origIdx - b._origIdx;
+  });
+  return mapped.map(({ _origIdx, ...rest }) => {
+    void _origIdx;
+    return rest;
   });
 }

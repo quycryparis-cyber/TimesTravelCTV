@@ -92,17 +92,29 @@ import {
   ensureFounderInCc,
   exchangeGoogleOAuthCode,
   extractMessagesFromGmailThread,
+  gmailGetAttachment,
   gmailGetProfile,
   gmailGetThread,
   gmailSendRawMessage,
+  MAX_OCR_STREAM_ATTACHMENT_BYTES,
   normalizeEmailList,
   refreshGmailAccessToken,
   validateEmailAttachments
 } from '../_lib/opsGmailAdapter.js';
 import {
   buildCustomerConfirmationEmail,
+  sanitizeCustomerDisplayOverrides,
   scrubCustomerEmailForbiddenContent
 } from '../_lib/opsEmailTemplates.js';
+import {
+  SUPPLIER_EMAIL_INTENTS,
+  classifySupplierEmailIntent,
+  disambiguateMultiCodeForService,
+  extractSupplierCodeCandidates,
+  extractTextFromPdfBytesPureJs,
+  stripEmailQuotedAndNoise,
+  stripEmailQuotedAndNoiseDetailed
+} from '../_lib/opsCodeExtractor.js';
 import {
   applyCommitDeductionInTx,
   buildCommitDeductionMark,
@@ -2323,6 +2335,8 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
     gmailThreadId: gmailResult.threadId,
     lastRfcMessageId,
     references,
+    to: toEmail,
+    cc: builtMime.cc,
     senderCompanyEmail: cred.companyEmail,
     supplierCode: cleanOpsDocId(targetItem.supplierCode || '', 40).toUpperCase(),
     simulated: false,
@@ -3147,6 +3161,8 @@ async function handleReplySupplierThread({ env, saToken, actor, config, body, fe
     gmailThreadId: gmailResult.threadId,
     lastRfcMessageId: nextRfcId,
     references: nextRefs,
+    to: toList.join(', '),
+    cc: builtMime.cc,
     senderCompanyEmail: cred.companyEmail,
     supplierCode: cleanOpsDocId(targetItem.supplierCode || '', 40).toUpperCase(),
     simulated: false,
@@ -3181,9 +3197,20 @@ async function handleReplySupplierThread({ env, saToken, actor, config, body, fe
   }, 200, corsHeaders);
 }
 
-/* ==================== v6.8.13 (#2): SUPPLIER REPLY PIPELINE (5 statuses + auto CODE + atomic Commit deduction) ==================== */
+/* ==================== v6.11.77 (M19 / M19.1 / M19.2): 6-STAGE AI CODE RECOGNITION & ZERO-STORAGE OCR RELAY ==================== */
 
-const GAS_WEBHOOK_ACTIONS = new Set(['gas_poll_active_threads', 'gas_push_reply']);
+const GAS_WEBHOOK_ACTIONS = new Set([
+  'gas_poll_active_threads',
+  'gas_push_reply',
+  'gas_claim_ocr_jobs',
+  'gas_fetch_ocr_blob',
+  'gas_submit_ocr_text'
+]);
+const OPS_OCR_JOBS_COLLECTION = 'ops_ocr_jobs';
+const OCR_JOB_LEASE_MS = 120 * 1000; // 120s lease
+const OCR_JOB_MAX_ATTEMPTS = 3;
+const OCR_JOB_MAX_BYTES = MAX_OCR_STREAM_ATTACHMENT_BYTES; // 3.5 MB hard streaming cap
+const POST_CONFIRM_WATCH_GRACE_MS = 3 * 24 * 60 * 60 * 1000; // checkOut + 3 days
 const GAS_REPLAY_WINDOW_SEC = 300;
 const GAS_WATCH_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const GAS_MAX_CONFIRM_JOBS_PER_POLL = 2;
@@ -3200,6 +3227,447 @@ const REPLY_CHECK_STATUSES = Object.freeze({
   MANUAL_KEPT: 'manual_code_kept',
   SYNC_ERROR: 'sync_error'
 });
+
+const FREE_WEBMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'yahoo.com.vn',
+  'hotmail.com',
+  'outlook.com',
+  'live.com',
+  'icloud.com',
+  'me.com',
+  'msn.com',
+  'aol.com',
+  'protonmail.com',
+  'zoho.com',
+  'timestravel.vn',
+  'example.com',
+  'invalid'
+]);
+
+const DECORATIVE_OR_NON_CONFIRM_FILENAME_RE = /(?:^|[\s._-])(?:logo|icon|banner|avatar|footer|header|signature|sig|qr|vietqr|unc|chuyen.?khoan|bien.?lai|receipt|transfer|bank|payment|social|facebook|zalo|instagram)(?:[\s._-]|$)/i;
+const CONFIRMATION_FILENAME_HINT_RE = /(?:confirm|xac.?nhan|booking|reserv|voucher|hotel|room|code|itinerary)/i;
+
+function computePostConfirmWatchExpiresAt(checkOutIso = '', nowMs = Date.now()) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(checkOutIso || '').trim());
+  if (m) {
+    const coMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 23, 59, 59);
+    if (Number.isFinite(coMs)) {
+      return new Date(Math.max(nowMs + 24 * 60 * 60 * 1000, coMs + POST_CONFIRM_WATCH_GRACE_MS)).toISOString();
+    }
+  }
+  return new Date(nowMs + GAS_WATCH_TTL_MS).toISOString();
+}
+
+function extractSingleEmailFromHeader(rawHeader) {
+  const raw = String(rawHeader || '').trim();
+  if (!raw) return '';
+  const angleMatch = /<([^<>@\s]+@[^<>@\s]+\.[^<>@\s]+)>/.exec(raw);
+  if (angleMatch) return normalizeValidEmail(angleMatch[1]);
+  const plainMatch = /([^\s<>,;"'@]+@[^\s<>,;"'@]+\.[^\s<>,;"'@]+)/.exec(raw);
+  return plainMatch ? normalizeValidEmail(plainMatch[1]) : '';
+}
+
+function isAuthLossErrorCode(errCodeOrMsg = '', httpStatus = 0) {
+  if (httpStatus === 401 || httpStatus === 403) return true;
+  const s = String(errCodeOrMsg || '').toLowerCase();
+  return (
+    s.includes('invalid_grant')
+    || s.includes('missing_refresh_token')
+    || s.includes('gmail_token_refresh_failed')
+    || s.includes('gmail_auth_revoked')
+    || s.includes('reauth_required')
+    || s.includes('oauth_secret_decrypt_failed')
+    || s.includes('skipped_no_mailbox_cred')
+    || s.includes('token_error')
+    || s.includes('unauthorized')
+  );
+}
+
+/**
+ * M19.1 #1 & Đề 16: Strict NCC sender + Gmail thread verification (Fail-Closed).
+ * Matches inbound `From` against verified supplier bookingEmail / bookingCcEmails / alternateEmails /
+ * corporate domain (never free webmail domain!) OR verified supplier recipient on this exact thread.
+ */
+export function verifySupplierInboundSenderAndThread(
+  msg = {},
+  { thread = null, supplier = null, item = null, dataEnv = 'pilot' } = {}
+) {
+  const senderEmail = extractSingleEmailFromHeader(msg.from || '');
+  const expectedThreadId = String(thread?.gmailThreadId || '').trim();
+  const msgThreadId = String(msg.gmailThreadId || '').trim();
+
+  if (expectedThreadId && msgThreadId && msgThreadId !== expectedThreadId) {
+    return {
+      verified: false,
+      reason: 'THREAD_ID_MISMATCH',
+      senderEmail,
+      expectedThreadId,
+      actualThreadId: msgThreadId
+    };
+  }
+
+  if (!senderEmail) {
+    return { verified: false, reason: 'MISSING_SENDER_EMAIL', senderEmail: '' };
+  }
+
+  // Never treat internal company emails as supplier confirmation
+  if (senderEmail.endsWith(COMPANY_DOMAIN) || MANDATORY_CC_SET.has(senderEmail)) {
+    return { verified: false, reason: 'INTERNAL_COMPANY_SENDER', senderEmail };
+  }
+
+  // Simulated Pilot threads on pilot env allow the dedicated synthetic pilot NCC sender
+  if (dataEnv === 'pilot' && isSimulatedThread(thread) && senderEmail === 'ncc.pilot@pilot-supplier.invalid') {
+    return { verified: true, matchType: 'pilot_simulated', senderEmail };
+  }
+
+  const allowedEmails = new Set();
+  const allowedDomains = new Set();
+
+  const collectAddr = (val) => {
+    if (!val) return;
+    const list = Array.isArray(val) ? val : String(val).split(/[;,\r\n]+/);
+    for (const raw of list) {
+      const em = extractSingleEmailFromHeader(raw);
+      if (!em || em.endsWith(COMPANY_DOMAIN) || MANDATORY_CC_SET.has(em)) continue;
+      allowedEmails.add(em);
+      const dom = em.split('@')[1] || '';
+      if (dom && !FREE_WEBMAIL_DOMAINS.has(dom)) {
+        allowedDomains.add(dom);
+      }
+    }
+  };
+
+  if (supplier && typeof supplier === 'object') {
+    collectAddr(supplier.bookingEmail);
+    collectAddr(supplier.bookingCcEmails);
+    collectAddr(supplier.bookingCc);
+    collectAddr(supplier.bookingCcText);
+    collectAddr(supplier.alternateEmails);
+    collectAddr(supplier.alternateBookingEmails);
+    collectAddr(supplier.verifiedEmails);
+    if (Array.isArray(supplier.verifiedDomains)) {
+      for (const d of supplier.verifiedDomains) {
+        const cleanDom = String(d || '').trim().toLowerCase().replace(/^@/, '');
+        if (cleanDom && !FREE_WEBMAIL_DOMAINS.has(cleanDom)) allowedDomains.add(cleanDom);
+      }
+    }
+  }
+  if (item && typeof item === 'object') {
+    collectAddr(item.verifiedSupplierEmail);
+    collectAddr(item.bookingEmailOverride);
+    collectAddr(item.bookingCcOverride);
+    collectAddr(item.supplierCc);
+  }
+  if (thread && typeof thread === 'object') {
+    collectAddr(thread.to);
+    collectAddr(thread.cc);
+    collectAddr(thread.verifiedSupplierEmails);
+  }
+
+  if (allowedEmails.size === 0 && allowedDomains.size === 0) {
+    return { verified: false, reason: 'NO_VERIFIED_SUPPLIER_EMAIL', senderEmail };
+  }
+
+  if (allowedEmails.has(senderEmail)) {
+    return { verified: true, matchType: 'exact_email', senderEmail };
+  }
+  const senderDomain = senderEmail.split('@')[1] || '';
+  if (senderDomain && !FREE_WEBMAIL_DOMAINS.has(senderDomain) && allowedDomains.has(senderDomain)) {
+    return { verified: true, matchType: 'verified_domain', senderEmail };
+  }
+
+  return {
+    verified: false,
+    reason: 'UNTRUSTED_SENDER',
+    senderEmail,
+    allowedEmails: [...allowedEmails]
+  };
+}
+
+/**
+ * Normalizes space-separated explicit labels & clause-level other-booking references before
+ * invoking pure `extractSupplierCodeCandidates` (preserving exact casing and leading zeros).
+ */
+function prepareSupplierTextForExtraction(rawText = '', rawHtml = '', serviceContext = {}) {
+  const stripped = stripEmailQuotedAndNoiseDetailed(rawText, rawHtml);
+  let text = stripped.latestText || '';
+  if (!text) return { preparedText: '', cleanedLatest: '', stripped };
+
+  // 1) Convert clause-level "xếp gần nhóm booking <CODE>" / "gần nhóm booking <CODE>" (Đề 08)
+  //    into explicit referenced-other-booking phrasing so opsCodeExtractor demotes it cleanly.
+  text = text.replace(
+    /((?:xếp\s*gần|gần\s*nhóm|ghép\s*gần|cùng\s*tầng\s*với|liên\s*kết\s*với)\s+(?:nhóm\s+)?)(booking|mã\s*đặt\s*phòng|code)\s*[:：#\-]?\s*([A-Za-z0-9][A-Za-z0-9\-/]{2,24})/giu,
+    (_m, pre, lbl, code) => `${pre}tham chiếu other booking ${lbl}: ${code}`
+  );
+
+  // 2) For Đề 07 ("Code 100001 hiện còn 1 villa của Khách A. Em xin xác nhận booking dưới đây: Confirmation number 100002; Guest Khách B"):
+  //    If a clause explicitly mentions another guest ("của Khách X") different from target guestName, mark it as other booking ref.
+  const targetGuestFold = foldVi(serviceContext?.guestName || serviceContext?.guestRepName || '');
+  if (targetGuestFold && targetGuestFold.length >= 3) {
+    text = text.replace(
+      /\b(code|mã|booking)\s*[:：#\-]?\s*([A-Za-z0-9][A-Za-z0-9\-/]*\d[A-Za-z0-9\-/]*)([^.\n]{0,80}?\bcủa\s+)([^\n.;,]{2,40})/giu,
+      (full, lbl, code, mid, otherGuest) => {
+        const otherFold = foldVi(otherGuest);
+        if (otherFold && !otherFold.includes(targetGuestFold) && !targetGuestFold.includes(otherFold)) {
+          return `tham chiếu other booking ${lbl}: ${code}${mid}${otherGuest}`;
+        }
+        return full;
+      }
+    );
+  }
+
+  // 3) Normalize space-separated explicit labels ("Confirmation number 100002", "Mã đặt phòng khách sạn 5051001",
+  //    "Hotel confirmation number 009876", "new confirmation 222222", "Confirmed code 123456")
+  //    ONLY when followed by whitespace + digit-bearing code token or `Party <digits>`.
+  const spaceLabelRe = /\b(mã\s*xác\s*nhận\s*đặt\s*phòng|mã\s*đặt\s*phòng\s*khách\s*sạn|mã\s*xác\s*nhận\s*booking|mã\s*xác\s*nhận|mã\s*đơn\s*hàng\s*khách\s*sạn|hotel\s*confirmation\s*(?:number|no\.?|code|ref\.?)|booking\s*confirmation\s*(?:number|no\.?|code|ref\.?)|new\s*confirmation(?:\s*(?:number|no\.?|code))?|confirmed\s*code|confirmation\s*(?:number|no\.?|code|ref\.?|id)|reservation\s*(?:number|no\.?|code|ref\.?|id)|booking\s*(?:number|no\.?|code|ref\.?|reference|id)|hotel\s*ref\.?|pnr)\s+(?=(?:Party\s+\d|[A-Za-z0-9][A-Za-z0-9\-/]*\d))/giu;
+  text = text.replace(spaceLabelRe, (full, label) => {
+    // Normalize "new confirmation" -> "new confirmation code:" so Group A catches Đề 17 cleanly!
+    if (/^new\s*confirmation$/i.test(label.trim())) {
+      return 'new confirmation code: ';
+    }
+    return `${label}: `;
+  });
+
+  // 4) Also normalize bare "Code 100001" when followed by digit token (so Group B sees it for Đề 07/16)
+  text = text.replace(/\b(code)\s+(?=(?:Party\s+\d|[A-Za-z0-9][A-Za-z0-9\-/]*\d))/gi, '$1: ');
+
+  return { preparedText: text, cleanedLatest: stripped.latestText, stripped };
+}
+
+const CONDITIONAL_CONFIRM_CUE_RE = /(?:hạn\s*thanh\s*toán|payment\s*deadline|deposit\s*deadline|cấn\s*trừ|commit|trong\s*vòng\s*\d+\s*h|\b24h\b|\b48h\b|có\s*điều\s*kiện|conditional|giữ\s*phòng\s*đến|release\s*(?:date|time)|auto[\s-]*release)/iu;
+
+function detectExplicitCheckInDateMismatch(text = '', expectedIso = '') {
+  const cleanIso = String(expectedIso || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanIso)) return false;
+  const [, yyyy, mm, dd] = /^(\d{4})-(\d{2})-(\d{2})$/.exec(cleanIso);
+  const dNum = Number(dd);
+  const mNum = Number(mm);
+  const expectedVariants = [
+    cleanIso,
+    `${dd}/${mm}/${yyyy}`,
+    `${dd}-${mm}-${yyyy}`,
+    `${dd}/${mm}`,
+    `${dNum}/${mNum}/${yyyy}`,
+    `${dNum}/${mNum}`
+  ];
+  const raw = String(text || '');
+  if (expectedVariants.some((v) => raw.includes(v))) return false;
+
+  // Check explicit full-date check-in first (DD/MM/YYYY or YYYY-MM-DD)
+  const fullCi = /(?:nh[aậ]n\s*ph[oò]ng|check[\s-]*in|\bci\b)\s*[:\-]?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{4}|\d{4}-\d{2}-\d{2})/i.exec(raw);
+  if (fullCi) {
+    const found = fullCi[1].replace(/-/g, '/');
+    let normIso = '';
+    if (/^\d{4}\/\d{2}\/\d{2}$/.test(found)) {
+      normIso = found.replace(/\//g, '-');
+    } else {
+      const p = found.split('/');
+      if (p.length === 3) normIso = `${p[2]}-${p[1].padStart(2, '0')}-${p[0].padStart(2, '0')}`;
+    }
+    if (normIso && normIso !== cleanIso) return true;
+  }
+
+  // Also check explicit yearless check-in (e.g. "CI 12/01" or "Check in 1/1")
+  const shortCi = /(?:nh[aậ]n\s*ph[oò]ng|check[\s-]*in|\bci\b)\s*[:\-]?\s*(\d{1,2})[/-](\d{1,2})(?![/-]\d)/i.exec(raw);
+  if (shortCi) {
+    const foundD = Number(shortCi[1]);
+    const foundM = Number(shortCi[2]);
+    if (foundD >= 1 && foundD <= 31 && foundM >= 1 && foundM <= 12) {
+      if (foundD !== dNum || foundM !== mNum) return true;
+    }
+  }
+  return false;
+}
+
+function filterConfirmationAttachments(attachments = []) {
+  if (!Array.isArray(attachments) || attachments.length === 0) return [];
+  const eligible = [];
+  for (const att of attachments) {
+    if (!att || typeof att !== 'object') continue;
+    const mime = String(att.mimeType || '').toLowerCase();
+    const filename = String(att.filename || '').trim();
+    const size = Math.max(0, Number(att.size) || 0);
+    const isPdf = mime === 'application/pdf' || /\.pdf$/i.test(filename);
+    const isImg = mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp' || /\.(?:png|jpe?g|webp)$/i.test(filename);
+    if (!isPdf && !isImg) continue;
+    // Skip decorative logos, icons, banners, QR, UNC receipts
+    if (DECORATIVE_OR_NON_CONFIRM_FILENAME_RE.test(filename)) continue;
+    if (att.isInline && !CONFIRMATION_FILENAME_HINT_RE.test(filename)) continue;
+    // Skip tiny inline/decorative icons (< 4KB) when size is known
+    if (isImg && size > 0 && size < 4096 && !CONFIRMATION_FILENAME_HINT_RE.test(filename)) continue;
+    eligible.push({
+      ...att,
+      isPdf,
+      isImg
+    });
+  }
+  // Prioritize PDFs before images
+  eligible.sort((a, b) => (a.isPdf === b.isPdf ? 0 : (a.isPdf ? -1 : 1)));
+  return eligible;
+}
+
+/**
+ * Full 6-stage analysis of ONE single inbound supplier message (latest unprocessed message ONLY).
+ * Preserves exact casing, leading zeros, hyphens/slashes, and "Party 1234567".
+ */
+export function analyzeSupplierInboundMessage(
+  msg = {},
+  { order = null, item = null, thread = null, supplier = null, sourceAttachment = null } = {}
+) {
+  const orderCode = String(order?.orderCode || thread?.orderCode || '').trim().toUpperCase();
+  const existingCode = String(item?.supplierCodeRef || '').trim(); // EXACT casing preserved!
+  const serviceContext = {
+    guestName: String(order?.guestRepName || thread?.guestRepName || item?.guestRepName || '').trim(),
+    roomName: String(item?.roomName || item?.roomLines?.[0]?.roomName || thread?.roomName || '').trim(),
+    hotelName: String(item?.supplierName || item?.title || thread?.supplierName || supplier?.name || '').trim(),
+    checkIn: String(item?.checkIn || thread?.checkIn || order?.checkIn || '').slice(0, 10),
+    checkOut: String(item?.checkOut || thread?.checkOut || order?.checkOut || '').slice(0, 10)
+  };
+  const nccStripPartyPrefix = Boolean(supplier?.stripPartyPrefix === true || supplier?.codeRules?.stripPartyPrefix === true);
+
+  const { preparedText, cleanedLatest, stripped } = prepareSupplierTextForExtraction(
+    msg.bodyText || '',
+    msg.bodyHtml || '',
+    serviceContext
+  );
+  const subject = String(msg.subject || '').trim();
+
+  // Extract from prepared body + subject via Wave 0 pure module
+  const extracted = extractSupplierCodeCandidates(preparedText, '', subject, {
+    orderCode,
+    existingCode,
+    serviceContext,
+    nccStripPartyPrefix
+  });
+
+  // Also run body-only extraction so we can detect Subject-Only unverified codes (Đề 12!)
+  const bodyOnlyExtracted = extractSupplierCodeCandidates(preparedText, '', '', {
+    orderCode,
+    existingCode,
+    serviceContext,
+    nccStripPartyPrefix
+  });
+
+  const conditionalMatch = CONDITIONAL_CONFIRM_CUE_RE.exec(cleanedLatest);
+  const conditionalConfirmation = Boolean(conditionalMatch);
+  const conditionalNote = conditionalConfirmation
+    ? sanitizeOpsText(
+        (cleanedLatest.split('\n').find((ln) => CONDITIONAL_CONFIRM_CUE_RE.test(ln)) || cleanedLatest).slice(0, 200),
+        200
+      )
+    : '';
+
+  // Attached supplier vouchers blocklist
+  const attachedVoucherSet = new Set();
+  const rawVouchers = [
+    ...(Array.isArray(item?.supplierVouchers) ? item.supplierVouchers : []),
+    ...(Array.isArray(item?.attachedSupplierVouchers) ? item.attachedSupplierVouchers : []),
+    ...(Array.isArray(item?.supplierVoucherCodes) ? item.supplierVoucherCodes : [])
+  ];
+  for (const v of rawVouchers) {
+    const codeStr = typeof v === 'string' ? v : (v?.code || v?.voucherCode || v?.voucherNumber || '');
+    const norm = String(codeStr || '').trim().toUpperCase();
+    if (norm) attachedVoucherSet.add(norm);
+  }
+
+  // Filter out attached vouchers from candidates (preserve exact casing!)
+  const keptCandidates = [];
+  const rejected = [...(extracted.rejectedCandidates || [])];
+  for (const cand of (extracted.candidates || [])) {
+    const exact = String(cand || '').trim();
+    if (!exact) continue;
+    const upper = exact.toUpperCase();
+    if (attachedVoucherSet.has(upper) || (orderCode && upper === orderCode)) {
+      rejected.push({ code: exact, reason: 'ATTACHED_VOUCHER_OR_OWN_ORDER' });
+      continue;
+    }
+    keptCandidates.push(exact);
+  }
+
+  let bestCode = extracted.bestCode && keptCandidates.includes(extracted.bestCode)
+    ? extracted.bestCode
+    : (keptCandidates.length === 1 && !extracted.ambiguous ? keptCandidates[0] : '');
+
+  // Subject-Only Guard (Đề 12): If code only appears in Subject and NOT in cleaned body/attachment -> HOLD_PENDING!
+  let subjectOnlyUnverified = false;
+  if (bestCode && !bodyOnlyExtracted.bestCode && !cleanedLatest.includes(bestCode)) {
+    subjectOnlyUnverified = true;
+    bestCode = '';
+  }
+
+  // Cross-order mismatch guard (different TIMESBK* order code in body)
+  const mentionedOrders = (cleanedLatest.match(/\bTIMES(?:BK|DVL|STD)\d{3,10}\b/gi) || []).map((x) => x.toUpperCase());
+  const uniqueMentionedOrders = [...new Set(mentionedOrders)];
+  let contextMismatch = false;
+  let mismatchReason = '';
+  if (orderCode && uniqueMentionedOrders.length > 0 && !uniqueMentionedOrders.includes(orderCode)) {
+    contextMismatch = true;
+    mismatchReason = 'DIFFERENT_ORDER_CODE';
+  }
+  if (!contextMismatch && detectExplicitCheckInDateMismatch(cleanedLatest, serviceContext.checkIn)) {
+    contextMismatch = true;
+    mismatchReason = 'CHECKIN_DATE_MISMATCH';
+  }
+  if (contextMismatch) {
+    bestCode = '';
+  }
+
+  // Determine recommendedAction & confirmationClarity cleanly
+  let recommendedAction = extracted.recommendedAction || 'HOLD_PENDING';
+  let confirmationClarity = 'none';
+  let conflictWithExisting = false;
+
+  if (extracted.intent === SUPPLIER_EMAIL_INTENTS.CANCEL_OR_HOLD) {
+    recommendedAction = extracted.recommendedAction || 'ALERT_CANCEL_REVIEW';
+    confirmationClarity = 'none';
+    bestCode = '';
+  } else if (extracted.intent === SUPPLIER_EMAIL_INTENTS.PAYMENT_RECEIPT) {
+    recommendedAction = 'IGNORE_PAYMENT_ONLY';
+    confirmationClarity = 'none';
+    bestCode = '';
+  } else if (extracted.intent === SUPPLIER_EMAIL_INTENTS.AVAILABILITY_OR_QUOTE) {
+    recommendedAction = 'HOLD_PENDING';
+    confirmationClarity = 'none';
+    bestCode = '';
+  } else if (bestCode) {
+    confirmationClarity = 'clear';
+    if (existingCode && existingCode !== bestCode) {
+      conflictWithExisting = true;
+      recommendedAction = 'ALERT_CONFLICT_KEEP_EXISTING';
+    } else {
+      recommendedAction = 'SUGGEST_CODE';
+    }
+  } else if (keptCandidates.length > 0 || contextMismatch || subjectOnlyUnverified || extracted.ambiguous) {
+    confirmationClarity = 'ambiguous';
+    recommendedAction = 'HOLD_PENDING';
+  }
+
+  return {
+    intent: extracted.intent,
+    recommendedAction,
+    candidates: keptCandidates,
+    rejectedCandidates: rejected,
+    bestCode,
+    confidence: bestCode ? (extracted.confidence || 'high') : (confirmationClarity === 'ambiguous' ? 'ambiguous' : 'none'),
+    confirmationClarity,
+    ambiguous: Boolean(extracted.ambiguous || subjectOnlyUnverified),
+    multipleFound: keptCandidates.length > 1,
+    conflictWithManual: Boolean(existingCode && bestCode && existingCode !== bestCode),
+    conflictWithExisting,
+    keepExistingCode: conflictWithExisting ? existingCode : '',
+    contextMismatch,
+    mismatchReason: mismatchReason || (subjectOnlyUnverified ? 'SUBJECT_ONLY_UNVERIFIED' : ''),
+    conditionalConfirmation,
+    conditionalNote,
+    evidenceSnippet: sanitizeOpsText(extracted.evidenceSnippet || cleanedLatest.slice(0, 220), 260),
+    latestText: cleanedLatest,
+    hadQuotedHistory: Boolean(stripped.hadQuotedHistory),
+    sourceAttachment: sourceAttachment || null
+  };
+}
 
 function bytesToHex(buf) {
   return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -3352,6 +3820,8 @@ function buildWatchDoc({
   gmailThreadId = '',
   lastRfcMessageId = '',
   references = '',
+  to = '',
+  cc = [],
   senderCompanyEmail = '',
   supplierCode = '',
   pendingAttach = false,
@@ -3360,6 +3830,7 @@ function buildWatchDoc({
 }) {
   const env = dataEnv === 'live' ? 'live' : 'pilot';
   const cleanItemId = String(serviceItemId || itemId || '');
+  const cleanCheckOut = String(checkOut || '').slice(0, 10);
   return {
     docId: buildGasWatchIndexDocId(env, threadDocId),
     kind: 'booking_thread_watch',
@@ -3372,11 +3843,13 @@ function buildWatchDoc({
     supplierName: sanitizeOpsText(supplierName || '', 160),
     guestRepName: sanitizeOpsText(guestRepName || '', 120),
     checkIn: String(checkIn || '').slice(0, 10),
-    checkOut: String(checkOut || '').slice(0, 10),
+    checkOut: cleanCheckOut,
     roomName: sanitizeOpsText(roomName || '', 120),
     gmailThreadId,
     lastRfcMessageId: String(lastRfcMessageId || ''),
     references: String(references || ''),
+    to: sanitizeOpsText(Array.isArray(to) ? to.join(', ') : String(to || ''), 300),
+    cc: Array.isArray(cc) ? cc.slice(0, 20) : normalizeEmailList(cc),
     senderCompanyEmail,
     supplierCode,
     pendingAttach: Boolean(pendingAttach),
@@ -3384,7 +3857,9 @@ function buildWatchDoc({
     watchStatus: 'waiting_reply',
     lastPolledAt: '',
     lastProcessedMessageId: '',
-    watchExpiresAt: new Date(Date.now() + GAS_WATCH_TTL_MS).toISOString(),
+    lastProcessedInternalDateMs: 0,
+    processedMessageIds: [],
+    watchExpiresAt: computePostConfirmWatchExpiresAt(cleanCheckOut),
     createdAt: nowIso,
     updatedAt: nowIso
   };
@@ -3442,12 +3917,17 @@ export function filterSupplierCodeSuggestionForItem(rawSuggestion = {}, combined
   const filtered = [];
   const rejected = [];
   for (const rawCand of rawCandidates) {
-    const cand = String(rawCand || '').trim().toUpperCase();
+    const cand = String(rawCand || '').trim(); // Preserve EXACT casing & leading zeros!
+    const candUpper = cand.toUpperCase();
     if (!cand) continue;
     if (
-      cand === orderCode
-      || INTERNAL_VOUCHER_CODE_RE.test(cand)
-      || attachedVoucherSet.has(cand)
+      candUpper === orderCode
+      || INTERNAL_VOUCHER_CODE_RE.test(candUpper)
+      || /^OTA\d+$/i.test(candUpper)
+      || /^TET\d+$/i.test(candUpper)
+      || /^SWIFT/i.test(candUpper)
+      || /^BANK[A-Z0-9]{2,}$/i.test(candUpper)
+      || attachedVoucherSet.has(candUpper)
     ) {
       rejected.push(cand);
       continue;
@@ -3455,7 +3935,6 @@ export function filterSupplierCodeSuggestionForItem(rawSuggestion = {}, combined
     if (!filtered.includes(cand)) filtered.push(cand);
   }
 
-  // Strict cross-order guard: if reply explicitly mentions a different TIMESBK code and NOT this orderCode
   const mentionedOrders = (text.match(/\bTIMES(?:BK|DVL|STD)\d{3,10}\b/gi) || []).map((x) => x.toUpperCase());
   const uniqueMentionedOrders = [...new Set(mentionedOrders)];
   let contextMismatch = false;
@@ -3465,32 +3944,13 @@ export function filterSupplierCodeSuggestionForItem(rawSuggestion = {}, combined
     mismatchReason = 'DIFFERENT_ORDER_CODE';
   }
 
-  // Strict check-in date conflict guard: only triggers if reply explicitly writes "nhận phòng / check-in: DD/MM/YYYY"
-  // with a DIFFERENT date than item.checkIn (and never mentions item.checkIn)
   const itemCheckIn = String(item?.checkIn || thread?.checkIn || order?.checkIn || '').slice(0, 10);
-  if (!contextMismatch && /^\d{4}-\d{2}-\d{2}$/.test(itemCheckIn)) {
-    const [, y, m, d] = /^(\d{4})-(\d{2})-(\d{2})$/.exec(itemCheckIn);
-    const expectedDmy = `${d}/${m}/${y}`;
-    const explicitCiMatch = /(?:nh[aậ]n\s*ph[oò]ng|check[\s-]*in)\s*[:\-]?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{4}|\d{4}-\d{2}-\d{2})/i.exec(text);
-    if (explicitCiMatch) {
-      const rawFound = explicitCiMatch[1].replace(/-/g, '/');
-      let normFoundIso = '';
-      if (/^\d{4}\/\d{2}\/\d{2}$/.test(rawFound)) {
-        normFoundIso = rawFound.replace(/\//g, '-');
-      } else {
-        const parts = rawFound.split('/');
-        if (parts.length === 3) {
-          normFoundIso = `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
-        }
-      }
-      if (normFoundIso && normFoundIso !== itemCheckIn && !text.includes(expectedDmy) && !text.includes(itemCheckIn)) {
-        contextMismatch = true;
-        mismatchReason = 'CHECKIN_DATE_MISMATCH';
-      }
-    }
+  if (!contextMismatch && detectExplicitCheckInDateMismatch(text, itemCheckIn)) {
+    contextMismatch = true;
+    mismatchReason = 'CHECKIN_DATE_MISMATCH';
   }
 
-  const existingCode = String(item?.supplierCodeRef || '').trim().toUpperCase();
+  const existingCode = String(item?.supplierCodeRef || '').trim();
   const hasAmbiguousCue = rawSuggestion.confirmationClarity === 'ambiguous' && rawCandidates.length === 1 && filtered.length === 1;
   const bestCode = !contextMismatch && filtered.length === 1 ? filtered[0] : '';
   const isClear = Boolean(bestCode) && !hasAmbiguousCue && !contextMismatch;
@@ -3519,12 +3979,13 @@ function buildCodeVerificationBellNotificationDoc({
   branchCode = '',
   actor = null,
   nowIso = new Date().toISOString(),
-  isConflictWithExisting = false
+  isConflictWithExisting = false,
+  existingCode = ''
 }) {
   const targetEmail = normalizeValidEmail(targetSalesEmail);
   const cleanOrder = cleanOpsDocId(orderCode || '', 40).toUpperCase();
   const cleanItem = cleanOpsDocId(itemId || '', 96);
-  const cleanCode = sanitizeOpsText(suggestedCode || '', 40).toUpperCase();
+  const cleanCode = sanitizeOpsText(suggestedCode || '', 40).trim(); // Preserve exact casing & leading zeros!
   if (!targetEmail || !cleanOrder || !cleanCode) return null;
 
   const eventId = cleanOpsDocId(`${cleanOrder}_${cleanItem || 'item'}_${cleanCode}`, 48);
@@ -3534,7 +3995,7 @@ function buildCodeVerificationBellNotificationDoc({
     ? `NCC gửi CODE khác · ${cleanOrder}`
     : `CODE NCC gợi ý · ${cleanOrder}`;
   const message = isConflictWithExisting
-    ? `${cleanSupplier ? `${cleanSupplier}: ` : ''}NCC vừa phản hồi mã ${cleanCode} (khác CODE hiện tại) — bấm để kiểm tra đơn ${cleanOrder}.`
+    ? `${cleanSupplier ? `${cleanSupplier}: ` : ''}NCC vừa phản hồi mã ${cleanCode} (khác CODE hiện tại${existingCode ? ` ${existingCode}` : ''}) — giữ nguyên CODE cũ, bấm để kiểm tra đơn ${cleanOrder}.`
     : `${cleanSupplier ? `${cleanSupplier}: ` : ''}Đã tự điền CODE gợi ý ${cleanCode} — bấm để kiểm tra và gửi khách đơn ${cleanOrder}.`;
 
   return {
@@ -3549,6 +4010,8 @@ function buildCodeVerificationBellNotificationDoc({
     itemId: cleanItem,
     serviceItemId: cleanItem,
     suggestedCode: cleanCode,
+    existingCode: sanitizeOpsText(existingCode || '', 40),
+    isConflictWithExisting: Boolean(isConflictWithExisting),
     supplierName: cleanSupplier,
     title: sanitizeOpsText(title, 140),
     message: sanitizeOpsText(message, 320),
@@ -3564,23 +4027,89 @@ function buildCodeVerificationBellNotificationDoc({
   };
 }
 
+function buildCodeCancelAlertBellNotificationDoc({
+  dataEnv,
+  orderCode,
+  itemId,
+  messageId = '',
+  supplierName = '',
+  targetSalesEmail = '',
+  branchCode = '',
+  actor = null,
+  snippet = '',
+  nowIso = new Date().toISOString()
+}) {
+  const targetEmail = normalizeValidEmail(targetSalesEmail);
+  const cleanOrder = cleanOpsDocId(orderCode || '', 40).toUpperCase();
+  const cleanItem = cleanOpsDocId(itemId || '', 96);
+  if (!targetEmail || !cleanOrder) return null;
+  const eventId = cleanOpsDocId(`cancel_${cleanOrder}_${cleanItem || 'item'}_${messageId || 'msg'}`, 48);
+  const notificationId = buildDeterministicNotificationId(eventId, targetEmail, 'code_cancel_review');
+  const cleanSupplier = sanitizeOpsText(supplierName || '', 120);
+  return {
+    notificationId,
+    dataEnv: dataEnv === 'live' ? 'live' : 'pilot',
+    eventId,
+    type: 'code_cancel_review',
+    kind: 'code_cancel_review',
+    audience: 'internal',
+    internalOnly: true,
+    orderCode: cleanOrder,
+    itemId: cleanItem,
+    serviceItemId: cleanItem,
+    supplierName: cleanSupplier,
+    title: sanitizeOpsText(`NCC báo hủy/bảo lưu · ${cleanOrder}`, 140),
+    message: sanitizeOpsText(
+      `${cleanSupplier ? `${cleanSupplier}: ` : ''}NCC gửi thư yêu cầu hủy/đổi ngày/bảo lưu (${String(snippet || '').slice(0, 120)}) — giữ nguyên CODE cũ, bấm để kiểm tra đơn ${cleanOrder}.`,
+      320
+    ),
+    targetEmail,
+    targetRole: '',
+    branchCode: sanitizeOpsText(branchCode || '', 16),
+    actorEmail: String(actor?.email || '').trim().toLowerCase(),
+    actorName: sanitizeOpsText(actor?.name || actor?.email || 'Hệ thống Email', 80),
+    isRead: false,
+    readBy: [],
+    linkUrl: `/KLV?order=${encodeURIComponent(cleanOrder)}${cleanItem ? `&item=${encodeURIComponent(cleanItem)}` : ''}`,
+    createdAt: nowIso
+  };
+}
+
+function appendSupplierCodeHistoryEntry(existingHistory = [], entry = {}) {
+  const prev = Array.isArray(existingHistory) ? existingHistory : [];
+  return [...prev, entry].slice(-30);
+}
+
 /**
- * Auto-confirm ONE order item from a CLEAR supplier reply, inside ONE transaction:
- *   - If supplierCodeRef is EMPTY: auto-fills supplierCodeRef = code, suggestedSupplierCode = code,
- *     supplierCodeSource = 'email_suggested', codeSuggestionBadge = 'Gợi ý' (Excel exports immediately
- *     & Sales can edit directly without forced approval!), deducts Commit atomically if applicable,
- *     and writes deterministic Sales bell notification (kind: 'code_verification').
- *   - If supplierCodeRef ALREADY EXISTS with a DIFFERENT code: NEVER overwrites supplierCodeRef!
- *     Saves suggestedSupplierCode / emailCodeSuggestion as pending suggestion + writes Sales bell alert.
- *   - Never treats CODE as a payment confirmation.
+ * M19.1 #3 & #5 SAFE transaction for supplier CODE suggestion:
+ *   - NEVER auto-mutates itemStatus to CONFIRMED (keeps existing itemStatus untouched!)
+ *   - NEVER auto-deducts Commit fund (0 touch ops_supplier_commits!)
+ *   - NEVER uppercases CODE (preserves exact TEXT casing, leading zeros, hyphens/slashes, "Party 1234567")
+ *   - NEVER overwrites an existing/Sales-edited supplierCodeRef!
+ *     If a newer NCC email brings a different CODE (e.g. 111111 -> 222222), keeps 111111,
+ *     records codeConflictAlert + supplierCodeHistory, and notifies Sales (Đề 17).
+ *   - Keeps watchStatus = 'post_confirm_watch' until checkOut + 3 days so Đề 11 & Đề 17 remain detectable!
  */
-async function autoConfirmItemInTx({ env, saToken, actor, fetcher, thread, itemId, orderCode, dataEnv, suggestion, emailCodeSuggestion, latestInbound, nowIso, supplierCodeHint }) {
+async function autoConfirmItemInTx({
+  env,
+  saToken,
+  actor,
+  fetcher,
+  thread,
+  itemId,
+  orderCode,
+  dataEnv,
+  suggestion,
+  emailCodeSuggestion,
+  latestInbound,
+  nowIso,
+  processedMessageIds = [],
+  lastProcessedInternalDateMs = 0
+}) {
   return runFirestoreTransaction(env, saToken, async (tx) => {
     const itemName = fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, itemId);
     const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
-    const commitNames = buildCommitDocIdCandidates(dataEnv, supplierCodeHint)
-      .map((id) => fsDocName(env, OPS_COLLECTIONS.SUPPLIER_COMMITS, id));
-    const first = await tx.batchGet([itemName, orderName, ...commitNames]);
+    const first = await tx.batchGet([itemName, orderName]);
     const itemSnap = first.get(itemName);
     const orderSnap = first.get(orderName);
     if (!itemSnap?.exists || !itemSnap.data || !orderSnap?.exists || !orderSnap.data) {
@@ -3589,36 +4118,78 @@ async function autoConfirmItemInTx({ env, saToken, actor, fetcher, thread, itemI
     const item = { itemId, ...itemSnap.data };
     const order = { orderCode, ...orderSnap.data };
 
-    const code = sanitizeOpsText(suggestion.bestCode, 40).toUpperCase();
-    const existingCode = String(item.supplierCodeRef || '').trim().toUpperCase();
+    // CRITICAL: Preserve EXACT casing & leading zeros — NEVER call .toUpperCase()!
+    const code = sanitizeOpsText(suggestion.bestCode, 40).trim();
+    const existingCode = String(item.supplierCodeRef || '').trim();
     const existingSource = resolveItemCodeSource(item);
     const targetSalesEmail = normalizeValidEmail(
       order.salesEmail || thread.salesEmail || order.createdByEmail || thread.actualActorLoginEmail || ''
     );
     const supplierName = sanitizeOpsText(item.supplierName || item.title || thread.supplierName || '', 140);
+    const watchExpiresAt = computePostConfirmWatchExpiresAt(item.checkOut || thread.checkOut || order.checkOut || '');
+    const msgId = String(latestInbound?.gmailMessageId || emailCodeSuggestion?.sourceMessageId || '');
+    const msgFrom = sanitizeOpsText(latestInbound?.from || emailCodeSuggestion?.verifiedSenderEmail || '', 200);
+    const msgSnippet = sanitizeOpsText(emailCodeSuggestion?.evidenceSnippet || latestInbound?.snippet || '', 260);
+    const replyAt = latestInbound?.internalDateMs ? new Date(latestInbound.internalDateMs).toISOString() : nowIso;
 
-    // NEVER overwrite an existing supplierCodeRef (whether manual or previously set)!
+    // NEVER overwrite an existing supplierCodeRef (whether manual or previously suggested)!
     if (existingCode) {
       let bellNotificationId = '';
+      let conflictAlert = null;
       if (code && code !== existingCode) {
         const conflictSuggestion = {
           ...emailCodeSuggestion,
           bestCode: code,
-          conflictWithExisting: true
+          conflictWithExisting: true,
+          keepExistingCode: existingCode,
+          recommendedAction: 'ALERT_CONFLICT_KEEP_EXISTING'
         };
+        conflictAlert = {
+          active: true,
+          existingCode,
+          incomingCode: code,
+          messageId: msgId,
+          from: msgFrom,
+          subject: sanitizeOpsText(latestInbound?.subject || '', 240),
+          snippet: msgSnippet,
+          detectedAt: nowIso
+        };
+        const nextHistory = appendSupplierCodeHistoryEntry(item.supplierCodeHistory, {
+          action: 'incoming_code_conflict',
+          previousCode: existingCode,
+          incomingCode: code,
+          keptCode: existingCode,
+          source: 'email_conflict',
+          messageId: msgId,
+          from: msgFrom,
+          at: nowIso
+        });
         tx.set(OPS_COLLECTIONS.ORDER_ITEMS, itemId, {
           suggestedSupplierCode: code,
           emailCodeSuggestion: conflictSuggestion,
           codeSuggestionPending: true,
-          lastSupplierReplyAt: latestInbound?.internalDateMs ? new Date(latestInbound.internalDateMs).toISOString() : nowIso,
+          codeConflictAlert: conflictAlert,
+          supplierCodeHistory: nextHistory,
+          lastSupplierReplyAt: replyAt,
           updatedAt: nowIso
-        }, { updateMask: ['suggestedSupplierCode', 'emailCodeSuggestion', 'codeSuggestionPending', 'lastSupplierReplyAt', 'updatedAt'] });
+        }, {
+          updateMask: [
+            'suggestedSupplierCode',
+            'emailCodeSuggestion',
+            'codeSuggestionPending',
+            'codeConflictAlert',
+            'supplierCodeHistory',
+            'lastSupplierReplyAt',
+            'updatedAt'
+          ]
+        });
 
         const bellDoc = buildCodeVerificationBellNotificationDoc({
           dataEnv,
           orderCode,
           itemId,
           suggestedCode: code,
+          existingCode,
           supplierName,
           targetSalesEmail,
           branchCode: order.branchCode || thread.branchCode || '',
@@ -3631,12 +4202,26 @@ async function autoConfirmItemInTx({ env, saToken, actor, fetcher, thread, itemI
           bellNotificationId = bellDoc.notificationId;
         }
       }
+      const watch = buildLightWatchPatch(dataEnv, thread.threadDocId, {
+        watchStatus: 'post_confirm_watch',
+        replyCheckStatus: existingSource === 'manual' ? REPLY_CHECK_STATUSES.MANUAL_KEPT : REPLY_CHECK_STATUSES.CONFIRMED,
+        lastPolledAt: nowIso,
+        lastProcessedMessageId: msgId || thread.lastProcessedMessageId || '',
+        lastProcessedInternalDateMs: lastProcessedInternalDateMs || thread.lastProcessedInternalDateMs || 0,
+        processedMessageIds,
+        watchExpiresAt,
+        updatedAt: nowIso
+      });
+      tx.set(watch.collection, watch.docId, watch.data, { updateMask: watch.mask });
       return {
         replyCheckStatus: existingSource === 'manual' ? REPLY_CHECK_STATUSES.MANUAL_KEPT : REPLY_CHECK_STATUSES.CONFIRMED,
+        recommendedAction: code && code !== existingCode ? 'ALERT_CONFLICT_KEEP_EXISTING' : 'SUGGEST_CODE',
         codeSource: existingSource || 'manual',
         supplierCodeRef: existingCode,
         suggestedSupplierCode: (code && code !== existingCode) ? code : (item.suggestedSupplierCode || existingCode),
         codeSuggestionPending: Boolean(code && code !== existingCode),
+        codeConflictAlert: conflictAlert,
+        itemStatus: item.itemStatus,
         commitDeduction: item.commitDeduction || null,
         bellNotificationId,
         salesAlertEmail: bellNotificationId ? targetSalesEmail : '',
@@ -3652,14 +4237,21 @@ async function autoConfirmItemInTx({ env, saToken, actor, fetcher, thread, itemI
       || item.isDeleted === true
       || item.itemStatus === OPS_ITEM_STATUSES.CANCELLED
     ) {
-      return { replyCheckStatus: REPLY_CHECK_STATUSES.NEEDS_REVIEW, reason: 'ORDER_OR_ITEM_NOT_OPEN' };
+      return { replyCheckStatus: REPLY_CHECK_STATUSES.NEEDS_REVIEW, recommendedAction: 'HOLD_PENDING', reason: 'ORDER_OR_ITEM_NOT_OPEN' };
     }
 
-    const orderItemIds = (Array.isArray(order.itemIds) ? order.itemIds : [])
-      .map((id) => cleanOpsDocId(id, 96)).filter(Boolean);
-    const otherNames = orderItemIds.filter((id) => id !== itemId).map((id) => fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, id));
-    const rest = otherNames.length ? await tx.batchGet(otherNames) : new Map();
+    const nextHistory = appendSupplierCodeHistoryEntry(item.supplierCodeHistory, {
+      action: 'email_code_suggested',
+      previousCode: '',
+      newCode: code,
+      source: 'email_suggested',
+      messageId: msgId,
+      from: msgFrom,
+      evidenceSnippet: msgSnippet,
+      at: nowIso
+    });
 
+    // CRITICAL: Keep item.itemStatus UNCHANGED and commitDeduction UNCHANGED!
     const nextItem = {
       ...item,
       supplierCodeRef: code,
@@ -3673,43 +4265,19 @@ async function autoConfirmItemInTx({ env, saToken, actor, fetcher, thread, itemI
       confirmedByEmailAt: nowIso,
       replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED,
       emailCodeSuggestion,
-      lastSupplierReplyAt: latestInbound?.internalDateMs ? new Date(latestInbound.internalDateMs).toISOString() : nowIso,
-      itemStatus: item.itemStatus === OPS_ITEM_STATUSES.COMPLETED ? OPS_ITEM_STATUSES.COMPLETED : OPS_ITEM_STATUSES.CONFIRMED,
+      supplierCodeHistory: nextHistory,
+      lastSupplierReplyAt: replyAt,
+      itemStatus: item.itemStatus,
       updatedAt: nowIso
     };
-
-    let deduction = null;
-    if (String(item.serviceType || 'hotel').toLowerCase() === 'hotel') {
-      deduction = await applyCommitDeductionInTx(tx, env, {
-        dataEnv,
-        supplierCode: item.supplierCode,
-        anchorId: itemId,
-        qtyRoomNights: computeItemRoomNights(item),
-        checkIn: item.checkIn,
-        checkOut: item.checkOut,
-        confirmationCode: code,
-        actor,
-        source: 'email_auto',
-        preloaded: first
-      });
-      nextItem.commitDeduction = buildCommitDeductionMark(deduction);
-    }
     tx.set(OPS_COLLECTIONS.ORDER_ITEMS, itemId, nextItem);
 
-    const nextItems = orderItemIds.map((id) => {
-      if (id === itemId) return nextItem;
-      const snap = rest.get(fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, id));
-      return snap?.exists && snap.data ? { itemId: id, ...snap.data } : null;
-    }).filter(Boolean);
-    if (!nextItems.some((it) => it.itemId === itemId)) nextItems.push(nextItem);
-    const nextOrderStatus = deriveOrderStatusFromItems(order, nextItems);
+    // Sync primarySupplierCodeRef on order & sharded index WITHOUT mutating order.status!
     await syncOrderAndIndexInTx(tx, env, {
       ...order,
-      status: nextOrderStatus,
       primarySupplierCodeRef: order.primarySupplierCodeRef || code
     });
 
-    // Write deterministic Sales bell alert targeting the exact Sales owner
     let bellNotificationId = '';
     const bellDoc = buildCodeVerificationBellNotificationDoc({
       dataEnv,
@@ -3730,14 +4298,28 @@ async function autoConfirmItemInTx({ env, saToken, actor, fetcher, thread, itemI
 
     tx.set(OPS_COLLECTIONS.EMAIL_THREADS, thread.threadDocId, {
       lastReplyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED,
+      lastProcessedMessageId: msgId || thread.lastProcessedMessageId || '',
+      lastProcessedInternalDateMs: lastProcessedInternalDateMs || thread.lastProcessedInternalDateMs || 0,
+      processedMessageIds,
       updatedAt: nowIso
-    }, { updateMask: ['lastReplyCheckStatus', 'updatedAt'] });
-    const watch = buildLightWatchPatch(dataEnv, thread.threadDocId, { watchStatus: 'confirmed', replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED, updatedAt: nowIso });
+    }, { updateMask: ['lastReplyCheckStatus', 'lastProcessedMessageId', 'lastProcessedInternalDateMs', 'processedMessageIds', 'updatedAt'] });
+
+    // POST-CONFIRM WATCH: Keep thread in post_confirm_watch until checkOut + 3 days!
+    const watch = buildLightWatchPatch(dataEnv, thread.threadDocId, {
+      watchStatus: 'post_confirm_watch',
+      replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED,
+      lastPolledAt: nowIso,
+      lastProcessedMessageId: msgId || thread.lastProcessedMessageId || '',
+      lastProcessedInternalDateMs: lastProcessedInternalDateMs || thread.lastProcessedInternalDateMs || 0,
+      processedMessageIds,
+      watchExpiresAt,
+      updatedAt: nowIso
+    });
     tx.set(watch.collection, watch.docId, watch.data, { updateMask: watch.mask });
 
     appendOpsAuditInTx(tx, {
       actor,
-      action: 'supplier_reply_auto_confirmed',
+      action: 'supplier_reply_code_suggested',
       entityType: 'order_item',
       entityId: itemId,
       dataEnv,
@@ -3749,22 +4331,22 @@ async function autoConfirmItemInTx({ env, saToken, actor, fetcher, thread, itemI
         codeSuggestionBadge: 'Gợi ý',
         bellNotificationId,
         salesAlertEmail: bellNotificationId ? targetSalesEmail : '',
-        commitStatus: deduction?.commitStatus || 'not_applicable',
-        fundId: deduction?.fundId || '',
-        qtyRoomNights: deduction?.qtyRoomNights || 0,
+        itemStatusMutated: false,
+        commitDeducted: false,
         codeIsPaymentConfirmation: false
       }
     });
 
     return {
       replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED,
+      recommendedAction: 'SUGGEST_CODE',
       codeSource: 'email_suggested',
       supplierCodeSource: 'email_suggested',
       codeSuggestionBadge: 'Gợi ý',
       supplierCodeRef: code,
       suggestedSupplierCode: code,
       itemStatus: nextItem.itemStatus,
-      orderStatus: nextOrderStatus,
+      orderStatus: order.status,
       commitDeduction: nextItem.commitDeduction || null,
       bellNotificationId,
       salesAlertEmail: bellNotificationId ? targetSalesEmail : '',
@@ -3774,20 +4356,19 @@ async function autoConfirmItemInTx({ env, saToken, actor, fetcher, thread, itemI
 }
 
 /**
- * Auto-confirm a PENDING-ATTACH thread (no order yet): stores confirmedCode on the thread and deducts the Commit fund
- * anchored at the threadDocId (later attach_pending_thread carries the mark over WITHOUT a second deduction).
+ * Auto-suggest CODE on a PENDING-ATTACH thread (no order yet): stores confirmedCode preserving exact casing,
+ * NEVER auto-deducts Commit fund (Commit is only deducted by Sales/accounting explicit action).
  */
-async function autoConfirmPendingThreadInTx({ env, saToken, actor, fetcher, thread, dataEnv, suggestion, emailCodeSuggestion, nowIso }) {
+async function autoConfirmPendingThreadInTx({ env, saToken, actor, fetcher, thread, dataEnv, suggestion, emailCodeSuggestion, nowIso, processedMessageIds = [], lastProcessedInternalDateMs = 0 }) {
   return runFirestoreTransaction(env, saToken, async (tx) => {
     const threadName = fsDocName(env, OPS_COLLECTIONS.EMAIL_THREADS, thread.threadDocId);
-    const commitNames = buildCommitDocIdCandidates(dataEnv, thread.supplierCode)
-      .map((id) => fsDocName(env, OPS_COLLECTIONS.SUPPLIER_COMMITS, id));
-    const first = await tx.batchGet([threadName, ...commitNames]);
+    const first = await tx.batchGet([threadName]);
     const cur = first.get(threadName)?.exists ? first.get(threadName).data : null;
     if (!cur) return { replyCheckStatus: REPLY_CHECK_STATUSES.SYNC_ERROR, error: 'THREAD_NOT_FOUND' };
     if (cur.attachedOrderCode || cur.pendingAttach !== true) {
       return { replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED, codeSource: 'email_suggested', skipped: true };
     }
+    const code = sanitizeOpsText(suggestion.bestCode, 40).trim();
     if (String(cur.confirmedCode || '').trim()) {
       return {
         replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED,
@@ -3796,45 +4377,35 @@ async function autoConfirmPendingThreadInTx({ env, saToken, actor, fetcher, thre
         commitDeduction: cur.commitDeduction || null
       };
     }
-    const code = sanitizeOpsText(suggestion.bestCode, 40).toUpperCase();
-    const nights = Math.max(0, Math.floor(Number(cur.nights) || diffIsoNights(cur.checkIn, cur.checkOut) || 0));
-    const rooms = Math.max(1, Math.floor(Number(cur.roomsCount) || 1));
-    const deduction = await applyCommitDeductionInTx(tx, env, {
-      dataEnv,
-      supplierCode: cur.supplierCode,
-      anchorId: thread.threadDocId,
-      qtyRoomNights: rooms * nights,
-      checkIn: cur.checkIn,
-      checkOut: cur.checkOut,
-      confirmationCode: code,
-      actor,
-      source: 'email_auto',
-      preloaded: first
-    });
-    const mark = buildCommitDeductionMark(deduction);
     tx.set(OPS_COLLECTIONS.EMAIL_THREADS, thread.threadDocId, {
       confirmedCode: code,
       codeSource: 'email_suggested',
       emailCodeSuggestion,
       lastReplyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED,
-      commitDeduction: mark,
       confirmedByEmailAt: nowIso,
+      processedMessageIds,
+      lastProcessedInternalDateMs,
       updatedAt: nowIso
-    }, { updateMask: ['confirmedCode', 'codeSource', 'emailCodeSuggestion', 'lastReplyCheckStatus', 'commitDeduction', 'confirmedByEmailAt', 'updatedAt'] });
-    const watch = buildLightWatchPatch(dataEnv, thread.threadDocId, { watchStatus: 'confirmed', replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED, updatedAt: nowIso });
+    }, { updateMask: ['confirmedCode', 'codeSource', 'emailCodeSuggestion', 'lastReplyCheckStatus', 'confirmedByEmailAt', 'processedMessageIds', 'lastProcessedInternalDateMs', 'updatedAt'] });
+    const watch = buildLightWatchPatch(dataEnv, thread.threadDocId, {
+      watchStatus: 'post_confirm_watch',
+      replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED,
+      processedMessageIds,
+      lastProcessedInternalDateMs,
+      watchExpiresAt: computePostConfirmWatchExpiresAt(cur.checkOut || ''),
+      updatedAt: nowIso
+    });
     tx.set(watch.collection, watch.docId, watch.data, { updateMask: watch.mask });
     appendOpsAuditInTx(tx, {
       actor,
-      action: 'supplier_reply_auto_confirmed_pending',
+      action: 'supplier_reply_code_suggested_pending',
       entityType: 'email_thread',
       entityId: thread.threadDocId,
       dataEnv,
       detail: {
         threadDocId: thread.threadDocId,
         code,
-        commitStatus: deduction.commitStatus,
-        fundId: deduction.fundId || '',
-        qtyRoomNights: deduction.qtyRoomNights || 0,
+        commitDeducted: false,
         codeIsPaymentConfirmation: false
       }
     });
@@ -3842,14 +4413,21 @@ async function autoConfirmPendingThreadInTx({ env, saToken, actor, fetcher, thre
       replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED,
       codeSource: 'email_suggested',
       supplierCodeRef: code,
-      commitDeduction: mark,
+      commitDeduction: cur.commitDeduction || null,
       wrote: true
     };
   }, { fetcher });
 }
 
 /**
- * Shared pipeline for sync_supplier_replies (Sales button), gas_poll_active_threads (M1) and gas_push_reply (M2).
+ * Shared 6-stage pipeline for sync_supplier_replies (Sales button), gas_poll_active_threads (M1) and gas_push_reply (M2).
+ * Enforces:
+ *   - Strict NCC sender & thread verification (Đề 16)
+ *   - Single newest unprocessed inbound message ONLY (never concatenated whole thread; Đề 09/11/17)
+ *   - Message-ID deduplication & chronological timestamp ordering (Đề 17/18)
+ *   - 3-Tier Zero-Storage Attachment PDF/OCR Relay (Đề 14)
+ *   - Post-confirm watch until checkOut + 3 days (Đề 11/17)
+ *   - Clear Gmail Auth Loss error & starvation-free recovery (Đề 18)
  */
 async function processSupplierReplyThreads({
   env,
@@ -3872,11 +4450,34 @@ async function processSupplierReplyThreads({
   const uniqueOrderCodes = [...new Set(itemThreads.map((t) => String(t.orderCode || '').trim().toUpperCase()).filter(Boolean))];
   const itemDocNames = itemThreads.map((t) => fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, t.serviceItemId || t.itemId));
   const orderDocNames = uniqueOrderCodes.map((oc) => fsDocName(env, OPS_COLLECTIONS.ORDERS, oc));
-  const preloadMap = (itemDocNames.length || orderDocNames.length)
-    ? await fsBatchGetDocs(env, saToken, [...itemDocNames, ...orderDocNames], null, fetcher)
+  const uniqueThreadDocIds = [...new Set(threads.map((t) => String(t.threadDocId || '').trim()).filter(Boolean))];
+  const threadDocNames = uniqueThreadDocIds.map((tid) => fsDocName(env, OPS_COLLECTIONS.EMAIL_THREADS, tid));
+
+  const preloadMap = (itemDocNames.length || orderDocNames.length || threadDocNames.length)
+    ? await fsBatchGetDocs(env, saToken, [...itemDocNames, ...orderDocNames, ...threadDocNames], null, fetcher)
     : new Map();
   const itemSnapMap = preloadMap;
   const orderSnapMap = preloadMap;
+
+  // Collect canonical supplier codes to preload verified ops_suppliers docs for strict NCC sender check (Đề 16)
+  const supplierCodeSet = new Set();
+  for (const t of threads) {
+    const sc1 = cleanOpsDocId(t.supplierCode || '', 40).toUpperCase();
+    if (sc1) supplierCodeSet.add(sc1);
+    const eid = String(t.serviceItemId || t.itemId || '').trim();
+    const itSnap = eid ? itemSnapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, eid)) : null;
+    const sc2 = cleanOpsDocId(itSnap?.data?.supplierCode || '', 40).toUpperCase();
+    if (sc2) supplierCodeSet.add(sc2);
+  }
+  const supplierSnapMap = supplierCodeSet.size > 0
+    ? await fsBatchGetDocs(
+      env,
+      saToken,
+      [...supplierCodeSet].map((sc) => fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, sc)),
+      null,
+      fetcher
+    )
+    : new Map();
 
   const needsGmail = threads.filter((t) => !isSimulatedThread(t) && !injectedByThread.has(t.threadDocId));
   const uniqueMailboxes = [...new Set(needsGmail.map((t) => String(t.senderCompanyEmail || '').trim().toLowerCase()).filter(Boolean))];
@@ -3885,7 +4486,32 @@ async function processSupplierReplyThreads({
     : new Map();
   const tokenCache = new Map();
 
-  for (const thread of threads) {
+  for (const rawThread of threads) {
+    const storedThreadSnap = rawThread.threadDocId
+      ? preloadMap.get(fsDocName(env, OPS_COLLECTIONS.EMAIL_THREADS, rawThread.threadDocId))
+      : null;
+    const thread = storedThreadSnap?.exists && storedThreadSnap.data
+      ? { ...storedThreadSnap.data, ...rawThread, threadDocId: rawThread.threadDocId }
+      : rawThread;
+    // Merge persisted to/cc/processedMessageIds from stored thread doc when watchDoc is lighter
+    if (storedThreadSnap?.exists && storedThreadSnap.data) {
+      if (!thread.to && storedThreadSnap.data.to) thread.to = storedThreadSnap.data.to;
+      if ((!Array.isArray(thread.cc) || thread.cc.length === 0) && Array.isArray(storedThreadSnap.data.cc)) {
+        thread.cc = storedThreadSnap.data.cc;
+      }
+      const mergedProcessed = [
+        ...(Array.isArray(storedThreadSnap.data.processedMessageIds) ? storedThreadSnap.data.processedMessageIds : []),
+        ...(Array.isArray(rawThread.processedMessageIds) ? rawThread.processedMessageIds : []),
+        ...(storedThreadSnap.data.lastProcessedMessageId ? [storedThreadSnap.data.lastProcessedMessageId] : []),
+        ...(rawThread.lastProcessedMessageId ? [rawThread.lastProcessedMessageId] : [])
+      ].filter(Boolean);
+      thread.processedMessageIds = [...new Set(mergedProcessed)].slice(-40);
+      thread.lastProcessedInternalDateMs = Math.max(
+        Number(storedThreadSnap.data.lastProcessedInternalDateMs) || 0,
+        Number(rawThread.lastProcessedInternalDateMs) || 0
+      );
+    }
+
     const dataEnv = thread.dataEnv === 'live' ? 'live' : 'pilot';
     const pending = isPendingAttachThread(thread);
     const simulated = isSimulatedThread(thread);
@@ -3895,6 +4521,10 @@ async function processSupplierReplyThreads({
     const item = itemSnap?.exists ? { itemId: effectiveItemId, ...itemSnap.data } : null;
     const orderSnap = !pending && effectiveOrderCode ? orderSnapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, effectiveOrderCode)) : null;
     const order = orderSnap?.exists ? { orderCode: effectiveOrderCode, ...orderSnap.data } : null;
+    const supCode = cleanOpsDocId(item?.supplierCode || thread.supplierCode || '', 40).toUpperCase();
+    const supSnap = supCode ? supplierSnapMap.get(fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, supCode)) : null;
+    const supplier = supSnap?.exists && supSnap.data ? { supplierCode: supCode, ...supSnap.data } : null;
+
     const base = {
       orderCode: effectiveOrderCode,
       itemId: effectiveItemId,
@@ -3906,13 +4536,19 @@ async function processSupplierReplyThreads({
       gmailWebUrl: buildGmailWebUrl(thread.gmailThreadId)
     };
     const mailboxEmail = String(thread.senderCompanyEmail || '').trim().toLowerCase();
+    const watchExpiresAt = computePostConfirmWatchExpiresAt(item?.checkOut || thread.checkOut || order?.checkOut || '');
 
-    // ---- 1. Collect inbound supplier messages ----
+    // ---- 1. Collect inbound supplier messages (sorted ascending by internalDateMs) ----
     let inbound = [];
     let parsedMessages = [];
     let fetchError = '';
+    let fetchErrorStatus = 0;
+    let activeAccessToken = '';
+
     if (injectedByThread.has(thread.threadDocId)) {
-      inbound = injectedByThread.get(thread.threadDocId);
+      inbound = [...(injectedByThread.get(thread.threadDocId) || [])].sort(
+        (a, b) => (Number(a.internalDateMs) || 0) - (Number(b.internalDateMs) || 0)
+      );
     } else if (simulated) {
       let stored = normalizeStoredInboundMessages(thread);
       if (simulateSpec && dataEnv === 'pilot' && (stored.length === 0 || simulateSpec.force === true)) {
@@ -3933,11 +4569,12 @@ async function processSupplierReplyThreads({
         });
         stored = normalizeStoredInboundMessages(thread);
       }
-      inbound = stored;
+      inbound = [...stored].sort((a, b) => (Number(a.internalDateMs) || 0) - (Number(b.internalDateMs) || 0));
     } else {
       const credSnap = credSnapMap.get(fsDocName(env, OPS_COLLECTIONS.MAIL_CREDENTIALS, mailboxEmail));
       if (!credSnap?.exists || !credSnap.data?.encryptedTokens) {
         fetchError = 'skipped_no_mailbox_cred';
+        fetchErrorStatus = 401;
       } else {
         let accessToken = tokenCache.get(mailboxEmail);
         if (!accessToken) {
@@ -3947,9 +4584,11 @@ async function processSupplierReplyThreads({
             tokenCache.set(mailboxEmail, accessToken);
           } catch (err) {
             fetchError = err?.code || err?.message || 'TOKEN_ERROR';
+            fetchErrorStatus = Number(err?.status) || 401;
           }
         }
         if (accessToken) {
+          activeAccessToken = accessToken;
           try {
             const threadJson = await gmailGetThread(accessToken, thread.gmailThreadId, { format: 'full' }, fetcher);
             parsedMessages = extractMessagesFromGmailThread(threadJson);
@@ -3959,65 +4598,473 @@ async function processSupplierReplyThreads({
             });
           } catch (err) {
             fetchError = err?.code || err?.message || 'GMAIL_GET_THREAD_FAILED';
+            fetchErrorStatus = Number(err?.status) || 502;
           }
         }
       }
     }
 
     if (fetchError) {
+      const authLost = isAuthLossErrorCode(fetchError, fetchErrorStatus);
+      const errorCode = authLost ? 'GMAIL_REAUTH_REQUIRED' : fetchError;
+      const errorMessage = authLost
+        ? 'Mất kết nối quyền Gmail — vui lòng kết nối lại hộp thư @timestravel.vn.'
+        : `Lỗi đồng bộ Gmail (${fetchError}).`;
       if (isGasPoll) {
-        lightWrites.push(buildLightWatchPatch(dataEnv, thread.threadDocId, {
-          replyCheckStatus: REPLY_CHECK_STATUSES.SYNC_ERROR,
-          lastPolledAt: nowIso,
-          lastError: sanitizeOpsText(fetchError, 120),
-          updatedAt: nowIso
-        }));
+        // Đề 18: On auth loss, DO NOT overwrite lastPolledAt so thread recovers immediately upon re-auth!
+        const errWatchPatch = authLost
+          ? {
+              replyCheckStatus: REPLY_CHECK_STATUSES.SYNC_ERROR,
+              authStatus: 'reauth_required',
+              lastAuthErrorAt: nowIso,
+              lastError: sanitizeOpsText(errorCode, 120),
+              updatedAt: nowIso
+            }
+          : {
+              replyCheckStatus: REPLY_CHECK_STATUSES.SYNC_ERROR,
+              lastPolledAt: nowIso,
+              lastError: sanitizeOpsText(errorCode, 120),
+              updatedAt: nowIso
+            };
+        lightWrites.push(buildLightWatchPatch(dataEnv, thread.threadDocId, errWatchPatch));
       }
       results.push({
         ...base,
         replyCheckStatus: REPLY_CHECK_STATUSES.SYNC_ERROR,
+        recommendedAction: 'SYNC_ERROR',
         status: fetchError === 'skipped_no_mailbox_cred' ? 'skipped_no_mailbox_cred' : 'sync_error',
-        error: fetchError,
+        error: errorCode,
+        errorCode,
+        errorMessage,
+        authLost,
         codeSource: resolveItemCodeSource(item),
+        supplierCodeRef: item?.supplierCodeRef || '',
         emailCodeSuggestion: item?.emailCodeSuggestion || thread.emailCodeSuggestion || null,
         commitDeduction: item?.commitDeduction || thread.commitDeduction || null
       });
       continue;
     }
 
-    // ---- 2. Analyse ----
-    const latestInbound = inbound[inbound.length - 1] || null;
-    const latestMsg = parsedMessages[parsedMessages.length - 1] || null;
-    const hasInbound = inbound.length > 0;
     const itemSource = resolveItemCodeSource(item);
-    const existingItemCode = String(item?.supplierCodeRef || '').trim().toUpperCase();
+    const existingItemCode = String(item?.supplierCodeRef || '').trim(); // EXACT casing!
     const pendingConfirmed = pending && String(thread.confirmedCode || '').trim();
-    const existingManualCode = itemSource === 'manual' ? existingItemCode : '';
-    const combinedInboundText = inbound.map((m) => `${m.subject || ''}\n${m.bodyText || ''}`).join('\n\n');
-    const rawSuggestion = hasInbound
-      ? extractSupplierCodeSuggestion(combinedInboundText, { orderCode: effectiveOrderCode, existingManualCode })
-      : { candidates: [], bestCode: '', confidence: 'none', confirmationClarity: 'none', multipleFound: false, conflictWithManual: false };
-    const suggestion = hasInbound
-      ? filterSupplierCodeSuggestionForItem(rawSuggestion, combinedInboundText, { order, item, thread })
-      : { candidates: [], bestCode: '', confidence: 'none', confirmationClarity: 'none', multipleFound: false, conflictWithManual: false, conflictWithExisting: false, contextMismatch: false, mismatchReason: '' };
+    const latestMsg = parsedMessages[parsedMessages.length - 1] || null;
+    const processedSet = new Set(
+      [
+        ...(Array.isArray(thread.processedMessageIds) ? thread.processedMessageIds : []),
+        ...(thread.lastProcessedMessageId ? [thread.lastProcessedMessageId] : [])
+      ].filter(Boolean)
+    );
+    const prevLastInternalMs = Number(thread.lastProcessedInternalDateMs) || 0;
+
+    // ---- 2. Message-ID Deduplication & Chronological Ordering (Đề 17 & Đề 18) ----
+    if (inbound.length === 0) {
+      const waitWatchStatus = existingItemCode || pendingConfirmed ? 'post_confirm_watch' : 'waiting_reply';
+      const waitReplyStatus = existingItemCode
+        ? (itemSource === 'manual' ? REPLY_CHECK_STATUSES.MANUAL_KEPT : REPLY_CHECK_STATUSES.CONFIRMED)
+        : REPLY_CHECK_STATUSES.WAITING;
+      if (isGasPoll) {
+        lightWrites.push(buildLightWatchPatch(dataEnv, thread.threadDocId, {
+          watchStatus: waitWatchStatus,
+          replyCheckStatus: waitReplyStatus,
+          lastPolledAt: nowIso,
+          watchExpiresAt,
+          updatedAt: nowIso
+        }));
+      }
+      results.push({
+        ...base,
+        inboundCount: 0,
+        replyCheckStatus: waitReplyStatus,
+        recommendedAction: 'HOLD_PENDING',
+        codeSource: itemSource,
+        supplierCodeRef: existingItemCode,
+        suggestedSupplierCode: item?.suggestedSupplierCode || '',
+        codeSuggestionBadge: item?.codeSuggestionBadge || '',
+        commitDeduction: item?.commitDeduction || thread.commitDeduction || null,
+        status: 'no_inbound_reply',
+        codeIsPaymentConfirmation: false
+      });
+      continue;
+    }
+
+    const unprocessedInbound = inbound.filter((m) => !m.gmailMessageId || !processedSet.has(m.gmailMessageId));
+    if (unprocessedInbound.length === 0) {
+      // Đề 18: Same messageId scanned repeatedly -> SKIP cleanly (0 duplicate notifications, preserves isRead!)
+      const existingReplyStatus = existingItemCode
+        ? (itemSource === 'manual' ? REPLY_CHECK_STATUSES.MANUAL_KEPT : REPLY_CHECK_STATUSES.CONFIRMED)
+        : (item?.replyCheckStatus || REPLY_CHECK_STATUSES.NEEDS_REVIEW);
+      if (isGasPoll) {
+        lightWrites.push(buildLightWatchPatch(dataEnv, thread.threadDocId, {
+          watchStatus: existingItemCode || pendingConfirmed ? 'post_confirm_watch' : 'waiting_reply',
+          replyCheckStatus: existingReplyStatus,
+          lastPolledAt: nowIso,
+          watchExpiresAt,
+          updatedAt: nowIso
+        }));
+      }
+      results.push({
+        ...base,
+        inboundCount: inbound.length,
+        dedupSkipped: true,
+        recommendedAction: 'DEDUP_SKIP',
+        replyCheckStatus: existingReplyStatus,
+        codeSource: itemSource,
+        supplierCodeRef: existingItemCode,
+        suggestedSupplierCode: item?.suggestedSupplierCode || '',
+        codeSuggestionBadge: item?.codeSuggestionBadge || '',
+        emailCodeSuggestion: item?.emailCodeSuggestion || thread.emailCodeSuggestion || null,
+        commitDeduction: item?.commitDeduction || thread.commitDeduction || null,
+        status: 'dedup_skipped',
+        codeIsPaymentConfirmation: false
+      });
+      continue;
+    }
+
+    // Process ONLY the SINGLE newest unprocessed inbound message (NEVER concatenated thread!)
+    const latestInbound = unprocessedInbound[unprocessedInbound.length - 1];
+    const latestInboundMs = Number(latestInbound?.internalDateMs) || 0;
+    const latestMsgId = String(latestInbound?.gmailMessageId || '');
+
+    // Đề 17/18 out-of-order guard: If an older stale message arrives AFTER a newer processed message
+    // AND item already has a CODE, ignore the older stale message so it NEVER triggers stale conflict/overwrite!
+    if (
+      existingItemCode
+      && prevLastInternalMs > 0
+      && latestInboundMs > 0
+      && latestInboundMs < prevLastInternalMs
+    ) {
+      const nextProcessedIds = latestMsgId
+        ? [...new Set([...processedSet, latestMsgId])].slice(-40)
+        : [...processedSet].slice(-40);
+      lightWrites.push({
+        collection: OPS_COLLECTIONS.EMAIL_THREADS,
+        docId: thread.threadDocId,
+        data: { processedMessageIds: nextProcessedIds, updatedAt: nowIso },
+        mask: ['processedMessageIds', 'updatedAt']
+      });
+      if (isGasPoll) {
+        lightWrites.push(buildLightWatchPatch(dataEnv, thread.threadDocId, {
+          watchStatus: 'post_confirm_watch',
+          lastPolledAt: nowIso,
+          processedMessageIds: nextProcessedIds,
+          watchExpiresAt,
+          updatedAt: nowIso
+        }));
+      }
+      results.push({
+        ...base,
+        inboundCount: inbound.length,
+        dedupSkipped: true,
+        staleOutOfOrderSkipped: true,
+        recommendedAction: 'DEDUP_SKIP',
+        replyCheckStatus: itemSource === 'manual' ? REPLY_CHECK_STATUSES.MANUAL_KEPT : REPLY_CHECK_STATUSES.CONFIRMED,
+        codeSource: itemSource,
+        supplierCodeRef: existingItemCode,
+        suggestedSupplierCode: item?.suggestedSupplierCode || '',
+        commitDeduction: item?.commitDeduction || thread.commitDeduction || null,
+        status: 'stale_message_skipped',
+        codeIsPaymentConfirmation: false
+      });
+      continue;
+    }
+
+    const nextProcessedIds = latestMsgId
+      ? [...new Set([...processedSet, latestMsgId])].slice(-40)
+      : [...processedSet].slice(-40);
+    const nextLastInternalMs = Math.max(prevLastInternalMs, latestInboundMs);
+    const lastSupplierReplyAt = latestInboundMs ? new Date(latestInboundMs).toISOString() : nowIso;
+
+    // ---- 3. Strict NCC Sender & Thread Verification (Đề 16) ----
+    const senderCheck = verifySupplierInboundSenderAndThread(latestInbound, {
+      thread,
+      supplier,
+      item,
+      dataEnv
+    });
+    if (!senderCheck.verified) {
+      const untrustedSuggestion = {
+        candidates: [],
+        bestCode: '',
+        confidence: 'none',
+        confirmationClarity: 'none',
+        multipleFound: false,
+        conflictWithManual: false,
+        conflictWithExisting: false,
+        contextMismatch: true,
+        mismatchReason: senderCheck.reason,
+        untrustedSender: true,
+        untrustedFrom: senderCheck.senderEmail || sanitizeOpsText(latestInbound.from || '', 200),
+        recommendedAction: 'REJECT_UNTRUSTED_SENDER',
+        sourceMessageId: latestMsgId,
+        evidenceSnippet: sanitizeOpsText(latestInbound.snippet || latestInbound.bodyText || '', 220),
+        extractedAt: nowIso,
+        syncedBy: actor.email
+      };
+      if (!pending && item) {
+        lightWrites.push({
+          collection: OPS_COLLECTIONS.ORDER_ITEMS,
+          docId: effectiveItemId,
+          data: {
+            emailCodeSuggestion: untrustedSuggestion,
+            replyCheckStatus: existingItemCode
+              ? (itemSource === 'manual' ? REPLY_CHECK_STATUSES.MANUAL_KEPT : REPLY_CHECK_STATUSES.CONFIRMED)
+              : REPLY_CHECK_STATUSES.NEEDS_REVIEW,
+            lastSupplierReplyAt,
+            updatedAt: nowIso
+          },
+          mask: ['emailCodeSuggestion', 'replyCheckStatus', 'lastSupplierReplyAt', 'updatedAt']
+        });
+      }
+      lightWrites.push({
+        collection: OPS_COLLECTIONS.EMAIL_THREADS,
+        docId: thread.threadDocId,
+        data: {
+          processedMessageIds: nextProcessedIds,
+          lastProcessedMessageId: latestMsgId || thread.lastProcessedMessageId || '',
+          lastProcessedInternalDateMs: nextLastInternalMs,
+          updatedAt: nowIso
+        },
+        mask: ['processedMessageIds', 'lastProcessedMessageId', 'lastProcessedInternalDateMs', 'updatedAt']
+      });
+      if (isGasPoll) {
+        lightWrites.push(buildLightWatchPatch(dataEnv, thread.threadDocId, {
+          watchStatus: existingItemCode || pendingConfirmed ? 'post_confirm_watch' : 'waiting_reply',
+          replyCheckStatus: REPLY_CHECK_STATUSES.NEEDS_REVIEW,
+          lastPolledAt: nowIso,
+          lastProcessedMessageId: latestMsgId || thread.lastProcessedMessageId || '',
+          lastProcessedInternalDateMs: nextLastInternalMs,
+          processedMessageIds: nextProcessedIds,
+          watchExpiresAt,
+          updatedAt: nowIso
+        }));
+      }
+      results.push({
+        ...base,
+        inboundCount: inbound.length,
+        replyCheckStatus: REPLY_CHECK_STATUSES.NEEDS_REVIEW,
+        recommendedAction: 'REJECT_UNTRUSTED_SENDER',
+        untrustedSender: true,
+        untrustedReason: senderCheck.reason,
+        emailCodeSuggestion: untrustedSuggestion,
+        codeSource: itemSource,
+        supplierCodeRef: existingItemCode,
+        commitDeduction: item?.commitDeduction || thread.commitDeduction || null,
+        status: 'untrusted_sender_rejected',
+        codeIsPaymentConfirmation: false
+      });
+      continue;
+    }
+
+    // ---- 4. 6-Stage Analysis of ONLY the Newest Unprocessed Message ----
+    let suggestion = analyzeSupplierInboundMessage(latestInbound, {
+      order,
+      item,
+      thread,
+      supplier
+    });
+
+    // ---- 5. Đề 14 — 3-Tier Zero-Storage Attachment Pipeline (Pure-JS PDF -> GAS OCR Relay -> Fail-Closed) ----
+    let ocrQueuedJobId = '';
+    let attachmentSourceMeta = null;
+    const eligibleAtts = filterConfirmationAttachments(latestInbound.attachments || []);
+    if (
+      !suggestion.bestCode
+      && suggestion.intent !== SUPPLIER_EMAIL_INTENTS.CANCEL_OR_HOLD
+      && suggestion.intent !== SUPPLIER_EMAIL_INTENTS.PAYMENT_RECEIPT
+      && eligibleAtts.length > 0
+    ) {
+      for (const att of eligibleAtts) {
+        // Tier 1: Pure-JS PDF text extraction (FlateDecode + /Encrypt guard)
+        if (att.isPdf) {
+          let pdfBytes = null;
+          if (att.inlineDataBase64) {
+            try {
+              const cleanB64 = String(att.inlineDataBase64).replace(/-/g, '+').replace(/_/g, '/');
+              const binStr = atob(cleanB64);
+              pdfBytes = new Uint8Array(binStr.length);
+              for (let bi = 0; bi < binStr.length; bi += 1) pdfBytes[bi] = binStr.charCodeAt(bi);
+            } catch {
+              pdfBytes = null;
+            }
+          } else if (att.attachmentId && activeAccessToken) {
+            try {
+              const fetchedAtt = await gmailGetAttachment(
+                activeAccessToken,
+                latestMsgId,
+                att.attachmentId,
+                { maxBytes: OCR_JOB_MAX_BYTES },
+                fetcher
+              );
+              pdfBytes = fetchedAtt.bytes;
+            } catch (attErr) {
+              attachmentSourceMeta = {
+                filename: att.filename,
+                mimeType: att.mimeType,
+                page: 0,
+                status: 'fetch_failed',
+                errorCode: attErr?.code || 'ATTACHMENT_FETCH_FAILED'
+              };
+              continue;
+            }
+          }
+
+          if (pdfBytes && pdfBytes.byteLength > 0) {
+            const pdfRes = await extractTextFromPdfBytesPureJs(pdfBytes);
+            if (pdfRes.encrypted) {
+              // Tier 1 /Encrypt guard -> Fail-Closed Chờ CODE immediately!
+              attachmentSourceMeta = {
+                filename: att.filename,
+                mimeType: att.mimeType,
+                page: 0,
+                status: 'encrypted_locked',
+                errorCode: 'PDF_ENCRYPTED'
+              };
+              suggestion = {
+                ...suggestion,
+                bestCode: '',
+                recommendedAction: 'HOLD_PENDING',
+                confirmationClarity: 'ambiguous',
+                mismatchReason: 'PDF_ENCRYPTED',
+                sourceAttachment: attachmentSourceMeta
+              };
+              break;
+            }
+            if (pdfRes.ok && !pdfRes.needsOcr && pdfRes.text.trim()) {
+              const pdfAnalysis = analyzeSupplierInboundMessage(
+                {
+                  ...latestInbound,
+                  bodyText: pdfRes.text,
+                  bodyHtml: ''
+                },
+                {
+                  order,
+                  item,
+                  thread,
+                  supplier,
+                  sourceAttachment: {
+                    filename: att.filename,
+                    mimeType: att.mimeType,
+                    page: 1,
+                    pageCount: pdfRes.pageCount || 1,
+                    method: 'pure_js_pdf',
+                    status: 'extracted'
+                  }
+                }
+              );
+              attachmentSourceMeta = pdfAnalysis.sourceAttachment;
+              if (pdfAnalysis.bestCode) {
+                suggestion = pdfAnalysis;
+                break;
+              }
+            }
+            // Scanned PDF (pdfRes.needsOcr === true) falls through to Tier 2 OCR Relay below!
+          }
+        }
+
+        // Tier 2: Enqueue Zero-Storage OCR Job (metadata ONLY in ops_ocr_jobs, 0 binary stored!)
+        if (att.attachmentId && (att.size === 0 || att.size <= OCR_JOB_MAX_BYTES)) {
+          const jobId = cleanOpsDocId(
+            `ocr_${dataEnv}_${thread.threadDocId}_${latestMsgId}_${att.partId || '0'}`,
+            120
+          );
+          ocrQueuedJobId = jobId;
+          attachmentSourceMeta = {
+            filename: att.filename,
+            mimeType: att.mimeType,
+            sizeBytes: att.size || 0,
+            page: 0,
+            method: 'gas_drive_ocr',
+            status: 'ocr_queued',
+            jobId
+          };
+          lightWrites.push({
+            collection: OPS_OCR_JOBS_COLLECTION,
+            docId: jobId,
+            data: {
+              jobId,
+              dataEnv,
+              threadDocId: thread.threadDocId,
+              orderCode: effectiveOrderCode,
+              itemId: effectiveItemId,
+              serviceItemId: effectiveItemId,
+              mailboxEmail,
+              gmailThreadId: thread.gmailThreadId || '',
+              gmailMessageId: latestMsgId,
+              attachmentId: att.attachmentId,
+              filename: sanitizeOpsText(att.filename, 180),
+              mimeType: sanitizeOpsText(att.mimeType, 80),
+              sizeBytes: att.size || 0,
+              senderEmail: senderCheck.senderEmail,
+              subject: sanitizeOpsText(latestInbound.subject || '', 240),
+              status: 'pending',
+              attempts: 0,
+              maxAttempts: OCR_JOB_MAX_ATTEMPTS,
+              leaseUntilMs: 0,
+              createdAt: nowIso,
+              updatedAt: nowIso
+            },
+            mask: [
+              'jobId', 'dataEnv', 'threadDocId', 'orderCode', 'itemId', 'serviceItemId',
+              'mailboxEmail', 'gmailThreadId', 'gmailMessageId', 'attachmentId', 'filename',
+              'mimeType', 'sizeBytes', 'senderEmail', 'subject', 'status', 'attempts',
+              'maxAttempts', 'leaseUntilMs', 'createdAt', 'updatedAt'
+            ]
+          });
+          suggestion = {
+            ...suggestion,
+            recommendedAction: 'HOLD_PENDING',
+            sourceAttachment: attachmentSourceMeta
+          };
+          break;
+        } else if (att.size > OCR_JOB_MAX_BYTES) {
+          // Tier 3: Oversize attachment -> Fail-Closed Chờ CODE
+          attachmentSourceMeta = {
+            filename: att.filename,
+            mimeType: att.mimeType,
+            sizeBytes: att.size,
+            page: 0,
+            status: 'oversize_skipped',
+            errorCode: 'ATTACHMENT_TOO_LARGE_FOR_OCR'
+          };
+          suggestion = {
+            ...suggestion,
+            recommendedAction: 'HOLD_PENDING',
+            mismatchReason: 'ATTACHMENT_TOO_LARGE_FOR_OCR',
+            sourceAttachment: attachmentSourceMeta
+          };
+        }
+      }
+    }
+
     const emailCodeSuggestion = {
+      intent: suggestion.intent,
+      recommendedAction: suggestion.recommendedAction,
       candidates: suggestion.candidates,
+      rejectedCandidates: suggestion.rejectedCandidates || [],
       bestCode: suggestion.bestCode,
       confidence: suggestion.confidence,
       confirmationClarity: suggestion.confirmationClarity,
       multipleFound: suggestion.multipleFound,
       conflictWithManual: suggestion.conflictWithManual,
       conflictWithExisting: Boolean(suggestion.conflictWithExisting),
+      keepExistingCode: suggestion.keepExistingCode || '',
       contextMismatch: Boolean(suggestion.contextMismatch),
       mismatchReason: suggestion.mismatchReason || '',
-      sourceMessageId: latestInbound?.gmailMessageId || '',
+      conditionalConfirmation: Boolean(suggestion.conditionalConfirmation),
+      conditionalNote: suggestion.conditionalNote || '',
+      evidenceSnippet: suggestion.evidenceSnippet || sanitizeOpsText(latestInbound.snippet || '', 240),
+      verifiedSenderEmail: senderCheck.senderEmail,
+      sourceMessageId: latestMsgId,
+      sourceAttachment: suggestion.sourceAttachment || attachmentSourceMeta || null,
+      ocrPending: Boolean(ocrQueuedJobId),
+      ocrJobId: ocrQueuedJobId,
       extractedAt: nowIso,
       syncedBy: actor.email
     };
-    const lastSupplierReplyAt = latestInbound?.internalDateMs ? new Date(latestInbound.internalDateMs).toISOString() : nowIso;
 
     const metaPatches = [];
-    if (!pending && item && hasInbound) {
+    if (!pending && item) {
       metaPatches.push({
         collection: OPS_COLLECTIONS.ORDER_ITEMS,
         docId: effectiveItemId,
@@ -4025,34 +5072,44 @@ async function processSupplierReplyThreads({
         mask: ['emailCodeSuggestion', 'lastSupplierReplyAt', 'updatedAt']
       });
     }
+    const threadMetaData = {
+      processedMessageIds: nextProcessedIds,
+      lastProcessedMessageId: latestMsgId || thread.lastProcessedMessageId || '',
+      lastProcessedInternalDateMs: nextLastInternalMs,
+      lastInboundAt: lastSupplierReplyAt,
+      lastInboundSnippet: sanitizeOpsText(latestInbound?.snippet || '', 300),
+      updatedAt: nowIso
+    };
     if (latestMsg) {
       const allRefs = parsedMessages.map((m) => m.rfcMessageId).filter(Boolean).join(' ');
-      metaPatches.push({
-        collection: OPS_COLLECTIONS.EMAIL_THREADS,
-        docId: thread.threadDocId,
-        data: {
-          lastGmailMessageId: latestMsg.gmailMessageId || thread.lastGmailMessageId || '',
-          lastRfcMessageId: latestMsg.rfcMessageId || thread.lastRfcMessageId || '',
-          references: allRefs || thread.references || '',
-          messageCount: parsedMessages.length,
-          lastInboundAt: latestInbound?.internalDateMs ? new Date(latestInbound.internalDateMs).toISOString() : (thread.lastInboundAt || ''),
-          lastInboundSnippet: sanitizeOpsText(latestInbound?.snippet || '', 300),
-          updatedAt: nowIso
-        },
-        mask: ['lastGmailMessageId', 'lastRfcMessageId', 'references', 'messageCount', 'lastInboundAt', 'lastInboundSnippet', 'updatedAt']
-      });
+      threadMetaData.lastGmailMessageId = latestMsg.gmailMessageId || thread.lastGmailMessageId || '';
+      threadMetaData.lastRfcMessageId = latestMsg.rfcMessageId || thread.lastRfcMessageId || '';
+      threadMetaData.references = allRefs || thread.references || '';
+      threadMetaData.messageCount = parsedMessages.length;
     }
+    metaPatches.push({
+      collection: OPS_COLLECTIONS.EMAIL_THREADS,
+      docId: thread.threadDocId,
+      data: threadMetaData,
+      mask: Object.keys(threadMetaData)
+    });
 
     const result = {
       ...base,
       inboundCount: inbound.length,
+      intent: suggestion.intent,
+      recommendedAction: suggestion.recommendedAction,
       emailCodeSuggestion,
+      verifiedSenderEmail: senderCheck.senderEmail,
+      ocrQueuedJobId,
+      sourceAttachment: emailCodeSuggestion.sourceAttachment,
       codeSource: itemSource,
-      supplierCodeRef: item?.supplierCodeRef || '',
+      supplierCodeRef: existingItemCode,
       suggestedSupplierCode: item?.suggestedSupplierCode || '',
       codeSuggestionBadge: item?.codeSuggestionBadge || '',
+      itemStatus: item?.itemStatus,
       commitDeduction: item?.commitDeduction || thread.commitDeduction || null,
-      status: hasInbound ? 'synced' : 'no_inbound_reply',
+      status: 'synced',
       codeIsPaymentConfirmation: false
     };
 
@@ -4062,7 +5119,10 @@ async function processSupplierReplyThreads({
         watchStatus,
         replyCheckStatus,
         lastPolledAt: nowIso,
-        lastProcessedMessageId: latestInbound?.gmailMessageId || thread.lastProcessedMessageId || '',
+        lastProcessedMessageId: latestMsgId || thread.lastProcessedMessageId || '',
+        lastProcessedInternalDateMs: nextLastInternalMs,
+        processedMessageIds: nextProcessedIds,
+        watchExpiresAt,
         updatedAt: nowIso
       }));
     };
@@ -4076,29 +5136,127 @@ async function processSupplierReplyThreads({
         });
       }
     };
-
     const targetSalesEmail = normalizeValidEmail(
       order?.salesEmail || thread.salesEmail || order?.createdByEmail || thread.actualActorLoginEmail || ''
     );
-    const pushPendingSuggestionAndBell = (suggestedCode) => {
-      if (!pending && item && suggestedCode && suggestedCode !== existingItemCode) {
+
+    // ---- 6. Intent-based action routing ----
+    // A) Đề 11: CANCEL_OR_HOLD -> keep existing CODE untouched, record codeCancelAlert & alert Sales!
+    if (suggestion.intent === SUPPLIER_EMAIL_INTENTS.CANCEL_OR_HOLD) {
+      result.replyCheckStatus = REPLY_CHECK_STATUSES.NEEDS_REVIEW;
+      result.recommendedAction = suggestion.recommendedAction || 'ALERT_CANCEL_REVIEW';
+      const cancelAlert = {
+        active: true,
+        intent: suggestion.intent,
+        messageId: latestMsgId,
+        from: senderCheck.senderEmail,
+        subject: sanitizeOpsText(latestInbound.subject || '', 240),
+        snippet: emailCodeSuggestion.evidenceSnippet,
+        detectedAt: nowIso
+      };
+      result.codeCancelAlert = cancelAlert;
+      lightWrites.push(...metaPatches);
+      if (!pending && item) {
         lightWrites.push({
           collection: OPS_COLLECTIONS.ORDER_ITEMS,
           docId: effectiveItemId,
           data: {
-            suggestedSupplierCode: suggestedCode,
-            codeSuggestionPending: true,
+            codeCancelAlert: cancelAlert,
+            replyCheckStatus: REPLY_CHECK_STATUSES.NEEDS_REVIEW,
             updatedAt: nowIso
           },
-          mask: ['suggestedSupplierCode', 'codeSuggestionPending', 'updatedAt']
+          mask: ['codeCancelAlert', 'replyCheckStatus', 'updatedAt']
         });
-        result.suggestedSupplierCode = suggestedCode;
+        const cancelBell = buildCodeCancelAlertBellNotificationDoc({
+          dataEnv,
+          orderCode: effectiveOrderCode,
+          itemId: effectiveItemId,
+          messageId: latestMsgId,
+          supplierName: item.supplierName || item.title || thread.supplierName || '',
+          targetSalesEmail,
+          branchCode: order?.branchCode || thread.branchCode || '',
+          actor,
+          snippet: emailCodeSuggestion.evidenceSnippet,
+          nowIso
+        });
+        if (cancelBell) {
+          lightWrites.push({
+            collection: OPS_COLLECTIONS.NOTIFICATIONS,
+            docId: cancelBell.notificationId,
+            data: cancelBell,
+            mask: Object.keys(cancelBell)
+          });
+          result.bellNotificationId = cancelBell.notificationId;
+          result.salesAlertEmail = targetSalesEmail;
+        }
+      }
+      pushWatch('post_confirm_watch', REPLY_CHECK_STATUSES.NEEDS_REVIEW);
+      results.push(result);
+      continue;
+    }
+
+    // B) Đề 09 & Đề 10: PAYMENT_RECEIPT ONLY -> never create new CODE, keep existing state!
+    if (suggestion.intent === SUPPLIER_EMAIL_INTENTS.PAYMENT_RECEIPT) {
+      result.replyCheckStatus = existingItemCode
+        ? (itemSource === 'manual' ? REPLY_CHECK_STATUSES.MANUAL_KEPT : REPLY_CHECK_STATUSES.CONFIRMED)
+        : REPLY_CHECK_STATUSES.WAITING;
+      result.recommendedAction = 'IGNORE_PAYMENT_ONLY';
+      lightWrites.push(...metaPatches);
+      pushWatch(existingItemCode || pendingConfirmed ? 'post_confirm_watch' : 'waiting_reply', result.replyCheckStatus);
+      results.push(result);
+      continue;
+    }
+
+    // C) Existing CODE present (manual or email_suggested) -> NEVER overwrite!
+    //    If newer email brings a DIFFERENT clear CODE (Đề 17), record conflict alert + history + Sales bell!
+    if (existingItemCode || pendingConfirmed) {
+      const keptCode = existingItemCode || String(thread.confirmedCode || '').trim();
+      result.replyCheckStatus = itemSource === 'manual' ? REPLY_CHECK_STATUSES.MANUAL_KEPT : REPLY_CHECK_STATUSES.CONFIRMED;
+      result.supplierCodeRef = keptCode;
+      if (!pending && item && suggestion.confirmationClarity === 'clear' && suggestion.bestCode && suggestion.bestCode !== keptCode) {
+        const incomingCode = suggestion.bestCode;
+        const conflictAlert = {
+          active: true,
+          existingCode: keptCode,
+          incomingCode,
+          messageId: latestMsgId,
+          from: senderCheck.senderEmail,
+          subject: sanitizeOpsText(latestInbound.subject || '', 240),
+          snippet: emailCodeSuggestion.evidenceSnippet,
+          detectedAt: nowIso
+        };
+        const nextHistory = appendSupplierCodeHistoryEntry(item.supplierCodeHistory, {
+          action: 'incoming_code_conflict',
+          previousCode: keptCode,
+          incomingCode,
+          keptCode,
+          source: 'email_conflict',
+          messageId: latestMsgId,
+          from: senderCheck.senderEmail,
+          at: nowIso
+        });
+        lightWrites.push({
+          collection: OPS_COLLECTIONS.ORDER_ITEMS,
+          docId: effectiveItemId,
+          data: {
+            suggestedSupplierCode: incomingCode,
+            codeSuggestionPending: true,
+            codeConflictAlert: conflictAlert,
+            supplierCodeHistory: nextHistory,
+            updatedAt: nowIso
+          },
+          mask: ['suggestedSupplierCode', 'codeSuggestionPending', 'codeConflictAlert', 'supplierCodeHistory', 'updatedAt']
+        });
+        result.recommendedAction = 'ALERT_CONFLICT_KEEP_EXISTING';
+        result.suggestedSupplierCode = incomingCode;
         result.codeSuggestionPending = true;
+        result.codeConflictAlert = conflictAlert;
         const bellDoc = buildCodeVerificationBellNotificationDoc({
           dataEnv,
           orderCode: effectiveOrderCode,
           itemId: effectiveItemId,
-          suggestedCode,
+          suggestedCode: incomingCode,
+          existingCode: keptCode,
           supplierName: item.supplierName || item.title || thread.supplierName || '',
           targetSalesEmail,
           branchCode: order?.branchCode || thread.branchCode || '',
@@ -4117,48 +5275,19 @@ async function processSupplierReplyThreads({
           result.salesAlertEmail = targetSalesEmail;
         }
       }
-    };
-
-    if (itemSource === 'manual') {
-      result.replyCheckStatus = REPLY_CHECK_STATUSES.MANUAL_KEPT;
-      lightWrites.push(...metaPatches);
-      if (hasInbound && suggestion.bestCode && suggestion.bestCode !== existingItemCode) {
-        pushPendingSuggestionAndBell(suggestion.bestCode);
-      }
-      pushItemStatus(result.replyCheckStatus);
-      pushWatch('manual_kept', result.replyCheckStatus);
-      results.push(result);
-      continue;
-    }
-
-    if (itemSource === 'email_suggested' || pendingConfirmed) {
-      result.replyCheckStatus = REPLY_CHECK_STATUSES.CONFIRMED;
-      result.codeSource = 'email_suggested';
-      if (pendingConfirmed) {
-        result.supplierCodeRef = thread.confirmedCode;
-        result.commitDeduction = thread.commitDeduction || null;
-      } else if (hasInbound && suggestion.bestCode && suggestion.bestCode !== existingItemCode) {
-        // NEVER overwrite an existing CODE even when previous source was email_suggested!
-        pushPendingSuggestionAndBell(suggestion.bestCode);
-      }
-      lightWrites.push(...metaPatches);
-      pushWatch('confirmed', result.replyCheckStatus);
-      results.push(result);
-      continue;
-    }
-
-    if (!hasInbound) {
-      result.replyCheckStatus = REPLY_CHECK_STATUSES.WAITING;
       lightWrites.push(...metaPatches);
       pushItemStatus(result.replyCheckStatus);
-      pushWatch('waiting_reply', result.replyCheckStatus);
+      // POST-CONFIRM WATCH: keep polling until checkOut + 3 days!
+      pushWatch('post_confirm_watch', result.replyCheckStatus);
       results.push(result);
       continue;
     }
 
+    // D) Empty CODE, not clear (ambiguous / no code / OCR queued / encrypted PDF) -> Chờ CODE!
     const isClear = suggestion.confirmationClarity === 'clear' && Boolean(suggestion.bestCode);
     if (!isClear) {
       result.replyCheckStatus = REPLY_CHECK_STATUSES.NEEDS_REVIEW;
+      result.recommendedAction = 'HOLD_PENDING';
       lightWrites.push(...metaPatches);
       if (pending) {
         lightWrites.push({
@@ -4176,7 +5305,6 @@ async function processSupplierReplyThreads({
     }
 
     if (confirmJobs.length >= maxConfirmJobs) {
-      // Deferred to the next call (keeps oldest lastPolledAt so it is picked first next time)
       result.replyCheckStatus = REPLY_CHECK_STATUSES.WAITING;
       result.deferred = true;
       results.push(result);
@@ -4193,19 +5321,30 @@ async function processSupplierReplyThreads({
       suggestion,
       emailCodeSuggestion,
       latestInbound,
-      supplierCodeHint: item?.supplierCode || thread.supplierCode || '',
+      processedMessageIds: nextProcessedIds,
+      lastProcessedInternalDateMs: nextLastInternalMs,
       metaPatches
     });
   }
 
-  // ---- 3. Execute confirm jobs (1 transaction each; keeps order-index writes isolated) ----
+  // ---- 7. Execute CODE suggestion jobs (1 safe transaction each; 0 itemStatus/Commit mutation) ----
   for (const job of confirmJobs) {
     const target = results[job.resultIndex];
     let out;
     try {
       out = job.pending
         ? await autoConfirmPendingThreadInTx({
-          env, saToken, actor, fetcher, thread: job.thread, dataEnv: job.dataEnv, suggestion: job.suggestion, emailCodeSuggestion: job.emailCodeSuggestion, nowIso
+          env,
+          saToken,
+          actor,
+          fetcher,
+          thread: job.thread,
+          dataEnv: job.dataEnv,
+          suggestion: job.suggestion,
+          emailCodeSuggestion: job.emailCodeSuggestion,
+          nowIso,
+          processedMessageIds: job.processedMessageIds,
+          lastProcessedInternalDateMs: job.lastProcessedInternalDateMs
         })
         : await autoConfirmItemInTx({
           env,
@@ -4220,7 +5359,8 @@ async function processSupplierReplyThreads({
           emailCodeSuggestion: job.emailCodeSuggestion,
           latestInbound: job.latestInbound,
           nowIso,
-          supplierCodeHint: job.supplierCodeHint
+          processedMessageIds: job.processedMessageIds,
+          lastProcessedInternalDateMs: job.lastProcessedInternalDateMs
         });
     } catch (err) {
       out = { replyCheckStatus: REPLY_CHECK_STATUSES.SYNC_ERROR, error: err?.code || err?.message || 'AUTO_CONFIRM_FAILED' };
@@ -4228,16 +5368,18 @@ async function processSupplierReplyThreads({
     if (out.wrote) confirmedWrites += 1;
     Object.assign(target, {
       replyCheckStatus: out.replyCheckStatus,
+      recommendedAction: out.recommendedAction || target.recommendedAction,
       codeSource: out.codeSource ?? target.codeSource,
       supplierCodeSource: out.supplierCodeSource ?? target.supplierCodeSource,
       codeSuggestionBadge: out.codeSuggestionBadge ?? target.codeSuggestionBadge,
       supplierCodeRef: out.supplierCodeRef ?? target.supplierCodeRef,
       suggestedSupplierCode: out.suggestedSupplierCode ?? target.suggestedSupplierCode,
       codeSuggestionPending: out.codeSuggestionPending ?? target.codeSuggestionPending,
+      codeConflictAlert: out.codeConflictAlert ?? target.codeConflictAlert,
       bellNotificationId: out.bellNotificationId || target.bellNotificationId || '',
       salesAlertEmail: out.salesAlertEmail || target.salesAlertEmail || '',
       commitDeduction: out.commitDeduction ?? target.commitDeduction,
-      itemStatus: out.itemStatus || undefined,
+      itemStatus: out.itemStatus ?? target.itemStatus,
       error: out.error || undefined,
       reason: out.reason || undefined
     });
@@ -4247,16 +5389,18 @@ async function processSupplierReplyThreads({
       lightWrites.push(...job.metaPatches);
       if (isGasPoll && out.replyCheckStatus !== REPLY_CHECK_STATUSES.SYNC_ERROR) {
         lightWrites.push(buildLightWatchPatch(job.dataEnv, job.thread.threadDocId, {
-          watchStatus: out.replyCheckStatus === REPLY_CHECK_STATUSES.MANUAL_KEPT ? 'manual_kept' : 'waiting_reply',
+          watchStatus: out.replyCheckStatus === REPLY_CHECK_STATUSES.MANUAL_KEPT ? 'post_confirm_watch' : 'waiting_reply',
           replyCheckStatus: out.replyCheckStatus,
           lastPolledAt: nowIso,
+          processedMessageIds: job.processedMessageIds,
+          lastProcessedInternalDateMs: job.lastProcessedInternalDateMs,
           updatedAt: nowIso
         }));
       }
     }
   }
 
-  // ---- 4. Light patches: ONE transaction (begin + commit only) ----
+  // ---- 8. Light patches: ONE transaction (begin + commit only) ----
   let updatedCount = confirmedWrites;
   if (lightWrites.length > 0) {
     await runFirestoreTransaction(env, saToken, async (tx) => {
@@ -4369,7 +5513,9 @@ async function handleSyncSupplierReplies({ env, saToken, actor, config, body, fe
   });
 }
 
-async function listGasWatchCandidates(env, saToken, fetcher, scanLimit = 60) {
+const ACTIVE_WATCH_STATUSES = new Set(['waiting_reply', 'post_confirm_watch', 'confirmed', 'manual_kept']);
+
+async function listGasWatchCandidates(env, saToken, fetcher, scanLimit = 80) {
   const out = [];
   try {
     const res = await fetcher(`${fsBaseUrl(env)}:runQuery`, {
@@ -4378,7 +5524,22 @@ async function listGasWatchCandidates(env, saToken, fetcher, scanLimit = 60) {
       body: JSON.stringify({
         structuredQuery: {
           from: [{ collectionId: OPS_COLLECTIONS.LOOKUP_INDEX }],
-          where: { fieldFilter: { field: { fieldPath: 'watchStatus' }, op: 'EQUAL', value: { stringValue: 'waiting_reply' } } },
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'watchStatus' },
+              op: 'IN',
+              value: {
+                arrayValue: {
+                  values: [
+                    { stringValue: 'waiting_reply' },
+                    { stringValue: 'post_confirm_watch' },
+                    { stringValue: 'confirmed' },
+                    { stringValue: 'manual_kept' }
+                  ]
+                }
+              }
+            }
+          },
           limit: scanLimit
         }
       })
@@ -4395,7 +5556,7 @@ async function listGasWatchCandidates(env, saToken, fetcher, scanLimit = 60) {
     // fall through to bounded list fallback
   }
   const listed = await fsListCollection(env, saToken, OPS_COLLECTIONS.LOOKUP_INDEX, { pageSize: 300 }, fetcher).catch(() => ({ docs: [] }));
-  return (listed.docs || []).filter((d) => String(d.id || '').startsWith('watch__') && d.data?.watchStatus === 'waiting_reply');
+  return (listed.docs || []).filter((d) => String(d.id || '').startsWith('watch__') && ACTIVE_WATCH_STATUSES.has(String(d.data?.watchStatus || '')));
 }
 
 function watchDocToThread(doc) {
@@ -4415,15 +5576,365 @@ function watchDocToThread(doc) {
     gmailThreadId: String(d.gmailThreadId || ''),
     lastRfcMessageId: String(d.lastRfcMessageId || ''),
     references: String(d.references || ''),
+    to: String(d.to || ''),
+    cc: Array.isArray(d.cc) ? d.cc : [],
     senderCompanyEmail: String(d.senderCompanyEmail || ''),
     supplierCode: String(d.supplierCode || ''),
     pendingAttach: d.pendingAttach === true,
     dataEnv: d.dataEnv === 'live' ? 'live' : 'pilot',
     deliveryMode: d.simulated === true ? 'PILOT_SIMULATED' : '',
+    watchStatus: String(d.watchStatus || 'waiting_reply'),
     lastPolledAt: String(d.lastPolledAt || ''),
     lastProcessedMessageId: String(d.lastProcessedMessageId || ''),
+    lastProcessedInternalDateMs: Number(d.lastProcessedInternalDateMs) || 0,
+    processedMessageIds: Array.isArray(d.processedMessageIds) ? d.processedMessageIds : [],
     watchExpiresAt: String(d.watchExpiresAt || '')
   };
+}
+
+/**
+ * Đề 14 Tier 2 — Claim pending or lease-expired OCR jobs (120s lease, max 3 attempts, 0 binary stored).
+ */
+async function handleGasClaimOcrJobs({ env, saToken, body, fetcher }) {
+  const limit = Math.min(3, Math.max(1, Math.floor(Number(body?.limit) || 2)));
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const leaseUntilMs = nowMs + OCR_JOB_LEASE_MS;
+
+  const listed = await fsListCollection(env, saToken, OPS_OCR_JOBS_COLLECTION, { pageSize: 100 }, fetcher).catch(() => ({ docs: [] }));
+  const eligible = [];
+  for (const doc of (listed.docs || [])) {
+    const d = doc?.data;
+    if (!d || typeof d !== 'object') continue;
+    const status = String(d.status || '');
+    const attempts = Math.max(0, Number(d.attempts) || 0);
+    const maxAttempts = Math.max(1, Number(d.maxAttempts) || OCR_JOB_MAX_ATTEMPTS);
+    if (attempts >= maxAttempts) continue;
+    const isPending = status === 'pending';
+    const isExpiredLease = status === 'leased' && (Number(d.leaseUntilMs) || 0) < nowMs;
+    if (isPending || isExpiredLease) {
+      eligible.push({ jobId: doc.id, ...d });
+    }
+  }
+  eligible.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+  const picked = eligible.slice(0, limit);
+  if (!picked.length) {
+    return jsonResponse({ ok: true, jobs: [], count: 0 });
+  }
+
+  const claimed = [];
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    const snaps = await tx.batchGet(picked.map((j) => fsDocName(env, OPS_OCR_JOBS_COLLECTION, j.jobId)));
+    for (const j of picked) {
+      const snap = snaps.get(fsDocName(env, OPS_OCR_JOBS_COLLECTION, j.jobId));
+      const cur = snap?.exists ? snap.data : null;
+      if (!cur) continue;
+      const curAttempts = Math.max(0, Number(cur.attempts) || 0);
+      const curMax = Math.max(1, Number(cur.maxAttempts) || OCR_JOB_MAX_ATTEMPTS);
+      const canClaim = curAttempts < curMax && (cur.status === 'pending' || (cur.status === 'leased' && (Number(cur.leaseUntilMs) || 0) < nowMs));
+      if (!canClaim) continue;
+      const nextAttempts = curAttempts + 1;
+      tx.set(OPS_OCR_JOBS_COLLECTION, j.jobId, {
+        status: 'leased',
+        attempts: nextAttempts,
+        leaseUntilMs,
+        leasedAt: nowIso,
+        updatedAt: nowIso
+      }, { updateMask: ['status', 'attempts', 'leaseUntilMs', 'leasedAt', 'updatedAt'] });
+      claimed.push({
+        jobId: j.jobId,
+        filename: cur.filename || '',
+        mimeType: cur.mimeType || 'application/pdf',
+        sizeBytes: Number(cur.sizeBytes) || 0,
+        attempts: nextAttempts,
+        leaseUntilMs
+      });
+    }
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, jobs: claimed, count: claimed.length, leaseMs: OCR_JOB_LEASE_MS });
+}
+
+/**
+ * Đề 14 Tier 2 — Stream attachment binary directly from Gmail to GAS (HMAC + leased jobId, ZERO permanent storage).
+ */
+async function handleGasFetchOcrBlob({ env, saToken, body, fetcher }) {
+  const jobId = cleanOpsDocId(body?.jobId || '', 120);
+  if (!jobId) {
+    return jsonResponse({ ok: false, error: 'OCR_JOB_ID_REQUIRED' }, 400);
+  }
+  const jobSnap = await fsGetDoc(env, saToken, OPS_OCR_JOBS_COLLECTION, jobId, fetcher).catch(() => null);
+  const job = jobSnap?.data;
+  if (!job) {
+    return jsonResponse({ ok: false, error: 'OCR_JOB_NOT_FOUND' }, 404);
+  }
+  const nowMs = Date.now();
+  if (job.status !== 'leased' || (Number(job.leaseUntilMs) || 0) < nowMs) {
+    return jsonResponse({ ok: false, error: 'OCR_JOB_LEASE_INVALID' }, 409);
+  }
+
+  const mailboxEmail = String(job.mailboxEmail || '').trim().toLowerCase();
+  const credSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.MAIL_CREDENTIALS, mailboxEmail, fetcher).catch(() => null);
+  if (!credSnap?.data?.encryptedTokens) {
+    return jsonResponse({ ok: false, error: 'MAILBOX_CREDENTIAL_MISSING' }, 404);
+  }
+  const refreshed = await getRefreshedMailboxAccessToken(env, saToken, { companyEmail: mailboxEmail, ...credSnap.data }, fetcher);
+  const attRes = await gmailGetAttachment(
+    refreshed.accessToken,
+    job.gmailMessageId,
+    job.attachmentId,
+    { maxBytes: OCR_JOB_MAX_BYTES },
+    fetcher
+  );
+
+  if (String(body?.responseFormat || '').toLowerCase() === 'json') {
+    let bin = '';
+    for (let i = 0; i < attRes.bytes.length; i += 1) bin += String.fromCharCode(attRes.bytes[i]);
+    return jsonResponse({
+      ok: true,
+      jobId,
+      filename: job.filename || '',
+      mimeType: job.mimeType || 'application/octet-stream',
+      sizeBytes: attRes.bytes.byteLength,
+      dataBase64: btoa(bin)
+    });
+  }
+
+  return new Response(attRes.bytes, {
+    status: 200,
+    headers: {
+      'Content-Type': job.mimeType || 'application/octet-stream',
+      'Cache-Control': 'private, no-store',
+      'X-TT-Ocr-Job-Id': jobId,
+      'X-TT-Ocr-Filename': sanitizeOpsText(job.filename || 'attachment', 160),
+      'X-TT-Ocr-MimeType': sanitizeOpsText(job.mimeType || 'application/octet-stream', 80)
+    }
+  });
+}
+
+/**
+ * Đề 14 Tier 2/3 — Receive extracted OCR text from GAS Drive REST v3, re-read ops_order_items fresh
+ * (anti-race against Sales manual edit during OCR wait!), extract CODE or Fail-Closed to Chờ CODE.
+ */
+async function handleGasSubmitOcrText({ env, saToken, body, fetcher }) {
+  const jobId = cleanOpsDocId(body?.jobId || '', 120);
+  if (!jobId) {
+    return jsonResponse({ ok: false, error: 'OCR_JOB_ID_REQUIRED' }, 400);
+  }
+  const jobSnap = await fsGetDoc(env, saToken, OPS_OCR_JOBS_COLLECTION, jobId, fetcher).catch(() => null);
+  const job = jobSnap?.data;
+  if (!job) {
+    return jsonResponse({ ok: false, error: 'OCR_JOB_NOT_FOUND' }, 404);
+  }
+
+  const nowIso = new Date().toISOString();
+  const dataEnv = job.dataEnv === 'live' ? 'live' : 'pilot';
+  const orderCode = String(job.orderCode || '').trim().toUpperCase();
+  const itemId = String(job.serviceItemId || job.itemId || '').trim();
+  const threadDocId = String(job.threadDocId || '').trim();
+
+  const [orderSnap, itemSnap, threadSnap] = await Promise.all([
+    orderCode ? fsGetDoc(env, saToken, OPS_COLLECTIONS.ORDERS, orderCode, fetcher).catch(() => null) : Promise.resolve(null),
+    itemId ? fsGetDoc(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, itemId, fetcher).catch(() => null) : Promise.resolve(null),
+    threadDocId ? fsGetDoc(env, saToken, OPS_COLLECTIONS.EMAIL_THREADS, threadDocId, fetcher).catch(() => null) : Promise.resolve(null)
+  ]);
+
+  const order = orderSnap?.data ? { orderCode, ...orderSnap.data } : null;
+  const item = itemSnap?.data ? { itemId, ...itemSnap.data } : null;
+  const thread = threadSnap?.data ? { threadDocId, ...threadSnap.data } : { threadDocId, orderCode, itemId, gmailThreadId: job.gmailThreadId || '' };
+  const supCode = cleanOpsDocId(item?.supplierCode || thread.supplierCode || '', 40).toUpperCase();
+  const supplier = supCode ? await resolveCanonicalSupplier(env, saToken, supCode, fetcher) : null;
+
+  const ocrOk = body?.ok !== false && body?.blurry !== true;
+  const ocrText = String(body?.ocrText || '').trim();
+  const pageCount = Math.max(1, Math.floor(Number(body?.pageCount) || 1));
+
+  // Tier 3 Fail-Closed: unreadable / blurry / empty OCR text -> Chờ CODE, preserve source file metadata for Sales!
+  if (!ocrOk || ocrText.length < 4) {
+    const errCode = sanitizeOpsText(body?.errorCode || (body?.blurry ? 'OCR_BLURRY' : 'OCR_UNREADABLE'), 80);
+    const sourceAttachment = {
+      filename: job.filename || '',
+      mimeType: job.mimeType || '',
+      page: pageCount,
+      method: 'gas_drive_ocr',
+      status: 'unreadable_or_blurry',
+      errorCode: errCode,
+      jobId
+    };
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      tx.set(OPS_OCR_JOBS_COLLECTION, jobId, {
+        status: 'failed_unreadable',
+        errorCode: errCode,
+        completedAt: nowIso,
+        updatedAt: nowIso
+      }, { updateMask: ['status', 'errorCode', 'completedAt', 'updatedAt'] });
+      if (item) {
+        tx.set(OPS_COLLECTIONS.ORDER_ITEMS, itemId, {
+          emailCodeSuggestion: {
+            ...(item.emailCodeSuggestion || {}),
+            bestCode: '',
+            confidence: 'none',
+            confirmationClarity: 'none',
+            recommendedAction: 'HOLD_PENDING',
+            ocrPending: false,
+            ocrStatus: 'unreadable_or_blurry',
+            sourceAttachment,
+            extractedAt: nowIso
+          },
+          replyCheckStatus: String(item.supplierCodeRef || '').trim()
+            ? (resolveItemCodeSource(item) === 'manual' ? REPLY_CHECK_STATUSES.MANUAL_KEPT : REPLY_CHECK_STATUSES.CONFIRMED)
+            : REPLY_CHECK_STATUSES.NEEDS_REVIEW,
+          updatedAt: nowIso
+        }, { updateMask: ['emailCodeSuggestion', 'replyCheckStatus', 'updatedAt'] });
+      }
+    }, { fetcher });
+
+    return jsonResponse({
+      ok: true,
+      jobId,
+      recommendedAction: 'HOLD_PENDING',
+      replyCheckStatus: REPLY_CHECK_STATUSES.NEEDS_REVIEW,
+      bestCode: '',
+      supplierCodeRef: String(item?.supplierCodeRef || '').trim(),
+      sourceAttachment,
+      itemStatusUnchanged: true
+    });
+  }
+
+  // Analyze OCR text through the exact same 6-stage extractor
+  const sourceAttachment = {
+    filename: job.filename || '',
+    mimeType: job.mimeType || '',
+    page: 1,
+    pageCount,
+    method: 'gas_drive_ocr',
+    status: 'extracted',
+    jobId
+  };
+  const suggestion = analyzeSupplierInboundMessage(
+    {
+      gmailMessageId: job.gmailMessageId || '',
+      gmailThreadId: job.gmailThreadId || '',
+      from: job.senderEmail || '',
+      subject: job.subject || '',
+      bodyText: ocrText,
+      bodyHtml: '',
+      snippet: ocrText.slice(0, 220)
+    },
+    { order, item, thread, supplier, sourceAttachment }
+  );
+
+  const emailCodeSuggestion = {
+    intent: suggestion.intent,
+    recommendedAction: suggestion.recommendedAction,
+    candidates: suggestion.candidates,
+    rejectedCandidates: suggestion.rejectedCandidates || [],
+    bestCode: suggestion.bestCode,
+    confidence: suggestion.confidence,
+    confirmationClarity: suggestion.confirmationClarity,
+    multipleFound: suggestion.multipleFound,
+    conflictWithManual: suggestion.conflictWithManual,
+    conflictWithExisting: Boolean(suggestion.conflictWithExisting),
+    keepExistingCode: suggestion.keepExistingCode || '',
+    contextMismatch: Boolean(suggestion.contextMismatch),
+    mismatchReason: suggestion.mismatchReason || '',
+    evidenceSnippet: suggestion.evidenceSnippet,
+    verifiedSenderEmail: job.senderEmail || '',
+    sourceMessageId: job.gmailMessageId || '',
+    sourceAttachment,
+    ocrPending: false,
+    ocrStatus: suggestion.bestCode ? 'extracted_code' : 'no_code_found',
+    ocrJobId: jobId,
+    extractedAt: nowIso,
+    syncedBy: GAS_SYSTEM_ACTOR.email
+  };
+
+  if (suggestion.confirmationClarity !== 'clear' || !suggestion.bestCode) {
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      tx.set(OPS_OCR_JOBS_COLLECTION, jobId, {
+        status: 'completed_no_code',
+        completedAt: nowIso,
+        updatedAt: nowIso
+      }, { updateMask: ['status', 'completedAt', 'updatedAt'] });
+      if (item) {
+        tx.set(OPS_COLLECTIONS.ORDER_ITEMS, itemId, {
+          emailCodeSuggestion,
+          replyCheckStatus: String(item.supplierCodeRef || '').trim()
+            ? (resolveItemCodeSource(item) === 'manual' ? REPLY_CHECK_STATUSES.MANUAL_KEPT : REPLY_CHECK_STATUSES.CONFIRMED)
+            : REPLY_CHECK_STATUSES.NEEDS_REVIEW,
+          updatedAt: nowIso
+        }, { updateMask: ['emailCodeSuggestion', 'replyCheckStatus', 'updatedAt'] });
+      }
+    }, { fetcher });
+    return jsonResponse({
+      ok: true,
+      jobId,
+      recommendedAction: 'HOLD_PENDING',
+      replyCheckStatus: REPLY_CHECK_STATUSES.NEEDS_REVIEW,
+      bestCode: '',
+      supplierCodeRef: String(item?.supplierCodeRef || '').trim(),
+      sourceAttachment
+    });
+  }
+
+  // Clear CODE from OCR -> run safe autoConfirmItemInTx (re-reads ops_order_items fresh inside TX!
+  // NEVER overwrites Sales manual edit made during the 1-5 min OCR wait, NEVER mutates itemStatus/Commit!)
+  const existingProcessed = Array.isArray(thread.processedMessageIds) ? thread.processedMessageIds : [];
+  const nextProcessed = job.gmailMessageId
+    ? [...new Set([...existingProcessed, job.gmailMessageId])].slice(-40)
+    : existingProcessed;
+
+  const out = await autoConfirmItemInTx({
+    env,
+    saToken,
+    actor: GAS_SYSTEM_ACTOR,
+    fetcher,
+    thread,
+    itemId,
+    orderCode,
+    dataEnv,
+    suggestion,
+    emailCodeSuggestion,
+    latestInbound: {
+      gmailMessageId: job.gmailMessageId || '',
+      from: job.senderEmail || '',
+      subject: job.subject || '',
+      snippet: suggestion.evidenceSnippet,
+      internalDateMs: Date.now()
+    },
+    nowIso,
+    processedMessageIds: nextProcessed,
+    lastProcessedInternalDateMs: Number(thread.lastProcessedInternalDateMs) || Date.now()
+  });
+
+  await fsPatchDoc(
+    env,
+    saToken,
+    OPS_OCR_JOBS_COLLECTION,
+    jobId,
+    {
+      status: 'completed',
+      extractedCode: suggestion.bestCode,
+      completedAt: nowIso,
+      updatedAt: nowIso
+    },
+    ['status', 'extractedCode', 'completedAt', 'updatedAt'],
+    fetcher
+  ).catch(() => null);
+
+  return jsonResponse({
+    ok: true,
+    jobId,
+    recommendedAction: out.recommendedAction || suggestion.recommendedAction,
+    replyCheckStatus: out.replyCheckStatus,
+    bestCode: suggestion.bestCode,
+    supplierCodeRef: out.supplierCodeRef || '',
+    suggestedSupplierCode: out.suggestedSupplierCode || '',
+    codeConflictAlert: out.codeConflictAlert || null,
+    itemStatus: out.itemStatus,
+    sourceAttachment,
+    bellNotificationId: out.bellNotificationId || ''
+  });
 }
 
 async function handleGasPollActiveThreads({ env, saToken, fetcher }) {
@@ -4906,14 +6417,19 @@ async function handleGetThread({ env, saToken, actor, body, fetcher }) {
   });
 }
 
-function extractCustomerDisplayOverrides(body = {}) {
+export function extractCustomerDisplayOverrides(body = {}, guardCtx = null) {
   const src = body?.displayOverrides && typeof body.displayOverrides === 'object' ? body.displayOverrides : {};
   const out = {};
   const keys = [
     'guestRepName',
     'supplierName',
+    'hotelAddress',
+    'hotelPublicPhone',
+    'publicHotelPhone',
     'code',
     'stayDatesText',
+    'checkInTime',
+    'checkOutTime',
     'roomInfoText',
     'guestCountText',
     'entitlementsText',
@@ -4921,6 +6437,9 @@ function extractCustomerDisplayOverrides(body = {}) {
     'greeting',
     'editableIntro',
     'customIntro',
+    'closingWish',
+    'destination',
+    'region',
     'footerNote',
     'paymentAmountVnd',
     'transferContent'
@@ -4929,7 +6448,123 @@ function extractCustomerDisplayOverrides(body = {}) {
     if (src[k] !== undefined) out[k] = src[k];
     else if (body && body[k] !== undefined) out[k] = body[k];
   }
-  return out;
+  return sanitizeCustomerDisplayOverrides(out, guardCtx || {});
+}
+
+async function fetchPortalVaultHotelBestEffort(env, saToken, catalogHotelId, fetcher) {
+  const cleanId = cleanOpsDocId(catalogHotelId || '', 120);
+  if (!cleanId) return null;
+  const vaultKey = String(env?.CATALOG_VAULT_KEY || 'default').trim() || 'default';
+  try {
+    const docUrl = `${fsBaseUrl(env)}/portal_vault/${encodeURIComponent(vaultKey)}/hotels/${encodeURIComponent(cleanId)}`;
+    const res = await fetcher(docUrl, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${saToken}` }
+    });
+    if (!res.ok) return null;
+    const rawJson = await res.json().catch(() => null);
+    if (!rawJson) return null;
+    const parsedDoc = rawJson.fields ? parseFirestoreDoc(rawJson) : rawJson;
+    if (parsedDoc && typeof parsedDoc.productJson === 'string') {
+      try {
+        const product = JSON.parse(parsedDoc.productJson);
+        return {
+          address: String(product?.address || parsedDoc.address || '').trim(),
+          hotline: String(product?.hotline || product?.publicHotelPhone || parsedDoc.hotline || '').trim(),
+          province: String(product?.province || parsedDoc.province || '').trim()
+        };
+      } catch {
+        // fall through to direct fields
+      }
+    }
+    return {
+      address: String(parsedDoc?.address || '').trim(),
+      hotline: String(parsedDoc?.hotline || parsedDoc?.publicHotelPhone || '').trim(),
+      province: String(parsedDoc?.province || '').trim()
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function hydrateHotelPublicMetaForCustomerEmail({ env, saToken, order = {}, items = [], targetItem = null, fetcher }) {
+  const activeItems = Array.isArray(items)
+    ? items.filter((it) => it && typeof it === 'object' && String(it.itemStatus || '').toLowerCase() !== 'cancelled')
+    : [];
+  const primary = targetItem || activeItems[0] || {};
+  const supCodes = [...new Set(
+    [primary, ...activeItems]
+      .map((it) => cleanOpsDocId(it?.supplierCode || '', 40).toUpperCase())
+      .filter(Boolean)
+  )];
+
+  const [supMapEntries, staffListRes] = await Promise.all([
+    Promise.all(
+      supCodes.slice(0, 6).map(async (sc) => [sc, await resolveCanonicalSupplier(env, saToken, sc, fetcher).catch(() => null)])
+    ),
+    fsListCollection(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, { pageSize: 100 }, fetcher).catch(() => ({ docs: [] }))
+  ]);
+
+  const supplierByCode = new Map(supMapEntries.filter(([, s]) => Boolean(s)));
+  const staffDirectory = (staffListRes?.docs || []).map((d) => d?.data).filter(Boolean);
+
+  // Hydrate portal_vault hotels (best-effort, capped to 4 unique catalog IDs)
+  const vaultByHotelId = new Map();
+  const catIds = [...new Set(
+    [primary, ...activeItems].map((it) => {
+      const sc = cleanOpsDocId(it?.supplierCode || '', 40).toUpperCase();
+      const sup = supplierByCode.get(sc);
+      return cleanOpsDocId(sup?.catalogHotelId || sup?.facilityId || it?.catalogHotelId || it?.facilityId || '', 120);
+    }).filter(Boolean)
+  )].slice(0, 4);
+
+  if (catIds.length > 0) {
+    const vaultResults = await Promise.all(
+      catIds.map(async (cid) => [cid, await fetchPortalVaultHotelBestEffort(env, saToken, cid, fetcher)])
+    );
+    for (const [cid, vh] of vaultResults) {
+      if (vh) vaultByHotelId.set(cid, vh);
+    }
+  }
+
+  const enrichItem = (it) => {
+    if (!it || typeof it !== 'object') return it;
+    const sc = cleanOpsDocId(it.supplierCode || '', 40).toUpperCase();
+    const sup = supplierByCode.get(sc) || null;
+    const cid = cleanOpsDocId(sup?.catalogHotelId || sup?.facilityId || it.catalogHotelId || it.facilityId || '', 120);
+    const vh = cid ? (vaultByHotelId.get(cid) || null) : null;
+    return {
+      ...it,
+      supplier: sup,
+      vaultHotel: vh,
+      hotelAddress: it.hotelAddress || it.supplierAddress || sup?.address || vh?.address || '',
+      // STRICT ANTI-LEAK: NEVER pull sup.phone / sup.phoneRawText (internal booking rep mobile)!
+      hotelPublicPhone: it.hotelPublicPhone || it.publicHotelPhone || sup?.publicHotelPhone || sup?.hotelPublicPhone || vh?.hotline || '',
+      hotelRegion: it.hotelRegion || it.supplierRegion || sup?.region || sup?.area || vh?.province || ''
+    };
+  };
+
+  const hydratedItems = (Array.isArray(items) ? items : []).map(enrichItem);
+  const hydratedTargetItem = enrichItem(primary);
+  const primarySupplier = hydratedTargetItem?.supplier || null;
+  const primaryVaultHotel = hydratedTargetItem?.vaultHotel || null;
+
+  const guardCtx = {
+    order,
+    item: hydratedTargetItem,
+    supplier: primarySupplier || {},
+    vaultHotel: primaryVaultHotel || {},
+    staffDirectory,
+    accountingNote: order?.accountingNote || ''
+  };
+
+  return {
+    supplier: primarySupplier,
+    vaultHotel: primaryVaultHotel,
+    hydratedItems,
+    hydratedTargetItem,
+    guardCtx
+  };
 }
 
 async function handlePreviewCustomerEmail({ env, saToken, actor, config, body, fetcher, corsHeaders }) {
@@ -4988,18 +6623,22 @@ async function handlePreviewCustomerEmail({ env, saToken, actor, config, body, f
     includeQr = false;
   }
 
-  const [mailboxes, sigRec, preferred] = await Promise.all([
+  const [mailboxes, sigRec, preferred, hotelMeta] = await Promise.all([
     listAuthorizedMailboxes(env, saToken, actor, fetcher),
     loadStaffEmailSignatureRecord({ env, saToken, staffId: resolveActorStaffId(actor), fetcher }).catch(() => null),
-    resolveActorPreferredSenderMailbox(env, saToken, actor, fetcher)
+    resolveActorPreferredSenderMailbox(env, saToken, actor, fetcher),
+    hydrateHotelPublicMetaForCustomerEmail({ env, saToken, order, items, targetItem, fetcher })
   ]);
   const mailboxPreview = buildSenderMailboxesPreview(mailboxes, actor, preferred);
 
-  const previewDisplayOverrides = extractCustomerDisplayOverrides(body);
+  const previewDisplayOverrides = extractCustomerDisplayOverrides(body, hotelMeta.guardCtx);
   const built = buildCustomerConfirmationEmail({
     order: stripAccountingNote(order),
-    items,
-    targetItem,
+    items: hotelMeta.hydratedItems,
+    targetItem: hotelMeta.hydratedTargetItem,
+    supplier: hotelMeta.supplier,
+    vaultHotel: hotelMeta.vaultHotel,
+    guardCtx: hotelMeta.guardCtx,
     includePayment: wantsPaymentTemplate && requestedAmount > 0,
     requestedAmount,
     includeQr: false,
@@ -5123,7 +6762,15 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
     || rawSendTemplateMode === 'confirm_payment'
     || wantsQr;
 
-  const sendDisplayOverrides = extractCustomerDisplayOverrides(body);
+  const hotelMeta = await hydrateHotelPublicMetaForCustomerEmail({
+    env,
+    saToken,
+    order,
+    items,
+    targetItem,
+    fetcher
+  });
+  const sendDisplayOverrides = extractCustomerDisplayOverrides(body, hotelMeta.guardCtx);
   const effectiveTransferContent = scrubCustomerEmailForbiddenContent(
     String(sendDisplayOverrides.transferContent || body.transferContent || ''),
     { accountingNote: order?.accountingNote }
@@ -5221,8 +6868,11 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
   const qrCid = 'tt-payment-qr@timestravel.vn';
   const builtTpl = buildCustomerConfirmationEmail({
     order: stripAccountingNote(order),
-    items,
-    targetItem,
+    items: hotelMeta.hydratedItems,
+    targetItem: hotelMeta.hydratedTargetItem,
+    supplier: hotelMeta.supplier,
+    vaultHotel: hotelMeta.vaultHotel,
+    guardCtx: hotelMeta.guardCtx,
     includePayment: wantsPayment,
     requestedAmount,
     includeQr: wantsQr,
@@ -5924,6 +7574,15 @@ export async function onRequestPost(context) {
       const gasAction = String(gasPeek.parsed.action).trim();
       if (gasAction === 'gas_poll_active_threads') {
         return await handleGasPollActiveThreads({ env, saToken: gasSaToken, fetcher });
+      }
+      if (gasAction === 'gas_claim_ocr_jobs') {
+        return await handleGasClaimOcrJobs({ env, saToken: gasSaToken, body: gasPeek.parsed, fetcher });
+      }
+      if (gasAction === 'gas_fetch_ocr_blob') {
+        return await handleGasFetchOcrBlob({ env, saToken: gasSaToken, body: gasPeek.parsed, fetcher });
+      }
+      if (gasAction === 'gas_submit_ocr_text') {
+        return await handleGasSubmitOcrText({ env, saToken: gasSaToken, body: gasPeek.parsed, fetcher });
       }
       return await handleGasPushReply({ env, saToken: gasSaToken, body: gasPeek.parsed, fetcher });
     } catch (err) {
