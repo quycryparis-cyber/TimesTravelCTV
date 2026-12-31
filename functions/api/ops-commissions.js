@@ -44,6 +44,7 @@ import {
   COMMISSION_PAYOUT_ALLOWLIST_FIELDS,
   COMMISSION_2027_ENGINE_STATUSES,
   COMMISSION_2027_ENGINE_LABELS,
+  COMMISSION_6_STATES,
   computeCommissionForOrder,
   normalizeCommissionPolicyPayload,
   createLockedPeriodAdjustment,
@@ -3608,6 +3609,157 @@ function parseBoardPagination(body = {}, totalRows = 0) {
   };
 }
 
+function shiftCommissionPeriodMonth(ym = '', deltaMonths = 1) {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(ym || '').trim());
+  if (!m) return '';
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1 + Number(deltaMonths || 0), 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
+ * v6.11.65 (Item #6): Canonical 6-State Commission Aggregator strictly scoped to visible rows
+ * (company scope for Founder/Lan Anh, self-only for Sales/Manager).
+ * Returns null amounts (never fake 0đ) when allPendingFormula=true (e.g. Live 2026-12).
+ */
+export function buildCommission6StatesSummary({
+  rows = [],
+  isPeriodLocked = false,
+  allPendingFormula = false,
+  ym = ''
+} = {}) {
+  const list = Array.isArray(rows) ? rows : [];
+  let projectedVnd = 0;
+  let ineligibleVnd = 0;
+  let eligiblePendingCloseVnd = 0;
+  let closedPayableVnd = 0;
+  let held5PctVnd = 0;
+  let paidReconciledVnd = 0;
+  let retentionExemptQrVnd = 0;
+  let unpaidOrderCount = 0;
+  let missingNetOrderCount = 0;
+  let eligibleStaffCount = 0;
+  let closedStaffCount = 0;
+  let heldStaffCount = 0;
+  let paidStaffCount = 0;
+
+  for (const r of list) {
+    const orders = Array.isArray(r?.orders) ? r.orders : [];
+    for (const o of orders) {
+      if (o?.missingNet === true) missingNetOrderCount += 1;
+      else if (o?.isFullyCollected === false || o?.eligibilityStatus === 'pending_collection') unpaidOrderCount += 1;
+    }
+    const s6 = r?.sixStates && typeof r.sixStates === 'object' ? r.sixStates : null;
+    const isRowPending = r?.statusCode === COMMISSION_2027_ENGINE_STATUSES.PENDING_FORMULA;
+    const qrVnd = Math.max(0, Math.round(Number(r?.qrTingeeRewardVnd || 0) || 0));
+    retentionExemptQrVnd += qrVnd;
+
+    if (isRowPending) {
+      const paidOnly = Math.max(0, Math.round(Number(r?.paidCommission || 0) || 0));
+      paidReconciledVnd += paidOnly;
+      if (paidOnly > 0) paidStaffCount += 1;
+      continue;
+    }
+
+    const rowProj = s6 && Number.isFinite(Number(s6.projected))
+      ? Math.max(0, Math.round(Number(s6.projected)))
+      : Math.max(0, Math.round(Number(r?.projectedCommission ?? r?.eligibleCommission ?? 0) || 0));
+    const rowInelig = s6 && Number.isFinite(Number(s6.ineligible_unpaid_or_missing_net))
+      ? Math.max(0, Math.round(Number(s6.ineligible_unpaid_or_missing_net)))
+      : Math.max(0, rowProj - Math.max(0, Math.round(Number(r?.eligibleCommission ?? 0) || 0)));
+    const rowHeld = s6 && Number.isFinite(Number(s6.held_5pct_reserve))
+      ? Math.max(0, Math.round(Number(s6.held_5pct_reserve)))
+      : Math.max(0, Math.round(Number(r?.retained5PctVnd ?? r?.retentionAmount ?? 0) || 0));
+    const rowPaid = s6 && Number.isFinite(Number(s6.paid_reconciled))
+      ? Math.max(0, Math.round(Number(s6.paid_reconciled)))
+      : Math.max(0, Math.round(Number(r?.paidCommission ?? 0) || 0));
+    const rowNetPayable = Math.max(0, Math.round(Number(r?.netPayableThisPeriodVnd ?? r?.netPayout ?? 0) || 0));
+    const rowEligPending = s6 && Number.isFinite(Number(s6.eligible_pending_close))
+      ? Math.max(0, Math.round(Number(s6.eligible_pending_close)))
+      : (isPeriodLocked ? 0 : rowNetPayable);
+    const rowClosedPayable = s6 && Number.isFinite(Number(s6.closed_payable))
+      ? Math.max(0, Math.round(Number(s6.closed_payable)))
+      : (isPeriodLocked ? Math.max(0, rowNetPayable - rowPaid) : 0);
+
+    projectedVnd += rowProj;
+    ineligibleVnd += rowInelig;
+    eligiblePendingCloseVnd += rowEligPending;
+    closedPayableVnd += rowClosedPayable;
+    held5PctVnd += rowHeld;
+    paidReconciledVnd += rowPaid;
+
+    if (rowEligPending > 0) eligibleStaffCount += 1;
+    if (rowClosedPayable > 0) closedStaffCount += 1;
+    if (rowHeld > 0) heldStaffCount += 1;
+    if (rowPaid > 0) paidStaffCount += 1;
+  }
+
+  const stateOrNull = (val) => (allPendingFormula ? null : val);
+  const states = {
+    projected: {
+      key: COMMISSION_6_STATES.projected.key,
+      order: 1,
+      label: 'HH dự kiến',
+      fullLabel: COMMISSION_6_STATES.projected.label,
+      amountVnd: stateOrNull(projectedVnd),
+      staffCount: list.length
+    },
+    ineligible_unpaid_or_missing_net: {
+      key: COMMISSION_6_STATES.ineligible_unpaid_or_missing_net.key,
+      order: 2,
+      label: 'HH chưa thu đủ / thiếu NET',
+      fullLabel: COMMISSION_6_STATES.ineligible_unpaid_or_missing_net.label,
+      amountVnd: stateOrNull(ineligibleVnd),
+      unpaidOrderCount,
+      missingNetOrderCount,
+      orderCount: unpaidOrderCount + missingNetOrderCount
+    },
+    eligible_pending_close: {
+      key: COMMISSION_6_STATES.eligible_pending_close.key,
+      order: 3,
+      label: 'HH đủ ĐK chờ chốt',
+      fullLabel: COMMISSION_6_STATES.eligible_pending_close.label,
+      amountVnd: stateOrNull(eligiblePendingCloseVnd),
+      staffCount: eligibleStaffCount
+    },
+    closed_payable: {
+      key: COMMISSION_6_STATES.closed_payable.key,
+      order: 4,
+      label: 'HH đã chốt còn phải trả',
+      fullLabel: COMMISSION_6_STATES.closed_payable.label,
+      amountVnd: stateOrNull(closedPayableVnd),
+      staffCount: closedStaffCount
+    },
+    held_5pct_reserve: {
+      key: COMMISSION_6_STATES.held_5pct_reserve.key,
+      order: 5,
+      label: 'HH 5% giữ lại',
+      fullLabel: COMMISSION_6_STATES.held_5pct_reserve.label,
+      amountVnd: stateOrNull(held5PctVnd),
+      retentionExemptQrVnd,
+      staffCount: heldStaffCount,
+      note: 'Tích lũy tới cuối năm, trả khi duyệt; miễn giữ 5% cho thưởng QR Tingee.'
+    },
+    paid_reconciled: {
+      key: COMMISSION_6_STATES.paid_reconciled.key,
+      order: 6,
+      label: 'HH đã chi',
+      fullLabel: COMMISSION_6_STATES.paid_reconciled.label,
+      amountVnd: allPendingFormula && paidReconciledVnd === 0 ? null : paidReconciledVnd,
+      staffCount: paidStaffCount,
+      note: 'Chỉ xác nhận đã chi khi khớp sao kê ngân hàng.'
+    }
+  };
+
+  return {
+    payoutPeriod: ym,
+    isPeriodClosed: isPeriodLocked,
+    displayStatus: allPendingFormula ? 'PENDING_FORMULA' : (isPeriodLocked ? 'LOCKED' : 'OPEN'),
+    retentionExemptQrVnd,
+    ...states,
+    states
+  };
+}
+
 async function computeMonthlyCommissionDataset({
   env,
   saToken,
@@ -3859,8 +4011,8 @@ async function computeMonthlyCommissionDataset({
       customerSource: sanitizeOpsText(order.customerSource || order.source || '', 40),
       bookingDate: bookedDate,
       bookingMonth: bookingMonth || ym,
-      eligibleDate: eligibleDate || bookedDate,
-      eligibleMonth: eligibleMonth || bookingMonth || ym,
+      eligibleDate: isFullyCollected ? (eligibleDate || bookedDate) : '',
+      eligibleMonth: isFullyCollected ? (eligibleMonth || bookingMonth || ym) : '',
       totalReceivable,
       totalPayable,
       totalNet: totalPayable,
@@ -4024,16 +4176,31 @@ async function computeMonthlyCommissionDataset({
     : null;
   const companyNetProfitPrevMonthConfirmed = Boolean(companyProfitCfg && companyProfitCfg.confirmed !== false && confirmedCompanyNetProfitPrevMonth !== null);
 
+  // Build statement-reconciled paid map per staff for 6-state commission tracking
+  const paidReconciledByStaff = {};
+  for (const bucket of staffBuckets.values()) {
+    const paidAmt = Math.max(
+      0,
+      bucket.paidFromOrders || paidFromCommDocs.get(bucket.staffId) || paidFromCommDocs.get(bucket.salesEmail) || 0
+    );
+    if (paidAmt > 0) {
+      paidReconciledByStaff[bucket.staffId] = paidAmt;
+    }
+  }
+
   // SINGLE CALCULATION ENGINE CALL (100% shared with preview_policy, lock_period, simulate_commission_2027)
   const engineRes = computeCommission2027Engine({
     dataEnv: targetEnv,
-    mode: 'simulation',
+    mode: isPeriodLocked ? 'lock' : 'simulation',
+    isPeriodClosed: isPeriodLocked,
+    periodStatus: isPeriodLocked ? 'LOCKED' : 'OPEN',
     commission2027LiveEnabled: config?.financeLiveConfig?.commission2027LiveEnabled === true,
     payoutPeriod: ym,
     rules: engineRules,
     orders: engineEligibleOrders,
     mentorshipPairs: combinedMentorshipPairs,
     qrTingeeRewardByStaff,
+    paidReconciledByStaff,
     bookingMonthLedger: priorBookingMonthLedger,
     confirmedCompanyNetProfitPrevMonth,
     companyNetProfitPrevMonthConfirmed
@@ -4186,6 +4353,14 @@ async function computeMonthlyCommissionDataset({
         netPayableThisPeriodVnd: lockedSnap.netPayableThisPeriodVnd ?? lockedSnap.netPayout ?? 0,
         lockedCommission: lockedFullComm,
         paidCommission: paidCommissionVnd,
+        sixStates: {
+          projected: lockedSnap.projectedCommission ?? lockedFullComm,
+          ineligible_unpaid_or_missing_net: Math.max(0, (Number(lockedSnap.projectedCommission ?? lockedFullComm) || 0) - lockedFullComm),
+          eligible_pending_close: 0,
+          closed_payable: Math.max(0, (Number(lockedSnap.netPayableThisPeriodVnd ?? lockedSnap.netPayout ?? 0) || 0) - paidCommissionVnd),
+          held_5pct_reserve: Math.max(0, Number(lockedSnap.retained5PctVnd ?? lockedSnap.retentionAmount ?? 0) || 0),
+          paid_reconciled: paidCommissionVnd
+        },
         missingNetCount: lockedSnap.missingNetCount ?? missingNetOrdersCount,
         ordersCount: enrichedOrders.length,
         orders: enrichedOrders,
@@ -4243,6 +4418,23 @@ async function computeMonthlyCommissionDataset({
       netPayout: engRow.netPayableThisPeriodVnd,
       lockedCommission: 0,
       paidCommission: paidCommissionVnd,
+      sixStates: engRow.statusCode === COMMISSION_2027_ENGINE_STATUSES.PENDING_FORMULA
+        ? {
+            projected: null,
+            ineligible_unpaid_or_missing_net: null,
+            eligible_pending_close: null,
+            closed_payable: null,
+            held_5pct_reserve: null,
+            paid_reconciled: paidCommissionVnd > 0 ? paidCommissionVnd : null
+          }
+        : (engRow.sixStates || {
+            projected: liveProjectedCommission,
+            ineligible_unpaid_or_missing_net: Math.max(0, (Number(liveProjectedCommission) || 0) - (Number(liveEligibleCommission) || 0)),
+            eligible_pending_close: Number.isFinite(Number(engRow.netPayableThisPeriodVnd)) ? Number(engRow.netPayableThisPeriodVnd) : 0,
+            closed_payable: 0,
+            held_5pct_reserve: Number.isFinite(Number(engRow.retained5PctVnd)) ? Number(engRow.retained5PctVnd) : 0,
+            paid_reconciled: paidCommissionVnd
+          }),
       missingNetCount: missingNetOrdersCount,
       ordersCount: enrichedOrders.length,
       orders: enrichedOrders,
@@ -4410,6 +4602,13 @@ async function computeMonthlyCommissionDataset({
     : null;
   const pendingAdjustments = adjustments.filter((a) => a.status === 'PENDING_APPROVAL');
 
+  const sixStatesSummary = buildCommission6StatesSummary({
+    rows,
+    isPeriodLocked,
+    allPendingFormula,
+    ym
+  });
+
   return {
     ym,
     periodClosure,
@@ -4424,6 +4623,7 @@ async function computeMonthlyCommissionDataset({
     pendingAdjustments,
     detectedVariances,
     nextBookingMonthLedger: engineRes.nextBookingMonthLedger,
+    sixStatesSummary,
     summary: {
       projectedCommission,
       eligibleCommission,
@@ -4433,6 +4633,7 @@ async function computeMonthlyCommissionDataset({
       totalNetPayableVnd: estimatedPayout,
       lockedCommission,
       paidCommission,
+      sixStatesSummary,
       totalEligibleProfitVnd,
       totalBaseCommissionVnd,
       totalBonusVnd,
@@ -4557,6 +4758,8 @@ async function handleMonthlyBoard(env, saToken, actor, body, config, fetcher, co
     yearEndRetention: dataset.summary.yearEndRetention,
     totalQrTingeeRewardVnd: dataset.summary.totalQrTingeeRewardVnd,
     estimatedPayout: dataset.summary.estimatedPayout,
+    sixStatesSummary: dataset.sixStatesSummary,
+    commission6StatesMeta: COMMISSION_6_STATES,
     summary: dataset.summary,
     rows: pagedRows,
     pagination: {
@@ -4966,14 +5169,21 @@ async function handleCreateAdjustment(env, saToken, actor, body, config, fetcher
     });
 
     const adjDocId = buildAdjustmentDocId(targetEnv, adjPayload.adjustmentId);
+    const resolvedPayoutPeriodKey = normalizeIsoMonth(body?.payoutPeriodKey || body?.applyToPeriodKey || '')
+      || shiftCommissionPeriodMonth(periodKey, 1);
     const adjDoc = {
       ...adjPayload,
       adjustmentDocId: adjDocId,
       dataEnv: targetEnv,
+      originPeriodKey: periodKey,
+      payoutPeriodKey: resolvedPayoutPeriodKey,
       staffName: sanitizeOpsText(matchedSnap.staffName || body?.staffName || resolvedStaffId, 80),
       salesEmail: resolvedEmail,
       branchCode: formatCanonicalBranchCode(matchedSnap.branchCode || body?.branchCode || ''),
       status: 'PENDING_APPROVAL',
+      approvedBy: null,
+      approvedByName: '',
+      approvedAt: null,
       autoDeducted: false,
       autoPaid: false,
       lockedPeriodUntouched: true,
@@ -5143,6 +5353,9 @@ async function handleReviewAdjustment(env, saToken, actor, body, config, fetcher
       autoDeducted: false,
       autoPaid: false,
       lockedPeriodUntouched: true,
+      approvedBy: nextStatus === 'APPROVED' ? actor.email : null,
+      approvedByName: nextStatus === 'APPROVED' ? actor.name : '',
+      approvedAt: nextStatus === 'APPROVED' ? nowIso : null,
       reviewedBy: actor.email,
       reviewedByName: actor.name,
       reviewedAt: nowIso,

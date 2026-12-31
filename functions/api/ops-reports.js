@@ -108,6 +108,11 @@ import {
   OPENING_BALANCE_STATUSES,
   RESERVE_FUND_CODES_5,
   REPORT_2027_7GROUPS_5COLS_SPEC,
+  BUSINESS_CATEGORIES,
+  OFFICE_INCOME_CATEGORIES_4,
+  isOfficeIncomeCategory,
+  REPORT_UNIT_COLUMNS,
+  LAN_ANH_SUMMARY_REPORT_7GROUPS,
   normalizeVoucherType,
   normalizeReconcile2027Category,
   computeDirectorDebtBalance,
@@ -303,7 +308,7 @@ function buildCorsHeaders(origin) {
   return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona, X-TT-Pilot-Test-Mode',
     Vary: 'Origin'
   };
@@ -326,6 +331,37 @@ function foldVi(str) {
     .replace(/Đ/g, 'D')
     .toLowerCase()
     .trim();
+}
+
+/**
+ * v6.11.65 (Item #10b): Authoritative staff display name picker.
+ * Always prioritizes hydrated STAFF_PROFILES / portal_admins staffName over order index salesName
+ * (which historically truncated 14-char Vietnamese names like "Nguyễn Thị Ngọc" -> "Nguyễn Thị Ngọ").
+ * When falling back to order.salesName, upgrades to any longer salesName seen on subsequent orders
+ * for the same staff key so a short/truncated name is never pinned permanently.
+ */
+export function pickBestStaffDisplayName({
+  profile = null,
+  orderSalesName = '',
+  email = '',
+  staffId = '',
+  prevName = '',
+  fallback = 'Nhân viên'
+} = {}) {
+  const profileName = sanitizeOpsText(
+    profile?.staffName || profile?.fullName || profile?.name || '',
+    80
+  );
+  if (profileName) return profileName;
+  const ordName = sanitizeOpsText(orderSalesName || '', 80);
+  const existing = sanitizeOpsText(prevName || '', 80);
+  if (ordName && existing) {
+    return ordName.length > existing.length ? ordName : existing;
+  }
+  if (ordName) return ordName;
+  if (existing) return existing;
+  const emailPart = String(email || '').trim().split('@')[0] || '';
+  return sanitizeOpsText(emailPart || staffId || fallback, 80);
 }
 
 function normalizeIsoDate(raw) {
@@ -4535,13 +4571,29 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
     if (!staffAgg.has(key)) {
       staffAgg.set(key, {
         staffId,
-        staffName: sanitizeOpsText(o.salesName || profile?.staffName || email.split('@')[0] || staffId || 'Nhân viên', 80),
+        staffName: pickBestStaffDisplayName({
+          profile,
+          orderSalesName: o.salesName,
+          email,
+          staffId,
+          fallback: 'Nhân viên'
+        }),
         staffEmail: email || profile?.staffEmail || '',
         branchCode: o._branchCode || profile?.branchCode || 'VPĐN',
         orderProfit: 0,
         totalReceivable: 0,
         ordersCount: 0,
         incompleteNetCount: 0
+      });
+    } else {
+      const existingRec = staffAgg.get(key);
+      existingRec.staffName = pickBestStaffDisplayName({
+        profile,
+        orderSalesName: o.salesName,
+        email,
+        staffId,
+        prevName: existingRec.staffName,
+        fallback: 'Nhân viên'
       });
     }
     const rec = staffAgg.get(key);
@@ -7022,6 +7074,1096 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
   }, 200, corsHeaders);
 }
 
+/* ==================== v6.11.65 (Item #6): UNIFIED SUMMARY REPORT (7 GROUPS LAN ANH + CARRYOVER) ==================== */
+
+const UNIFIED_OFFICE_KEYS = Object.freeze(['VPPT', 'VPDN', 'VPHN', 'HQ']);
+const UNIFIED_ALL_COLS = Object.freeze(['VPPT', 'VPDN', 'VPHN', 'HQ', 'TOTAL']);
+
+const OTHER_COST_CATEGORIES_SET = new Set([
+  'CHI_PHI_KHAC',
+  'PHI_NGAN_HANG',
+  'THUE_PHI',
+  'THUE_TNDN',
+  'THUE_GTGT',
+  'CHI_KHAC',
+  'LAI_VAY',
+  'PHAT_CHAM_NOP',
+  'FINANCE_TAX_AND_OTHER',
+  'NON_ORDER_SERVICE_FEE'
+]);
+
+const SUPPLIER_PAYMENT_CATEGORIES_SET = new Set([
+  'THANH_TOAN_NCC',
+  'CHI_TRA_NCC',
+  'TRA_TIEN_NCC',
+  'COC_NCC',
+  'CHI_COC_NCC'
+]);
+
+function normalizeUnifiedOfficeFilter(raw) {
+  const s = foldVi(raw || 'ALL').toUpperCase().replace(/[\s_-]+/g, '');
+  if (!s || s === 'ALL' || s === 'TATCA' || s === 'TATCADONVI') return 'ALL';
+  if (s === 'VPPT' || s === 'PHUTHO' || s === 'VPPHUTHO') return 'VPPT';
+  if (s === 'VPDN' || s === 'DANANG' || s === 'VPDANANG') return 'VPDN';
+  if (s === 'VPHN' || s === 'HANOI' || s === 'VPHANOI') return 'VPHN';
+  if (s === 'HQ' || s === 'TRUSO' || s === 'TRUSOCHINH' || s === 'VANPHONGCHINH') return 'HQ';
+  return 'ALL';
+}
+
+function normalizeUnifiedMode(raw) {
+  const s = String(raw || 'actual').trim().toLowerCase();
+  if (s === 'projected' || s === 'planned' || s === 'dukien' || s === 'du_kien') return 'projected';
+  if (s === 'compare' || s === 'sosanh' || s === 'so_sanh') return 'compare';
+  return 'actual';
+}
+
+function resolveUnifiedPeriodRange(periodTypeRaw, periodKeyRaw, body = {}) {
+  const rawType = String(periodTypeRaw || body?.periodType || '').trim().toLowerCase();
+  const rawKey = String(periodKeyRaw || body?.periodKey || body?.ym || '').trim().toUpperCase();
+  const vnNow = getVnDateParts();
+
+  let periodType = (rawType === 'quarter' || rawType === 'year' || rawType === 'month') ? rawType : '';
+  if (!periodType) {
+    if (/^\d{4}-Q[1-4]$/.test(rawKey)) periodType = 'quarter';
+    else if (/^\d{4}$/.test(rawKey)) periodType = 'year';
+    else periodType = 'month';
+  }
+
+  if (periodType === 'year') {
+    const yMatch = /^(\d{4})/.exec(rawKey);
+    const year = yMatch ? Number(yMatch[1]) : (Number(body?.year) || Number(vnNow.year) || 2026);
+    return {
+      periodType: 'year',
+      periodKey: String(year),
+      year,
+      month: null,
+      quarter: null,
+      start: `${year}-01-01`,
+      end: `${year}-12-31`,
+      label: `Năm ${year}`
+    };
+  }
+
+  if (periodType === 'quarter') {
+    const qMatch = /^(\d{4})-?Q([1-4])$/.exec(rawKey);
+    const year = qMatch ? Number(qMatch[1]) : (Number(body?.year) || Number(vnNow.year) || 2026);
+    const quarter = qMatch ? Number(qMatch[2]) : Math.max(1, Math.min(4, Number(body?.quarter) || Math.ceil((Number(vnNow.month) || 1) / 3)));
+    const startMonth = (quarter - 1) * 3 + 1;
+    const endMonth = startMonth + 2;
+    return {
+      periodType: 'quarter',
+      periodKey: `${year}-Q${quarter}`,
+      year,
+      month: null,
+      quarter,
+      start: `${year}-${String(startMonth).padStart(2, '0')}-01`,
+      end: lastDayOfMonthIso(year, endMonth),
+      label: `Quý ${quarter}/${year}`
+    };
+  }
+
+  const mMatch = /^(\d{4})-(\d{2})/.exec(rawKey);
+  const year = mMatch ? Number(mMatch[1]) : (Number(body?.year) || Number(vnNow.year) || 2026);
+  const month = mMatch ? Math.max(1, Math.min(12, Number(mMatch[2]))) : Math.max(1, Math.min(12, Number(body?.month) || Number(vnNow.month) || 1));
+  const mmStr = String(month).padStart(2, '0');
+  return {
+    periodType: 'month',
+    periodKey: `${year}-${mmStr}`,
+    year,
+    month,
+    quarter: null,
+    start: `${year}-${mmStr}-01`,
+    end: lastDayOfMonthIso(year, month),
+    label: `Tháng ${month}/${year}`
+  };
+}
+
+function classifyIsoDateVsRange(isoDate, range) {
+  const d = normalizeIsoDate(isoDate);
+  if (!d || !range?.start || !range?.end) return 'UNKNOWN';
+  if (d < range.start) return 'BEFORE';
+  if (d > range.end) return 'AFTER';
+  return 'IN';
+}
+
+function makeNullFiveColRow() {
+  return { VPPT: null, VPDN: null, VPHN: null, HQ: null, TOTAL: null };
+}
+
+function makeZeroFiveColRow() {
+  return { VPPT: 0, VPDN: 0, VPHN: 0, HQ: 0, TOTAL: 0 };
+}
+
+function addUnifiedCol(row, colKey, delta) {
+  const v = Math.round(Number(delta) || 0);
+  if (!v) return;
+  const k = UNIFIED_OFFICE_KEYS.includes(colKey) ? colKey : 'HQ';
+  row[k] = (row[k] || 0) + v;
+  row.TOTAL = (row.TOTAL || 0) + v;
+}
+
+function resolveOfficeIncomeCol(catObj, voucher) {
+  if (catObj?.officeBranchCode && UNIFIED_OFFICE_KEYS.includes(catObj.officeBranchCode)) {
+    return catObj.officeBranchCode;
+  }
+  const rawId = String(catObj?.id || voucher?.reconcileCategory30 || voucher?.category30 || '').trim().toUpperCase();
+  if (rawId === 'THU_VAN_PHONG_PHU_THO') return 'VPPT';
+  if (rawId === 'THU_VAN_PHONG_DA_NANG') return 'VPDN';
+  if (rawId === 'THU_VAN_PHONG_HA_NOI') return 'VPHN';
+  if (rawId === 'THU_VAN_PHONG_TRU_SO') return 'HQ';
+  return mapBranchTo2027Col(voucher?.branchOffice || voucher?.branchCode || voucher?.branch || '');
+}
+
+function resolveUnifiedOrderSaleAndNet(order) {
+  const rawSale = order.totalReceivable ?? order.salePrice ?? order.totalPrice ?? order.revenueVnd;
+  const parsedSale = (rawSale === null || rawSale === undefined || String(rawSale).trim() === '')
+    ? null
+    : Number(rawSale);
+  const missingPrice = order.missingPrice === true
+    || parsedSale === null
+    || !Number.isFinite(parsedSale)
+    || parsedSale < 0
+    || (parsedSale === 0 && !hasValidSellPrice(order));
+  const salePrice = missingPrice ? null : Math.round(parsedSale);
+
+  const rawNet = order.totalNet ?? order.totalPayable ?? order.netPrice;
+  const parsedNet = (rawNet === null || rawNet === undefined || String(rawNet).trim() === '')
+    ? null
+    : Number(rawNet);
+  const hasMissingNet = order.missingNet === true
+    || Number(order.netMissingCount || 0) > 0
+    || String(order.netStatus || '').trim().toLowerCase() === 'missing'
+    || parsedNet === null
+    || !Number.isFinite(parsedNet)
+    || (parsedNet < 0)
+    || isOrderMissingNetForParity(order);
+
+  const directCosts = Math.max(0, Math.round(Number(order.directOrderCosts ?? order.directCost ?? 0) || 0));
+  const netCost = hasMissingNet ? null : Math.max(0, Math.round(parsedNet) + directCosts);
+  const expectedProfit = (!missingPrice && !hasMissingNet) ? (salePrice - netCost) : null;
+
+  return {
+    salePrice,
+    netCost,
+    directCosts,
+    missingPrice,
+    hasMissingNet,
+    expectedProfit
+  };
+}
+
+/**
+ * Pure engine for v6.11.65 Item #6: Unified Summary Report (7 Groups Lan Anh I..VII x 5 Unit Columns)
+ * with exact Booking Carryover accounting, Office Income isolation, Reconciled Cashflow by 4 accounts,
+ * Data Checks, and Empty-Period null (em-dash '—') semantics.
+ */
+export function computeUnifiedSummaryReport({
+  periodType = 'month',
+  periodKey = '',
+  year = null,
+  month = null,
+  quarter = null,
+  office = 'ALL',
+  branch = '',
+  mode = 'actual',
+  orders = [],
+  vouchers = [],
+  bankTransactions = [],
+  openingBalances = null,
+  dataEnv = 'live',
+  canViewFinancialColumns = true
+} = {}) {
+  const range = resolveUnifiedPeriodRange(periodType, periodKey, { year, month, quarter });
+  const officeFilter = normalizeUnifiedOfficeFilter(office || branch || 'ALL');
+  const resolvedMode = normalizeUnifiedMode(mode);
+
+  const matchesOffice = (colKey) => officeFilter === 'ALL' || colKey === officeFilter;
+
+  // 1. Index reconciled vouchers (excluding voided, cancelled, deleted, test, PTC pending, CQ internal, reserve fund, direct-to-supplier)
+  const linkedReceiptsByOrder = new Map();
+  const linkedPaymentsByOrder = new Map();
+  const nonOrderVouchersInPeriod = [];
+  const allReconciledCashInPeriod = [];
+  let unallocatedBankTxCount = 0;
+
+  const cashflowByAccount = {
+    COMPANY_BANK: { key: 'COMPANY_BANK', label: 'TK Công ty', inVnd: 0, outVnd: 0, netVnd: 0, count: 0 },
+    PL_ACCOUNT: { key: 'PL_ACCOUNT', label: 'TK PL', inVnd: 0, outVnd: 0, netVnd: 0, count: 0 },
+    NTS_ACCOUNT: { key: 'NTS_ACCOUNT', label: 'TK NTS', inVnd: 0, outVnd: 0, netVnd: 0, count: 0 },
+    OTHER_SOURCE: { key: 'OTHER_SOURCE', label: 'Nguồn khác', inVnd: 0, outVnd: 0, netVnd: 0, count: 0 },
+    TOTAL: { key: 'TOTAL', label: 'Tổng dòng tiền thực', inVnd: 0, outVnd: 0, netVnd: 0, count: 0 }
+  };
+
+  const recordCashflowAccount = (accountGroupRaw, direction, amountVnd) => {
+    const amt = Math.max(0, Math.round(Number(amountVnd) || 0));
+    if (amt <= 0) return;
+    const normAcc = normalizeFundAccountGroup(accountGroupRaw || 'COMPANY_BANK');
+    const bucketKey = cashflowByAccount[normAcc] ? normAcc : 'OTHER_SOURCE';
+    const b = cashflowByAccount[bucketKey];
+    if (direction === 'OUT') {
+      b.outVnd += amt;
+      cashflowByAccount.TOTAL.outVnd += amt;
+    } else {
+      b.inVnd += amt;
+      cashflowByAccount.TOTAL.inVnd += amt;
+    }
+    b.netVnd = b.inVnd - b.outVnd;
+    b.count += 1;
+    cashflowByAccount.TOTAL.netVnd = cashflowByAccount.TOTAL.inVnd - cashflowByAccount.TOTAL.outVnd;
+    cashflowByAccount.TOTAL.count += 1;
+  };
+
+  const seenVoucherIds = new Set();
+  for (const raw of (Array.isArray(vouchers) ? vouchers : [])) {
+    if (!raw || typeof raw !== 'object') continue;
+    const v = raw.data && typeof raw.data === 'object' ? { voucherId: raw.id, ...raw.data } : raw;
+    if (v.status === 'voided' || v.isCancelled === true || v.isDeleted === true) continue;
+    if (isRecordTestData(v)) continue;
+    if (isPendingReceiptVoucher(v)) continue;
+    if (v.adjustmentKind === 'PERIOD_ADJUSTMENT' && v.status !== 'APPROVED') continue;
+    if (isFundTransferVoucher(v)) continue;
+    if (String(v.contributionMode || '').trim().toUpperCase() === COMMIT_POOL_CONTRIBUTION_MODES.DIRECT_TO_SUPPLIER) continue;
+    if (v.isReconciled === false || String(v.reconcileStatus || '').trim().toLowerCase() === 'pending') continue;
+
+    const vid = String(v.voucherId || v.voucherNo || v.id || '').trim();
+    if (vid) {
+      if (seenVoucherIds.has(vid)) continue;
+      seenVoucherIds.add(vid);
+    }
+
+    const rawScenarioInput = v.specialScenario || v.reconcileScenario || v.specialScenarioCode || v.category30 || v.businessCategory || '';
+    const scenarioMeta = classifyReconcileSpecialScenario(rawScenarioInput) || (v.note ? classifyReconcileSpecialScenario(v.note) : null);
+    if (scenarioMeta && (
+      scenarioMeta.code === RECONCILE_SPECIAL_SCENARIOS.OVERPAYMENT_MISDIRECTED_REFUND
+      || scenarioMeta.code === RECONCILE_SPECIAL_SCENARIOS.CASH_INTERNAL_TRANSFER
+    )) {
+      continue;
+    }
+
+    const amt = Math.max(0, Math.round(Number(v.amountVnd ?? v.amount ?? 0) || 0));
+    if (amt <= 0) continue;
+
+    const vt = normalizeVoucherType(v.voucherType || (String(v.direction || '').toUpperCase() === 'OUT' ? 'PC' : 'PT'));
+    const direction = String(v.direction || '').trim().toUpperCase() === 'OUT' || vt === VOUCHER_TYPES.PAYMENT ? 'OUT' : 'IN';
+    const cashDate = toVnIsoDate(v.statementDate || v.reconciledAt || v.bankTxDate || v.txDate || v.createdAt || '');
+    const cashPos = classifyIsoDateVsRange(cashDate, range);
+
+    const catInput = v.reconcileCategory30 || v.category30 || v.businessCategory || '';
+    const catObj = normalizeReconcile2027Category(catInput);
+    const catId = String(catObj?.id || catInput || '').trim().toUpperCase();
+    const isOfficeInc = direction === 'IN' && (
+      isOfficeIncomeCategory(catObj || catId)
+      || String(v.businessCategory || '').trim().toUpperCase() === BUSINESS_CATEGORIES.OFFICE_INCOME
+    );
+    const colKey = isOfficeInc
+      ? resolveOfficeIncomeCol(catObj, v)
+      : mapBranchTo2027Col(v.branchOffice || v.branchCode || v.branch || '');
+
+    // Exclude Reserve Fund vouchers from accounting P&L (still visible in cashflow if reconciled)
+    const isReserveFund = catId === 'QUY_DU_PHONG' || Boolean(v.reserveFundCode);
+
+    if (cashPos === 'IN' && matchesOffice(colKey)) {
+      recordCashflowAccount(v.accountGroup || v.fundAccountGroup || 'COMPANY_BANK', direction, amt);
+      allReconciledCashInPeriod.push({
+        voucherNo: v.voucherNo || vid,
+        direction,
+        amountVnd: amt,
+        cashDate,
+        office: colKey,
+        accountGroup: normalizeFundAccountGroup(v.accountGroup || v.fundAccountGroup || 'COMPANY_BANK'),
+        categoryId: catId,
+        isOfficeIncome: isOfficeInc,
+        orderCode: String(v.orderCode || v.linkedOrderCode || '').trim().toUpperCase(),
+        note: sanitizeOpsText(v.reason || v.note || '', 120)
+      });
+    }
+
+    if (isReserveFund) continue;
+
+    const linkedOrderCode = String(v.orderCode || v.linkedOrderCode || '').trim().toUpperCase();
+    const isOrderCash = Boolean(linkedOrderCode) && !isOfficeInc && (
+      direction === 'IN'
+      || SUPPLIER_PAYMENT_CATEGORIES_SET.has(catId)
+      || String(v.businessCategory || '').trim().toUpperCase() === 'SUPPLIER_PAYMENT'
+      || !catId
+    );
+
+    if (isOrderCash) {
+      const targetMap = direction === 'OUT' ? linkedPaymentsByOrder : linkedReceiptsByOrder;
+      if (!targetMap.has(linkedOrderCode)) targetMap.set(linkedOrderCode, []);
+      targetMap.get(linkedOrderCode).push({
+        voucherNo: v.voucherNo || vid,
+        amountVnd: amt,
+        cashDate,
+        cashPos,
+        office: colKey,
+        accountGroup: normalizeFundAccountGroup(v.accountGroup || v.fundAccountGroup || 'COMPANY_BANK'),
+        note: sanitizeOpsText(v.reason || v.note || '', 120)
+      });
+      continue;
+    }
+
+    if (cashPos === 'IN' && matchesOffice(colKey)) {
+      nonOrderVouchersInPeriod.push({
+        voucherNo: v.voucherNo || vid,
+        direction,
+        amountVnd: amt,
+        cashDate,
+        office: colKey,
+        categoryId: catId,
+        categoryLabel: catObj?.label || catId || (direction === 'IN' ? 'Thu khác' : 'Chi phí vận hành'),
+        isOfficeIncome: isOfficeInc,
+        isUnpaidAccrual: v.isPaid === false || String(v.paymentStatus || '').toLowerCase() === 'unpaid',
+        isOtherCost: direction === 'OUT' && (
+          OTHER_COST_CATEGORIES_SET.has(catId)
+          || String(v.opexGroup || '').trim().toUpperCase() === 'OPEX_OTHER'
+          || String(v.costGroup || '').trim().toLowerCase() === 'other'
+        ),
+        note: sanitizeOpsText(v.reason || v.note || '', 120)
+      });
+    }
+  }
+
+  // Check bankTransactions for unallocated statement lines in period
+  for (const rawTx of (Array.isArray(bankTransactions) ? bankTransactions : [])) {
+    const tx = rawTx?.data && typeof rawTx.data === 'object' ? { id: rawTx.id, ...rawTx.data } : rawTx;
+    if (!tx || typeof tx !== 'object') continue;
+    if (isRecordTestData(tx) || tx.isDeleted === true) continue;
+    const txDate = toVnIsoDate(tx.statementDate || tx.txDate || tx.bankTxDate || tx.createdAt || '');
+    if (classifyIsoDateVsRange(txDate, range) !== 'IN') continue;
+    const st = String(tx.allocationStatus || tx.reconcileStatus || tx.status || '').trim().toLowerCase();
+    const isUnallocated = tx.isAllocated === false
+      || st === 'unallocated'
+      || st === 'pending'
+      || st === 'unmatched'
+      || (!tx.linkedVoucherNo && !tx.voucherNo && !tx.orderCode && !tx.reconcileCategory30);
+    if (isUnallocated) unallocatedBankTxCount += 1;
+  }
+
+  // 2. Accumulators for 7 Lan Anh groups (actual & projected)
+  const g1Actual = makeZeroFiveColRow();
+  const g1Proj = makeZeroFiveColRow();
+  const g1BookingActual = makeZeroFiveColRow();
+  const g1BookingProj = makeZeroFiveColRow();
+  const g1OfficeActual = makeZeroFiveColRow();
+  const g1OfficeProj = makeZeroFiveColRow();
+  const g1OtherActual = makeZeroFiveColRow();
+  const g1OtherProj = makeZeroFiveColRow();
+
+  const g2PaidActual = makeZeroFiveColRow();
+  const g2PaidProj = makeZeroFiveColRow();
+  const g2RemPayActual = makeZeroFiveColRow();
+  const g2RemPayProj = makeZeroFiveColRow();
+  const g2TotalActual = makeZeroFiveColRow();
+  const g2TotalProj = makeZeroFiveColRow();
+
+  const g3Actual = makeZeroFiveColRow();
+  const g3Proj = makeZeroFiveColRow();
+  const g3PriorProfitActual = makeZeroFiveColRow();
+  const g3PriorProfitProj = makeZeroFiveColRow();
+  const g3AfterCostActual = makeZeroFiveColRow();
+  const g3AfterCostProj = makeZeroFiveColRow();
+
+  const g4Actual = makeZeroFiveColRow();
+  const g4Proj = makeZeroFiveColRow();
+
+  const g5Actual = makeZeroFiveColRow();
+  const g5Proj = makeZeroFiveColRow();
+
+  const g6Actual = makeZeroFiveColRow();
+  const g6Proj = makeZeroFiveColRow();
+
+  // Operating cost trackers (excluding supplier NET & excluding VI. Chi phí khác) for Lợi nhuận sau chi phí (trước chi phí khác)
+  const opexActualByCol = makeZeroFiveColRow();
+  const opexProjByCol = makeZeroFiveColRow();
+
+  const drilldownByGroup = {
+    GROUP_I_REVENUE: [],
+    GROUP_II_COSTS: [],
+    GROUP_III_BOOKING_PROFIT: [],
+    GROUP_IV_REMAINING_RECEIVABLE: [],
+    GROUP_V_TOTAL_ORDERS: [],
+    GROUP_VI_OTHER_COSTS: [],
+    GROUP_VII_COMPANY_NET_PL: []
+  };
+
+  const missingNetOrders = [];
+  const missingPriceOrders = [];
+  const carryoverOrders = [];
+  let hasAnyActivity = false;
+
+  // 3. Process active orders with strict Carryover semantics
+  for (const rawOrd of (Array.isArray(orders) ? orders : [])) {
+    if (!rawOrd || typeof rawOrd !== 'object') continue;
+    const o = rawOrd.data && typeof rawOrd.data === 'object' ? { orderCode: rawOrd.id, ...rawOrd.data } : rawOrd;
+    const orderCode = String(o.orderCode || o.id || '').trim().toUpperCase();
+    if (!orderCode) continue;
+    if (isRecordTestData(o) || isOrderInactive(o)) continue;
+
+    const colKey = mapBranchTo2027Col(o.branchCode || o.branch || '');
+    if (!matchesOffice(colKey)) continue;
+
+    // Booking origin period is strictly bookingDate / bookedDate / createdAt
+    const originDate = toVnIsoDate(o.bookingDate || o.bookedDate || o.createdAt || '');
+    const originPos = classifyIsoDateVsRange(originDate, range);
+    if (originPos === 'AFTER') continue;
+
+    const { salePrice, netCost, missingPrice, hasMissingNet, expectedProfit } = resolveUnifiedOrderSaleAndNet(o);
+
+    // Collect cashflow events for this order (from vouchers + optional inline order.receiptEvents / paymentEvents)
+    const receipts = [...(linkedReceiptsByOrder.get(orderCode) || [])];
+    const payments = [...(linkedPaymentsByOrder.get(orderCode) || [])];
+
+    if (Array.isArray(o.receiptEvents)) {
+      for (const ev of o.receiptEvents) {
+        const amt = Math.max(0, Math.round(Number(ev?.amountVnd ?? ev?.amount ?? 0) || 0));
+        if (amt <= 0) continue;
+        const cDate = toVnIsoDate(ev.statementDate || ev.reconciledAt || ev.date || '');
+        const cPos = classifyIsoDateVsRange(cDate, range);
+        receipts.push({ voucherNo: ev.voucherNo || '', amountVnd: amt, cashDate: cDate, cashPos: cPos, office: colKey, accountGroup: ev.accountGroup || 'COMPANY_BANK' });
+        if (cPos === 'IN') recordCashflowAccount(ev.accountGroup || 'COMPANY_BANK', 'IN', amt);
+      }
+    }
+    if (Array.isArray(o.paymentEvents)) {
+      for (const ev of o.paymentEvents) {
+        const amt = Math.max(0, Math.round(Number(ev?.amountVnd ?? ev?.amount ?? 0) || 0));
+        if (amt <= 0) continue;
+        const cDate = toVnIsoDate(ev.statementDate || ev.reconciledAt || ev.date || '');
+        const cPos = classifyIsoDateVsRange(cDate, range);
+        payments.push({ voucherNo: ev.voucherNo || '', amountVnd: amt, cashDate: cDate, cashPos: cPos, office: colKey, accountGroup: ev.accountGroup || 'COMPANY_BANK' });
+        if (cPos === 'IN') recordCashflowAccount(ev.accountGroup || 'COMPANY_BANK', 'OUT', amt);
+      }
+    }
+
+    let receivedBefore = 0;
+    let receivedIn = 0;
+    let paidBefore = 0;
+    let paidIn = 0;
+
+    if (receipts.length > 0) {
+      for (const r of receipts) {
+        if (r.cashPos === 'BEFORE') receivedBefore += r.amountVnd;
+        else if (r.cashPos === 'IN') receivedIn += r.amountVnd;
+      }
+    } else if (o.actualReceived !== undefined && o.actualReceived !== null) {
+      const legacyRec = Math.max(0, Math.round(Number(o.actualReceived) || 0));
+      if (originPos === 'IN') receivedIn = legacyRec;
+      else if (originPos === 'BEFORE') receivedBefore = legacyRec;
+    }
+
+    if (payments.length > 0) {
+      for (const p of payments) {
+        if (p.cashPos === 'BEFORE') paidBefore += p.amountVnd;
+        else if (p.cashPos === 'IN') paidIn += p.amountVnd;
+      }
+    } else if (o.actualPaid !== undefined && o.actualPaid !== null) {
+      const legacyPaid = Math.max(0, Math.round(Number(o.actualPaid) || 0));
+      if (originPos === 'IN') paidIn = legacyPaid;
+      else if (originPos === 'BEFORE') paidBefore = legacyPaid;
+    }
+
+    const cumReceivedBefore = receivedBefore;
+    const cumReceivedEnd = receivedBefore + receivedIn;
+    const cumPaidBefore = paidBefore;
+    const cumPaidEnd = paidBefore + paidIn;
+
+    const openReceivableStart = salePrice !== null ? Math.max(0, salePrice - cumReceivedBefore) : 0;
+    const openPayableStart = netCost !== null ? Math.max(0, netCost - cumPaidBefore) : 0;
+    const remainingReceivableEnd = salePrice !== null ? Math.max(0, salePrice - cumReceivedEnd) : 0;
+    const remainingPayableEnd = netCost !== null ? Math.max(0, netCost - cumPaidEnd) : 0;
+
+    // Net verification timing (if netVerifiedDate is provided, NET wasn't verified before that date)
+    const netVerifiedDate = toVnIsoDate(o.netVerifiedDate || '');
+    const netVerifiedBeforeStart = !hasMissingNet && (
+      !netVerifiedDate || classifyIsoDateVsRange(netVerifiedDate, range) === 'BEFORE'
+    );
+    const netVerifiedAsOfEnd = !hasMissingNet && (
+      !netVerifiedDate || classifyIsoDateVsRange(netVerifiedDate, range) !== 'AFTER'
+    );
+
+    const isCollected100Before = !missingPrice && salePrice > 0 && cumReceivedBefore >= salePrice;
+    const isCollected100AsOfEnd = !missingPrice && salePrice > 0 && cumReceivedEnd >= salePrice;
+
+    const wasEligibleBeforeStart = isCollected100Before && netVerifiedBeforeStart;
+    const isEligibleAsOfEnd = isCollected100AsOfEnd && netVerifiedAsOfEnd;
+    const newlyEligibleInPeriod = !wasEligibleBeforeStart && isEligibleAsOfEnd;
+
+    if (originPos === 'IN') {
+      // CURRENT PERIOD ORDER
+      hasAnyActivity = true;
+
+      // Group V: Total orders in period
+      addUnifiedCol(g5Actual, colKey, 1);
+      addUnifiedCol(g5Proj, colKey, 1);
+      drilldownByGroup.GROUP_V_TOTAL_ORDERS.push({
+        orderCode,
+        office: colKey,
+        bookingDate: originDate,
+        guestRepName: sanitizeOpsText(o.guestRepName || '', 80),
+        salePriceVnd: salePrice,
+        netCostVnd: netCost,
+        status: String(o.status || 'confirmed')
+      });
+
+      if (missingPrice) {
+        missingPriceOrders.push({ orderCode, office: colKey, bookingDate: originDate, reason: 'Thiếu giá bán (chờ bổ sung)' });
+      }
+      if (hasMissingNet) {
+        missingNetOrders.push({ orderCode, office: colKey, bookingDate: originDate, salePriceVnd: salePrice, reason: 'Thiếu giá NET (không tính lãi ảo)' });
+      }
+
+      if (canViewFinancialColumns) {
+        // Group I: Thu (Actual = cash received in period; Projected = real sale price from booking)
+        addUnifiedCol(g1BookingActual, colKey, receivedIn);
+        addUnifiedCol(g1Actual, colKey, receivedIn);
+        const projRevForOrder = salePrice !== null ? salePrice : receivedIn;
+        addUnifiedCol(g1BookingProj, colKey, projRevForOrder);
+        addUnifiedCol(g1Proj, colKey, projRevForOrder);
+        if (receivedIn > 0 || projRevForOrder > 0) {
+          drilldownByGroup.GROUP_I_REVENUE.push({
+            kind: 'booking_current',
+            orderCode,
+            office: colKey,
+            bookingDate: originDate,
+            actualVnd: receivedIn,
+            projectedVnd: projRevForOrder,
+            note: 'Thu booking trong kỳ'
+          });
+        }
+
+        // Group II: Chi phí (Đã chi = supplier paid in period; Còn phải chi = open supplier payable)
+        addUnifiedCol(g2PaidActual, colKey, paidIn);
+        addUnifiedCol(g2PaidProj, colKey, paidIn);
+        addUnifiedCol(g2RemPayActual, colKey, remainingPayableEnd);
+        addUnifiedCol(g2RemPayProj, colKey, remainingPayableEnd);
+        addUnifiedCol(g2TotalActual, colKey, paidIn + remainingPayableEnd);
+        addUnifiedCol(g2TotalProj, colKey, paidIn + remainingPayableEnd);
+        if (paidIn > 0 || remainingPayableEnd > 0) {
+          drilldownByGroup.GROUP_II_COSTS.push({
+            kind: 'supplier_current',
+            orderCode,
+            office: colKey,
+            paidVnd: paidIn,
+            remainingPayableVnd: remainingPayableEnd,
+            totalVnd: paidIn + remainingPayableEnd,
+            note: 'Giá vốn / chi NCC booking trong kỳ'
+          });
+        }
+
+        // Group III: Lợi nhuận booking
+        // Projected = real booking profit (ONLY when both salePrice and NET exist — NEVER treat NET=0!)
+        // Actual = ONLY when 100% collected AND NET verified!
+        const projProfit = expectedProfit !== null ? expectedProfit : 0;
+        const actualProfit = (newlyEligibleInPeriod && expectedProfit !== null) ? expectedProfit : 0;
+        if (projProfit !== 0) addUnifiedCol(g3Proj, colKey, projProfit);
+        if (actualProfit !== 0) addUnifiedCol(g3Actual, colKey, actualProfit);
+        drilldownByGroup.GROUP_III_BOOKING_PROFIT.push({
+          kind: 'current_period',
+          orderCode,
+          office: colKey,
+          bookingDate: originDate,
+          projectedProfitVnd: expectedProfit,
+          actualEligibleProfitVnd: actualProfit,
+          isPriorPeriod: false,
+          missingNet: hasMissingNet,
+          missingPrice,
+          isFullyCollected: isCollected100AsOfEnd
+        });
+
+        // Group IV: Còn phải thu
+        if (remainingReceivableEnd > 0) {
+          addUnifiedCol(g4Actual, colKey, remainingReceivableEnd);
+          addUnifiedCol(g4Proj, colKey, remainingReceivableEnd);
+          drilldownByGroup.GROUP_IV_REMAINING_RECEIVABLE.push({
+            orderCode,
+            office: colKey,
+            bookingDate: originDate,
+            isCarryover: false,
+            salePriceVnd: salePrice,
+            receivedVnd: cumReceivedEnd,
+            remainingReceivableVnd: remainingReceivableEnd
+          });
+        }
+      }
+    } else if (originPos === 'BEFORE') {
+      // PRIOR PERIOD CARRYOVER ORDER
+      // Relevant to this period ONLY if it had open balance at start, cash movement in period, or became newly eligible in period
+      const isCarryoverActiveInPeriod = (
+        openReceivableStart > 0
+        || openPayableStart > 0
+        || receivedIn > 0
+        || paidIn > 0
+        || newlyEligibleInPeriod
+      );
+      if (!isCarryoverActiveInPeriod) continue;
+
+      hasAnyActivity = true;
+      carryoverOrders.push({
+        orderCode,
+        office: colKey,
+        originDate,
+        openReceivableStartVnd: openReceivableStart,
+        openPayableStartVnd: openPayableStart,
+        receivedInPeriodVnd: receivedIn,
+        paidInPeriodVnd: paidIn,
+        remainingReceivableEndVnd: remainingReceivableEnd,
+        remainingPayableEndVnd: remainingPayableEnd,
+        newlyEligibleProfitVnd: (newlyEligibleInPeriod && expectedProfit !== null) ? expectedProfit : 0
+      });
+
+      if (hasMissingNet && (receivedIn > 0 || openReceivableStart > 0)) {
+        missingNetOrders.push({ orderCode, office: colKey, bookingDate: originDate, salePriceVnd: salePrice, isCarryover: true, reason: 'Đơn kỳ trước còn thiếu giá NET' });
+      }
+
+      if (canViewFinancialColumns) {
+        // Carryover Rule: ONLY record incremental cash received/paid in this period (NEVER re-record full original order value!)
+        if (receivedIn > 0 || remainingReceivableEnd > 0) {
+          addUnifiedCol(g1BookingActual, colKey, receivedIn);
+          addUnifiedCol(g1Actual, colKey, receivedIn);
+          // Projected inflow from prior-period carryover = open receivable at start (= receivedIn + remainingReceivableEnd)
+          const carryoverProjInflow = receivedIn + remainingReceivableEnd;
+          addUnifiedCol(g1BookingProj, colKey, carryoverProjInflow);
+          addUnifiedCol(g1Proj, colKey, carryoverProjInflow);
+          drilldownByGroup.GROUP_I_REVENUE.push({
+            kind: 'booking_carryover',
+            orderCode,
+            office: colKey,
+            bookingDate: originDate,
+            actualVnd: receivedIn,
+            projectedVnd: carryoverProjInflow,
+            note: 'Thu công nợ booking kỳ trước (chỉ phần phát sinh trong kỳ)'
+          });
+        }
+
+        if (paidIn > 0 || remainingPayableEnd > 0) {
+          addUnifiedCol(g2PaidActual, colKey, paidIn);
+          addUnifiedCol(g2PaidProj, colKey, paidIn);
+          addUnifiedCol(g2RemPayActual, colKey, remainingPayableEnd);
+          addUnifiedCol(g2RemPayProj, colKey, remainingPayableEnd);
+          addUnifiedCol(g2TotalActual, colKey, paidIn + remainingPayableEnd);
+          addUnifiedCol(g2TotalProj, colKey, paidIn + remainingPayableEnd);
+          drilldownByGroup.GROUP_II_COSTS.push({
+            kind: 'supplier_carryover',
+            orderCode,
+            office: colKey,
+            paidVnd: paidIn,
+            remainingPayableVnd: remainingPayableEnd,
+            totalVnd: paidIn + remainingPayableEnd,
+            note: 'Chi trả NCC booking kỳ trước (chỉ phần phát sinh trong kỳ)'
+          });
+        }
+
+        // Group III sub-row: Lợi nhuận booking kỳ trước — counted EXACTLY ONCE when completing in this period!
+        if (newlyEligibleInPeriod && expectedProfit !== null) {
+          addUnifiedCol(g3PriorProfitActual, colKey, expectedProfit);
+          addUnifiedCol(g3Actual, colKey, expectedProfit);
+          addUnifiedCol(g3PriorProfitProj, colKey, expectedProfit);
+          addUnifiedCol(g3Proj, colKey, expectedProfit);
+          drilldownByGroup.GROUP_III_BOOKING_PROFIT.push({
+            kind: 'prior_period_completed',
+            orderCode,
+            office: colKey,
+            bookingDate: originDate,
+            projectedProfitVnd: expectedProfit,
+            actualEligibleProfitVnd: expectedProfit,
+            isPriorPeriod: true,
+            note: 'Đơn kỳ trước hoàn tất thu đủ 100% & đủ NET trong kỳ này (ghi nhận đúng 1 lần)'
+          });
+        } else if (!wasEligibleBeforeStart && expectedProfit !== null && (openReceivableStart > 0 || receivedIn > 0)) {
+          // Still pending completion -> projected prior-period profit only, actual = 0!
+          addUnifiedCol(g3PriorProfitProj, colKey, expectedProfit);
+          addUnifiedCol(g3Proj, colKey, expectedProfit);
+        }
+
+        // Group IV: Open receivable carried into end of this period
+        if (remainingReceivableEnd > 0) {
+          addUnifiedCol(g4Actual, colKey, remainingReceivableEnd);
+          addUnifiedCol(g4Proj, colKey, remainingReceivableEnd);
+          drilldownByGroup.GROUP_IV_REMAINING_RECEIVABLE.push({
+            orderCode,
+            office: colKey,
+            bookingDate: originDate,
+            isCarryover: true,
+            salePriceVnd: salePrice,
+            receivedVnd: cumReceivedEnd,
+            remainingReceivableVnd: remainingReceivableEnd
+          });
+        }
+      }
+    }
+  }
+
+  // 4. Process non-order vouchers (Thu văn phòng OFFICE_INCOME, Thu khác, Chi phí vận hành, Chi phí khác)
+  if (canViewFinancialColumns) {
+    for (const nv of nonOrderVouchersInPeriod) {
+      hasAnyActivity = true;
+      const colKey = nv.office;
+      if (nv.direction === 'IN') {
+        if (nv.isOfficeIncome) {
+          // Isolated Thu văn phòng: added to I. Thu -> office_income ONLY (0% overlap with booking_received, 0% impact on Group V order count)
+          addUnifiedCol(g1OfficeActual, colKey, nv.amountVnd);
+          addUnifiedCol(g1OfficeProj, colKey, nv.amountVnd);
+          addUnifiedCol(g1Actual, colKey, nv.amountVnd);
+          addUnifiedCol(g1Proj, colKey, nv.amountVnd);
+          drilldownByGroup.GROUP_I_REVENUE.push({
+            kind: 'office_income',
+            voucherNo: nv.voucherNo,
+            office: colKey,
+            cashDate: nv.cashDate,
+            categoryId: nv.categoryId,
+            categoryLabel: nv.categoryLabel,
+            actualVnd: nv.amountVnd,
+            projectedVnd: nv.amountVnd,
+            note: nv.note || 'Thu văn phòng'
+          });
+        } else {
+          addUnifiedCol(g1OtherActual, colKey, nv.amountVnd);
+          addUnifiedCol(g1OtherProj, colKey, nv.amountVnd);
+          addUnifiedCol(g1Actual, colKey, nv.amountVnd);
+          addUnifiedCol(g1Proj, colKey, nv.amountVnd);
+          drilldownByGroup.GROUP_I_REVENUE.push({
+            kind: 'other_income',
+            voucherNo: nv.voucherNo,
+            office: colKey,
+            cashDate: nv.cashDate,
+            categoryId: nv.categoryId,
+            categoryLabel: nv.categoryLabel,
+            actualVnd: nv.amountVnd,
+            projectedVnd: nv.amountVnd,
+            note: nv.note || 'Thu khác'
+          });
+        }
+      } else if (nv.isOtherCost) {
+        // Group VI: Chi phí khác
+        addUnifiedCol(g6Actual, colKey, nv.amountVnd);
+        addUnifiedCol(g6Proj, colKey, nv.amountVnd);
+        drilldownByGroup.GROUP_VI_OTHER_COSTS.push({
+          voucherNo: nv.voucherNo,
+          office: colKey,
+          cashDate: nv.cashDate,
+          categoryId: nv.categoryId,
+          categoryLabel: nv.categoryLabel,
+          amountVnd: nv.amountVnd,
+          note: nv.note
+        });
+      } else {
+        // Operating cost -> Group II (Đã chi or Còn phải chi) & deducted before VI in Lợi nhuận sau chi phí
+        if (nv.isUnpaidAccrual) {
+          addUnifiedCol(g2RemPayActual, colKey, nv.amountVnd);
+          addUnifiedCol(g2RemPayProj, colKey, nv.amountVnd);
+        } else {
+          addUnifiedCol(g2PaidActual, colKey, nv.amountVnd);
+          addUnifiedCol(g2PaidProj, colKey, nv.amountVnd);
+        }
+        addUnifiedCol(g2TotalActual, colKey, nv.amountVnd);
+        addUnifiedCol(g2TotalProj, colKey, nv.amountVnd);
+        addUnifiedCol(opexActualByCol, colKey, nv.amountVnd);
+        addUnifiedCol(opexProjByCol, colKey, nv.amountVnd);
+        drilldownByGroup.GROUP_II_COSTS.push({
+          kind: 'operating_cost',
+          voucherNo: nv.voucherNo,
+          office: colKey,
+          cashDate: nv.cashDate,
+          categoryId: nv.categoryId,
+          categoryLabel: nv.categoryLabel,
+          paidVnd: nv.isUnpaidAccrual ? 0 : nv.amountVnd,
+          remainingPayableVnd: nv.isUnpaidAccrual ? nv.amountVnd : 0,
+          totalVnd: nv.amountVnd,
+          note: nv.note
+        });
+      }
+    }
+  }
+
+  // 5. Opening Balance 2027 (strictly from Lan Anh-confirmed 2026 closing — never fabricated or retroactively assigned!)
+  const confirmedOpening = openingBalances && typeof openingBalances === 'object'
+    ? (openingBalances[String(range.year)] || openingBalances[range.periodKey] || (openingBalances.confirmed === true ? openingBalances : null))
+    : null;
+  const openingBalanceMeta = confirmedOpening && confirmedOpening.confirmed === true
+    ? {
+        confirmed: true,
+        status: 'CONFIRMED_BY_LAN_ANH',
+        confirmedBy: String(confirmedOpening.confirmedBy || 'Nguyễn Thị Lan Anh'),
+        confirmedAt: String(confirmedOpening.confirmedAt || ''),
+        receivableVnd: Math.round(Number(confirmedOpening.receivableVnd || 0) || 0),
+        payableVnd: Math.round(Number(confirmedOpening.payableVnd || 0) || 0),
+        cashVnd: Math.round(Number(confirmedOpening.cashVnd || 0) || 0)
+      }
+    : {
+        confirmed: false,
+        status: 'NOT_CONFIRMED_YET',
+        confirmedBy: '',
+        confirmedAt: '',
+        receivableVnd: null,
+        payableVnd: null,
+        cashVnd: null
+      };
+
+  // Compute Lợi nhuận sau chi phí (trước chi phí khác) & VII. Lỗ / Lãi công ty
+  for (const col of UNIFIED_ALL_COLS) {
+    g3AfterCostActual[col] = g3Actual[col] + g1OfficeActual[col] + g1OtherActual[col] - opexActualByCol[col];
+    g3AfterCostProj[col] = g3Proj[col] + g1OfficeProj[col] + g1OtherProj[col] - opexProjByCol[col];
+  }
+
+  // Group VII: Company-level net P&L (individual offices = null -> '—' matching B01/B05/B07; TOTAL = afterCost - otherCosts)
+  const g7Actual = makeNullFiveColRow();
+  const g7Proj = makeNullFiveColRow();
+  if (hasAnyActivity && canViewFinancialColumns) {
+    g7Actual.TOTAL = g3AfterCostActual.TOTAL - g6Actual.TOTAL;
+    g7Proj.TOTAL = g3AfterCostProj.TOTAL - g6Proj.TOTAL;
+    drilldownByGroup.GROUP_VII_COMPANY_NET_PL.push({
+      label: 'Lợi nhuận sau chi phí (trước chi phí khác)',
+      actualVnd: g3AfterCostActual.TOTAL,
+      projectedVnd: g3AfterCostProj.TOTAL
+    }, {
+      label: 'Trừ: VI. Chi phí khác',
+      actualVnd: -g6Actual.TOTAL,
+      projectedVnd: -g6Proj.TOTAL
+    }, {
+      label: 'VII. Lỗ / Lãi công ty',
+      actualVnd: g7Actual.TOTAL,
+      projectedVnd: g7Proj.TOTAL
+    });
+  }
+
+  // Empty period guard: when hasData === false, EVERY cell is null (UI renders '—', NEVER fake '0'!)
+  const hasData = hasAnyActivity;
+  const valOrNull = (row) => (hasData && canViewFinancialColumns ? { ...row } : makeNullFiveColRow());
+  const countOrNull = (row) => (hasData ? { ...row } : makeNullFiveColRow());
+
+  const groups = [
+    {
+      ...LAN_ANH_SUMMARY_REPORT_7GROUPS[0],
+      actual: valOrNull(g1Actual),
+      projected: valOrNull(g1Proj),
+      subRows: [
+        { key: 'booking_received', label: 'Thu booking', actual: valOrNull(g1BookingActual), projected: valOrNull(g1BookingProj) },
+        { key: 'office_income', label: 'Thu văn phòng', actual: valOrNull(g1OfficeActual), projected: valOrNull(g1OfficeProj) },
+        { key: 'other_income', label: 'Thu khác', actual: valOrNull(g1OtherActual), projected: valOrNull(g1OtherProj) }
+      ]
+    },
+    {
+      ...LAN_ANH_SUMMARY_REPORT_7GROUPS[1],
+      actual: valOrNull(g2TotalActual),
+      projected: valOrNull(g2TotalProj),
+      subRows: [
+        { key: 'paid', label: 'Đã chi', actual: valOrNull(g2PaidActual), projected: valOrNull(g2PaidProj) },
+        { key: 'remaining_payable', label: 'Còn phải chi', actual: valOrNull(g2RemPayActual), projected: valOrNull(g2RemPayProj) }
+      ]
+    },
+    {
+      ...LAN_ANH_SUMMARY_REPORT_7GROUPS[2],
+      actual: valOrNull(g3Actual),
+      projected: valOrNull(g3Proj),
+      subRows: [
+        { key: 'prior_period_booking_profit', label: 'Lợi nhuận booking kỳ trước', actual: valOrNull(g3PriorProfitActual), projected: valOrNull(g3PriorProfitProj) },
+        { key: 'profit_after_cost_before_other', label: 'Lợi nhuận sau chi phí (trước chi phí khác)', actual: valOrNull(g3AfterCostActual), projected: valOrNull(g3AfterCostProj) }
+      ]
+    },
+    {
+      ...LAN_ANH_SUMMARY_REPORT_7GROUPS[3],
+      actual: valOrNull(g4Actual),
+      projected: valOrNull(g4Proj),
+      subRows: []
+    },
+    {
+      ...LAN_ANH_SUMMARY_REPORT_7GROUPS[4],
+      actual: countOrNull(g5Actual),
+      projected: countOrNull(g5Proj),
+      subRows: []
+    },
+    {
+      ...LAN_ANH_SUMMARY_REPORT_7GROUPS[5],
+      actual: valOrNull(g6Actual),
+      projected: valOrNull(g6Proj),
+      subRows: []
+    },
+    {
+      ...LAN_ANH_SUMMARY_REPORT_7GROUPS[6],
+      actual: hasData && canViewFinancialColumns ? { ...g7Actual } : makeNullFiveColRow(),
+      projected: hasData && canViewFinancialColumns ? { ...g7Proj } : makeNullFiveColRow(),
+      subRows: []
+    }
+  ];
+
+  const kpi = {
+    actual: {
+      receivedVnd: hasData && canViewFinancialColumns ? g1Actual.TOTAL : null,
+      paidVnd: hasData && canViewFinancialColumns ? g2PaidActual.TOTAL : null,
+      remainingReceivableVnd: hasData && canViewFinancialColumns ? g4Actual.TOTAL : null,
+      companyNetProfitLossVnd: hasData && canViewFinancialColumns ? g7Actual.TOTAL : null
+    },
+    projected: {
+      receivableProjectedVnd: hasData && canViewFinancialColumns ? g1Proj.TOTAL : null,
+      costProjectedVnd: hasData && canViewFinancialColumns ? g2TotalProj.TOTAL : null,
+      remainingReceivableVnd: hasData && canViewFinancialColumns ? g4Proj.TOTAL : null,
+      companyNetProfitLossVnd: hasData && canViewFinancialColumns ? g7Proj.TOTAL : null
+    }
+  };
+
+  const warnings = [];
+  if (missingNetOrders.length > 0) {
+    warnings.push({
+      code: 'MISSING_NET',
+      severity: 'warn',
+      count: missingNetOrders.length,
+      message: `${missingNetOrders.length} đơn thiếu giá NET — tạm đánh dấu chờ, không coi NET=0 làm lãi ảo.`
+    });
+  }
+  if (missingPriceOrders.length > 0) {
+    warnings.push({
+      code: 'MISSING_PRICE',
+      severity: 'warn',
+      count: missingPriceOrders.length,
+      message: `${missingPriceOrders.length} đơn thiếu giá bán — chưa ghi nhận doanh thu và lợi nhuận dự kiến.`
+    });
+  }
+  if (unallocatedBankTxCount > 0) {
+    warnings.push({
+      code: 'UNALLOCATED_BANK_TX',
+      severity: 'warn',
+      count: unallocatedBankTxCount,
+      message: `${unallocatedBankTxCount} giao dịch sao kê trong kỳ chưa phân bổ.`
+    });
+  }
+  if (carryoverOrders.length > 0) {
+    warnings.push({
+      code: 'CARRYOVER_ORDERS',
+      severity: 'info',
+      count: carryoverOrders.length,
+      message: `${carryoverOrders.length} đơn kỳ trước có công nợ/thu-chi chuyển tiếp trong kỳ (chỉ ghi phần thực thu/chi phát sinh & cộng LN kỳ trước đúng 1 lần khi đủ ĐK).`
+    });
+  }
+
+  const emptyPeriodNote = !hasData
+    ? `Chưa có số liệu ${range.label.toLowerCase()}. Dấu — là chưa có dữ liệu, không phải 0.`
+    : '';
+
+  return {
+    ok: true,
+    readOnly: true,
+    dataEnv,
+    hasData,
+    emptyPeriodNote,
+    periodType: range.periodType,
+    periodKey: range.periodKey,
+    periodLabel: range.label,
+    periodRange: { start: range.start, end: range.end },
+    office: officeFilter,
+    mode: resolvedMode,
+    columns: REPORT_UNIT_COLUMNS,
+    groups,
+    kpi,
+    openingBalance: openingBalanceMeta,
+    drilldownByGroup,
+    cashflowByAccount: {
+      accounts: [
+        cashflowByAccount.COMPANY_BANK,
+        cashflowByAccount.PL_ACCOUNT,
+        cashflowByAccount.NTS_ACCOUNT,
+        cashflowByAccount.OTHER_SOURCE
+      ],
+      byAccount: cashflowByAccount,
+      total: cashflowByAccount.TOTAL,
+      officeIncomeVnd: g1OfficeActual.TOTAL,
+      transactionsCount: allReconciledCashInPeriod.length,
+      transactions: allReconciledCashInPeriod.slice(0, 200)
+    },
+    dataChecks: {
+      missingNetCount: missingNetOrders.length,
+      missingNetOrders: missingNetOrders.slice(0, 100),
+      missingPriceCount: missingPriceOrders.length,
+      missingPriceOrders: missingPriceOrders.slice(0, 100),
+      unallocatedBankTxCount,
+      carryoverOrdersCount: carryoverOrders.length,
+      carryoverOrders: carryoverOrders.slice(0, 100),
+      openingBalanceConfirmed: openingBalanceMeta.confirmed,
+      warnings
+    }
+  };
+}
+
+async function handleUnifiedSummaryReport(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const rawReqOffice = normalizeUnifiedOfficeFilter(body?.office || body?.branch || 'ALL');
+  const clampInput = {
+    ...body,
+    branch: rawReqOffice !== 'ALL' ? rawReqOffice : '',
+    branchCode: rawReqOffice !== 'ALL' ? rawReqOffice : ''
+  };
+  const clamped = resolveClampedFilters(actor, clampInput);
+  const perms = resolveFinancialPermissions(actor);
+
+  const [orderRows, voucherRows, bankTxRows, openingSnap] = await Promise.all([
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher),
+    perms.canViewFinancialColumns
+      ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher)
+      : Promise.resolve([]),
+    perms.canViewFinancialColumns
+      ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, fetcher, 3, 300).catch(() => [])
+      : Promise.resolve([]),
+    perms.canViewFinancialColumns
+      ? fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, cleanOpsDocId(`opening_balance_2027_${targetEnv}`, 64), fetcher).catch(() => null)
+      : Promise.resolve(null)
+  ]);
+
+  const scopedOrders = [];
+  for (const row of orderRows) {
+    const d = row?.data || {};
+    const orderCode = String(d.orderCode || row.id || '').trim().toUpperCase();
+    if (!orderCode) continue;
+    const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    const order = { ...d, orderCode, dataEnv: recEnv };
+    if (!matchesActorAndFilters(actor, order, clamped)) continue;
+    scopedOrders.push(order);
+  }
+
+  const scopedVouchers = [];
+  for (const row of voucherRows) {
+    const d = row?.data || {};
+    const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    scopedVouchers.push({ voucherId: row.id, ...d });
+  }
+
+  const scopedBankTx = [];
+  for (const row of bankTxRows) {
+    const d = row?.data || {};
+    const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    scopedBankTx.push({ id: row.id, ...d });
+  }
+
+  const effectiveOffice = clamped.branch
+    ? normalizeUnifiedOfficeFilter(clamped.branch)
+    : normalizeUnifiedOfficeFilter(body?.office || body?.branch || 'ALL');
+
+  const report = computeUnifiedSummaryReport({
+    periodType: body?.periodType || '',
+    periodKey: body?.periodKey || body?.ym || '',
+    year: body?.year ?? null,
+    month: body?.month ?? null,
+    quarter: body?.quarter ?? null,
+    office: effectiveOffice,
+    mode: body?.mode || 'actual',
+    orders: scopedOrders,
+    vouchers: scopedVouchers,
+    bankTransactions: scopedBankTx,
+    openingBalances: openingSnap?.data || body?.openingBalances || null,
+    dataEnv: targetEnv,
+    canViewFinancialColumns: perms.canViewFinancialColumns
+  });
+
+  return jsonResponse({
+    ...report,
+    scope: clamped.scope,
+    permissions: perms
+  }, 200, corsHeaders);
+}
+
 /* ==================== v6.8.38 (#5): SMART DASHBOARD 3-ROLE + MULTI-PERIOD + SINGLE-SOURCE KPI ==================== */
 
 function lastDayOfMonthIso(yyyy, mm) {
@@ -8016,12 +9158,28 @@ export function buildSmartDashboardPayload({
       if (!staffMap.has(key)) {
         staffMap.set(key, {
           staffId: sid,
-          staffName: sanitizeOpsText(o.salesName || profile?.staffName || oEmail.split('@')[0] || sid || 'Nhân viên', 80),
+          staffName: pickBestStaffDisplayName({
+            profile,
+            orderSalesName: o.salesName,
+            email: oEmail,
+            staffId: sid,
+            fallback: 'Nhân viên'
+          }),
           staffEmail: oEmail || profile?.staffEmail || '',
           branchCode: o._branchCode || profile?.branchCode || '',
           achievedVnd: 0,
           revenueVnd: 0,
           ordersCount: 0
+        });
+      } else {
+        const existingRec = staffMap.get(key);
+        existingRec.staffName = pickBestStaffDisplayName({
+          profile,
+          orderSalesName: o.salesName,
+          email: oEmail,
+          staffId: sid,
+          prevName: existingRec.staffName,
+          fallback: 'Nhân viên'
         });
       }
       const sRec = staffMap.get(key);
@@ -10858,7 +12016,13 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
     const sKey = sid || oEmail || sanitizeOpsText(o.salesName || '', 60);
     if (sKey) {
       if (!salesAggMap.has(sKey)) {
-        const displayName = sanitizeOpsText(o.salesName || oProfile?.staffName || oEmail.split('@')[0] || sid || 'Sales', 80);
+        const displayName = pickBestStaffDisplayName({
+          profile: oProfile,
+          orderSalesName: o.salesName,
+          email: oEmail,
+          staffId: sid,
+          fallback: 'Sales'
+        });
         salesAggMap.set(sKey, {
           staffId: sid,
           name: displayName,
@@ -10875,6 +12039,18 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
           realizedProfit: 0,
           actualProfitVnd: 0
         });
+      } else {
+        const existingRec = salesAggMap.get(sKey);
+        const betterName = pickBestStaffDisplayName({
+          profile: oProfile,
+          orderSalesName: o.salesName,
+          email: oEmail,
+          staffId: sid,
+          prevName: existingRec.name,
+          fallback: 'Sales'
+        });
+        existingRec.name = betterName;
+        existingRec.salesName = betterName;
       }
       const sRec = salesAggMap.get(sKey);
       sRec.ordersCount += 1;
@@ -11735,7 +12911,13 @@ export async function onRequestPost(context) {
     if (action === 'smart_dashboard') {
       return await handleSmartDashboard(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
+    if (action === 'unified_summary_report') {
+      return await handleUnifiedSummaryReport(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
     if (action === 'report_2027_seven_groups') {
+      if (body?.unified === true) {
+        return await handleUnifiedSummaryReport(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+      }
       return await handleReport2027SevenGroups(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     if (action === 'reserve_fund_2027') {
@@ -11754,6 +12936,60 @@ export async function onRequestPost(context) {
       { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR' },
       status >= 400 && status < 600 ? status : 500,
       effectiveHeaders
+    );
+  }
+}
+
+export async function onRequestGet(context) {
+  const { request, env } = context;
+  const rawFetcher = context.fetcher || fetch;
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isAllowedOrigin(origin, env)) {
+    return jsonResponse({ ok: false, error: 'ORIGIN_FORBIDDEN' }, 403);
+  }
+  const corsHeaders = buildCorsHeaders(origin);
+  const url = new URL(request.url);
+  const sp = url.searchParams;
+  const action = String(sp.get('action') || 'unified_summary_report').trim().toLowerCase();
+
+  const auth = await resolveOpsActor(request, env, rawFetcher);
+  if (!auth.ok) {
+    return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+  }
+
+  const subroleDeny = assertAccountingSubroleAllowed(auth.actor, [ACCOUNTING_SUBROLES.GENERAL], corsHeaders);
+  if (subroleDeny) return subroleDeny;
+
+  const rawOfficeParam = normalizeUnifiedOfficeFilter(sp.get('office') || sp.get('branch') || 'ALL');
+  const queryBody = {
+    action,
+    periodType: sp.get('periodType') || '',
+    periodKey: sp.get('periodKey') || sp.get('ym') || '',
+    ym: sp.get('ym') || '',
+    year: sp.get('year') ? Number(sp.get('year')) : null,
+    month: sp.get('month') ? Number(sp.get('month')) : null,
+    quarter: sp.get('quarter') ? Number(sp.get('quarter')) : null,
+    office: rawOfficeParam,
+    branch: rawOfficeParam !== 'ALL' ? rawOfficeParam : '',
+    mode: sp.get('mode') || 'actual',
+    dataEnv: sp.get('dataEnv') || ''
+  };
+
+  try {
+    const config = await loadOpsSystemConfig(env, auth.saToken, rawFetcher);
+    if (action === 'unified_summary_report') {
+      return await handleUnifiedSummaryReport(env, auth.saToken, auth.actor, queryBody, config, rawFetcher, corsHeaders);
+    }
+    if (action === 'report_2027_seven_groups') {
+      return await handleReport2027SevenGroups(env, auth.saToken, auth.actor, queryBody, config, rawFetcher, corsHeaders);
+    }
+    return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
+  } catch (err) {
+    const status = Number(err?.status) || 500;
+    return jsonResponse(
+      { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR' },
+      status >= 400 && status < 600 ? status : 500,
+      corsHeaders
     );
   }
 }
