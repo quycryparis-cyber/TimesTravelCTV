@@ -107,15 +107,27 @@ export function normalizeDrawerReserveFundsCatalog(rawItems = []) {
   return Array.from(byCode.values());
 }
 
-export async function loadDynamicReserveFundsCatalog(client, { year = 2027, month = 6 } = {}) {
+function getCurrentVnYearMonthDrawer(nowMs = Date.now()) {
+  const ms = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const vnDt = new Date(ms + 7 * 3_600_000);
+  return {
+    year: vnDt.getUTCFullYear(),
+    month: vnDt.getUTCMonth() + 1
+  };
+}
+
+export async function loadDynamicReserveFundsCatalog(client, { year, month } = {}) {
   const fallback = normalizeDrawerReserveFundsCatalog([]);
   if (!client || typeof client !== 'object') return fallback;
+  const vnNow = getCurrentVnYearMonthDrawer();
+  const reqYear = Number(year) >= 2026 ? Math.floor(Number(year)) : Math.max(2027, vnNow.year);
+  const reqMonth = (Number(month) >= 1 && Number(month) <= 12) ? Math.floor(Number(month)) : vnNow.month;
   try {
     let res = null;
     if (typeof client.getReserveFund2027 === 'function') {
-      res = await client.getReserveFund2027({ year, month });
+      res = await client.getReserveFund2027({ year: reqYear, month: reqMonth });
     } else if (typeof client.listReserveFunds === 'function') {
-      res = await client.listReserveFunds({ year, month });
+      res = await client.listReserveFunds({ year: reqYear, month: reqMonth });
     }
     const items = Array.isArray(res?.summary?.items)
       ? res.summary.items
@@ -560,6 +572,19 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
         unvBadge.setAttribute('data-unverified-receipt', 'true');
         line1.appendChild(unvBadge);
       }
+      const pcSt = String(v?.status || v?.paymentStatus || '').trim().toLowerCase();
+      const isPendingPc = !isAdj && !isPtc && normalizeVoucherType(v) === 'PC' && (
+        v?.statementVerified === false
+        || pcSt === 'approved_pending_transfer'
+        || pcSt === 'transferred_waiting_statement'
+        || pcSt === 'pending_transfer'
+      );
+      if (isPendingPc) {
+        const pendingPcLabel = pcSt === 'transferred_waiting_statement' ? 'Đã chuyển UNC · Chờ đối soát sao kê' : 'Chờ chuyển · Chưa tính Thực chi';
+        const pendBadge = el(doc, 'span', 'ops-status-badge ops-status-waiting_supplier', pendingPcLabel);
+        pendBadge.setAttribute('data-unverified-payment', 'true');
+        line1.appendChild(pendBadge);
+      }
 
       const subParts = [];
       if (v.voucherDate || v.createdAt) subParts.push(formatShortDate(v.voucherDate || v.createdAt));
@@ -957,7 +982,8 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
               const o = doc.createElement('option');
               o.value = fid;
               const bal = Number(f.balanceVnd ?? f.balance ?? 0);
-              o.textContent = `${f.supplierCode || fid}${f.supplierName ? ` · ${f.supplierName}` : ''} (Số dư: ${formatVnd(bal)})`;
+              const stkUnverified = f.stkVerified === false || String(f.stkStatus || f.verificationStatus || '').toUpperCase() === 'CHUA_XAC_MINH';
+              o.textContent = `${f.supplierCode || fid}${f.supplierName ? ` · ${f.supplierName}` : ''} (Số dư: ${formatVnd(bal)}${stkUnverified ? ' · Chờ xác minh STK' : ''})`;
               supplierFundSelect.appendChild(o);
             }
           } catch (_) {
@@ -973,6 +999,7 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
             if (closed) return;
             const list = Array.isArray(res?.vouchers) ? res.vouchers : (Array.isArray(res?.items) ? res.items : []);
             for (const v of list) {
+              if (v?.isCtvPromo === true || String(v?.voucherScope || '').toLowerCase() === 'ctv_promo') continue;
               const st = String(v.status || 'AVAILABLE').toUpperCase();
               if (st === 'USED' || st === 'CANCELLED' || st === 'EXPIRED') continue;
               const vKey = String(v.voucherKey || v.key || v.id || v.voucherCode || v.code || '').trim();

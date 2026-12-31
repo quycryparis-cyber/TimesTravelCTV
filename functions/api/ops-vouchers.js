@@ -68,6 +68,7 @@ import {
   RECONCILE_2027_CATEGORIES_30,
   RECONCILE_2027_V23_1_MAPPING,
   DIRECTOR_DEBT_DEFAULT_PARTIES,
+  CEO_DEBT_DIRECTIONS,
   OPENING_BALANCE_STATUSES,
   RESERVE_FUND_CODES_5,
   assertFinanceWriteAllowed,
@@ -81,6 +82,10 @@ import {
   validateReconcile2027CategoryDirection,
   computeDirectorDebtBalance,
   formatDirectorLoanCode,
+  formatCeoDebtCode,
+  normalizeCeoDebtAgreement,
+  isCeoDebtOpeningVerified,
+  canMutateCeoDebt,
   evaluateDirectorBookingReceiptException,
   normalizeReserveFundCode,
   computeReserveFundSummary,
@@ -221,6 +226,8 @@ const TAX_ACCOUNTANT_BLOCKED_ACTIONS = new Set([
   'approve_period_adjustment',
   'list_director_debt',
   'record_director_debt_movement',
+  'create_ceo_debt_agreement',
+  'create_director_debt_agreement',
   'set_director_opening_balance',
   'manage_director_party',
   'list_reserve_funds',
@@ -238,6 +245,8 @@ const PAYMENT_ACCOUNTANT_BLOCKED_ACTIONS = new Set([
   'approve_period_adjustment',
   'list_director_debt',
   'record_director_debt_movement',
+  'create_ceo_debt_agreement',
+  'create_director_debt_agreement',
   'set_director_opening_balance',
   'manage_director_party',
   'list_reserve_funds',
@@ -405,6 +414,79 @@ function normalizeDirectorPartyKey(raw) {
     .slice(0, 64);
 }
 
+function normalizeDirectorDebtDirection(rawDirection = '') {
+  const f = foldVi(rawDirection || '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  if (
+    f === 'director_owes_company'
+    || f === 'ceo_borrows_company'
+    || f === 'phai_thu'
+    || f === 'phai_thu_gd'
+    || f === 'receivable'
+    || f === 'gd_vay_cty'
+    || f === 'gd_no_cty'
+    || f === 'giam_doc_no_cong_ty'
+    || f === 'company_lends_ceo'
+  ) {
+    return {
+      debtDirection: CEO_DEBT_DIRECTIONS.CEO_BORROWS_COMPANY,
+      directionKey: 'director_owes_company',
+      side: 'PHAI_THU',
+      sideLabel: 'Phải thu Giám đốc'
+    };
+  }
+  return {
+    debtDirection: CEO_DEBT_DIRECTIONS.COMPANY_BORROWS_CEO,
+    directionKey: 'company_owes_director',
+    side: 'PHAI_TRA',
+    sideLabel: 'Phải trả Giám đốc'
+  };
+}
+
+function makeEmptyTwoWayDirectorDebtBucket(openingPrincipalVnd = 0, openingInterestVnd = 0) {
+  return {
+    openingPrincipalVnd: Math.max(0, Math.round(Number(openingPrincipalVnd) || 0)),
+    openingInterestVnd: Math.max(0, Math.round(Number(openingInterestVnd) || 0)),
+    principalIncreaseVnd: 0,
+    principalRepaidVnd: 0,
+    principalInVnd: 0,
+    principalOutVnd: 0,
+    closingPrincipalVnd: Math.max(0, Math.round(Number(openingPrincipalVnd) || 0)),
+    interestInVnd: 0,
+    interestOutVnd: 0,
+    interestTotalVnd: Math.max(0, Math.round(Number(openingInterestVnd) || 0))
+  };
+}
+
+function finalizeTwoWayDirectorDebtBuckets(payableBucket, receivableBucket) {
+  payableBucket.principalIncreaseVnd = payableBucket.principalInVnd;
+  payableBucket.principalRepaidVnd = payableBucket.principalOutVnd;
+  payableBucket.closingPrincipalVnd = payableBucket.openingPrincipalVnd + payableBucket.principalInVnd - payableBucket.principalOutVnd;
+  payableBucket.interestTotalVnd = payableBucket.openingInterestVnd + payableBucket.interestInVnd + payableBucket.interestOutVnd;
+
+  receivableBucket.principalIncreaseVnd = receivableBucket.principalOutVnd;
+  receivableBucket.principalRepaidVnd = receivableBucket.principalInVnd;
+  receivableBucket.closingPrincipalVnd = receivableBucket.openingPrincipalVnd + receivableBucket.principalOutVnd - receivableBucket.principalInVnd;
+  receivableBucket.interestTotalVnd = receivableBucket.openingInterestVnd + receivableBucket.interestInVnd + receivableBucket.interestOutVnd;
+
+  return {
+    companyOwesDirector: {
+      debtDirection: CEO_DEBT_DIRECTIONS.COMPANY_BORROWS_CEO,
+      directionKey: 'company_owes_director',
+      side: 'PHAI_TRA',
+      sideLabel: 'Phải trả Giám đốc',
+      ...payableBucket
+    },
+    directorOwesCompany: {
+      debtDirection: CEO_DEBT_DIRECTIONS.CEO_BORROWS_COMPANY,
+      directionKey: 'director_owes_company',
+      side: 'PHAI_THU',
+      sideLabel: 'Phải thu Giám đốc',
+      ...receivableBucket
+    },
+    interestSeparated: true
+  };
+}
+
 function ensureDirectorDebtMetaDefaults(rawDoc, dataEnv) {
   const doc = rawDoc && typeof rawDoc === 'object' ? rawDoc : {};
   const existingParties = Array.isArray(doc.parties) ? doc.parties : [];
@@ -416,12 +498,25 @@ function ensureDirectorDebtMetaDefaults(rawDoc, dataEnv) {
     const name = sanitizeOpsText(p.name || p.partyName || '', 120);
     const key = normalizeDirectorPartyKey(p.partyKey || name);
     if (!name || !key || byKey.has(key)) continue;
+    const legacyOpening = Math.round(Number(p.openingBalance) || 0);
+    const openingPayableVnd = p.openingPayableVnd !== undefined && p.openingPayableVnd !== null
+      ? Math.max(0, Math.round(Number(p.openingPayableVnd) || 0))
+      : Math.max(0, legacyOpening);
+    const openingReceivableVnd = p.openingReceivableVnd !== undefined && p.openingReceivableVnd !== null
+      ? Math.max(0, Math.round(Number(p.openingReceivableVnd) || 0))
+      : Math.max(0, -legacyOpening);
+    const openingInterestPayableVnd = Math.max(0, Math.round(Number(p.openingInterestPayableVnd) || 0));
+    const openingInterestReceivableVnd = Math.max(0, Math.round(Number(p.openingInterestReceivableVnd) || 0));
     const normalized = {
       partyKey: key,
       name,
       hidden: p.hidden === true,
       isDefault: p.isDefault === true || DIRECTOR_DEBT_DEFAULT_PARTIES.some((d) => normalizeDirectorPartyKey(d) === key),
-      openingBalance: Math.round(Number(p.openingBalance) || 0),
+      openingBalance: legacyOpening,
+      openingPayableVnd,
+      openingReceivableVnd,
+      openingInterestPayableVnd,
+      openingInterestReceivableVnd,
       openingBalanceStatus: p.openingBalanceStatus === OPENING_BALANCE_STATUSES.VERIFIED
         ? OPENING_BALANCE_STATUSES.VERIFIED
         : OPENING_BALANCE_STATUSES.PENDING_VERIFICATION,
@@ -449,6 +544,10 @@ function ensureDirectorDebtMetaDefaults(rawDoc, dataEnv) {
         hidden: false,
         isDefault: true,
         openingBalance: 0,
+        openingPayableVnd: 0,
+        openingReceivableVnd: 0,
+        openingInterestPayableVnd: 0,
+        openingInterestReceivableVnd: 0,
         openingBalanceStatus: OPENING_BALANCE_STATUSES.PENDING_VERIFICATION,
         openingBalanceDate: '2027-01-01',
         openingBalanceSetAt: '',
@@ -5094,7 +5193,10 @@ async function handleListDirectorDebt(env, saToken, actor, config, body, fetcher
       totalPrincipalOut: 0,
       totalInterestIn: 0,
       totalInterestOut: 0,
+      payableBucket: makeEmptyTwoWayDirectorDebtBucket(p.openingPayableVnd, p.openingInterestPayableVnd),
+      receivableBucket: makeEmptyTwoWayDirectorDebtBucket(p.openingReceivableVnd, p.openingInterestReceivableVnd),
       loanCodesSet: new Set(),
+      agreementCodesSet: new Set(),
       movements: []
     });
   }
@@ -5102,10 +5204,66 @@ async function handleListDirectorDebt(env, saToken, actor, config, body, fetcher
   const allMovements = [];
   const legacyMigratedRecords = [];
   const allLoanCodesSet = new Set();
+  const allAgreementCodesSet = new Set();
+  const agreementsByCode = new Map();
   let legacyUnassignedPrincipalIn = 0;
   let legacyUnassignedPrincipalOut = 0;
   let legacyUnassignedInterestIn = 0;
   let legacyUnassignedInterestOut = 0;
+
+  const ensureAgreementSubLedger = (code, seed = {}) => {
+    const cleanCode = sanitizeOpsText(code || '', 32).toUpperCase();
+    if (!cleanCode) return null;
+    if (!agreementsByCode.has(cleanCode)) {
+      const dirInfo = normalizeDirectorDebtDirection(seed.debtDirection || seed.directionKey || seed.side || 'company_owes_director');
+      agreementsByCode.set(cleanCode, {
+        agreementCode: cleanCode,
+        immutableCode: true,
+        partyKey: seed.partyKey || '',
+        directorParty: seed.directorParty || '',
+        debtDirection: dirInfo.debtDirection,
+        directionKey: dirInfo.directionKey,
+        side: dirInfo.side,
+        sideLabel: dirInfo.sideLabel,
+        openingPrincipalVnd: Math.max(0, Math.round(Number(seed.openingPrincipalVnd ?? seed.principalVnd) || 0)),
+        interestRatePct: Number.isFinite(Number(seed.interestRatePct)) ? Number(seed.interestRatePct) : 0,
+        startDate: String(seed.startDate || ''),
+        dueDate: String(seed.dueDate || ''),
+        status: String(seed.status || 'active'),
+        note: sanitizeOpsText(seed.note || '', 400),
+        principalIncreaseVnd: 0,
+        principalRepaidVnd: 0,
+        remainingPrincipalVnd: Math.max(0, Math.round(Number(seed.openingPrincipalVnd ?? seed.principalVnd) || 0)),
+        interestInVnd: 0,
+        interestOutVnd: 0,
+        interestTotalVnd: 0,
+        interestSeparated: true,
+        movements: []
+      });
+    }
+    return agreementsByCode.get(cleanCode);
+  };
+
+  // Pass 1: Hydrate explicit DIRECTOR_DEBT_AGREEMENT docs first so opening/direction metadata is authoritative
+  for (const row of ledgerRows) {
+    const d = row?.data || {};
+    const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    if (String(d.status || 'active').toLowerCase() === 'voided') continue;
+    if (String(d.ledgerType || '').toUpperCase() !== 'DIRECTOR_DEBT_AGREEMENT') continue;
+    const code = sanitizeOpsText(d.agreementCode || d.loanCode || row.id || '', 32).toUpperCase();
+    if (!code) continue;
+    const resolvedPartyKey = normalizeDirectorPartyKey(d.partyKey || d.directorParty || '');
+    const matchedParty = resolvedPartyKey ? partyMap.get(resolvedPartyKey) : null;
+    if (filterPartyKey && resolvedPartyKey && resolvedPartyKey !== filterPartyKey) continue;
+    allAgreementCodesSet.add(code);
+    if (matchedParty) matchedParty.agreementCodesSet.add(code);
+    ensureAgreementSubLedger(code, {
+      ...d,
+      partyKey: matchedParty ? matchedParty.partyKey : resolvedPartyKey,
+      directorParty: matchedParty ? matchedParty.name : sanitizeOpsText(d.directorParty || '', 120)
+    });
+  }
 
   const inferLegacyPartyKey = (doc) => {
     if (doc.directorParty) {
@@ -5134,7 +5292,14 @@ async function handleListDirectorDebt(env, saToken, actor, config, body, fetcher
     const amount = Math.max(0, Math.round(Number(d.amount) || 0));
     const isInterest = d.isInterest === true;
     const loanCode = sanitizeOpsText(d.loanCode || '', 32).toUpperCase();
+    const agreementCode = sanitizeOpsText(d.agreementCode || (/^CNGD-/.test(loanCode) ? loanCode : ''), 32).toUpperCase();
     if (loanCode) allLoanCodesSet.add(loanCode);
+    if (agreementCode) allAgreementCodesSet.add(agreementCode);
+
+    const existingAgr = agreementCode ? agreementsByCode.get(agreementCode) : null;
+    const dirInfo = normalizeDirectorDebtDirection(
+      d.debtDirection || d.directionKey || d.side || existingAgr?.debtDirection || 'company_owes_director'
+    );
 
     let resolvedPartyKey = '';
     if (isNative) {
@@ -5151,16 +5316,22 @@ async function handleListDirectorDebt(env, saToken, actor, config, body, fetcher
       partyKey: matchedParty ? matchedParty.partyKey : (resolvedPartyKey || 'LEGACY_LINH_HUY'),
       directorParty: matchedParty ? matchedParty.name : sanitizeOpsText(d.directorParty || 'Công nợ Linh Huy (Lịch sử cũ)', 120),
       direction: dir,
+      debtDirection: dirInfo.debtDirection,
+      directionKey: dirInfo.directionKey,
+      side: dirInfo.side,
+      sideLabel: dirInfo.sideLabel,
       amount,
       isInterest,
       principalAmount: isInterest ? 0 : amount,
       interestAmount: isInterest ? amount : 0,
       loanCode,
+      agreementCode,
       dualPostingOrderCode: String(d.dualPostingOrderCode || d.orderCode || '').trim().toUpperCase(),
       isException21_5: d.isException21_5 === true || Boolean(d.dualPostingOrderCode),
       accountGroup: String(d.accountGroup || ''),
       voucherNo: String(d.voucherNo || ''),
       bankTxId: String(d.bankTxId || ''),
+      bankTxRef: String(d.bankTxRef || ''),
       entryDate: String(d.entryDate || d.txDate || d.createdAt || '').slice(0, 10),
       note: sanitizeOpsText(d.note || '', 400),
       migratedFromLegacy: isLegacy,
@@ -5183,7 +5354,18 @@ async function handleListDirectorDebt(env, saToken, actor, config, body, fetcher
         if (dir === 'IN') matchedParty.totalPrincipalIn += amount;
         else matchedParty.totalPrincipalOut += amount;
       }
+      const targetBucket = dirInfo.debtDirection === CEO_DEBT_DIRECTIONS.CEO_BORROWS_COMPANY
+        ? matchedParty.receivableBucket
+        : matchedParty.payableBucket;
+      if (isInterest) {
+        if (dir === 'IN') targetBucket.interestInVnd += amount;
+        else targetBucket.interestOutVnd += amount;
+      } else {
+        if (dir === 'IN') targetBucket.principalInVnd += amount;
+        else targetBucket.principalOutVnd += amount;
+      }
       if (loanCode) matchedParty.loanCodesSet.add(loanCode);
+      if (agreementCode) matchedParty.agreementCodesSet.add(agreementCode);
       matchedParty.movements.push(movement);
     } else if (isLegacy) {
       if (isInterest) {
@@ -5192,6 +5374,32 @@ async function handleListDirectorDebt(env, saToken, actor, config, body, fetcher
       } else {
         if (dir === 'IN') legacyUnassignedPrincipalIn += amount;
         else legacyUnassignedPrincipalOut += amount;
+      }
+    }
+
+    const subLedgerCode = agreementCode || loanCode;
+    if (subLedgerCode && (!filterPartyKey || movement.partyKey === filterPartyKey)) {
+      const agr = ensureAgreementSubLedger(subLedgerCode, {
+        partyKey: movement.partyKey,
+        directorParty: movement.directorParty,
+        debtDirection: dirInfo.debtDirection,
+        openingPrincipalVnd: 0,
+        startDate: movement.entryDate
+      });
+      if (agr) {
+        if (isInterest) {
+          if (dir === 'IN') agr.interestInVnd += amount;
+          else agr.interestOutVnd += amount;
+          agr.interestTotalVnd = agr.interestInVnd + agr.interestOutVnd;
+        } else if (agr.debtDirection === CEO_DEBT_DIRECTIONS.CEO_BORROWS_COMPANY) {
+          if (dir === 'OUT') agr.principalIncreaseVnd += amount;
+          else agr.principalRepaidVnd += amount;
+        } else {
+          if (dir === 'IN') agr.principalIncreaseVnd += amount;
+          else agr.principalRepaidVnd += amount;
+        }
+        agr.remainingPrincipalVnd = agr.openingPrincipalVnd + agr.principalIncreaseVnd - agr.principalRepaidVnd;
+        agr.movements.push(movement);
       }
     }
 
@@ -5208,6 +5416,12 @@ async function handleListDirectorDebt(env, saToken, actor, config, body, fetcher
   let grandPrincipalOut = legacyUnassignedPrincipalOut;
   let grandInterestIn = legacyUnassignedInterestIn;
   let grandInterestOut = legacyUnassignedInterestOut;
+  const grandPayableBucket = makeEmptyTwoWayDirectorDebtBucket(0, 0);
+  const grandReceivableBucket = makeEmptyTwoWayDirectorDebtBucket(0, 0);
+  grandPayableBucket.principalInVnd += legacyUnassignedPrincipalIn;
+  grandPayableBucket.principalOutVnd += legacyUnassignedPrincipalOut;
+  grandPayableBucket.interestInVnd += legacyUnassignedInterestIn;
+  grandPayableBucket.interestOutVnd += legacyUnassignedInterestOut;
 
   const parties = [];
   for (const p of partyMap.values()) {
@@ -5219,13 +5433,29 @@ async function handleListDirectorDebt(env, saToken, actor, config, body, fetcher
       totalInterestIn: p.totalInterestIn,
       totalInterestOut: p.totalInterestOut
     });
+    const twoWay = finalizeTwoWayDirectorDebtBuckets(p.payableBucket, p.receivableBucket);
     grandOpening += bal.openingBalance;
     grandPrincipalIn += bal.totalPrincipalIn;
     grandPrincipalOut += bal.totalPrincipalOut;
     grandInterestIn += bal.totalInterestIn;
     grandInterestOut += bal.totalInterestOut;
 
+    grandPayableBucket.openingPrincipalVnd += twoWay.companyOwesDirector.openingPrincipalVnd;
+    grandPayableBucket.openingInterestVnd += twoWay.companyOwesDirector.openingInterestVnd;
+    grandPayableBucket.principalInVnd += twoWay.companyOwesDirector.principalInVnd;
+    grandPayableBucket.principalOutVnd += twoWay.companyOwesDirector.principalOutVnd;
+    grandPayableBucket.interestInVnd += twoWay.companyOwesDirector.interestInVnd;
+    grandPayableBucket.interestOutVnd += twoWay.companyOwesDirector.interestOutVnd;
+
+    grandReceivableBucket.openingPrincipalVnd += twoWay.directorOwesCompany.openingPrincipalVnd;
+    grandReceivableBucket.openingInterestVnd += twoWay.directorOwesCompany.openingInterestVnd;
+    grandReceivableBucket.principalInVnd += twoWay.directorOwesCompany.principalInVnd;
+    grandReceivableBucket.principalOutVnd += twoWay.directorOwesCompany.principalOutVnd;
+    grandReceivableBucket.interestInVnd += twoWay.directorOwesCompany.interestInVnd;
+    grandReceivableBucket.interestOutVnd += twoWay.directorOwesCompany.interestOutVnd;
+
     p.movements.sort((a, b) => String(b.entryDate || b.createdAt || '').localeCompare(String(a.entryDate || a.createdAt || '')));
+    const partyOpeningVerified = isCeoDebtOpeningVerified(p);
     parties.push({
       partyKey: p.partyKey,
       name: p.name,
@@ -5233,7 +5463,13 @@ async function handleListDirectorDebt(env, saToken, actor, config, body, fetcher
       isDefault: p.isDefault === true,
       openingBalanceDate: '2027-01-01',
       openingBalance: bal.openingBalance,
+      openingPayableVnd: p.openingPayableVnd,
+      openingReceivableVnd: p.openingReceivableVnd,
+      openingInterestPayableVnd: p.openingInterestPayableVnd,
+      openingInterestReceivableVnd: p.openingInterestReceivableVnd,
       openingBalanceStatus: p.openingBalanceStatus,
+      openingVerified: partyOpeningVerified,
+      openingLockScope: 'ceo_debt_only',
       openingBalanceSetAt: p.openingBalanceSetAt,
       openingBalanceSetBy: p.openingBalanceSetBy,
       openingBalanceApprovedBy: p.openingBalanceApprovedBy,
@@ -5245,8 +5481,10 @@ async function handleListDirectorDebt(env, saToken, actor, config, body, fetcher
       closingBalance: bal.closingBalance,
       closingPrincipalBalance: bal.closingPrincipalBalance,
       netInterest: bal.netInterest,
+      twoWayBalance: twoWay,
       interestSeparated: true,
       loanCodes: Array.from(p.loanCodesSet).sort(),
+      agreementCodes: Array.from(p.agreementCodesSet).sort(),
       movementsCount: p.movements.length,
       movements: p.movements
     });
@@ -5259,6 +5497,7 @@ async function handleListDirectorDebt(env, saToken, actor, config, body, fetcher
     totalInterestIn: grandInterestIn,
     totalInterestOut: grandInterestOut
   });
+  const twoWayTotals = finalizeTwoWayDirectorDebtBuckets(grandPayableBucket, grandReceivableBucket);
 
   const legacyUnassignedBalance = computeDirectorDebtBalance({
     openingBalance: 0,
@@ -5268,23 +5507,42 @@ async function handleListDirectorDebt(env, saToken, actor, config, body, fetcher
     totalInterestOut: legacyUnassignedInterestOut
   });
 
+  const agreements = Array.from(agreementsByCode.values()).map((a) => ({
+    ...a,
+    movementsCount: a.movements.length,
+    movements: a.movements.sort((x, y) => String(y.entryDate || y.createdAt || '').localeCompare(String(x.entryDate || x.createdAt || '')))
+  })).sort((a, b) => a.agreementCode.localeCompare(b.agreementCode));
+
+  const activePartiesList = parties.filter((p) => !p.hidden);
+  const anyPartyOpeningVerified = activePartiesList.some((p) => p.openingVerified === true);
+  const allActivePartiesOpeningVerified = activePartiesList.length > 0 && activePartiesList.every((p) => p.openingVerified === true);
+
   return jsonResponse({
     ok: true,
     dataEnv: targetEnv,
     openingBalanceDate: '2027-01-01',
+    openingLockStatus: {
+      scope: 'ceo_debt_only',
+      blocksOtherFinanceOps: false,
+      anyPartyVerified: anyPartyOpeningVerified,
+      allActivePartiesVerified: allActivePartiesOpeningVerified
+    },
     canMutate: canActorMutateVouchers(actor),
     canManageParties: canActorActAsFounder(actor),
     parties,
-    activeParties: parties.filter((p) => !p.hidden),
+    activeParties: activePartiesList,
     hiddenParties: parties.filter((p) => p.hidden),
     movements: allMovements,
     loanCodes: Array.from(allLoanCodesSet).sort(),
+    agreementCodes: Array.from(allAgreementCodesSet).sort(),
+    agreements,
     legacyMigratedRecords,
     legacyMigratedSummary: {
       count: legacyMigratedRecords.length,
       unassignedBalance: legacyUnassignedBalance
     },
-    totals
+    totals,
+    twoWayTotals
   }, 200, corsHeaders);
 }
 
@@ -5328,13 +5586,18 @@ async function handleRecordDirectorDebtMovement(env, saToken, actor, config, bod
 
   const isInterest = body?.isInterest === true || (body?.amount === undefined && body?.amountVnd === undefined && rawPrincipal <= 0 && rawInterest > 0);
   const createLoanCode = body?.createLoanCode === true;
+  const createAgreementCode = body?.createAgreementCode === true || String(body?.codeFormat || '').trim().toUpperCase() === 'CNGD';
   const explicitLoanCode = sanitizeOpsText(body?.loanCode || '', 32).toUpperCase();
+  const explicitAgreementCode = sanitizeOpsText(body?.agreementCode || body?.ceoDebtCode || '', 32).toUpperCase();
+  const dirInfo = normalizeDirectorDebtDirection(body?.debtDirection ?? body?.directionKey ?? body?.side ?? body?.directionType ?? 'company_owes_director');
   const dualPostingOrderCode = cleanOpsDocId(body?.dualPostingOrderCode || '', 48).toUpperCase();
   const accountGroup = resolveCanonicalFundAccountGroup(body?.accountGroup || body?.fundAccountGroup || 'OTHER_SOURCE', 'bank_transfer');
   const nowIso = new Date().toISOString();
   const entryDate = normalizeIsoDate(body?.entryDate || body?.txDate || body?.voucherDate, nowIso);
+  const agreementYear = Math.max(2020, Math.min(2100, Number(body?.year || String(entryDate).slice(0, 4)) || 2027));
   const note = sanitizeOpsText(body?.note || body?.reason || '', 500);
   const bankTxId = cleanOpsDocId(body?.bankTxId || '', 96);
+  const bankTxRef = sanitizeOpsText(body?.bankTxRef || body?.txRef || '', 96).toUpperCase();
   const voucherNo = cleanOpsDocId(body?.voucherNo || '', 64);
   const clientRequestId = sanitizeOpsText(body?.clientRequestId || body?.idempotencyKey || '', 120);
   const metaDocId = cleanOpsDocId(`director_debt_meta_${targetEnv}`, 64);
@@ -5356,8 +5619,25 @@ async function handleRecordDirectorDebtMovement(env, saToken, actor, config, bod
         idempotentReplay: true,
         entryId: snap?.entryId || '',
         movement: snap?.movement || null,
-        loanCode: snap?.loanCode || ''
+        loanCode: snap?.loanCode || '',
+        agreementCode: snap?.agreementCode || ''
       };
+    }
+
+    // M13 bankTxRef dedup lock (prevents duplicate posting of the same bank statement ref)
+    const bankRefLockId = bankTxRef ? `ddbt_btx_${targetEnv}_${cleanOpsDocId(bankTxRef, 80)}` : '';
+    const bankRefLock = bankRefLockId
+      ? await checkAndClaimIdempotencyInTx(tx, env, bankRefLockId, () => ({
+          action: 'record_director_debt_movement_bank_ref',
+          dataEnv: targetEnv,
+          bankTxRef
+        }))
+      : null;
+    if (bankRefLock?.alreadyExists) {
+      throw Object.assign(
+        new Error(`Mã bút toán ngân hàng ${bankTxRef} đã được ghi nhận vào sổ Công nợ Giám đốc.`),
+        { status: 409, code: 'DUPLICATE_DIRECTOR_DEBT_BANK_REF', payload: { bankTxRef } }
+      );
     }
 
     const metaDocName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, metaDocId);
@@ -5377,7 +5657,36 @@ async function handleRecordDirectorDebtMovement(env, saToken, actor, config, bod
       );
     }
 
+    // M13 Scoped Opening Balance Guard: blocks ONLY CEO Debt mutations when 01/01/2027 opening is unverified (423 CEO_DEBT_OPENING_UNVERIFIED).
+    // NEVER blocks normal income/expense vouchers!
+    if (!isCeoDebtOpeningVerified(matchedParty)) {
+      throw Object.assign(
+        new Error(`Chưa xác minh số dư đầu kỳ Công nợ Giám đốc 01/01/2027 cho "${matchedParty.name}" — chỉ tạm khóa ghi Công nợ Giám đốc, không chặn các nghiệp vụ thu/chi khác.`),
+        {
+          status: 423,
+          code: 'CEO_DEBT_OPENING_UNVERIFIED',
+          payload: {
+            errorCode: 'CEO_DEBT_OPENING_UNVERIFIED',
+            scope: 'ceo_debt_only',
+            blocksOtherFinanceOps: false,
+            partyKey: matchedParty.partyKey,
+            directorParty: matchedParty.name,
+            openingBalanceStatus: matchedParty.openingBalanceStatus
+          }
+        }
+      );
+    }
+
     let loanCode = explicitLoanCode;
+    let agreementCode = explicitAgreementCode || (/^CNGD-\d{4}-\d{3,}$/.test(explicitLoanCode) ? explicitLoanCode : '');
+    if (createAgreementCode && !agreementCode) {
+      const [allocatedAgr] = await allocateCounterBatchInTx(tx, env, targetEnv, `CNGD_${agreementYear}`, 1, {
+        defaultStart: 1,
+        formatFn: (seq) => formatCeoDebtCode(seq, agreementYear)
+      });
+      agreementCode = allocatedAgr;
+      if (!loanCode && !createLoanCode) loanCode = allocatedAgr;
+    }
     if (createLoanCode) {
       const [allocatedLoan] = await allocateCounterBatchInTx(tx, env, targetEnv, 'VAY', 1, {
         defaultStart: 1,
@@ -5407,17 +5716,24 @@ async function handleRecordDirectorDebtMovement(env, saToken, actor, config, bod
       partyKey: matchedParty.partyKey,
       directorParty: matchedParty.name,
       direction,
+      debtDirection: dirInfo.debtDirection,
+      directionKey: dirInfo.directionKey,
+      side: dirInfo.side,
+      sideLabel: dirInfo.sideLabel,
       amount,
       signedDelta: direction === 'IN' ? amount : -amount,
       isInterest,
       principalAmount: isInterest ? 0 : amount,
       interestAmount: isInterest ? amount : 0,
       loanCode,
+      agreementCode,
+      immutableAgreementCode: Boolean(agreementCode),
       dualPostingOrderCode,
       isException21_5: Boolean(dualPostingOrderCode) || exceptionEval.isDualPosting === true,
       exception21_5Reason: exceptionEval.reason,
       accountGroup,
       bankTxId,
+      bankTxRef,
       voucherNo,
       orderCode: dualPostingOrderCode,
       entryDate,
@@ -5441,9 +5757,14 @@ async function handleRecordDirectorDebtMovement(env, saToken, actor, config, bod
         entryId,
         directorParty: matchedParty.name,
         direction,
+        debtDirection: dirInfo.debtDirection,
+        directionKey: dirInfo.directionKey,
+        side: dirInfo.side,
         amount,
         isInterest,
         loanCode,
+        agreementCode,
+        bankTxRef,
         dualPostingOrderCode,
         accountGroup,
         entryDate
@@ -5451,10 +5772,13 @@ async function handleRecordDirectorDebtMovement(env, saToken, actor, config, bod
     });
 
     if (idem && !idem.alreadyExists) {
-      idem.commitClaim({ entryId, movement: movementDoc, loanCode });
+      idem.commitClaim({ entryId, movement: movementDoc, loanCode, agreementCode });
+    }
+    if (bankRefLock && !bankRefLock.alreadyExists) {
+      bankRefLock.commitClaim({ entryId, bankTxRef });
     }
 
-    return { idempotentReplay: false, entryId, movement: movementDoc, loanCode };
+    return { idempotentReplay: false, entryId, movement: movementDoc, loanCode, agreementCode };
   }, { fetcher });
 
   return jsonResponse({
@@ -5462,7 +5786,153 @@ async function handleRecordDirectorDebtMovement(env, saToken, actor, config, bod
     idempotentReplay: Boolean(txResult.idempotentReplay),
     entryId: txResult.entryId,
     loanCode: txResult.loanCode,
+    agreementCode: txResult.agreementCode,
     movement: txResult.movement
+  }, 200, corsHeaders);
+}
+
+/**
+ * M13 — Create immutable CEO Debt agreement (`CNGD-2027-001`) separating 2 directions
+ * (`company_owes_director` Phải trả vs `director_owes_company` Phải thu) and Principal vs Interest.
+ * Strictly guarded by `canMutateCeoDebt` (403 for non-Founder/non-NV005, 423 CEO_DEBT_OPENING_UNVERIFIED
+ * ONLY when opening balance 01/01/2027 is unverified — NEVER blocks other finance operations).
+ */
+async function handleCreateCeoDebtAgreement(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const personaErr = assertNotReadOnlyPersona(actor, corsHeaders, {
+    errorCode: 'PERSONA_PREVIEW_READ_ONLY',
+    message: 'Chế độ xem thử vai trò (Persona) không được phép tạo thỏa thuận Công nợ Giám đốc.'
+  });
+  if (personaErr) return personaErr;
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const rawParty = sanitizeOpsText(body?.directorParty || body?.partyName || '', 120);
+  const partyKeyInput = normalizeDirectorPartyKey(body?.partyKey || rawParty);
+  if (!partyKeyInput) {
+    return jsonResponse({ ok: false, error: 'DIRECTOR_PARTY_REQUIRED', message: 'Bắt buộc chọn đối tượng Giám đốc.' }, 400, corsHeaders);
+  }
+
+  // Enforce RBAC BEFORE kill-switch and opening check
+  const rbacProbe = canMutateCeoDebt(actor, { openingBalanceStatus: OPENING_BALANCE_STATUSES.VERIFIED }, { action: 'create_ceo_debt_agreement' });
+  if (!rbacProbe.ok) {
+    return jsonResponse(
+      { ok: false, error: rbacProbe.errorCode, scope: rbacProbe.scope, blocksOtherFinanceOps: false, message: rbacProbe.message },
+      rbacProbe.status,
+      corsHeaders
+    );
+  }
+
+  const ksErr = await checkFinanceKillSwitchResponse(env, saToken, config, fetcher, corsHeaders);
+  if (ksErr) return ksErr;
+
+  const nowIso = new Date().toISOString();
+  const year = Math.max(2020, Math.min(2100, Math.floor(Number(body?.year || 2027) || 2027)));
+  const dirInfo = normalizeDirectorDebtDirection(body?.debtDirection ?? body?.directionKey ?? body?.side ?? body?.directionType ?? 'company_owes_director');
+  const metaDocId = cleanOpsDocId(`director_debt_meta_${targetEnv}`, 64);
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const metaDocName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, metaDocId);
+    const metaMap = await tx.batchGet([metaDocName]);
+    const meta = ensureDirectorDebtMetaDefaults(metaMap.get(metaDocName)?.data, targetEnv);
+    const matchedParty = meta.parties.find((p) => p.partyKey === partyKeyInput);
+    if (!matchedParty) {
+      throw Object.assign(
+        new Error(`Đối tượng Giám đốc "${rawParty || partyKeyInput}" không tồn tại.`),
+        { status: 400, code: 'UNKNOWN_DIRECTOR_PARTY' }
+      );
+    }
+    if (matchedParty.hidden === true) {
+      throw Object.assign(
+        new Error(`Đối tượng Giám đốc "${matchedParty.name}" đang ở trạng thái Ẩn.`),
+        { status: 409, code: 'DIRECTOR_PARTY_HIDDEN' }
+      );
+    }
+
+    const guard = canMutateCeoDebt(actor, matchedParty, { action: 'create_ceo_debt_agreement' });
+    if (!guard.ok) {
+      throw Object.assign(new Error(guard.message), {
+        status: guard.status,
+        code: guard.errorCode,
+        payload: {
+          errorCode: guard.errorCode,
+          scope: guard.scope,
+          blocksOtherFinanceOps: false,
+          partyKey: matchedParty.partyKey,
+          openingBalanceStatus: matchedParty.openingBalanceStatus
+        }
+      });
+    }
+
+    const [agreementCode] = await allocateCounterBatchInTx(tx, env, targetEnv, `CNGD_${year}`, 1, {
+      defaultStart: 1,
+      formatFn: (seq) => formatCeoDebtCode(seq, year)
+    });
+
+    const normalized = normalizeCeoDebtAgreement({
+      ...body,
+      agreementCode,
+      year,
+      directorParty: matchedParty.name,
+      debtDirection: dirInfo.debtDirection,
+      startDate: body?.startDate || body?.agreementDate || nowIso.slice(0, 10)
+    }, { year });
+
+    const docId = cleanOpsDocId(`CNGD_AGR_${targetEnv}_${agreementCode}`, 80);
+    const agreementDoc = {
+      ledgerEntryId: docId,
+      ledgerType: 'DIRECTOR_DEBT_AGREEMENT',
+      dataEnv: targetEnv,
+      partyKey: matchedParty.partyKey,
+      directorParty: matchedParty.name,
+      agreementCode: normalized.agreementCode,
+      loanCode: normalized.agreementCode,
+      immutableCode: true,
+      debtDirection: dirInfo.debtDirection,
+      directionKey: dirInfo.directionKey,
+      side: dirInfo.side,
+      sideLabel: dirInfo.sideLabel,
+      openingPrincipalVnd: normalized.principalVnd,
+      principalVnd: normalized.principalVnd,
+      interestVnd: normalized.interestVnd,
+      interestRatePct: normalized.interestRatePct,
+      interestSeparated: true,
+      startDate: normalized.startDate,
+      dueDate: normalized.dueDate,
+      status: normalized.status,
+      note: normalized.note,
+      createdBy: actor.email,
+      createdByName: actor.name,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.FUND_LEDGERS, docId, agreementDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'create_ceo_debt_agreement',
+      entityType: 'director_debt_agreement',
+      entityId: agreementCode,
+      dataEnv: targetEnv,
+      detail: {
+        agreementCode,
+        partyKey: matchedParty.partyKey,
+        directorParty: matchedParty.name,
+        debtDirection: dirInfo.debtDirection,
+        directionKey: dirInfo.directionKey,
+        principalVnd: normalized.principalVnd,
+        interestRatePct: normalized.interestRatePct
+      }
+    });
+
+    return { agreementCode, agreement: agreementDoc };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    agreementCode: txResult.agreementCode,
+    immutableCode: true,
+    agreement: txResult.agreement
   }, 200, corsHeaders);
 }
 
@@ -5508,7 +5978,19 @@ async function handleSetDirectorOpeningBalance(env, saToken, actor, config, body
   if (!Number.isFinite(rawBalance)) {
     return jsonResponse({ ok: false, error: 'INVALID_OPENING_BALANCE', message: 'Số dư đầu kỳ không hợp lệ.' }, 400, corsHeaders);
   }
-  const openingBalance = Math.round(rawBalance);
+  const hasExplicitPayable = body?.openingPayableVnd !== undefined && body?.openingPayableVnd !== null && body?.openingPayableVnd !== '';
+  const hasExplicitReceivable = body?.openingReceivableVnd !== undefined && body?.openingReceivableVnd !== null && body?.openingReceivableVnd !== '';
+  const openingPayableVnd = hasExplicitPayable
+    ? Math.max(0, Math.round(Number(body.openingPayableVnd) || 0))
+    : Math.max(0, Math.round(rawBalance));
+  const openingReceivableVnd = hasExplicitReceivable
+    ? Math.max(0, Math.round(Number(body.openingReceivableVnd) || 0))
+    : Math.max(0, Math.round(-rawBalance));
+  const openingInterestPayableVnd = Math.max(0, Math.round(Number(body?.openingInterestPayableVnd) || 0));
+  const openingInterestReceivableVnd = Math.max(0, Math.round(Number(body?.openingInterestReceivableVnd) || 0));
+  const openingBalance = (hasExplicitPayable || hasExplicitReceivable)
+    ? (openingPayableVnd - openingReceivableVnd)
+    : Math.round(rawBalance);
 
   const rawStatus = String(body?.openingBalanceStatus || body?.openingStatus || '').trim().toUpperCase();
   const openingBalanceStatus = rawStatus === OPENING_BALANCE_STATUSES.VERIFIED || body?.verified === true
@@ -5584,6 +6066,10 @@ async function handleSetDirectorOpeningBalance(env, saToken, actor, config, body
 
     const after = {
       openingBalance,
+      openingPayableVnd,
+      openingReceivableVnd,
+      openingInterestPayableVnd,
+      openingInterestReceivableVnd,
       openingBalanceStatus,
       openingBalanceDate: '2027-01-01',
       openingBalanceSetAt: nowIso,
@@ -10061,6 +10547,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'record_director_debt_movement') {
       return await handleRecordDirectorDebtMovement(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'create_ceo_debt_agreement' || action === 'create_director_debt_agreement') {
+      return await handleCreateCeoDebtAgreement(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
     if (action === 'set_director_opening_balance') {
       return await handleSetDirectorOpeningBalance(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);

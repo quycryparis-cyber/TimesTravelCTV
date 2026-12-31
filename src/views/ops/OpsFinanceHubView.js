@@ -443,6 +443,39 @@ const RESERVE_FUND_M02_CSS = `
   .ops-rf-table thead th { padding: 7px 12px; font-size: 12px; }
   .ops-rf-table tbody td { padding: 8px 12px; font-size: 13px; }
 }
+/* v6.11.77 (Thẻ 36 — M07, M13, M16, M17 Finance Hub UI) */
+.ops-ceo-lock-banner { background: #FEF3C7; border: 1px solid #F59E0B; color: #92400E; border-radius: 12px; padding: 11px 14px; font-size: 13px; font-weight: 600; line-height: 1.45; display: flex; flex-direction: column; gap: 4px; }
+.ops-ceo-lock-banner strong { color: #78350F; font-weight: 800; }
+.ops-ceo-2way-grid { display: grid; grid-template-columns: repeat(1, minmax(0, 1fr)); gap: 12px; }
+@media (min-width: 768px) { .ops-ceo-2way-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.ops-ceo-ledger-card { background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+.ops-ceo-ledger-card.is-payable { border-left: 4px solid #9F1239; }
+.ops-ceo-ledger-card.is-receivable { border-left: 4px solid #164637; }
+.ops-ceo-ledger-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ops-ceo-ledger-title { font-size: 14.5px; font-weight: 800; color: #112A22; margin: 0; }
+.ops-ceo-dir-badge { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 700; white-space: nowrap; }
+.ops-ceo-dir-badge.is-payable { background: #FDECEF; color: #9F1239; }
+.ops-ceo-dir-badge.is-receivable { background: #E3F1EA; color: #134636; }
+.ops-ceo-metrics-2col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.ops-ceo-metric-box { background: #F8FAF9; border: 1px solid #E5ECE8; border-radius: 9px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
+.ops-ceo-metric-lbl { font-size: 11.5px; color: #64748B; font-weight: 600; }
+.ops-ceo-metric-val { font-size: 15px; font-weight: 800; color: #111827; font-variant-numeric: tabular-nums; }
+.ops-ceo-code-btn { border: 0; background: transparent; padding: 0; color: #134636; font-weight: 800; font-size: 13px; cursor: pointer; text-decoration: underline; text-align: left; }
+.ops-ur-meta-strip { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; background: #F5F9F6; border: 1px solid #DCE7E0; border-radius: 10px; padding: 7px 12px; font-size: 12px; color: #334E44; }
+.ops-ur-axes-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ops-ur-axis-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: #FFFFFF; border: 1px solid #D4DFD9; font-size: 11.5px; font-weight: 600; color: #164637; }
+.ops-ur-v3v10-card, .ops-ur-rf-link-card { background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.ops-ur-v3v10-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+@media (min-width: 768px) { .ops-ur-v3v10-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.ops-ur-v3v10-cell { background: #F8FAF9; border: 1px solid #E5ECE8; border-radius: 9px; padding: 7px 10px; display: flex; flex-direction: column; gap: 2px; }
+.ops-ur-v3v10-k { font-size: 11.5px; color: #64748B; font-weight: 600; }
+.ops-ur-v3v10-v { font-size: 15px; font-weight: 800; color: #134636; font-variant-numeric: tabular-nums; }
+.ops-ur-drill-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
+.ops-ur-drill-tab { border: 1px solid #D4DFD9; background: #FFFFFF; color: #1E293B; border-radius: 8px; padding: 6px 11px; font-size: 12.5px; font-weight: 700; cursor: pointer; }
+.ops-ur-drill-tab.is-active { background: #134636; border-color: #134636; color: #FFFFFF; }
+.ops-ur-drill-link { border: 0; background: transparent; padding: 0; color: #1D4ED8; font-weight: 800; font-size: inherit; cursor: pointer; text-decoration: underline; }
+.ops-ur-drill-axes { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; font-size: 11.5px; color: #475569; }
+.ops-rf-3layer-note { background: #F3F8F5; border: 1px solid #C5DDD0; border-radius: 10px; padding: 10px 13px; font-size: 12.5px; color: #164637; line-height: 1.5; display: flex; flex-direction: column; gap: 4px; }
 `;
 
 function ensureReserveFundM02Styles(doc) {
@@ -452,6 +485,484 @@ function ensureReserveFundM02Styles(doc) {
   style.id = RESERVE_FUND_M02_STYLE_ID;
   style.textContent = RESERVE_FUND_M02_CSS;
   doc.head.appendChild(style);
+}
+
+export function getCurrentVnYearMonth(nowMs = Date.now()) {
+  const ms = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const vnDt = new Date(ms + 7 * 3_600_000);
+  const year = vnDt.getUTCFullYear();
+  const month = vnDt.getUTCMonth() + 1;
+  return {
+    year,
+    month,
+    ym: `${year}-${String(month).padStart(2, '0')}`
+  };
+}
+
+const UNPAID_COST_STATUS_SET = new Set([
+  'pending',
+  'approved_pending_transfer',
+  'transferred_waiting_statement',
+  'unpaid',
+  'pending_approval',
+  'draft',
+  'cancelled',
+  'voided'
+]);
+
+function isVerifiedBankPaidCostItem(it) {
+  if (!it || typeof it !== 'object') return false;
+  if (it.isUnpaidAccrual === true) return false;
+  if (it.statementVerified === false) return false;
+  const kind = String(it.kind || '').trim().toLowerCase();
+  if (kind.includes('unpaid') || kind.includes('pending') || kind.includes('obligation') || kind.includes('accrual')) {
+    return false;
+  }
+  const st = String(it.status || it.paymentStatus || it.voucherStatus || '').trim().toLowerCase();
+  if (st && UNPAID_COST_STATUS_SET.has(st)) return false;
+  const hasExplicitPaid = it.paidVnd !== undefined || it.verifiedPaidVnd !== undefined;
+  const paidAmt = hasExplicitPaid
+    ? Math.max(0, Math.round(Number(it.verifiedPaidVnd ?? it.paidVnd) || 0))
+    : Math.max(0, Math.round(Number(it.actualVnd ?? (it.statementVerified === true ? it.amountVnd : 0)) || 0));
+  return paidAmt > 0;
+}
+
+/**
+ * M07 Drilldown Clarity: strictly separates verified bank-paid debits (Thực tế)
+ * from total obligations including pending PCs & unpaid supplier payables (Dự kiến).
+ * NEVER lists unpaid/pending PCs inside `actualItems`.
+ */
+export function filterGroupIICostsDrilldownItems(report = {}, mode = 'actual') {
+  const dbg = (report && typeof report === 'object' && report.drilldownByGroup && typeof report.drilldownByGroup === 'object')
+    ? report.drilldownByGroup
+    : {};
+  const rawMain = dbg.GROUP_II_COSTS;
+  const rawActualArr = Array.isArray(dbg.GROUP_II_COSTS_ACTUAL)
+    ? dbg.GROUP_II_COSTS_ACTUAL
+    : (rawMain && !Array.isArray(rawMain) && Array.isArray(rawMain.actual)
+      ? rawMain.actual
+      : (Array.isArray(rawMain) ? rawMain : []));
+  const rawProjectedArr = Array.isArray(dbg.GROUP_II_COSTS_PROJECTED)
+    ? dbg.GROUP_II_COSTS_PROJECTED
+    : (rawMain && !Array.isArray(rawMain) && Array.isArray(rawMain.projected)
+      ? rawMain.projected
+      : (Array.isArray(rawMain) ? rawMain : []));
+
+  const actualItems = rawActualArr
+    .filter((it) => isVerifiedBankPaidCostItem(it))
+    .map((it) => {
+      const paidAmt = Math.max(0, Math.round(Number(it.verifiedPaidVnd ?? it.paidVnd ?? it.actualVnd ?? it.amountVnd) || 0));
+      return {
+        ...it,
+        verifiedPaidVnd: paidAmt,
+        displayAmountVnd: paidAmt,
+        isVerifiedActualDebit: true
+      };
+    });
+
+  const projectedItems = rawProjectedArr
+    .filter((it) => it && typeof it === 'object')
+    .map((it) => {
+      const paidAmt = isVerifiedBankPaidCostItem(it)
+        ? Math.max(0, Math.round(Number(it.verifiedPaidVnd ?? it.paidVnd ?? it.actualVnd ?? 0) || 0))
+        : 0;
+      const remAmt = Math.max(0, Math.round(Number(it.remainingPayableVnd ?? it.unpaidVnd ?? (it.isUnpaidAccrual ? it.amountVnd : 0)) || 0));
+      const totalAmt = Math.max(0, Math.round(Number(it.projectedVnd ?? it.totalVnd ?? (paidAmt + remAmt) ?? it.amountVnd) || 0));
+      return {
+        ...it,
+        verifiedPaidVnd: paidAmt,
+        remainingPayableVnd: remAmt,
+        projectedTotalVnd: totalAmt,
+        displayAmountVnd: totalAmt,
+        isPendingOrUnpaid: !isVerifiedBankPaidCostItem(it) || remAmt > 0
+      };
+    })
+    .filter((it) => it.projectedTotalVnd > 0 || it.verifiedPaidVnd > 0 || it.remainingPayableVnd > 0);
+
+  const actualTotalVnd = actualItems.reduce((s, x) => s + x.verifiedPaidVnd, 0);
+  const projectedTotalVnd = projectedItems.reduce((s, x) => s + x.projectedTotalVnd, 0);
+  const unpaidPendingCount = projectedItems.filter((x) => x.isPendingOrUnpaid).length;
+  const resolvedMode = ['actual', 'projected', 'compare'].includes(String(mode || '').toLowerCase())
+    ? String(mode).toLowerCase()
+    : 'actual';
+
+  return {
+    mode: resolvedMode,
+    actualItems,
+    projectedItems,
+    actualTotalVnd,
+    projectedTotalVnd,
+    unpaidPendingCount
+  };
+}
+
+function normalizeCeoDebtDirectionUi(raw) {
+  const s = String(raw || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (
+    s === 'ceo_borrows_company'
+    || s === 'director_owes_company'
+    || s === 'phai_thu'
+    || s === 'receivable'
+    || s === 'gd_vay_cong_ty'
+    || s === 'company_lends_ceo'
+  ) {
+    return {
+      key: 'director_owes_company',
+      code: 'CEO_BORROWS_COMPANY',
+      side: 'PHAI_THU',
+      label: 'Phải thu (GĐ vay Công ty)'
+    };
+  }
+  return {
+    key: 'company_owes_director',
+    code: 'COMPANY_BORROWS_CEO',
+    side: 'PHAI_TRA',
+    label: 'Phải trả (Công ty vay GĐ)'
+  };
+}
+
+/**
+ * M13 CEO Debt 2-Way ViewModel:
+ * Strictly separates Phải trả (Công ty vay GĐ) vs Phải thu (GĐ vay Công ty),
+ * separates Principal vs Interest, builds per-agreement CNGD-2027-001 sub-ledgers,
+ * and computes scoped opening-balance lock state (blocking ONLY CEO Debt, never other finance tabs).
+ */
+export function buildCeoDebt2WayViewModel(rawData = {}) {
+  const data = rawData && typeof rawData === 'object' ? rawData : {};
+  const parties = Array.isArray(data.parties) ? data.parties : [];
+
+  const createEmptySide = (dirInfo) => ({
+    key: dirInfo.key,
+    code: dirInfo.code,
+    side: dirInfo.side,
+    label: dirInfo.label,
+    openingPrincipalVnd: 0,
+    principalIncreaseVnd: 0,
+    principalRepaidVnd: 0,
+    closingPrincipalVnd: 0,
+    interestInVnd: 0,
+    interestOutVnd: 0,
+    interestTotalVnd: 0,
+    agreementsCount: 0
+  });
+
+  const companyOwesDirector = createEmptySide(normalizeCeoDebtDirectionUi('COMPANY_BORROWS_CEO'));
+  const directorOwesCompany = createEmptySide(normalizeCeoDebtDirectionUi('CEO_BORROWS_COMPANY'));
+
+  const agreementsMap = new Map();
+  const upsertAgreement = (rawAg, fallbackPartyName = '') => {
+    if (!rawAg || typeof rawAg !== 'object') return;
+    const code = String(rawAg.agreementCode || rawAg.loanCode || rawAg.code || '').trim().toUpperCase();
+    if (!code) return;
+    const dir = normalizeCeoDebtDirectionUi(rawAg.debtDirection || rawAg.side || rawAg.directionType || 'COMPANY_BORROWS_CEO');
+    const existing = agreementsMap.get(code) || {
+      agreementCode: code,
+      directorParty: String(rawAg.directorParty || rawAg.partyName || fallbackPartyName || '').trim(),
+      debtDirection: dir.code,
+      directionKey: dir.key,
+      side: dir.side,
+      directionLabel: dir.label,
+      openingPrincipalVnd: Math.max(0, Math.round(Number(rawAg.openingPrincipalVnd ?? rawAg.openingBalance) || 0)),
+      principalIncreaseVnd: Math.max(0, Math.round(Number(rawAg.principalIncreaseVnd ?? rawAg.principalVnd ?? rawAg.principalIn) || 0)),
+      principalRepaidVnd: Math.max(0, Math.round(Number(rawAg.principalRepaidVnd ?? rawAg.repaidPrincipalVnd ?? rawAg.principalOut) || 0)),
+      closingPrincipalVnd: 0,
+      interestInVnd: Math.max(0, Math.round(Number(rawAg.interestInVnd ?? rawAg.interestIn) || 0)),
+      interestOutVnd: Math.max(0, Math.round(Number(rawAg.interestOutVnd ?? rawAg.interestOut ?? rawAg.interestVnd) || 0)),
+      interestTotalVnd: 0,
+      startDate: String(rawAg.startDate || rawAg.agreementDate || '').slice(0, 10),
+      dueDate: String(rawAg.dueDate || rawAg.maturityDate || '').slice(0, 10),
+      status: String(rawAg.status || 'active').trim().toLowerCase(),
+      note: String(rawAg.note || '').trim(),
+      movements: Array.isArray(rawAg.movements) ? [...rawAg.movements] : []
+    };
+    if (rawAg.closingPrincipalVnd !== undefined && rawAg.closingPrincipalVnd !== null) {
+      existing.closingPrincipalVnd = Math.max(0, Math.round(Number(rawAg.closingPrincipalVnd) || 0));
+    } else {
+      existing.closingPrincipalVnd = Math.max(0, existing.openingPrincipalVnd + existing.principalIncreaseVnd - existing.principalRepaidVnd);
+    }
+    existing.interestTotalVnd = rawAg.interestTotalVnd !== undefined && rawAg.interestTotalVnd !== null
+      ? Math.max(0, Math.round(Number(rawAg.interestTotalVnd) || 0))
+      : (existing.interestInVnd + existing.interestOutVnd);
+    agreementsMap.set(code, existing);
+  };
+
+  if (Array.isArray(data.agreements)) {
+    for (const ag of data.agreements) upsertAgreement(ag);
+  }
+  for (const p of parties) {
+    if (Array.isArray(p?.agreements)) {
+      for (const ag of p.agreements) upsertAgreement(ag, p.partyName || p.name);
+    }
+    const movs = Array.isArray(p?.movements) ? p.movements : [];
+    for (const m of movs) {
+      const code = String(m?.agreementCode || m?.loanCode || '').trim().toUpperCase();
+      if (!code) continue;
+      const dir = normalizeCeoDebtDirectionUi(m.debtDirection || m.side || m.directionType || 'COMPANY_BORROWS_CEO');
+      if (!agreementsMap.has(code)) {
+        agreementsMap.set(code, {
+          agreementCode: code,
+          directorParty: String(m.directorParty || p.partyName || p.name || '').trim(),
+          debtDirection: dir.code,
+          directionKey: dir.key,
+          side: dir.side,
+          directionLabel: dir.label,
+          openingPrincipalVnd: 0,
+          principalIncreaseVnd: 0,
+          principalRepaidVnd: 0,
+          closingPrincipalVnd: 0,
+          interestInVnd: 0,
+          interestOutVnd: 0,
+          interestTotalVnd: 0,
+          startDate: String(m.entryDate || m.txDate || '').slice(0, 10),
+          dueDate: String(m.dueDate || '').slice(0, 10),
+          status: 'active',
+          note: String(m.note || '').trim(),
+          movements: []
+        });
+      }
+      const ag = agreementsMap.get(code);
+      if (!ag.movements.some((x) => x.ledgerEntryId && x.ledgerEntryId === m.ledgerEntryId)) {
+        ag.movements.push(m);
+        const amt = Math.max(0, Math.round(Number(m.amount ?? m.principalAmount ?? m.interestAmount) || 0));
+        const isInt = m.isInterest === true;
+        const mDir = String(m.direction || 'IN').toUpperCase();
+        if (isInt) {
+          if (mDir === 'IN') ag.interestInVnd += amt;
+          else ag.interestOutVnd += amt;
+        } else if (ag.side === 'PHAI_THU') {
+          if (mDir === 'OUT') ag.principalIncreaseVnd += amt;
+          else ag.principalRepaidVnd += amt;
+        } else {
+          if (mDir === 'IN') ag.principalIncreaseVnd += amt;
+          else ag.principalRepaidVnd += amt;
+        }
+        ag.closingPrincipalVnd = Math.max(0, ag.openingPrincipalVnd + ag.principalIncreaseVnd - ag.principalRepaidVnd);
+        ag.interestTotalVnd = ag.interestInVnd + ag.interestOutVnd;
+      }
+    }
+  }
+
+  const agreements = Array.from(agreementsMap.values()).sort((a, b) => a.agreementCode.localeCompare(b.agreementCode));
+
+  // Aggregate 2-way totals strictly separated (prefer explicit backend 2-way totals if provided)
+  const explicitPay = data.companyOwesDirector || data.payablesSummary || data.twoWaySummary?.companyOwesDirector || null;
+  const explicitRec = data.directorOwesCompany || data.receivablesSummary || data.twoWaySummary?.directorOwesCompany || null;
+
+  if (explicitPay) {
+    companyOwesDirector.openingPrincipalVnd = Math.max(0, Math.round(Number(explicitPay.openingPrincipalVnd ?? explicitPay.openingBalance) || 0));
+    companyOwesDirector.principalIncreaseVnd = Math.max(0, Math.round(Number(explicitPay.principalIncreaseVnd ?? explicitPay.totalPrincipalIn) || 0));
+    companyOwesDirector.principalRepaidVnd = Math.max(0, Math.round(Number(explicitPay.principalRepaidVnd ?? explicitPay.totalPrincipalOut) || 0));
+    companyOwesDirector.closingPrincipalVnd = Math.max(0, Math.round(Number(explicitPay.closingPrincipalVnd ?? explicitPay.closingBalance ?? (companyOwesDirector.openingPrincipalVnd + companyOwesDirector.principalIncreaseVnd - companyOwesDirector.principalRepaidVnd)) || 0));
+    companyOwesDirector.interestInVnd = Math.max(0, Math.round(Number(explicitPay.interestInVnd ?? explicitPay.totalInterestIn) || 0));
+    companyOwesDirector.interestOutVnd = Math.max(0, Math.round(Number(explicitPay.interestOutVnd ?? explicitPay.totalInterestOut) || 0));
+    companyOwesDirector.interestTotalVnd = Math.max(0, Math.round(Number(explicitPay.interestTotalVnd ?? (companyOwesDirector.interestInVnd + companyOwesDirector.interestOutVnd)) || 0));
+    companyOwesDirector.agreementsCount = agreements.filter((a) => a.side === 'PHAI_TRA').length;
+  }
+  if (explicitRec) {
+    directorOwesCompany.openingPrincipalVnd = Math.max(0, Math.round(Number(explicitRec.openingPrincipalVnd ?? explicitRec.openingBalance) || 0));
+    directorOwesCompany.principalIncreaseVnd = Math.max(0, Math.round(Number(explicitRec.principalIncreaseVnd ?? explicitRec.totalPrincipalOut) || 0));
+    directorOwesCompany.principalRepaidVnd = Math.max(0, Math.round(Number(explicitRec.principalRepaidVnd ?? explicitRec.totalPrincipalIn) || 0));
+    directorOwesCompany.closingPrincipalVnd = Math.max(0, Math.round(Number(explicitRec.closingPrincipalVnd ?? explicitRec.closingBalance ?? (directorOwesCompany.openingPrincipalVnd + directorOwesCompany.principalIncreaseVnd - directorOwesCompany.principalRepaidVnd)) || 0));
+    directorOwesCompany.interestInVnd = Math.max(0, Math.round(Number(explicitRec.interestInVnd ?? explicitRec.totalInterestIn) || 0));
+    directorOwesCompany.interestOutVnd = Math.max(0, Math.round(Number(explicitRec.interestOutVnd ?? explicitRec.totalInterestOut) || 0));
+    directorOwesCompany.interestTotalVnd = Math.max(0, Math.round(Number(explicitRec.interestTotalVnd ?? (directorOwesCompany.interestInVnd + directorOwesCompany.interestOutVnd)) || 0));
+    directorOwesCompany.agreementsCount = agreements.filter((a) => a.side === 'PHAI_THU').length;
+  }
+
+  if (!explicitPay && !explicitRec) {
+    if (agreements.length > 0) {
+      for (const ag of agreements) {
+        const target = ag.side === 'PHAI_THU' ? directorOwesCompany : companyOwesDirector;
+        target.openingPrincipalVnd += ag.openingPrincipalVnd;
+        target.principalIncreaseVnd += ag.principalIncreaseVnd;
+        target.principalRepaidVnd += ag.principalRepaidVnd;
+        target.closingPrincipalVnd += ag.closingPrincipalVnd;
+        target.interestInVnd += ag.interestInVnd;
+        target.interestOutVnd += ag.interestOutVnd;
+        target.interestTotalVnd += ag.interestTotalVnd;
+        target.agreementsCount += 1;
+      }
+    } else {
+      for (const p of parties) {
+        const pPay = p.companyOwesDirector || p.payable || null;
+        const pRec = p.directorOwesCompany || p.receivable || null;
+        if (pPay || pRec) {
+          if (pPay) {
+            companyOwesDirector.openingPrincipalVnd += Math.max(0, Math.round(Number(pPay.openingBalance ?? pPay.openingPrincipalVnd) || 0));
+            companyOwesDirector.principalIncreaseVnd += Math.max(0, Math.round(Number(pPay.principalIn ?? pPay.principalIncreaseVnd) || 0));
+            companyOwesDirector.principalRepaidVnd += Math.max(0, Math.round(Number(pPay.principalOut ?? pPay.principalRepaidVnd) || 0));
+            companyOwesDirector.closingPrincipalVnd += Math.max(0, Math.round(Number(pPay.closingBalance ?? pPay.closingPrincipalVnd) || 0));
+            companyOwesDirector.interestOutVnd += Math.max(0, Math.round(Number(pPay.interestOut ?? pPay.interestVnd) || 0));
+            companyOwesDirector.interestTotalVnd += Math.max(0, Math.round(Number(pPay.interestTotalVnd ?? pPay.interestOut ?? pPay.interestVnd) || 0));
+          }
+          if (pRec) {
+            directorOwesCompany.openingPrincipalVnd += Math.max(0, Math.round(Number(pRec.openingBalance ?? pRec.openingPrincipalVnd) || 0));
+            directorOwesCompany.principalIncreaseVnd += Math.max(0, Math.round(Number(pRec.principalOut ?? pRec.principalIncreaseVnd) || 0));
+            directorOwesCompany.principalRepaidVnd += Math.max(0, Math.round(Number(pRec.principalIn ?? pRec.principalRepaidVnd) || 0));
+            directorOwesCompany.closingPrincipalVnd += Math.max(0, Math.round(Number(pRec.closingBalance ?? pRec.closingPrincipalVnd) || 0));
+            directorOwesCompany.interestInVnd += Math.max(0, Math.round(Number(pRec.interestIn ?? pRec.interestVnd) || 0));
+            directorOwesCompany.interestTotalVnd += Math.max(0, Math.round(Number(pRec.interestTotalVnd ?? pRec.interestIn ?? pRec.interestVnd) || 0));
+          }
+        } else {
+          // Legacy fallback: split positive closing -> Phải trả (Công ty vay GĐ), negative closing -> Phải thu (GĐ vay Công ty)
+          const ob = Math.round(Number(p.openingBalance) || 0);
+          const cb = Math.round(Number(p.closingPrincipalBalance ?? p.closingBalance ?? ob) || 0);
+          const pin = Math.max(0, Math.round(Number(p.totalPrincipalIn) || 0));
+          const pout = Math.max(0, Math.round(Number(p.totalPrincipalOut) || 0));
+          const iin = Math.max(0, Math.round(Number(p.totalInterestIn) || 0));
+          const iout = Math.max(0, Math.round(Number(p.totalInterestOut) || 0));
+          if (cb >= 0) {
+            companyOwesDirector.openingPrincipalVnd += Math.max(0, ob);
+            companyOwesDirector.principalIncreaseVnd += pin;
+            companyOwesDirector.principalRepaidVnd += pout;
+            companyOwesDirector.closingPrincipalVnd += cb;
+            companyOwesDirector.interestOutVnd += iout;
+            companyOwesDirector.interestInVnd += iin;
+            companyOwesDirector.interestTotalVnd += (iin + iout);
+          } else {
+            directorOwesCompany.openingPrincipalVnd += Math.abs(Math.min(0, ob));
+            directorOwesCompany.principalIncreaseVnd += pout;
+            directorOwesCompany.principalRepaidVnd += pin;
+            directorOwesCompany.closingPrincipalVnd += Math.abs(cb);
+            directorOwesCompany.interestInVnd += iin;
+            directorOwesCompany.interestOutVnd += iout;
+            directorOwesCompany.interestTotalVnd += (iin + iout);
+          }
+        }
+      }
+    }
+  }
+
+  const activeParties = parties.filter((p) => p && p.active !== false && p.hidden !== true);
+  const unverifiedParties = activeParties
+    .filter((p) => String(p.openingStatus || p.openingBalanceStatus || 'PENDING_VERIFICATION').toUpperCase() !== 'VERIFIED')
+    .map((p) => String(p.partyName || p.name || '').trim())
+    .filter(Boolean);
+
+  const explicitVerified = data.openingVerified === true
+    || String(data.openingBalanceStatus || '').toUpperCase() === 'VERIFIED';
+  const explicitLocked = data.openingVerified === false
+    || String(data.openingBalanceStatus || '').toUpperCase() === 'PENDING_VERIFICATION'
+    || data.ceoDebtWriteLocked === true;
+  const locked = explicitLocked || (!explicitVerified && unverifiedParties.length > 0);
+
+  return {
+    companyOwesDirector,
+    directorOwesCompany,
+    agreements,
+    payablesAgreements: agreements.filter((a) => a.side === 'PHAI_TRA'),
+    receivablesAgreements: agreements.filter((a) => a.side === 'PHAI_THU'),
+    openingLock: {
+      locked,
+      scope: 'ceo_debt_only',
+      blocksOtherFinanceOps: false,
+      unverifiedParties,
+      bannerMessage: locked
+        ? `Tạm khóa ghi phát sinh Công nợ Giám đốc: Số dư đầu kỳ 01/01/2027 chưa được xác minh (${unverifiedParties.join(', ') || 'chưa duyệt'}). Khóa này CHỈ áp dụng riêng cho Công nợ Giám đốc — KHÔNG chặn Đối soát, Thu/Chi, Thanh toán, VAT hay Báo cáo.`
+        : ''
+    }
+  };
+}
+
+/**
+ * M16 — Extract 3-Layer Reserve Fund Link for Unified Summary Report & Cashflow Modal.
+ */
+export function extractReserveFundReportLinkUi(report = {}) {
+  const src = report?.reserveFund3Layer
+    || report?.reserveFundLink
+    || report?.reserveFundSummary
+    || report?.reserveFund
+    || null;
+  if (!src || typeof src !== 'object') {
+    return {
+      hasReserveSection: false,
+      plannedReserveVnd: 0,
+      actualReserveOutVnd: 0,
+      actualReserveInVnd: 0,
+      actualReserveNetVnd: 0,
+      yearEndVarianceVnd: 0,
+      cashflowAlreadyIncludesReserveActual: true,
+      doubleDeductionPrevented: true,
+      varianceNote: ''
+    };
+  }
+  const plannedReserveVnd = Math.max(0, Math.round(Number(src.plannedReserveVnd ?? src.managementAccrualVnd ?? src.accruedVnd ?? src.plannedAccrualVnd) || 0));
+  const actualReserveOutVnd = Math.max(0, Math.round(Number(src.actualReserveOutVnd ?? src.actualSpendVnd ?? src.actualOutVnd) || 0));
+  const actualReserveInVnd = Math.max(0, Math.round(Number(src.actualReserveInVnd ?? src.actualInVnd) || 0));
+  const actualReserveNetVnd = src.actualReserveNetVnd !== undefined && src.actualReserveNetVnd !== null
+    ? Math.round(Number(src.actualReserveNetVnd) || 0)
+    : (actualReserveOutVnd - actualReserveInVnd);
+  const yearEndVarianceVnd = src.yearEndReserveVarianceVnd !== undefined && src.yearEndReserveVarianceVnd !== null
+    ? Math.round(Number(src.yearEndReserveVarianceVnd) || 0)
+    : (plannedReserveVnd - actualReserveNetVnd);
+  const cashflowAlreadyIncludesReserveActual = src.cashflowAlreadyIncludesReserveActual !== false;
+  return {
+    hasReserveSection: true,
+    plannedReserveVnd,
+    actualReserveOutVnd,
+    actualReserveInVnd,
+    actualReserveNetVnd,
+    yearEndVarianceVnd,
+    cashflowAlreadyIncludesReserveActual,
+    doubleDeductionPrevented: true,
+    varianceNote: String(
+      src.varianceNote
+      || 'Dự kiến trừ riêng Trích dự phòng (kế hoạch); Thực tế & Dòng tiền chỉ tính Thực chi quỹ đã đối soát sao kê đúng 1 lần (0% trừ kép, bảo toàn nền thưởng 1% theo VII. Lỗ/Lãi thực tế).'
+    )
+  };
+}
+
+/**
+ * M17 — Extract V3–V10 order counters & verify algebraic identities:
+ *   V6 = V3 - V4
+ *   V7 = V3 - V4 - V5
+ *   V8 = V9 + V10
+ */
+export function extractReportV3V10CountersUi(report = {}) {
+  const g5 = Array.isArray(report?.groups)
+    ? report.groups.find((g) => g && g.id === 'GROUP_V_TOTAL_ORDERS')
+    : null;
+  const raw = report?.v5OrderCounters
+    || report?.orderCountersV3V10
+    || report?.v3V10
+    || g5?.v3V10
+    || g5?.orderCounters
+    || null;
+  if (!raw || typeof raw !== 'object') {
+    return {
+      present: false,
+      v3: 0,
+      v4: 0,
+      v5: 0,
+      v6: 0,
+      v7: 0,
+      v8: 0,
+      v9: 0,
+      v10: 0,
+      identitiesHold: true
+    };
+  }
+  const v3 = Math.max(0, Math.round(Number(raw.v3 ?? raw.V3 ?? raw.totalOrders) || 0));
+  const v4 = Math.max(0, Math.round(Number(raw.v4 ?? raw.V4 ?? raw.cancelledOrders) || 0));
+  const v5 = Math.max(0, Math.round(Number(raw.v5 ?? raw.V5 ?? raw.carryoverOrUnfinishedOrders) || 0));
+  const v6 = raw.v6 !== undefined || raw.V6 !== undefined ? Math.round(Number(raw.v6 ?? raw.V6) || 0) : (v3 - v4);
+  const v7 = raw.v7 !== undefined || raw.V7 !== undefined ? Math.round(Number(raw.v7 ?? raw.V7) || 0) : (v3 - v4 - v5);
+  const v9 = Math.max(0, Math.round(Number(raw.v9 ?? raw.V9 ?? raw.fullyCollectedOrders) || 0));
+  const v10 = Math.max(0, Math.round(Number(raw.v10 ?? raw.V10 ?? raw.unpaidOrders) || 0));
+  const v8 = raw.v8 !== undefined || raw.V8 !== undefined ? Math.round(Number(raw.v8 ?? raw.V8) || 0) : (v9 + v10);
+  const identitiesHold = (v6 === (v3 - v4)) && (v7 === (v3 - v4 - v5)) && (v8 === (v9 + v10));
+  return {
+    present: true,
+    v3,
+    v4,
+    v5,
+    v6,
+    v7,
+    v8,
+    v9,
+    v10,
+    identitiesHold
+  };
 }
 
 export function formatReserveCommaNumber(amount) {
@@ -657,13 +1168,15 @@ export function canEditReserveFundsUi(actor = {}, serverCanEdit = null) {
 }
 
 /**
- * M35.12: Export Reserve Funds 2027 to .xlsx via OpsXlsxBuilder (integer comma accounting cells).
+ * M35.12 + M16 (v6.11.77): Export Reserve Funds 2027 to .xlsx via OpsXlsxBuilder.
+ * Defaults month to current Vietnam month (0 hardcoded month 6) and NEVER coerces
+ * unconfigured funds into fake 0 ("Chưa đặt ngân sách" / "—").
  */
 export function exportReserveFunds2027Xlsx({
   items = [],
   totals = {},
-  year = 2027,
-  month = 6,
+  year = Math.max(2027, getCurrentVnYearMonth().year),
+  month = getCurrentVnYearMonth().month,
   download = true,
   filename = ''
 } = {}) {
@@ -694,38 +1207,40 @@ export function exportReserveFunds2027Xlsx({
   const rows = safeItems.map((it, idx) => {
     const fm = Math.max(1, Math.min(12, Math.floor(Number(it?.fromMonth) || 1)));
     const tm = Math.max(fm, Math.min(12, Math.floor(Number(it?.toMonth) || 12)));
+    const configured = Boolean(it?.budgetConfigured === true);
     const plan = Array.isArray(it?.monthlyPlan) && it.monthlyPlan.length === 12
       ? it.monthlyPlan
-      : new Array(12).fill(0);
+      : new Array(12).fill(null);
     const monthCols = {};
     for (let m = 1; m <= 12; m += 1) {
-      monthCols[`t${m}`] = coerceAccountingNumberCell(plan[m - 1]) ?? 0;
+      monthCols[`t${m}`] = configured ? (coerceAccountingNumberCell(plan[m - 1]) ?? 0) : '\u2014';
     }
     return {
       stt: idx + 1,
       code: String(it?.code || ''),
       label: String(it?.label || ''),
       periodLabel: `${String(fm).padStart(2, '0')}/${year} - ${String(tm).padStart(2, '0')}/${year}`,
-      annualBudget: it?.budgetConfigured ? (coerceAccountingNumberCell(it.annualBudget) ?? 0) : 0,
-      accruedYtd: it?.budgetConfigured ? (coerceAccountingNumberCell(it.accruedYtd) ?? 0) : 0,
+      annualBudget: configured ? (coerceAccountingNumberCell(it.annualBudget) ?? 0) : 'Chưa đặt ngân sách',
+      accruedYtd: configured ? (coerceAccountingNumberCell(it.accruedYtd) ?? 0) : '\u2014',
       actualNetSpend: coerceAccountingNumberCell(it?.actualNetSpend) ?? 0,
-      remainingBudget: it?.budgetConfigured ? (coerceAccountingNumberCell(it.remainingBudget) ?? 0) : 0,
+      remainingBudget: configured ? (coerceAccountingNumberCell(it.remainingBudget) ?? 0) : '\u2014',
       ...monthCols
     };
   });
 
+  const numOrZero = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
   const summaryTopRow = {
     stt: '',
     code: 'TỔNG CỘNG',
     label: `${rows.length} quỹ dự phòng`,
     periodLabel: `Lũy kế T${month}/${year}`,
-    annualBudget: coerceAccountingNumberCell(totals?.totalAnnualBudget) ?? rows.reduce((s, r) => s + r.annualBudget, 0),
-    accruedYtd: coerceAccountingNumberCell(totals?.totalAccruedYtd) ?? rows.reduce((s, r) => s + r.accruedYtd, 0),
-    actualNetSpend: coerceAccountingNumberCell(totals?.totalActualNetSpend) ?? rows.reduce((s, r) => s + r.actualNetSpend, 0),
-    remainingBudget: coerceAccountingNumberCell(totals?.totalRemainingBudget) ?? rows.reduce((s, r) => s + r.remainingBudget, 0)
+    annualBudget: coerceAccountingNumberCell(totals?.totalAnnualBudget) ?? rows.reduce((s, r) => s + numOrZero(r.annualBudget), 0),
+    accruedYtd: coerceAccountingNumberCell(totals?.totalAccruedYtd) ?? rows.reduce((s, r) => s + numOrZero(r.accruedYtd), 0),
+    actualNetSpend: coerceAccountingNumberCell(totals?.totalActualNetSpend) ?? rows.reduce((s, r) => s + numOrZero(r.actualNetSpend), 0),
+    remainingBudget: coerceAccountingNumberCell(totals?.totalRemainingBudget) ?? rows.reduce((s, r) => s + numOrZero(r.remainingBudget), 0)
   };
   for (let m = 1; m <= 12; m += 1) {
-    summaryTopRow[`t${m}`] = rows.reduce((s, r) => s + (r[`t${m}`] || 0), 0);
+    summaryTopRow[`t${m}`] = rows.reduce((s, r) => s + numOrZero(r[`t${m}`]), 0);
   }
 
   const bytes = buildOpsWorkbookXlsx({
@@ -752,8 +1267,8 @@ export function exportReserveFunds2027Xlsx({
 export function exportReport2027Xlsx({
   groups = [],
   mode = 'ACTUAL',
-  year = 2027,
-  month = 6,
+  year = Math.max(2027, getCurrentVnYearMonth().year),
+  month = getCurrentVnYearMonth().month,
   download = true,
   filename = ''
 } = {}) {
@@ -1659,10 +2174,17 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   let tasksExpanded = false;
   let seeding = false;
 
-  // Director Debt state (#19, #22)
+  // Director Debt state (#19, #22 + M13 2-Way CNGD-2027-001)
   let directorDebtState = {
     loading: false,
     error: '',
+    directionFilter: 'ALL', // 'ALL' | 'PHAI_TRA' | 'PHAI_THU'
+    openingVerified: null,
+    openingBalanceStatus: '',
+    ceoDebtWriteLocked: false,
+    companyOwesDirector: null,
+    directorOwesCompany: null,
+    agreements: [],
     parties: DIRECTOR_DEBT_DEFAULT_PARTIES_UI.map((name) => ({
       partyName: name,
       active: true,
@@ -1679,9 +2201,10 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     legacyMigratedCount: 0
   };
 
-  // Reports 2027 & Reserve Funds state (M35.18: dynamic catalog + inline edit for Founder & General Accountant)
-  const initRfYear = Number(params?.year) >= 2026 ? Math.floor(Number(params.year)) : 2027;
-  const initRfMonth = (Number(params?.month) >= 1 && Number(params?.month) <= 12) ? Math.floor(Number(params.month)) : 6;
+  // Reports 2027 & Reserve Funds state (M35.18 + M16: default to current Vietnam month — 0 hardcoded month 6!)
+  const vnCurrentYm = getCurrentVnYearMonth();
+  const initRfYear = Number(params?.year) >= 2026 ? Math.floor(Number(params.year)) : Math.max(2027, vnCurrentYm.year);
+  const initRfMonth = (Number(params?.month) >= 1 && Number(params?.month) <= 12) ? Math.floor(Number(params.month)) : vnCurrentYm.month;
   let reportsReadOnlyState = {
     loading: false,
     mode: 'ACTUAL', // 'ACTUAL' | 'PLANNED'
@@ -2014,7 +2537,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   }
 
   // --------------------------------------------------------------------------
-  // Zone 2 Sub-tab: Công nợ Giám đốc (#19, #22) — Accountant & Founder ONLY
+  // Zone 2 Sub-tab: Công nợ Giám đốc (#19, #22 + M13 2-Way CNGD-2027-001) — Accountant & Founder ONLY
   // --------------------------------------------------------------------------
   async function loadDirectorDebtData() {
     if (!allowDirectorDebt) return;
@@ -2024,6 +2547,12 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       if (ctx.client && typeof ctx.client.listDirectorDebt === 'function') {
         const res = await ctx.client.listDirectorDebt({});
         if (destroyed) return;
+        directorDebtState.openingVerified = typeof res?.openingVerified === 'boolean' ? res.openingVerified : null;
+        directorDebtState.openingBalanceStatus = String(res?.openingBalanceStatus || res?.directorDebtMeta?.openingBalanceStatus || '').toUpperCase();
+        directorDebtState.ceoDebtWriteLocked = res?.ceoDebtWriteLocked === true;
+        directorDebtState.companyOwesDirector = res?.companyOwesDirector || res?.payablesSummary || res?.twoWaySummary?.companyOwesDirector || null;
+        directorDebtState.directorOwesCompany = res?.directorOwesCompany || res?.receivablesSummary || res?.twoWaySummary?.directorOwesCompany || null;
+        directorDebtState.agreements = Array.isArray(res?.agreements) ? res.agreements : [];
         const rawParties = Array.isArray(res?.parties)
           ? res.parties
           : (Array.isArray(res?.items) ? res.items : []);
@@ -2051,6 +2580,9 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
               totalInterestIn,
               totalInterestOut,
               netInterest: totalInterestIn - totalInterestOut,
+              companyOwesDirector: p.companyOwesDirector || p.payable || null,
+              directorOwesCompany: p.directorOwesCompany || p.receivable || null,
+              agreements: Array.isArray(p.agreements) ? p.agreements : [],
               movements: Array.isArray(p.movements) ? p.movements : []
             };
           });
@@ -2063,6 +2595,78 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     } finally {
       directorDebtState.loading = false;
     }
+  }
+
+  function openCeoAgreementSubledgerModal(agreement) {
+    closeModal();
+    const backdrop = el(doc, 'div', 'ops-modal-backdrop');
+    backdrop.setAttribute('data-ceo-agreement-subledger-modal', agreement.agreementCode);
+    activeModalBackdrop = backdrop;
+
+    const modal = el(doc, 'div', 'ops-modal');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+
+    const head = el(doc, 'div', 'ops-modal-head');
+    head.appendChild(el(doc, 'h3', 'ops-modal-title', `Sổ chi tiết thỏa thuận ${agreement.agreementCode} · ${agreement.directorParty}`));
+    const xBtn = el(doc, 'button', 'ops-modal-close', '\u00d7');
+    xBtn.type = 'button';
+    xBtn.addEventListener('click', closeModal);
+    head.appendChild(xBtn);
+
+    const body = el(doc, 'div', 'ops-form-stack');
+    const dirTone = agreement.side === 'PHAI_THU' ? 'is-receivable' : 'is-payable';
+    const badgeRow = el(doc, 'div', 'ops-fin-inline-flex');
+    badgeRow.append(
+      el(doc, 'span', `ops-ceo-dir-badge ${dirTone}`, agreement.directionLabel),
+      el(doc, 'span', 'ops-help', `Mã bất biến: ${agreement.agreementCode}${agreement.startDate ? ` · Ngày lập: ${agreement.startDate}` : ''}${agreement.dueDate ? ` · Đáo hạn: ${agreement.dueDate}` : ''}`)
+    );
+    body.appendChild(badgeRow);
+
+    const mGrid = el(doc, 'div', 'ops-grid-2');
+    [
+      { lbl: 'Gốc đầu kỳ', val: formatReserveCommaVnd(agreement.openingPrincipalVnd) },
+      { lbl: 'Gốc phát sinh tăng', val: formatReserveCommaVnd(agreement.principalIncreaseVnd) },
+      { lbl: 'Đã trả gốc', val: formatReserveCommaVnd(agreement.principalRepaidVnd) },
+      { lbl: 'Dư gốc còn lại', val: formatReserveCommaVnd(agreement.closingPrincipalVnd) },
+      { lbl: 'Tiền lãi (tách riêng — không gộp gốc)', val: formatReserveCommaVnd(agreement.interestTotalVnd) },
+      { lbl: 'Trạng thái thỏa thuận', val: agreement.status === 'settled' ? 'Đã tất toán' : 'Đang theo dõi' }
+    ].forEach((m) => {
+      const box = el(doc, 'div', 'ops-inline-panel');
+      box.append(el(doc, 'div', 'ops-help', m.lbl), el(doc, 'strong', '', m.val));
+      mGrid.appendChild(box);
+    });
+    body.appendChild(mGrid);
+
+    body.appendChild(el(doc, 'h4', 'ops-section-title', `Phát sinh theo mã ${agreement.agreementCode} (${agreement.movements.length})`));
+    if (!agreement.movements.length) {
+      body.appendChild(el(doc, 'div', 'ops-help', 'Chưa phát sinh bút toán chi tiết ngoài số dư đầu kỳ.'));
+    } else {
+      const mList = el(doc, 'div', 'ops-form-stack');
+      for (const mv of agreement.movements) {
+        const row = el(doc, 'div', 'ops-inline-panel');
+        const kindTxt = mv.isInterest ? 'Lãi (tách riêng)' : 'Gốc';
+        const dirTxt = String(mv.direction || '').toUpperCase() === 'OUT' ? 'Chi (OUT)' : 'Thu (IN)';
+        row.append(
+          el(doc, 'strong', '', `${mv.entryDate || mv.txDate || '\u2014'} · ${dirTxt} · ${kindTxt} · ${formatReserveCommaVnd(mv.amount ?? mv.principalAmount ?? mv.interestAmount ?? 0)}`),
+          el(doc, 'div', 'ops-help', mv.note || mv.voucherNo || 'Bút toán Công nợ Giám đốc')
+        );
+        mList.appendChild(row);
+      }
+      body.appendChild(mList);
+    }
+
+    const actions = el(doc, 'div', 'ops-fin-modal-actions');
+    const closeBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Đóng');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', closeModal);
+    actions.appendChild(closeBtn);
+    body.appendChild(actions);
+
+    backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) closeModal(); });
+    modal.append(head, body);
+    backdrop.appendChild(modal);
+    rootModalHost.appendChild(backdrop);
   }
 
   function openDirectorMovementModal(party, direction, onRefresh) {
@@ -2125,13 +2729,30 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     fSource.appendChild(srcSel);
 
     const fLoan = el(doc, 'label', 'ops-field');
-    fLoan.appendChild(el(doc, 'span', 'ops-label', 'Mã vay (tùy chọn, VD: VAY000001)'));
+    fLoan.appendChild(el(doc, 'span', 'ops-label', 'Mã thỏa thuận vay (bất biến, VD: CNGD-2027-001)'));
     const loanInp = doc.createElement('input');
     loanInp.type = 'text';
     loanInp.className = 'ops-input';
-    loanInp.placeholder = 'VAY000001';
+    loanInp.placeholder = 'CNGD-2027-001 (để trống để tự sinh mã mới)';
+    loanInp.setAttribute('data-field', 'director-agreement-code');
     fLoan.appendChild(loanInp);
     grid2.append(fSource, fLoan);
+
+    const fDebtDir = el(doc, 'label', 'ops-field');
+    fDebtDir.appendChild(el(doc, 'span', 'ops-label', 'Chiều công nợ (2 chiều tách biệt) *'));
+    const debtDirSel = doc.createElement('select');
+    debtDirSel.className = 'ops-select';
+    debtDirSel.setAttribute('data-field', 'director-debt-direction');
+    [
+      { value: 'COMPANY_BORROWS_CEO', label: 'Phải trả (Công ty vay GĐ)' },
+      { value: 'CEO_BORROWS_COMPANY', label: 'Phải thu (GĐ vay Công ty)' }
+    ].forEach((opt) => {
+      const o = doc.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      debtDirSel.appendChild(o);
+    });
+    fDebtDir.appendChild(debtDirSel);
 
     const fNote = el(doc, 'label', 'ops-field');
     fNote.appendChild(el(doc, 'span', 'ops-label', 'Diễn giải & Mã đơn (nếu áp dụng Ngoại lệ 21.5)'));
@@ -2163,7 +2784,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     saveBtn.type = 'submit';
     actions.append(cancelBtn, saveBtn);
 
-    form.append(grid1, grid2, fNote, exNote, errBox, actions);
+    form.append(grid1, grid2, fDebtDir, fNote, exNote, errBox, actions);
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       errBox.hidden = true;
@@ -2179,12 +2800,15 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         if (typeof ctx.client?.recordDirectorDebtMovement !== 'function') {
           throw new Error('Chưa kết nối API ghi nhận Công nợ Giám đốc.');
         }
+        const agreementCodeVal = loanInp.value.trim().toUpperCase();
         const basePayload = {
           partyName: party.partyName,
           directorParty: party.partyName,
           direction,
+          debtDirection: debtDirSel.value,
           accountGroup: srcSel.value,
-          loanCode: loanInp.value.trim().toUpperCase(),
+          agreementCode: agreementCodeVal,
+          loanCode: agreementCodeVal,
           note: noteInp.value.trim()
         };
         if (principalAmount > 0) {
@@ -2347,9 +2971,24 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
     const paint = () => {
       if (destroyed) return;
+      ensureReserveFundM02Styles(doc);
       subHost.innerHTML = '';
       const wrap = el(doc, 'div', 'ops-form-stack');
       wrap.setAttribute('data-director-debt-panel', 'true');
+
+      const vm = buildCeoDebt2WayViewModel(directorDebtState);
+
+      // M13 Scoped Opening-Balance Lock Banner (ONLY blocks CEO Debt writes, NEVER blocks other finance tabs!)
+      if (vm.openingLock.locked) {
+        const lockBanner = el(doc, 'div', 'ops-ceo-lock-banner');
+        lockBanner.setAttribute('data-ceo-debt-opening-lock-banner', 'true');
+        lockBanner.setAttribute('data-lock-scope', 'ceo_debt_only');
+        lockBanner.append(
+          el(doc, 'strong', '', 'Khóa riêng Công nợ Giám đốc — Chờ xác minh số dư đầu kỳ 01/01/2027'),
+          el(doc, 'span', '', vm.openingLock.bannerMessage)
+        );
+        wrap.appendChild(lockBanner);
+      }
 
       // Migration note replacing old "Công nợ Linh Huy" (#22)
       const migNote = el(
@@ -2365,6 +3004,131 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       if (directorDebtState.error) {
         wrap.appendChild(el(doc, 'div', 'ops-alert ops-alert-amber', `Lưu ý: ${directorDebtState.error}. Đang hiển thị cấu trúc chuẩn 2 đối tượng mặc định.`));
       }
+
+      // M13 2-Way Ledger Summary Cards (Strictly separated: Phải trả vs Phải thu + Principal vs Interest!)
+      const twoWayGrid = el(doc, 'div', 'ops-ceo-2way-grid');
+      twoWayGrid.setAttribute('data-ceo-debt-2way-summary', 'true');
+
+      const buildLedgerSummaryCard = (sideData, isReceivable) => {
+        const c = el(doc, 'section', `ops-ceo-ledger-card ${isReceivable ? 'is-receivable' : 'is-payable'}`);
+        c.setAttribute('data-ceo-debt-ledger', sideData.key);
+        const h = el(doc, 'div', 'ops-ceo-ledger-head');
+        h.append(
+          el(doc, 'h3', 'ops-ceo-ledger-title', sideData.label),
+          el(doc, 'span', `ops-ceo-dir-badge ${isReceivable ? 'is-receivable' : 'is-payable'}`, `${sideData.agreementsCount} thỏa thuận`)
+        );
+        const mGrid = el(doc, 'div', 'ops-ceo-metrics-2col');
+        [
+          { key: 'principal_closing', lbl: 'Dư gốc cuối kỳ', val: formatReserveCommaVnd(sideData.closingPrincipalVnd) },
+          { key: 'interest_separate', lbl: 'Tiền lãi (tách riêng)', val: formatReserveCommaVnd(sideData.interestTotalVnd) },
+          { key: 'principal_opening', lbl: 'Gốc đầu kỳ 01/01/2027', val: formatReserveCommaVnd(sideData.openingPrincipalVnd) },
+          { key: 'principal_flow', lbl: 'Tăng / Giảm gốc', val: `+${formatReserveCommaNumber(sideData.principalIncreaseVnd)} / -${formatReserveCommaNumber(sideData.principalRepaidVnd)}` }
+        ].forEach((m) => {
+          const box = el(doc, 'div', 'ops-ceo-metric-box');
+          box.setAttribute('data-ceo-metric', m.key);
+          box.append(el(doc, 'span', 'ops-ceo-metric-lbl', m.lbl), el(doc, 'span', 'ops-ceo-metric-val', m.val));
+          mGrid.appendChild(box);
+        });
+        c.append(h, mGrid);
+        return c;
+      };
+      twoWayGrid.append(
+        buildLedgerSummaryCard(vm.companyOwesDirector, false),
+        buildLedgerSummaryCard(vm.directorOwesCompany, true)
+      );
+      wrap.appendChild(twoWayGrid);
+
+      // M13 Per-Agreement Sub-Ledger Table (CNGD-2027-001) with 2-Way Direction Filter + Principal vs Interest Columns
+      const agCard = el(doc, 'section', 'ops-card');
+      agCard.setAttribute('data-ceo-debt-agreements-section', 'true');
+      const agHead = el(doc, 'div', 'ops-rf-sec-head');
+      agHead.appendChild(el(doc, 'h3', 'ops-section-title', 'Sổ chi tiết theo mã thỏa thuận (CNGD-2027-001)'));
+      const filterRow = el(doc, 'div', 'ops-fin-pill-row');
+      [
+        { key: 'ALL', label: `Tất cả (${vm.agreements.length})` },
+        { key: 'PHAI_TRA', label: `Phải trả (Công ty vay GĐ · ${vm.payablesAgreements.length})` },
+        { key: 'PHAI_THU', label: `Phải thu (GĐ vay Công ty · ${vm.receivablesAgreements.length})` }
+      ].forEach((fOpt) => {
+        const fb = el(doc, 'button', `ops-ur-pill${directorDebtState.directionFilter === fOpt.key ? ' is-active' : ''}`, fOpt.label);
+        fb.type = 'button';
+        fb.setAttribute('data-ceo-debt-direction-filter', fOpt.key);
+        fb.addEventListener('click', () => {
+          directorDebtState.directionFilter = fOpt.key;
+          paint();
+        });
+        filterRow.appendChild(fb);
+      });
+      agHead.appendChild(filterRow);
+      agCard.appendChild(agHead);
+
+      const visibleAgreements = vm.agreements.filter((ag) => (
+        directorDebtState.directionFilter === 'ALL' || ag.side === directorDebtState.directionFilter
+      ));
+
+      if (!visibleAgreements.length) {
+        agCard.appendChild(el(
+          doc,
+          'p',
+          'ops-help',
+          'Chưa có thỏa thuận vay/tạm ứng phát sinh theo mã CNGD-2027-001 trong bộ lọc đang chọn.'
+        ));
+      } else {
+        const agTblWrap = el(doc, 'div', 'ops-table-wrap');
+        const agTbl = el(doc, 'table', 'ops-table');
+        agTbl.setAttribute('data-ceo-debt-agreements-table', 'true');
+        const agThead = doc.createElement('thead');
+        const agHr = doc.createElement('tr');
+        ['Mã thỏa thuận', 'Đối tượng', 'Chiều công nợ', 'Gốc đầu kỳ', 'Gốc phát sinh', 'Đã trả gốc', 'Gốc còn lại', 'Tiền lãi (tách riêng)', 'Chi tiết'].forEach((h) => {
+          agHr.appendChild(el(doc, 'th', '', h));
+        });
+        agThead.appendChild(agHr);
+        agTbl.appendChild(agThead);
+
+        const agTbody = doc.createElement('tbody');
+        for (const ag of visibleAgreements) {
+          const tr = doc.createElement('tr');
+          tr.setAttribute('data-ceo-agreement-row', ag.agreementCode);
+          tr.setAttribute('data-ceo-agreement-side', ag.side);
+          const tdCode = doc.createElement('td');
+          const codeBtn = el(doc, 'button', 'ops-ceo-code-btn', ag.agreementCode);
+          codeBtn.type = 'button';
+          codeBtn.setAttribute('data-action', 'open-ceo-agreement-subledger');
+          codeBtn.setAttribute('data-agreement-code', ag.agreementCode);
+          codeBtn.addEventListener('click', () => openCeoAgreementSubledgerModal(ag));
+          tdCode.appendChild(codeBtn);
+
+          const tdSide = doc.createElement('td');
+          tdSide.appendChild(el(
+            doc,
+            'span',
+            `ops-ceo-dir-badge ${ag.side === 'PHAI_THU' ? 'is-receivable' : 'is-payable'}`,
+            ag.directionLabel
+          ));
+
+          const tdDet = doc.createElement('td');
+          const detBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Xem sổ');
+          detBtn.type = 'button';
+          detBtn.addEventListener('click', () => openCeoAgreementSubledgerModal(ag));
+          tdDet.appendChild(detBtn);
+
+          tr.append(
+            tdCode,
+            el(doc, 'td', '', ag.directorParty || '\u2014'),
+            tdSide,
+            el(doc, 'td', 'is-num', formatReserveCommaVnd(ag.openingPrincipalVnd)),
+            el(doc, 'td', 'is-num', formatReserveCommaVnd(ag.principalIncreaseVnd)),
+            el(doc, 'td', 'is-num', formatReserveCommaVnd(ag.principalRepaidVnd)),
+            el(doc, 'td', 'is-num', formatReserveCommaVnd(ag.closingPrincipalVnd)),
+            el(doc, 'td', 'is-num', formatReserveCommaVnd(ag.interestTotalVnd)),
+            tdDet
+          );
+          agTbody.appendChild(tr);
+        }
+        agTbl.appendChild(agTbody);
+        agTblWrap.appendChild(agTbl);
+        agCard.appendChild(agTblWrap);
+      }
+      wrap.appendChild(agCard);
 
       // Party Cards
       const cardsGrid = el(doc, 'div', 'ops-grid-2');
@@ -2400,11 +3164,13 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         );
         card.appendChild(metrics);
 
+        const isPartyMovementBlocked = !canMutate || !party.active || !isVerified || vm.openingLock.locked;
         const btnRow = el(doc, 'div', 'ops-fin-pill-row');
         const thuBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Thu');
         thuBtn.type = 'button';
-        thuBtn.disabled = !canMutate || !party.active;
+        thuBtn.disabled = isPartyMovementBlocked;
         thuBtn.setAttribute('data-action', 'director-debt-thu');
+        if (!isVerified || vm.openingLock.locked) thuBtn.title = 'Tạm khóa do chưa xác minh số dư đầu kỳ 01/01/2027';
         thuBtn.addEventListener('click', () => openDirectorMovementModal(party, 'IN', async () => {
           await loadDirectorDebtData();
           paint();
@@ -2412,8 +3178,9 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
         const chiBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Chi');
         chiBtn.type = 'button';
-        chiBtn.disabled = !canMutate || !party.active;
+        chiBtn.disabled = isPartyMovementBlocked;
         chiBtn.setAttribute('data-action', 'director-debt-chi');
+        if (!isVerified || vm.openingLock.locked) chiBtn.title = 'Tạm khóa do chưa xác minh số dư đầu kỳ 01/01/2027';
         chiBtn.addEventListener('click', () => openDirectorMovementModal(party, 'OUT', async () => {
           await loadDirectorDebtData();
           paint();
@@ -3845,6 +4612,26 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       mainCard.appendChild(mobileList);
       dpSection.appendChild(mainCard);
 
+      // M16 3-Layer Reserve Fund Accounting & Variance Note (0% double-counting)
+      const rfVarianceYtd = (totals.totalAccruedYtd || 0) - (totals.totalActualNetSpend || 0);
+      const rf3LayerBox = el(doc, 'div', 'ops-rf-3layer-note');
+      rf3LayerBox.setAttribute('data-reserve-3layer-note', 'true');
+      rf3LayerBox.append(
+        el(
+          doc,
+          'strong',
+          '',
+          `Liên kết Báo cáo & Quyết toán cuối năm (0% trừ kép): Trích dự phòng (kế hoạch) = ${formatReserveCommaVnd(totals.totalAccruedYtd || 0)} (Dự kiến) · Thực chi quỹ (đối soát) = ${formatReserveCommaVnd(totals.totalActualNetSpend || 0)} (Thực tế & Dòng tiền) · Chênh lệch trích \u2013 chi = ${formatReserveCommaVnd(rfVarianceYtd, { showPlus: true })}`
+        ),
+        el(
+          doc,
+          'span',
+          '',
+          'Quỹ chưa đặt ngân sách hiển thị "Chưa đặt ngân sách" (không ép về 0). Báo cáo Thực tế & Dòng tiền chỉ ghi nhận Thực chi quỹ có sao kê đối soát đúng 1 lần, bảo toàn nền thưởng 1% theo VII. Lỗ/Lãi công ty Thực tế.'
+        )
+      );
+      dpSection.appendChild(rf3LayerBox);
+
       dpSection.appendChild(el(
         doc,
         'p',
@@ -4066,6 +4853,18 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       ));
     }
 
+    const rfCf = extractReserveFundReportLinkUi(report);
+    if (rfCf.hasReserveSection) {
+      const rfCfNote = el(
+        doc,
+        'div',
+        'ops-alert ops-alert-blue',
+        `Quỹ dự phòng trong Dòng tiền: Thực chi quỹ (đối soát sao kê) = ${formatReserveCommaVnd(rfCf.actualReserveNetVnd)} đã được tính đúng 1 lần trong Dòng tiền (0% trừ kép). Trích dự phòng (kế hoạch ${formatReserveCommaVnd(rfCf.plannedReserveVnd)}) không phải dòng tiền ngân hàng.`
+      );
+      rfCfNote.setAttribute('data-cashflow-reserve-note', 'true');
+      body.appendChild(rfCfNote);
+    }
+
     const actions = el(doc, 'div', 'ops-fin-modal-actions');
     const closeBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Đóng');
     closeBtn.type = 'button';
@@ -4112,7 +4911,18 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     body.appendChild(statsGrid);
 
     const warnings = Array.isArray(dc.warnings) ? dc.warnings : [];
-    if (!warnings.length) {
+    const invalid2001Count = Math.max(0, Number(dc.invalidCheckOut2001Count || (Array.isArray(dc.invalidCheckOutOrders) ? dc.invalidCheckOutOrders.length : 0)) || 0);
+    if (invalid2001Count > 0) {
+      const w2001 = el(
+        doc,
+        'div',
+        'ops-alert ops-alert-amber',
+        `Cảnh báo trục ngày hoàn thành (M17): Có ${invalid2001Count} đơn chứa ngày check-out giả năm <= 2001 — đã chặn không tính hoàn thành dịch vụ.`
+      );
+      w2001.setAttribute('data-invalid-checkout-2001-warning', 'true');
+      body.appendChild(w2001);
+    }
+    if (!warnings.length && invalid2001Count === 0) {
       body.appendChild(el(doc, 'div', 'ops-alert ops-alert-blue', 'Chưa phát hiện cảnh báo thiếu NET, thiếu giá bán hoặc sao kê treo trong kỳ này.'));
     } else {
       for (const w of warnings) {
@@ -4143,10 +4953,16 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     rootModalHost.appendChild(backdrop);
   }
 
-  function openUnifiedGroupDrilldownModal(report, group) {
+  function openUnifiedGroupDrilldownModal(report, group, requestedMode = '') {
     closeModal();
+    const initialMode = ['actual', 'projected', 'compare'].includes(String(requestedMode || report?.mode || unifiedReportState.mode || '').toLowerCase())
+      ? String(requestedMode || report?.mode || unifiedReportState.mode).toLowerCase()
+      : 'actual';
+    let modalMode = initialMode;
+
     const backdrop = el(doc, 'div', 'ops-modal-backdrop');
     backdrop.setAttribute('data-unified-drilldown-modal', group.id);
+    backdrop.setAttribute('data-drilldown-mode', modalMode);
     activeModalBackdrop = backdrop;
 
     const modal = el(doc, 'div', 'ops-modal');
@@ -4161,34 +4977,199 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     head.appendChild(xBtn);
 
     const body = el(doc, 'div', 'ops-form-stack');
-    const items = Array.isArray(report.drilldownByGroup?.[group.id]) ? report.drilldownByGroup[group.id] : [];
-    if (!items.length) {
-      body.appendChild(el(doc, 'div', 'ops-help', 'Chưa có phát sinh chi tiết cho nhóm chỉ tiêu này trong kỳ đang chọn.'));
-    } else {
-      const list = el(doc, 'div', 'ops-form-stack');
-      for (const it of items.slice(0, 60)) {
-        const row = el(doc, 'div', 'ops-inline-panel');
-        const title = it.orderCode || it.voucherNo || it.label || it.categoryLabel || 'Khoản mục';
-        const officeTag = it.office ? ` · ${it.office}` : '';
-        const amtVal = it.actualVnd ?? it.actualEligibleProfitVnd ?? it.remainingReceivableVnd ?? it.totalVnd ?? it.amountVnd ?? it.salePriceVnd ?? null;
-        const projVal = it.projectedVnd ?? it.projectedProfitVnd ?? null;
-        const amtLine = amtVal !== null && amtVal !== undefined ? formatReserveCommaVnd(amtVal) : '\u2014';
-        const projLine = (projVal !== null && projVal !== undefined && projVal !== amtVal) ? ` (Dự kiến: ${formatReserveCommaVnd(projVal)})` : '';
-        row.append(
-          el(doc, 'strong', '', `${title}${officeTag} · ${amtLine}${projLine}`),
-          el(doc, 'div', 'ops-help', it.note || it.categoryLabel || it.guestRepName || it.bookingDate || '')
-        );
-        list.appendChild(row);
-      }
-      body.appendChild(list);
-    }
 
-    const actions = el(doc, 'div', 'ops-fin-modal-actions');
-    const closeBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Đóng');
-    closeBtn.type = 'button';
-    closeBtn.addEventListener('click', closeModal);
-    actions.appendChild(closeBtn);
-    body.appendChild(actions);
+    const renderClickableTitle = (it) => {
+      const titleWrap = el(doc, 'div', '');
+      const ordCode = String(it.orderCode || '').trim();
+      const vNo = String(it.voucherNo || '').trim();
+      if (ordCode) {
+        const oBtn = el(doc, 'button', 'ops-ur-drill-link', ordCode);
+        oBtn.type = 'button';
+        oBtn.setAttribute('data-action', 'drilldown-open-order');
+        oBtn.setAttribute('data-order-code', ordCode);
+        oBtn.addEventListener('click', () => {
+          closeModal();
+          if (typeof ctx.onOpenOrderDetail === 'function') {
+            ctx.onOpenOrderDetail(ordCode);
+          } else {
+            callHostNavigate('orders', { orderCode: ordCode, openOrderCode: ordCode });
+          }
+        });
+        titleWrap.appendChild(oBtn);
+        if (vNo) {
+          titleWrap.appendChild(doc.createTextNode(' · '));
+        }
+      }
+      if (vNo) {
+        const vBtn = el(doc, 'button', 'ops-ur-drill-link', vNo);
+        vBtn.type = 'button';
+        vBtn.setAttribute('data-action', 'drilldown-open-voucher');
+        vBtn.setAttribute('data-voucher-no', vNo);
+        vBtn.addEventListener('click', () => {
+          closeModal();
+          const vTab = /^PC/i.test(vNo) ? 'PC' : (/^PTC/i.test(vNo) ? 'PTC' : 'PT');
+          openSection('reconcile', { subTab: 'reconcile_2027', tab: vTab, voucherNo: vNo });
+        });
+        titleWrap.appendChild(vBtn);
+      }
+      if (!ordCode && !vNo) {
+        titleWrap.appendChild(el(doc, 'strong', '', it.label || it.categoryLabel || 'Khoản mục'));
+      }
+      if (it.office) {
+        titleWrap.appendChild(doc.createTextNode(` · ${it.office}`));
+      }
+      return titleWrap;
+    };
+
+    const appendDateAxesStrip = (row, it) => {
+      const parts = [];
+      if (it.bookingDate) parts.push(`Đặt: ${it.bookingDate}`);
+      if (it.checkOutDate || it.serviceCompletionDate) parts.push(`Hoàn thành DV: ${it.checkOutDate || it.serviceCompletionDate}`);
+      if (it.statementDate || it.cashDate || it.bankTxDate) parts.push(`Sao kê: ${it.statementDate || it.cashDate || it.bankTxDate}`);
+      if (it.expensePeriod || it.benefitMonth) parts.push(`Kỳ CP: ${it.expensePeriod || it.benefitMonth}`);
+      if (parts.length > 0) {
+        const ax = el(doc, 'div', 'ops-ur-drill-axes', parts.join(' · '));
+        ax.setAttribute('data-drilldown-date-axes', 'true');
+        row.appendChild(ax);
+      }
+    };
+
+    const renderBodyContent = () => {
+      body.innerHTML = '';
+      backdrop.setAttribute('data-drilldown-mode', modalMode);
+
+      if (group.id === 'GROUP_II_COSTS') {
+        // M07 Drilldown Clarity: strictly separate Thực tế (verified bank-paid debits ONLY) vs Dự kiến (pending PCs & obligations)
+        const filtered = filterGroupIICostsDrilldownItems(report, modalMode);
+
+        const modeTabs = el(doc, 'div', 'ops-ur-drill-tabs');
+        modeTabs.setAttribute('data-group2-drilldown-tabs', 'true');
+        [
+          { id: 'actual', label: `Thực tế · Đã chi đối soát (${filtered.actualItems.length})` },
+          { id: 'projected', label: `Dự kiến · Tổng nghĩa vụ & PC chờ (${filtered.projectedItems.length})` },
+          { id: 'compare', label: 'So sánh cả hai' }
+        ].forEach((tab) => {
+          const tb = el(doc, 'button', `ops-ur-drill-tab${modalMode === tab.id ? ' is-active' : ''}`, tab.label);
+          tb.type = 'button';
+          tb.setAttribute('data-drilldown-mode-btn', tab.id);
+          tb.addEventListener('click', () => {
+            modalMode = tab.id;
+            renderBodyContent();
+          });
+          modeTabs.appendChild(tb);
+        });
+        body.appendChild(modeTabs);
+
+        const renderActualSection = () => {
+          const sec = el(doc, 'div', 'ops-form-stack');
+          sec.setAttribute('data-drilldown-section', 'actual');
+          sec.appendChild(el(
+            doc,
+            'div',
+            'ops-alert ops-alert-blue',
+            `Thực tế (CHỈ phiếu chi đã đối soát sao kê ngân hàng): ${filtered.actualItems.length} khoản · Tổng ${formatReserveCommaVnd(filtered.actualTotalVnd)}. Không trộn PC chờ chuyển hoặc công nợ NCC chưa chi.`
+          ));
+          if (!filtered.actualItems.length) {
+            const emptyActual = el(
+              doc,
+              'div',
+              'ops-help',
+              'Chưa có khoản thực chi nào đã đối soát sao kê ngân hàng trong kỳ (các PC chờ chuyển / công nợ NCC chưa chi chỉ hiển thị ở tab Dự kiến).'
+            );
+            emptyActual.setAttribute('data-drilldown-actual-empty', 'true');
+            sec.appendChild(emptyActual);
+          } else {
+            for (const it of filtered.actualItems.slice(0, 60)) {
+              const row = el(doc, 'div', 'ops-inline-panel');
+              row.setAttribute('data-drilldown-item-kind', 'verified_actual_debit');
+              const headLine = renderClickableTitle(it);
+              headLine.appendChild(el(doc, 'strong', '', ` · Thực chi đối soát: ${formatReserveCommaVnd(it.verifiedPaidVnd)}`));
+              row.appendChild(headLine);
+              if (it.note || it.categoryLabel) {
+                row.appendChild(el(doc, 'div', 'ops-help', it.note || it.categoryLabel));
+              }
+              appendDateAxesStrip(row, it);
+              sec.appendChild(row);
+            }
+          }
+          body.appendChild(sec);
+        };
+
+        const renderProjectedSection = () => {
+          const sec = el(doc, 'div', 'ops-form-stack');
+          sec.setAttribute('data-drilldown-section', 'projected');
+          sec.appendChild(el(
+            doc,
+            'div',
+            'ops-alert ops-alert-amber',
+            `Dự kiến (Tổng nghĩa vụ chi phí, gồm Đã chi + PC chờ chuyển / Còn phải chi NCC): ${filtered.projectedItems.length} khoản · Tổng ${formatReserveCommaVnd(filtered.projectedTotalVnd)}.`
+          ));
+          if (!filtered.projectedItems.length) {
+            sec.appendChild(el(doc, 'div', 'ops-help', 'Chưa có nghĩa vụ chi phí dự kiến trong kỳ đang chọn.'));
+          } else {
+            for (const it of filtered.projectedItems.slice(0, 60)) {
+              const row = el(doc, 'div', 'ops-inline-panel');
+              row.setAttribute('data-drilldown-item-kind', it.isPendingOrUnpaid ? 'projected_unpaid_obligation' : 'projected_paid');
+              const headLine = renderClickableTitle(it);
+              headLine.appendChild(el(
+                doc,
+                'strong',
+                '',
+                ` · Dự kiến: ${formatReserveCommaVnd(it.projectedTotalVnd)} (Đã chi: ${formatReserveCommaVnd(it.verifiedPaidVnd)} · Còn phải chi: ${formatReserveCommaVnd(it.remainingPayableVnd)})`
+              ));
+              row.appendChild(headLine);
+              if (it.note || it.categoryLabel) {
+                row.appendChild(el(doc, 'div', 'ops-help', it.note || it.categoryLabel));
+              }
+              appendDateAxesStrip(row, it);
+              sec.appendChild(row);
+            }
+          }
+          body.appendChild(sec);
+        };
+
+        if (modalMode === 'actual') {
+          renderActualSection();
+        } else if (modalMode === 'projected') {
+          renderProjectedSection();
+        } else {
+          renderActualSection();
+          renderProjectedSection();
+        }
+      } else {
+        const items = Array.isArray(report.drilldownByGroup?.[group.id]) ? report.drilldownByGroup[group.id] : [];
+        if (!items.length) {
+          body.appendChild(el(doc, 'div', 'ops-help', 'Chưa có phát sinh chi tiết cho nhóm chỉ tiêu này trong kỳ đang chọn.'));
+        } else {
+          const list = el(doc, 'div', 'ops-form-stack');
+          for (const it of items.slice(0, 60)) {
+            const row = el(doc, 'div', 'ops-inline-panel');
+            const headLine = renderClickableTitle(it);
+            const amtVal = it.actualVnd ?? it.actualEligibleProfitVnd ?? it.remainingReceivableVnd ?? it.totalVnd ?? it.amountVnd ?? it.salePriceVnd ?? null;
+            const projVal = it.projectedVnd ?? it.projectedProfitVnd ?? null;
+            const amtLine = amtVal !== null && amtVal !== undefined ? formatReserveCommaVnd(amtVal) : '\u2014';
+            const projLine = (projVal !== null && projVal !== undefined && projVal !== amtVal) ? ` (Dự kiến: ${formatReserveCommaVnd(projVal)})` : '';
+            headLine.appendChild(el(doc, 'strong', '', ` · ${amtLine}${projLine}`));
+            row.append(
+              headLine,
+              el(doc, 'div', 'ops-help', it.note || it.categoryLabel || it.guestRepName || it.bookingDate || '')
+            );
+            appendDateAxesStrip(row, it);
+            list.appendChild(row);
+          }
+          body.appendChild(list);
+        }
+      }
+
+      const actions = el(doc, 'div', 'ops-fin-modal-actions');
+      const closeBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Đóng');
+      closeBtn.type = 'button';
+      closeBtn.addEventListener('click', closeModal);
+      actions.appendChild(closeBtn);
+      body.appendChild(actions);
+    };
+
+    renderBodyContent();
 
     backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) closeModal(); });
     modal.append(head, body);
@@ -4397,6 +5378,29 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       ctrl.append(ctrlLeft);
       wrap.appendChild(ctrl);
 
+      // M17 Period Scope & 4 Independent Date Axes Bar
+      const periodScopeLabel = unifiedReportState.periodType === 'year'
+        ? 'Kỳ Năm'
+        : (unifiedReportState.periodType === 'quarter' ? 'Kỳ Quý' : 'Kỳ Tháng');
+      const rangeSuffix = (report.periodRange?.start && report.periodRange?.end)
+        ? ` (${report.periodRange.start} \u2013 ${report.periodRange.end})`
+        : '';
+      const metaStrip = el(doc, 'div', 'ops-ur-meta-strip');
+      metaStrip.setAttribute('data-unified-period-scope', unifiedReportState.periodType);
+      metaStrip.setAttribute('data-unified-4-date-axes', 'true');
+      metaStrip.appendChild(el(doc, 'strong', '', `${periodScopeLabel}: ${report.periodLabel || fullPeriodLbl}${rangeSuffix}`));
+      const axesPills = el(doc, 'div', 'ops-ur-axes-pills');
+      [
+        '1. Ngày đặt / KPI',
+        '2. Hoàn thành DV (CO)',
+        '3. Sao kê NH',
+        '4. Kỳ chi phí'
+      ].forEach((axLbl) => {
+        axesPills.appendChild(el(doc, 'span', 'ops-ur-axis-pill', axLbl));
+      });
+      metaStrip.appendChild(axesPills);
+      wrap.appendChild(metaStrip);
+
       // Compute 4 KPI cards values from groups (respecting office filter)
       const gById = new Map(groups.map((g) => [g.id, g]));
       const g1 = gById.get('GROUP_I_REVENUE');
@@ -4572,7 +5576,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           btn.type = 'button';
           btn.setAttribute('data-action', 'open-unified-drilldown');
           btn.setAttribute('data-group-id', g.id);
-          btn.addEventListener('click', () => openUnifiedGroupDrilldownModal(report, g));
+          btn.addEventListener('click', () => openUnifiedGroupDrilldownModal(report, g, mode));
           tdLbl.appendChild(btn);
         }
         tr.appendChild(tdLbl);
@@ -4650,7 +5654,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
             const rBtn = el(doc, 'button', 'ops-ur-mobile-row-btn');
             rBtn.type = 'button';
             rBtn.append(el(doc, 'span', '', shortLbl), el(doc, 'span', 'ops-ur-mobile-chev', '\u203A'));
-            rBtn.addEventListener('click', () => openUnifiedGroupDrilldownModal(report, g));
+            rBtn.addEventListener('click', () => openUnifiedGroupDrilldownModal(report, g, mode));
             tdLbl.appendChild(rBtn);
           }
 
@@ -4691,7 +5695,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
             : el(doc, 'button', 'ops-ur-mobile-row');
           if (!isVii) {
             mRow.type = 'button';
-            mRow.addEventListener('click', () => openUnifiedGroupDrilldownModal(report, g));
+            mRow.addEventListener('click', () => openUnifiedGroupDrilldownModal(report, g, mode));
           }
           mRow.setAttribute('data-unified-mobile-group', g.id);
           const lCol = el(doc, 'div', '');
@@ -4716,7 +5720,85 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       }
       wrap.appendChild(mobileCard);
 
-      wrap.appendChild(el(doc, 'p', 'ops-ur-footnote', 'Đơn vị: VND, trừ số đơn'));
+      // M16 Reserve Fund 3-Layer Management Block (separate Trích dự phòng kế hoạch in Dự kiến vs Thực chi quỹ đối soát in Thực tế — 0% double-counting!)
+      const rfLink = extractReserveFundReportLinkUi(report);
+      if (rfLink.hasReserveSection) {
+        const rfCard = el(doc, 'section', 'ops-ur-rf-link-card');
+        rfCard.setAttribute('data-unified-reserve-3layer', 'true');
+        rfCard.appendChild(el(doc, 'strong', 'ops-ur-mobile-hero-title', 'Quỹ dự phòng (Tách riêng Dự kiến vs Thực tế · 0% trừ kép)'));
+        const rfTbl = el(doc, 'table', 'ops-ur-mobile-cmp-table');
+        const rfHead = doc.createElement('thead');
+        const rfHr = doc.createElement('tr');
+        ['Chỉ tiêu Quỹ dự phòng', 'Dự kiến', 'Thực tế / Dòng tiền'].forEach((h) => rfHr.appendChild(el(doc, 'th', '', h)));
+        rfHead.appendChild(rfHr);
+        rfTbl.appendChild(rfHead);
+        const rfBody = doc.createElement('tbody');
+
+        const trPlan = doc.createElement('tr');
+        trPlan.setAttribute('data-reserve-report-row', 'plan_accrual');
+        trPlan.append(
+          el(doc, 'td', '', 'Trích dự phòng (kế hoạch)'),
+          el(doc, 'td', '', formatReserveCommaVnd(rfLink.plannedReserveVnd)),
+          el(doc, 'td', 'is-muted', '\u2014')
+        );
+        const trActual = doc.createElement('tr');
+        trActual.setAttribute('data-reserve-report-row', 'actual_spend');
+        trActual.append(
+          el(doc, 'td', '', 'Thực chi quỹ (đối soát)'),
+          el(doc, 'td', 'is-muted', '\u2014'),
+          el(doc, 'td', '', formatReserveCommaVnd(rfLink.actualReserveNetVnd))
+        );
+        rfBody.append(trPlan, trActual);
+        rfTbl.appendChild(rfBody);
+        rfCard.appendChild(rfTbl);
+
+        const varNote = el(
+          doc,
+          'div',
+          'ops-ur-footnote',
+          `Chênh lệch trích \u2013 thực chi (quyết toán cuối năm): ${formatReserveCommaVnd(rfLink.yearEndVarianceVnd, { showPlus: true })} · ${rfLink.varianceNote}`
+        );
+        varNote.setAttribute('data-reserve-variance-note', 'true');
+        rfCard.appendChild(varNote);
+        wrap.appendChild(rfCard);
+      }
+
+      // M17 Order Counter Reconciliation Block (V3..V10: V6=V3-V4, V7=V3-V4-V5, V8=V9+V10)
+      const v3v10 = extractReportV3V10CountersUi(report);
+      if (v3v10.present) {
+        const vCard = el(doc, 'section', 'ops-ur-v3v10-card');
+        vCard.setAttribute('data-unified-v3-v10-summary', 'true');
+        vCard.setAttribute('data-v3-v10-identities-hold', String(v3v10.identitiesHold));
+        vCard.appendChild(el(
+          doc,
+          'strong',
+          'ops-ur-mobile-hero-title',
+          `Đối chiếu chỉ tiêu đơn hàng V3\u2013V10 (${v3v10.identitiesHold ? 'Khớp V6=V3-V4 · V7=V3-V4-V5 · V8=V9+V10' : 'Cần kiểm tra lệch công thức V6/V7/V8'})`
+        ));
+        const vGrid = el(doc, 'div', 'ops-ur-v3v10-grid');
+        [
+          { key: 'V3', lbl: 'V3 · Tổng đơn phát sinh', val: v3v10.v3 },
+          { key: 'V4', lbl: 'V4 · Đơn hủy', val: v3v10.v4 },
+          { key: 'V5', lbl: 'V5 · Đơn chuyển kỳ / chưa HT', val: v3v10.v5 },
+          { key: 'V6', lbl: 'V6 = V3 - V4 (Hiệu lực)', val: v3v10.v6 },
+          { key: 'V7', lbl: 'V7 = V3 - V4 - V5 (Hoàn thành)', val: v3v10.v7 },
+          { key: 'V8', lbl: 'V8 = V9 + V10 (Đối chiếu thu)', val: v3v10.v8 },
+          { key: 'V9', lbl: 'V9 · Đã thu đủ 100%', val: v3v10.v9 },
+          { key: 'V10', lbl: 'V10 · Còn phải thu', val: v3v10.v10 }
+        ].forEach((vc) => {
+          const cell = el(doc, 'div', 'ops-ur-v3v10-cell');
+          cell.setAttribute('data-v-metric', vc.key);
+          cell.append(
+            el(doc, 'span', 'ops-ur-v3v10-k', vc.lbl),
+            el(doc, 'span', 'ops-ur-v3v10-v', formatReserveCommaNumber(vc.val))
+          );
+          vGrid.appendChild(cell);
+        });
+        vCard.appendChild(vGrid);
+        wrap.appendChild(vCard);
+      }
+
+      wrap.appendChild(el(doc, 'p', 'ops-ur-footnote', 'Đơn vị: VND, trừ số đơn · Thực tế = Đã chi đã đối soát sao kê'));
 
       // Mobile Bottom Action Buttons (Dòng tiền | Kiểm tra số liệu | Xuất Excel)
       const mobileActions = el(doc, 'div', 'ops-ur-mobile-actions');
@@ -5287,7 +6369,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         const grp = report.groups.find((g) => g.id === groupId);
         const drillItems = Array.isArray(report.drilldownByGroup?.[groupId]) ? report.drilldownByGroup[groupId] : [];
         if (grp && drillItems.length > 0 && groupId !== 'GROUP_VII_COMPANY_NET_PL') {
-          openUnifiedGroupDrilldownModal(report, grp);
+          openUnifiedGroupDrilldownModal(report, grp, report.mode || 'compare');
           return;
         }
       }

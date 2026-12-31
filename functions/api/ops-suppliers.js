@@ -6484,6 +6484,10 @@ async function handleList(env, saToken, body, fetcher, corsHeaders, nowMs = Date
     const rawPhoneText = sanitizeSupplierPhoneRawText(base.phoneRawText ?? base.phone ?? '');
     const commitContactPhone = sanitizeSupplierPhoneRawText(base.commitContactPhone ?? '');
     const secondaryContactPhone = sanitizeSupplierPhoneRawText(base.secondaryContactPhone ?? '');
+    const publicPhone = sanitizeSupplierPhoneRawText(base.publicPhone ?? base.publicHotelPhone ?? base.hotelPublicPhone ?? '', 80);
+    const address = sanitizeOpsText(base.address ?? base.hotelAddress ?? '', 280);
+    const checkInTime = sanitizeOpsText(base.checkInTime ?? '', 32);
+    const checkOutTime = sanitizeOpsText(base.checkOutTime ?? '', 32);
     const contentOwnerRaw = sanitizeOpsText(base.contentOwnerRaw || '', 120);
     const contentOwnerStaffId = String(base.contentOwnerStaffId || '').trim().toUpperCase();
     const contentOwnerName = sanitizeOpsText(base.contentOwnerName || '', 120);
@@ -6514,6 +6518,11 @@ async function handleList(env, saToken, body, fetcher, corsHeaders, nowMs = Date
       phoneRawText: rawPhoneText,
       commitContactPhone,
       secondaryContactPhone,
+      publicPhone,
+      publicHotelPhone: publicPhone,
+      address,
+      checkInTime,
+      checkOutTime,
       phoneNeedsReview: base.phoneNeedsReview === true,
       phoneReviewReason: String(base.phoneReviewReason || ''),
       phoneSource: String(base.phoneSource || ''),
@@ -6622,6 +6631,8 @@ async function handleList(env, saToken, body, fetcher, corsHeaders, nowMs = Date
         s.phone,
         s.phoneRawText,
         s.commitContactPhone,
+        s.publicPhone,
+        s.address,
         s.contentOwnerName,
         s.contentOwnerRaw,
         s.contentOwnerStaffId,
@@ -7248,6 +7259,10 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
     const starRating = formatOptionalStarRatingInput(src?.starRating ?? src?.stars ?? src?.hotelStars ?? src?.hangSao);
     const phoneRawText = sanitizeSupplierPhoneRawText(src?.phoneRawText ?? src?.phone ?? '');
     const commitContactPhone = sanitizeSupplierPhoneRawText(src?.commitContactPhone ?? '');
+    const publicPhone = sanitizeSupplierPhoneRawText(src?.publicPhone ?? src?.publicHotelPhone ?? src?.hotelPublicPhone ?? '', 80);
+    const address = sanitizeOpsText(src?.address ?? src?.hotelAddress ?? '', 280);
+    const checkInTime = sanitizeOpsText(src?.checkInTime ?? '', 32);
+    const checkOutTime = sanitizeOpsText(src?.checkOutTime ?? '', 32);
 
     const doc = {
       supplierCode,
@@ -7273,6 +7288,11 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
       phone: phoneRawText,
       phoneRawText,
       commitContactPhone,
+      publicPhone,
+      publicHotelPhone: publicPhone,
+      address,
+      checkInTime,
+      checkOutTime,
       phoneNeedsReview: false,
       phoneSource: phoneRawText ? 'manual_web' : '',
       contactName: sanitizeOpsText(src?.contactName || '', 120),
@@ -7499,6 +7519,25 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     }
     if (patch.commitContactPhone !== undefined) {
       next.commitContactPhone = sanitizeSupplierPhoneRawText(patch.commitContactPhone);
+    }
+    if (patch.publicPhone !== undefined || patch.publicHotelPhone !== undefined || patch.hotelPublicPhone !== undefined) {
+      const nextPubPhone = sanitizeSupplierPhoneRawText(
+        patch.publicPhone !== undefined
+          ? patch.publicPhone
+          : (patch.publicHotelPhone !== undefined ? patch.publicHotelPhone : patch.hotelPublicPhone),
+        80
+      );
+      next.publicPhone = nextPubPhone;
+      next.publicHotelPhone = nextPubPhone;
+    }
+    if (patch.address !== undefined || patch.hotelAddress !== undefined) {
+      next.address = sanitizeOpsText(patch.address !== undefined ? patch.address : patch.hotelAddress, 280);
+    }
+    if (patch.checkInTime !== undefined) {
+      next.checkInTime = sanitizeOpsText(patch.checkInTime, 32);
+    }
+    if (patch.checkOutTime !== undefined) {
+      next.checkOutTime = sanitizeOpsText(patch.checkOutTime, 32);
     }
     if (patch.phoneNeedsReview !== undefined) {
       next.phoneNeedsReview = Boolean(patch.phoneNeedsReview);
@@ -13268,6 +13307,13 @@ export function maskSupplierVoucherForActor(voucher = {}, actor = null, nowMs = 
     statusLabel,
     rawStatus,
     expiryDate: String(v.expiryDate || ''),
+    validFrom: String(v.validFrom || ''),
+    validTo: String(v.validTo || v.expiryDate || ''),
+    lotId: sanitizeOpsText(v.lotId || v.batchCode || '', 80),
+    batchCode: sanitizeOpsText(v.batchCode || v.lotId || '', 80),
+    voucherCategory: sanitizeOpsText(v.voucherCategory || '', 120),
+    isSupplierVoucher: true,
+    promoVoucherIsolated: true,
     heldByOrderCode: effectiveStatus === SUPPLIER_VOUCHER_STATUSES.HELD_24H ? String(v.heldByOrderCode || '') : '',
     heldByEmail: effectiveStatus === SUPPLIER_VOUCHER_STATUSES.HELD_24H ? String(v.heldByEmail || '') : '',
     holdStartedAt: effectiveStatus === SUPPLIER_VOUCHER_STATUSES.HELD_24H ? String(v.holdStartedAt || '') : '',
@@ -13298,6 +13344,10 @@ export function maskSupplierVoucherForActor(voucher = {}, actor = null, nowMs = 
     base.netCostVnd = v.netCostVnd !== undefined && v.netCostVnd !== null
       ? Math.max(0, Math.round(Number(v.netCostVnd) || 0))
       : (base.purchasePriceVnd !== null ? base.purchasePriceVnd : null);
+    base.actualCostVnd = base.netCostVnd;
+    base.purchasedQty = v.purchasedQty !== undefined && v.purchasedQty !== null ? Math.max(0, Math.floor(Number(v.purchasedQty) || 0)) : undefined;
+    base.receivedQty = v.receivedQty !== undefined && v.receivedQty !== null ? Math.max(0, Math.floor(Number(v.receivedQty) || 0)) : undefined;
+    base.purchaseSource = sanitizeOpsText(v.purchaseSource || '', 120);
     base.issuedHistory = Array.isArray(v.issuedHistory) ? v.issuedHistory : [];
     if (v.fundBalanceVnd !== undefined) {
       base.fundBalanceVnd = Math.round(Number(v.fundBalanceVnd) || 0);
@@ -13306,6 +13356,10 @@ export function maskSupplierVoucherForActor(voucher = {}, actor = null, nowMs = 
     // Hard-strip ALL sensitive financial fields from Sales view (never even 0 or null)
     delete base.purchasePriceVnd;
     delete base.netCostVnd;
+    delete base.actualCostVnd;
+    delete base.purchasedQty;
+    delete base.receivedQty;
+    delete base.purchaseSource;
     delete base.issuedHistory;
     delete base.fundBalanceVnd;
   }
@@ -13931,11 +13985,42 @@ async function handleListSupplierVouchers(env, saToken, actor, body, nowMs, fetc
 
   vouchers.sort((a, b) => String(a.voucherKey || '').localeCompare(String(b.voucherKey || '')));
 
+  // M15: Compute 6-counter lot summary (strictly isolated from CTV promo vouchers)
+  const lotSummary = {
+    purchasedQty: 0,
+    receivedQty: 0,
+    availableCount: 0,
+    heldCount: 0,
+    issuedCount: 0,
+    usedCount: 0,
+    expiredCount: 0,
+    cancelledReviewCount: 0,
+    isSupplierVoucherLedger: true,
+    promoVoucherIsolated: true
+  };
+  const seenLots = new Set();
+  for (const v of vouchers) {
+    const lotKey = `${v.supplierId || ''}__${v.lotId || v.batchCode || v.voucherKey}`;
+    if (!seenLots.has(lotKey)) {
+      seenLots.add(lotKey);
+      lotSummary.purchasedQty += Math.max(0, Math.floor(Number(v.purchasedQty) || 1));
+      lotSummary.receivedQty += Math.max(0, Math.floor(Number(v.receivedQty) || 1));
+    }
+    const st = String(v.status || '').trim().toUpperCase();
+    if (st === SUPPLIER_VOUCHER_STATUSES.AVAILABLE) lotSummary.availableCount += 1;
+    else if (st === SUPPLIER_VOUCHER_STATUSES.HELD_24H) lotSummary.heldCount += 1;
+    else if (st === SUPPLIER_VOUCHER_STATUSES.ISSUED) lotSummary.issuedCount += 1;
+    else if (st === SUPPLIER_VOUCHER_STATUSES.USED) lotSummary.usedCount += 1;
+    else if (st === SUPPLIER_VOUCHER_STATUSES.EXPIRED) lotSummary.expiredCount += 1;
+    else if (st === SUPPLIER_VOUCHER_CANCELLED_REVIEW_STATUS) lotSummary.cancelledReviewCount += 1;
+  }
+
   return jsonResponse({
     ok: true,
     dataEnv,
     salesMaskedView: !canViewFinancial,
     totalCount: vouchers.length,
+    lotSummary,
     vouchers
   }, 200, corsHeaders);
 }
@@ -13963,8 +14048,11 @@ async function handleImportSupplierVouchers(env, saToken, actor, body, nowMs, fe
   const defaultNetCost = rawDefaultNet !== undefined && rawDefaultNet !== null && rawDefaultNet !== ''
     ? Math.max(0, Math.round(Number(rawDefaultNet) || 0))
     : defaultPurchasePrice;
-  const defaultExpiryDate = normalizeIsoDate(body?.expiryDate);
-  const defaultBatchCode = sanitizeOpsText(body?.batchCode || body?.lotCode || body?.batchName || '', 80);
+  const defaultExpiryDate = normalizeIsoDate(body?.expiryDate || body?.validTo);
+  const defaultValidFrom = normalizeIsoDate(body?.validFrom || body?.effectiveFrom);
+  const defaultBatchCode = sanitizeOpsText(body?.batchCode || body?.lotCode || body?.lotId || body?.batchName || '', 80);
+  const defaultVoucherCategory = sanitizeOpsText(body?.voucherCategory || body?.voucherClass || body?.roomClass || '', 120);
+  const defaultPurchaseSource = sanitizeOpsText(body?.purchaseSource || body?.source || '', 120);
   const rawPurchasedQty = Number(body?.purchasedQty ?? body?.boughtQty);
   const defaultPurchasedQty = Number.isFinite(rawPurchasedQty) && rawPurchasedQty > 0 ? Math.floor(rawPurchasedQty) : rawCodes.length;
   const rawReceivedQty = Number(body?.receivedQty);
@@ -14008,8 +14096,16 @@ async function handleImportSupplierVouchers(env, saToken, actor, body, nowMs, fe
       status: SUPPLIER_VOUCHER_STATUSES.AVAILABLE,
       purchasePriceVnd: pPrice,
       netCostVnd: nCost,
-      expiryDate: normalizeIsoDate(isObj ? entry.expiryDate : '') || defaultExpiryDate,
-      batchCode: sanitizeOpsText(isObj ? (entry.batchCode || entry.lotCode || '') : '', 80) || defaultBatchCode,
+      actualCostVnd: nCost,
+      validFrom: normalizeIsoDate(isObj ? (entry.validFrom || entry.effectiveFrom) : '') || defaultValidFrom,
+      validTo: normalizeIsoDate(isObj ? (entry.validTo || entry.expiryDate) : '') || defaultExpiryDate,
+      expiryDate: normalizeIsoDate(isObj ? (entry.expiryDate || entry.validTo) : '') || defaultExpiryDate,
+      lotId: sanitizeOpsText(isObj ? (entry.lotId || entry.batchCode || entry.lotCode || '') : '', 80) || defaultBatchCode,
+      batchCode: sanitizeOpsText(isObj ? (entry.batchCode || entry.lotCode || entry.lotId || '') : '', 80) || defaultBatchCode,
+      voucherCategory: sanitizeOpsText(isObj ? (entry.voucherCategory || entry.voucherClass || '') : '', 120) || defaultVoucherCategory,
+      purchaseSource: sanitizeOpsText(isObj ? (entry.purchaseSource || entry.source || '') : '', 120) || defaultPurchaseSource,
+      isSupplierVoucher: true,
+      promoVoucherIsolated: true,
       purchasedQty: defaultPurchasedQty,
       receivedQty: defaultReceivedQty,
       heldByOrderCode: '',

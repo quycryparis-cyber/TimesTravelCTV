@@ -14,7 +14,7 @@
  *   to `QUỸ DỰ PHÒNG` (insert new funds before `TỔNG`, expand `SUM` & statement tabs `AJ`/`AM` `COUNTIFS`),
  *   plus auxiliary 12-month matrix tab `_QUY_DP_PHAN_BO_2027` (0 mutation to `B2`, Fail-Closed if missing Editor/env).
  */
-import { OPS_COLLECTIONS, sanitizeOpsText } from './opsSchema.js';
+import { OPS_COLLECTIONS, getVnDateParts, sanitizeOpsText } from './opsSchema.js';
 import {
   BANK_TX_DIRECTIONS,
   RESERVE_FUND_CODES_5,
@@ -475,10 +475,13 @@ export function computeReserveFund2027Report({
   fundsCatalog = [],
   actualTxRows = [],
   year = 2027,
-  month = 6
+  month = null,
+  nowMs = Date.now()
 } = {}) {
+  const vnNow = getVnDateParts(nowMs);
+  const defaultMonth = Math.max(1, Math.min(12, Number(vnNow?.mm) || 1));
   const selectedYear = Math.max(2026, Math.min(2099, Math.floor(Number(year) || 2027)));
-  const selectedMonth = Math.max(1, Math.min(12, Math.floor(Number(month) || 6)));
+  const selectedMonth = Math.max(1, Math.min(12, Math.floor(Number(month) || defaultMonth)));
   const targetYm = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
   const catalog = buildEffectiveFundCatalog(annualBudgets, fundsCatalog);
 
@@ -488,14 +491,14 @@ export function computeReserveFund2027Report({
     const budgetConfigured = annualBudget !== null && annualBudget > 0;
     const hasCustomMonthlyPlan = Array.isArray(def.monthlyPlan) && def.monthlyPlan.length === 12
       && def.monthlyPlan.some((v) => v !== null && v !== undefined);
-    const activeMonthsCount = Math.max(1, (def.toMonth - def.fromMonth) + 1);
 
     let full12MonthlyPlan;
     if (!budgetConfigured) {
       full12MonthlyPlan = new Array(12).fill(null);
     } else if (hasCustomMonthlyPlan) {
       full12MonthlyPlan = def.monthlyPlan.map((v) => Math.max(0, Math.round(Number(v) || 0)));
-    } else if (def.fromMonth !== 1 || def.toMonth !== 12) {
+    } else {
+      // M16 Single Source of Truth (_QUY_DP_PHAN_BO_2027): ALWAYS integer floor + remainder in last active month (0 VND diff!)
       const sched = computeReserveFundMonthlySchedule({
         annualBudget,
         fromMonth: def.fromMonth,
@@ -503,26 +506,14 @@ export function computeReserveFund2027Report({
         lockedMonths: def.lockedMonths
       });
       full12MonthlyPlan = sched.ok ? sched.monthlyPlan : new Array(12).fill(0);
-    } else {
-      // Exact v6.11.11 default 12-month rounding curve (0 rounding drift at month 12!)
-      full12MonthlyPlan = [];
-      for (let m = 1; m <= 12; m += 1) {
-        const curYtd = Math.round((annualBudget * m) / 12);
-        const prevYtd = m > 1 ? Math.round((annualBudget * (m - 1)) / 12) : 0;
-        full12MonthlyPlan.push(curYtd - prevYtd);
-      }
     }
 
     const monthlyAccrual = budgetConfigured
-      ? (hasCustomMonthlyPlan || def.fromMonth !== 1 || def.toMonth !== 12
-        ? full12MonthlyPlan[selectedMonth - 1]
-        : Math.round(annualBudget / activeMonthsCount))
+      ? full12MonthlyPlan[selectedMonth - 1]
       : null;
 
     const accruedYtd = budgetConfigured
-      ? (hasCustomMonthlyPlan || def.fromMonth !== 1 || def.toMonth !== 12
-        ? full12MonthlyPlan.slice(0, selectedMonth).reduce((acc, v) => acc + (Number(v) || 0), 0)
-        : Math.round((annualBudget * selectedMonth) / 12))
+      ? full12MonthlyPlan.slice(0, selectedMonth).reduce((acc, v) => acc + (Number(v) || 0), 0)
       : null;
 
     const monthlyBuckets = [];
@@ -556,7 +547,9 @@ export function computeReserveFund2027Report({
       driftConflict: def.driftConflict === true,
       driftStatus: def.driftStatus || 'in_sync',
       budgetConfigured,
+      budgetStatusLabel: budgetConfigured ? 'Đã đặt ngân sách' : 'Chưa đặt ngân sách',
       annualBudget: budgetConfigured ? annualBudget : null,
+      annualBudgetDisplay: budgetConfigured ? annualBudget : 'Chưa đặt ngân sách',
       plannedBudget: budgetConfigured ? annualBudget : 0,
       monthlyAccrual,
       accruedYtd,
@@ -673,6 +666,7 @@ export function computeReserveFund2027Report({
     month: selectedMonth,
     selectedMonth,
     targetMonth: targetYm,
+    singleSourceTabName: RESERVE_FUND_2027_ALLOC_TAB_NAME,
     cumulativeYtd: true,
     mutatedSheetB2: false,
     affectsAccountingProfit: false,
@@ -697,6 +691,101 @@ export function computeReserveFund2027Report({
 }
 
 /**
+ * M16 Single Source of Truth helper for Unified Summary Report (`ops-reports.js`):
+ * Computes planned reserve fund accrual (`Trích dự phòng`, Dự kiến ONLY — never cashflow)
+ * for any period (`month`, `quarter`, `year`) from `_QUY_DP_PHAN_BO_2027` 12-month schedule (0đ diff).
+ * Funds without configured budget return `budgetConfigured: false`, `budgetStatusLabel: 'Chưa đặt ngân sách'`,
+ * `periodAccrualVnd: null` (NEVER fake 0 virtual cost).
+ */
+export function computeReserveFundAccrualForPeriod({
+  annualBudgets = {},
+  fundsCatalog = [],
+  periodType = 'month',
+  year = 2027,
+  month = null,
+  quarter = null
+} = {}) {
+  const catalog = buildEffectiveFundCatalog(annualBudgets, fundsCatalog);
+  const pType = String(periodType || 'month').trim().toLowerCase();
+  let startMonth = 1;
+  let endMonth = 12;
+  if (pType === 'month') {
+    const m = Math.max(1, Math.min(12, Math.floor(Number(month) || 1)));
+    startMonth = m;
+    endMonth = m;
+  } else if (pType === 'quarter') {
+    const q = Math.max(1, Math.min(4, Math.floor(Number(quarter) || 1)));
+    startMonth = (q - 1) * 3 + 1;
+    endMonth = startMonth + 2;
+  }
+
+  let totalPeriodAccrualVnd = 0;
+  let totalAnnualBudgetVnd = 0;
+  let configuredFundsCount = 0;
+  let unconfiguredFundsCount = 0;
+  const byFund = [];
+
+  for (const def of catalog) {
+    const annualBudget = def.annualBudget;
+    const budgetConfigured = annualBudget !== null && annualBudget > 0;
+    if (!budgetConfigured) {
+      unconfiguredFundsCount += 1;
+      byFund.push({
+        code: def.code,
+        label: def.label,
+        budgetConfigured: false,
+        budgetStatusLabel: 'Chưa đặt ngân sách',
+        annualBudgetVnd: null,
+        periodAccrualVnd: null,
+        monthlyPlan: new Array(12).fill(null)
+      });
+      continue;
+    }
+
+    configuredFundsCount += 1;
+    totalAnnualBudgetVnd += annualBudget;
+    const hasCustomMonthlyPlan = Array.isArray(def.monthlyPlan) && def.monthlyPlan.length === 12
+      && def.monthlyPlan.some((v) => v !== null && v !== undefined);
+    const full12 = hasCustomMonthlyPlan
+      ? def.monthlyPlan.map((v) => Math.max(0, Math.round(Number(v) || 0)))
+      : (computeReserveFundMonthlySchedule({
+          annualBudget,
+          fromMonth: def.fromMonth,
+          toMonth: def.toMonth,
+          lockedMonths: def.lockedMonths
+        }).monthlyPlan || new Array(12).fill(0));
+
+    let periodAccrualVnd = 0;
+    for (let m = startMonth; m <= endMonth; m += 1) {
+      periodAccrualVnd += Math.max(0, Math.round(Number(full12[m - 1]) || 0));
+    }
+    totalPeriodAccrualVnd += periodAccrualVnd;
+    byFund.push({
+      code: def.code,
+      label: def.label,
+      budgetConfigured: true,
+      budgetStatusLabel: 'Đã đặt ngân sách',
+      annualBudgetVnd: annualBudget,
+      periodAccrualVnd,
+      monthlyPlan: full12
+    });
+  }
+
+  return {
+    singleSourceTabName: RESERVE_FUND_2027_ALLOC_TAB_NAME,
+    year: Math.floor(Number(year) || 2027),
+    periodType: pType,
+    startMonth,
+    endMonth,
+    configuredFundsCount,
+    unconfiguredFundsCount,
+    totalAnnualBudgetVnd,
+    managementAccrualVnd: totalPeriodAccrualVnd,
+    byFund
+  };
+}
+
+/**
  * Pure planner for 2-way Google Sheets writeback (`QUỸ DỰ PHÒNG` + `_QUY_DP_PHAN_BO_2027` + `AJ`/`AM` on 4 tabs).
  * Guarantees:
  *   - NEVER mutates cell `B2` (`mutatedSheetB2: false`).
@@ -717,12 +806,19 @@ export function buildReserveFundSheetSyncPlan({
 
   const mainFundRows = ordered.map((f, idx) => {
     const rowNum = startRow + idx;
+    const allocRowNum = 2 + idx;
     const annualVal = f.annualBudget !== null && f.annualBudget > 0 ? f.annualBudget : '';
+    const allocTabRef = `'${RESERVE_FUND_2027_ALLOC_TAB_NAME}'`;
     return {
       rowNumber: rowNum,
+      allocRowNumber: allocRowNum,
       code: f.code,
       label: f.label,
-      valuesAC: [f.code, f.label, annualVal]
+      valuesAC: [f.code, f.label, annualVal],
+      formulasDE: [
+        `=IF($C${rowNum}="","",INDEX(${allocTabRef}!$H${allocRowNum}:$S${allocRowNum},1,$B$2))`,
+        `=IF($C${rowNum}="","",SUM(INDEX(${allocTabRef}!$H${allocRowNum}:$S${allocRowNum},1,1):INDEX(${allocTabRef}!$H${allocRowNum}:$S${allocRowNum},1,$B$2)))`
+      ]
     };
   });
 
@@ -779,6 +875,8 @@ export function buildReserveFundSheetSyncPlan({
     allocTabName: RESERVE_FUND_2027_ALLOC_TAB_NAME,
     mainValuesRange: `'${RESERVE_FUND_2027_TAB_NAME}'!A${startRow}:C${lastFundRow}`,
     mainValuesMatrix: mainFundRows.map((r) => r.valuesAC),
+    mainFormulaRange: `'${RESERVE_FUND_2027_TAB_NAME}'!D${startRow}:E${lastFundRow}`,
+    mainFormulasMatrix: mainFundRows.map((r) => r.formulasDE),
     totalSumRange: `'${RESERVE_FUND_2027_TAB_NAME}'!C${totalRow}:I${totalRow}`,
     totalSumValues: [totalFormulas],
     allocMatrixRange: `'${RESERVE_FUND_2027_ALLOC_TAB_NAME}'!A1:U${allocRows.length + 1}`,
@@ -967,21 +1065,20 @@ export async function syncReserveFund2027ToGoogleSheet({
     }
   }
 
-  // 2. Batch write values (QUỸ DỰ PHÒNG A5:C..., TỔNG SUM row, _QUY_DP_PHAN_BO_2027 matrix, and AM formula on 4 tabs if expanded)
+  // 2. Batch write values (QUỸ DỰ PHÒNG A5:C... + D5:E... linked to _QUY_DP_PHAN_BO_2027, TỔNG SUM row, _QUY_DP_PHAN_BO_2027 matrix, and AM2 $A$5:$A$100 formula on 4 tabs)
   const batchData = [
     { range: plan.mainValuesRange, majorDimension: 'ROWS', values: plan.mainValuesMatrix },
+    { range: plan.mainFormulaRange, majorDimension: 'ROWS', values: plan.mainFormulasMatrix },
     { range: plan.totalSumRange, majorDimension: 'ROWS', values: plan.totalSumValues },
     { range: plan.allocMatrixRange, majorDimension: 'ROWS', values: plan.allocMatrix }
   ];
-  if (plan.fundCount > RESERVE_FUND_CODES_5.length) {
-    for (const tabTitle of RESERVE_FUND_2027_STATEMENT_TABS) {
-      if (sheets.some((s) => String(s?.properties?.title || '').trim() === tabTitle)) {
-        batchData.push({
-          range: `'${tabTitle.replace(/'/g, "''")}'!AM2`,
-          majorDimension: 'ROWS',
-          values: [[plan.statementAmFormula]]
-        });
-      }
+  for (const tabTitle of RESERVE_FUND_2027_STATEMENT_TABS) {
+    if (sheets.some((s) => String(s?.properties?.title || '').trim() === tabTitle)) {
+      batchData.push({
+        range: `'${tabTitle.replace(/'/g, "''")}'!AM2`,
+        majorDimension: 'ROWS',
+        values: [[plan.statementAmFormula]]
+      });
     }
   }
 
