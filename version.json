@@ -1,6 +1,6 @@
 {
-  "version": "6.11.73",
-  "releasedAt": "2026-12-31T08:31:34Z",
-  "build": "v6.11.73-pro-1",
-  "notes": "v6.11.73: Chuan hoa don vi phu thu (phong/dem <-> VND/room/night) va nhom holiday/holiday_room trong PricingEngine chong cong dup phu thu Le/Tet giua mandatoryFees & structuredSurcharges v670; sua nhan phien ban sach v6.11.73."
+  "version": "6.11.74",
+  "releasedAt": "2026-12-31T08:54:00Z",
+  "build": "v6.11.74-pro-1",
+  "notes": "v6.11.74: Tách rạch ròi cột Thực tế ở nhóm II. Chi phí (chỉ tính Đã chi đã đối soát sao kê = 0đ, tuyệt đối không gộp khoản Còn phải chi vào cột Thực tế trên cả Báo cáo tổng hợp, Tổng quan Tài chính và Excel); bổ sung cơ chế sao chép số TK/nội dung CK tương thích iPhone/Android (execCommand fallback) và Web Share API mở thẳng Zalo khi bấm Sao chép ảnh trên điện thoại."
 }

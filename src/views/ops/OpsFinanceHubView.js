@@ -6245,7 +6245,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
     const desktopRows = [
       { key: 'thu', label: 'Thu', proj: ovMetrics.thu.projected, act: ovMetrics.thu.actual, groupId: ovMetrics.thu.groupId },
-      { key: 'chi_phi', label: 'Chi phí (gồm chưa chi)', proj: ovMetrics.chiPhi.projected, act: ovMetrics.chiPhi.actual, groupId: ovMetrics.chiPhi.groupId },
+      { key: 'chi_phi', label: 'Chi phí (dự kiến / thực chi)', proj: ovMetrics.chiPhi.projected, act: ovMetrics.chiPhi.actual, groupId: ovMetrics.chiPhi.groupId },
       { key: 'da_chi', label: 'Đã chi', proj: ovMetrics.daChi.projected, act: ovMetrics.daChi.actual, groupId: ovMetrics.daChi.groupId },
       { key: 'con_phai_thu', label: 'Còn phải thu', proj: ovMetrics.conPhaiThu.projected, act: ovMetrics.conPhaiThu.actual, groupId: ovMetrics.conPhaiThu.groupId },
       { key: 'con_phai_chi', label: 'Còn phải chi', proj: ovMetrics.conPhaiChi.projected, act: ovMetrics.conPhaiChi.actual, groupId: ovMetrics.conPhaiChi.groupId },

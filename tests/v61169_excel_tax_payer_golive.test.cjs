@@ -549,7 +549,11 @@ test('v6.11.69 [TC01] Unified Summary Report Excel reads subRows FIRST over skel
     // CRITICAL: Còn phải chi = 32,954,000 + 8,000,000 carryover = 40,954,000 (and VPDN = 32,954,000!)
     const vpdnActCol = mode === 'compare' ? 'F' : 'D';
     assert.equal(rConPhaiChi[vpdnActCol].num, 32954000, `${mode}: VPDN Còn phải chi MUST be 32,954,000`);
-    assert.equal(rGroupII[vpdnActCol].num, 32954000, `${mode}: VPDN Group II total = 32,954,000`);
+    const expectedVpdnGroupII = mode === 'projected' ? 32954000 : 0;
+    assert.equal(rGroupII[vpdnActCol].num, expectedVpdnGroupII, `${mode}: VPDN Group II actual excludes unpaid (0), projected=32,954,000`);
+    if (mode === 'compare') {
+      assert.equal(rGroupII.E.num, 32954000, 'compare: VPDN Group II Dự kiến = 32,954,000');
+    }
     assert.equal(rDaChi[vpdnActCol].num, 0, `${mode}: VPDN Đã chi = 0 (<v>0</v>)`);
 
     // All other sub-rows MUST match Web numbers 100%!

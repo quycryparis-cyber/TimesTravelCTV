@@ -250,7 +250,7 @@ test('v6.11.70 [TC01] Founder Overview (10-desktop / 09-mobile): no verbose subt
   assert.equal(dRows.length, 6);
   assert.deepEqual(
     dRows.map((tr) => tr.querySelector('td').textContent.trim()),
-    ['Thu', 'Chi phí (gồm chưa chi)', 'Đã chi', 'Còn phải thu', 'Còn phải chi', 'Lãi / lỗ công ty']
+    ['Thu', 'Chi phí (dự kiến / thực chi)', 'Đã chi', 'Còn phải thu', 'Còn phải chi', 'Lãi / lỗ công ty']
   );
   assert.ok(dTbl.querySelector('[data-overview-row="thu"]').textContent.includes('115,534,000đ'));
   assert.ok(dTbl.querySelector('[data-overview-row="thu"]').textContent.includes('4,000đ'));

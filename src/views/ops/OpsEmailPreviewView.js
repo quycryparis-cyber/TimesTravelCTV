@@ -5288,11 +5288,34 @@ export function openCustomerEmailModal(ctx = {}, opts = {}) {
         ctx.onToast?.(successMsg, 'success');
         return true;
       }
-      throw new Error('Clipboard API unavailable');
     } catch (_) {
-      showFeedback('error', 'Trình duyệt chặn sao chép tự động — bạn có thể bôi đen trực tiếp trên khung xem trước.');
-      return false;
+      // Fall through to mobile-safe execCommand fallback
     }
+    try {
+      if (doc?.body && typeof doc.execCommand === 'function') {
+        const ta = doc.createElement('textarea');
+        ta.value = val;
+        ta.setAttribute('readonly', 'readonly');
+        ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        ta.style.left = '-9999px';
+        ta.style.opacity = '0';
+        doc.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        if (typeof ta.setSelectionRange === 'function') ta.setSelectionRange(0, val.length);
+        const copied = doc.execCommand('copy');
+        ta.remove();
+        if (copied) {
+          ctx.onToast?.(successMsg, 'success');
+          return true;
+        }
+      }
+    } catch (_) {
+      // Fall through to honest feedback
+    }
+    showFeedback('error', 'Trình duyệt chặn sao chép tự động — bạn có thể bôi đen trực tiếp trên khung xem trước.');
+    return false;
   }
 
   copyBankAccBtn.addEventListener('click', () => {
@@ -5321,14 +5344,29 @@ export function openCustomerEmailModal(ctx = {}, opts = {}) {
       const blob = await renderCustomerConfirmationCardToPngBlob(lastBuiltPreview.cardModel, '', { doc });
       const nav = doc?.defaultView?.navigator || globalThis.navigator;
       const ClipItemCtor = doc?.defaultView?.ClipboardItem || globalThis.ClipboardItem;
-      if (!nav?.clipboard || typeof nav.clipboard.write !== 'function' || typeof ClipItemCtor !== 'function') {
-        throw new Error('CLIPBOARD_IMAGE_UNSUPPORTED');
+      if (nav?.clipboard && typeof nav.clipboard.write === 'function' && typeof ClipItemCtor === 'function') {
+        try {
+          await nav.clipboard.write([new ClipItemCtor({ 'image/png': blob })]);
+          ctx.onToast?.('Đã sao chép ảnh xác nhận cho Zalo.', 'success');
+          return;
+        } catch (_) {
+          // On iOS/Android Mobile where image clipboard is blocked, fall back to native Share sheet (Zalo)
+        }
       }
-      await nav.clipboard.write([new ClipItemCtor({ 'image/png': blob })]);
-      ctx.onToast?.('Đã sao chép ảnh xác nhận cho Zalo.', 'success');
+      const FileCtor = doc?.defaultView?.File || globalThis.File;
+      if (nav && typeof nav.share === 'function' && typeof FileCtor === 'function') {
+        const pngFile = new FileCtor([blob], `XacNhan_${orderCode || 'TimesTravel'}.png`, { type: 'image/png' });
+        if (!nav.canShare || nav.canShare({ files: [pngFile] })) {
+          await nav.share({ files: [pngFile], title: `Xác nhận đặt phòng ${orderCode || ''}`.trim() });
+          ctx.onToast?.('Đã mở chia sẻ ảnh xác nhận (Zalo / ứng dụng).', 'success');
+          return;
+        }
+      }
+      throw new Error('CLIPBOARD_IMAGE_UNSUPPORTED');
     } catch (err) {
+      if (err?.name === 'AbortError') return;
       const blockedMsg = 'Trình duyệt không cho phép sao chép ảnh tự động — vui lòng bấm "Tải PNG" rồi gửi ảnh qua Zalo.';
-      showFeedback('error', err?.message && err.message !== 'CLIPBOARD_IMAGE_UNSUPPORTED' ? blockedMsg : blockedMsg);
+      showFeedback('error', blockedMsg);
       ctx.onToast?.(blockedMsg, 'warn');
     } finally {
       if (!closed) {

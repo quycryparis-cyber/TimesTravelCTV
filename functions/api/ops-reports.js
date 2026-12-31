@@ -8214,7 +8214,7 @@ export function computeUnifiedSummaryReport({
     },
     {
       ...LAN_ANH_SUMMARY_REPORT_7GROUPS[1],
-      actual: valOrNull(g2TotalActual),
+      actual: valOrNull(g2PaidActual),
       projected: valOrNull(g2TotalProj),
       subRows: [
         { key: 'paid', label: 'Đã chi', actual: valOrNull(g2PaidActual), projected: valOrNull(g2PaidProj) },
