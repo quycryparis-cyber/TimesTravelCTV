@@ -227,14 +227,14 @@ export function getCtvTetState() {
 /**
  * Inline golden 5-petal apricot blossom helper (pure SVG, zero external CDN).
  */
-function svgBlossomFlower(cx, cy, scale = 1, rot = 0) {
+function svgBlossomFlower(cx, cy, scale = 1, rot = 0, prefix = 'ttCtvTet') {
   return [
     `<g transform="translate(${cx} ${cy}) rotate(${rot}) scale(${scale})">`,
-    '<ellipse cx="0" cy="-7.2" rx="4.4" ry="5.6" fill="url(#ttCtvTetPetalGrad)"/>',
-    '<ellipse cx="6.8" cy="-2.2" rx="4.4" ry="5.6" transform="rotate(72 6.8 -2.2)" fill="url(#ttCtvTetPetalGrad2)"/>',
-    '<ellipse cx="4.2" cy="5.8" rx="4.4" ry="5.6" transform="rotate(144 4.2 5.8)" fill="url(#ttCtvTetPetalGrad)"/>',
-    '<ellipse cx="-4.2" cy="5.8" rx="4.4" ry="5.6" transform="rotate(216 -4.2 5.8)" fill="url(#ttCtvTetPetalGrad2)"/>',
-    '<ellipse cx="-6.8" cy="-2.2" rx="4.4" ry="5.6" transform="rotate(288 -6.8 -2.2)" fill="url(#ttCtvTetPetalGrad)"/>',
+    `<ellipse cx="0" cy="-7.2" rx="4.4" ry="5.6" fill="url(#${prefix}PetalGrad)"/>`,
+    `<ellipse cx="6.8" cy="-2.2" rx="4.4" ry="5.6" transform="rotate(72 6.8 -2.2)" fill="url(#${prefix}PetalGrad2)"/>`,
+    `<ellipse cx="4.2" cy="5.8" rx="4.4" ry="5.6" transform="rotate(144 4.2 5.8)" fill="url(#${prefix}PetalGrad)"/>`,
+    `<ellipse cx="-4.2" cy="5.8" rx="4.4" ry="5.6" transform="rotate(216 -4.2 5.8)" fill="url(#${prefix}PetalGrad2)"/>`,
+    `<ellipse cx="-6.8" cy="-2.2" rx="4.4" ry="5.6" transform="rotate(288 -6.8 -2.2)" fill="url(#${prefix}PetalGrad)"/>`,
     '<circle cx="0" cy="0" r="2.7" fill="#C46A08"/>',
     '<circle cx="0" cy="-2.2" r="0.85" fill="#FFF3B0"/>',
     '<circle cx="2.1" cy="-0.7" r="0.85" fill="#FFF3B0"/>',
@@ -275,20 +275,21 @@ function svgSharedPetalDefs(prefix) {
  */
 export function buildCtvHeaderBlossomSvg(side = 'right') {
   const s = String(side || 'right').toLowerCase();
-  const defs = svgSharedPetalDefs('ttCtvTet');
 
   if (s === 'left') {
+    const p = 'ttCtvTetLeft';
+    const defs = svgSharedPetalDefs(p);
     return [
       '<svg class="tt-ctv-tet-blossom tt-ctv-tet-blossom--left" viewBox="0 0 180 72" width="180" height="72" fill="none" aria-hidden="true">',
       defs,
-      '<path d="M-6 18 C22 24, 52 34, 86 44 C112 52, 134 54, 152 50" stroke="url(#ttCtvTetTwigGrad)" stroke-width="2.4" stroke-linecap="round"/>',
-      '<path d="M24 26 C38 40, 50 52, 62 64" stroke="url(#ttCtvTetTwigGrad)" stroke-width="1.5" stroke-linecap="round"/>',
-      '<path d="M62 38 C76 28, 92 22, 108 22" stroke="url(#ttCtvTetTwigGrad)" stroke-width="1.4" stroke-linecap="round"/>',
-      svgBlossomFlower(24, 28, 1.15, -14),
-      svgBlossomFlower(56, 40, 0.92, 18),
-      svgBlossomFlower(86, 46, 0.78, -22),
-      svgBlossomFlower(106, 26, 0.62, 10),
-      svgBlossomFlower(44, 54, 0.68, 25),
+      `<path d="M-6 18 C22 24, 52 34, 86 44 C112 52, 134 54, 152 50" stroke="url(#${p}TwigGrad)" stroke-width="2.4" stroke-linecap="round"/>`,
+      `<path d="M24 26 C38 40, 50 52, 62 64" stroke="url(#${p}TwigGrad)" stroke-width="1.5" stroke-linecap="round"/>`,
+      `<path d="M62 38 C76 28, 92 22, 108 22" stroke="url(#${p}TwigGrad)" stroke-width="1.4" stroke-linecap="round"/>`,
+      svgBlossomFlower(24, 28, 1.15, -14, p),
+      svgBlossomFlower(56, 40, 0.92, 18, p),
+      svgBlossomFlower(86, 46, 0.78, -22, p),
+      svgBlossomFlower(106, 26, 0.62, 10, p),
+      svgBlossomFlower(44, 54, 0.68, 25, p),
       '<circle cx="128" cy="50" r="3.4" fill="#F8D247"/>',
       '<circle cx="144" cy="50" r="2.6" fill="#FFE680"/>',
       '<circle cx="74" cy="24" r="2.4" fill="#F6CA38"/>',
@@ -299,17 +300,19 @@ export function buildCtvHeaderBlossomSvg(side = 'right') {
 
   if (s === 'mobile-right') {
     // Graceful diagonal golden apricot branch sweeping bottom-left to top-right between logo and bell/Menu (IMG_4810.jpg)
+    const p = 'ttCtvTetMobile';
+    const defs = svgSharedPetalDefs(p);
     return [
       '<svg class="tt-ctv-tet-blossom tt-ctv-tet-blossom--mobile-right" viewBox="0 0 180 64" width="180" height="64" fill="none" aria-hidden="true">',
       defs,
-      '<path d="M10 56 C48 48, 86 38, 124 22 C144 14, 160 6, 174 2" stroke="url(#ttCtvTetTwigGrad)" stroke-width="2.6" stroke-linecap="round"/>',
-      '<path d="M68 42 C82 48, 96 50, 110 46" stroke="url(#ttCtvTetTwigGrad)" stroke-width="1.45" stroke-linecap="round"/>',
-      '<path d="M108 28 C112 16, 120 10, 132 6" stroke="url(#ttCtvTetTwigGrad)" stroke-width="1.35" stroke-linecap="round"/>',
-      svgBlossomFlower(142, 16, 1.08, 14),
-      svgBlossomFlower(112, 26, 0.98, -12),
-      svgBlossomFlower(80, 38, 0.88, 22),
-      svgBlossomFlower(44, 48, 0.72, -18),
-      svgBlossomFlower(102, 46, 0.62, 8),
+      `<path d="M10 56 C48 48, 86 38, 124 22 C144 14, 160 6, 174 2" stroke="url(#${p}TwigGrad)" stroke-width="2.6" stroke-linecap="round"/>`,
+      `<path d="M68 42 C82 48, 96 50, 110 46" stroke="url(#${p}TwigGrad)" stroke-width="1.45" stroke-linecap="round"/>`,
+      `<path d="M108 28 C112 16, 120 10, 132 6" stroke="url(#${p}TwigGrad)" stroke-width="1.35" stroke-linecap="round"/>`,
+      svgBlossomFlower(142, 16, 1.08, 14, p),
+      svgBlossomFlower(112, 26, 0.98, -12, p),
+      svgBlossomFlower(80, 38, 0.88, 22, p),
+      svgBlossomFlower(44, 48, 0.72, -18, p),
+      svgBlossomFlower(102, 46, 0.62, 8, p),
       '<circle cx="18" cy="54" r="3.1" fill="#F8D247"/>',
       '<circle cx="60" cy="44" r="2.8" fill="#FFE680"/>',
       '<circle cx="126" cy="10" r="2.9" fill="#F8D247"/>',
@@ -319,19 +322,21 @@ export function buildCtvHeaderBlossomSvg(side = 'right') {
   }
 
   // Desktop outer-right lush branch (Tet-2027-Banner-Chot-Desktop-Mai-Hai-Goc.png)
+  const p = 'ttCtvTetRight';
+  const defs = svgSharedPetalDefs(p);
   return [
     '<svg class="tt-ctv-tet-blossom tt-ctv-tet-blossom--right" viewBox="0 0 220 72" width="220" height="72" fill="none" aria-hidden="true">',
     defs,
-    '<path d="M226 4 C194 14, 158 30, 118 46 C86 58, 56 64, 24 66" stroke="url(#ttCtvTetTwigGrad)" stroke-width="2.9" stroke-linecap="round"/>',
-    '<path d="M174 22 C164 40, 154 54, 138 64" stroke="url(#ttCtvTetTwigGrad)" stroke-width="1.7" stroke-linecap="round"/>',
-    '<path d="M126 42 C110 30, 92 26, 74 28" stroke="url(#ttCtvTetTwigGrad)" stroke-width="1.5" stroke-linecap="round"/>',
-    svgBlossomFlower(186, 18, 1.32, 12),
-    svgBlossomFlower(152, 34, 1.18, -16),
-    svgBlossomFlower(116, 46, 1.02, 20),
-    svgBlossomFlower(82, 56, 0.88, -10),
-    svgBlossomFlower(148, 56, 0.84, 14),
-    svgBlossomFlower(92, 30, 0.72, -24),
-    svgBlossomFlower(48, 62, 0.68, 16),
+    `<path d="M226 4 C194 14, 158 30, 118 46 C86 58, 56 64, 24 66" stroke="url(#${p}TwigGrad)" stroke-width="2.9" stroke-linecap="round"/>`,
+    `<path d="M174 22 C164 40, 154 54, 138 64" stroke="url(#${p}TwigGrad)" stroke-width="1.7" stroke-linecap="round"/>`,
+    `<path d="M126 42 C110 30, 92 26, 74 28" stroke="url(#${p}TwigGrad)" stroke-width="1.5" stroke-linecap="round"/>`,
+    svgBlossomFlower(186, 18, 1.32, 12, p),
+    svgBlossomFlower(152, 34, 1.18, -16, p),
+    svgBlossomFlower(116, 46, 1.02, 20, p),
+    svgBlossomFlower(82, 56, 0.88, -10, p),
+    svgBlossomFlower(148, 56, 0.84, 14, p),
+    svgBlossomFlower(92, 30, 0.72, -24, p),
+    svgBlossomFlower(48, 62, 0.68, 16, p),
     '<circle cx="26" cy="64" r="3.4" fill="#F8D247"/>',
     '<circle cx="64" cy="46" r="2.8" fill="#FFE680"/>',
     '<circle cx="170" cy="44" r="3" fill="#F6CA38"/>',
@@ -485,20 +490,20 @@ export function buildCtvTetHeroArtworkSvg() {
     '<path d="M886 34 C878 64, 864 88, 844 108" stroke="url(#ttCtvTetHeroTwigGrad)" stroke-width="2.4" stroke-linecap="round"/>',
     '<path d="M778 33 C764 52, 748 64, 724 68" stroke="url(#ttCtvTetHeroTwigGrad)" stroke-width="2" stroke-linecap="round"/>',
     '<path d="M972 222 C936 226, 902 238, 874 258" stroke="url(#ttCtvTetHeroTwigGrad)" stroke-width="2.8" stroke-linecap="round"/>',
-    // Upper canopy blossoms
-    svgBlossomFlower(922, 34, 1.55, 16),
-    svgBlossomFlower(868, 30, 1.38, -12),
-    svgBlossomFlower(812, 38, 1.24, 24),
-    svgBlossomFlower(754, 28, 1.18, -18),
-    svgBlossomFlower(704, 34, 0.92, 10),
-    svgBlossomFlower(942, 86, 1.48, -8),
-    svgBlossomFlower(902, 108, 1.28, 20),
-    svgBlossomFlower(866, 92, 1.05, -22),
-    svgBlossomFlower(744, 62, 0.88, 14),
+    // Upper canopy blossoms (uses unique ttCtvTetHero gradient prefix so mobile hiding left header SVG never hides hero blossoms!)
+    svgBlossomFlower(922, 34, 1.55, 16, 'ttCtvTetHero'),
+    svgBlossomFlower(868, 30, 1.38, -12, 'ttCtvTetHero'),
+    svgBlossomFlower(812, 38, 1.24, 24, 'ttCtvTetHero'),
+    svgBlossomFlower(754, 28, 1.18, -18, 'ttCtvTetHero'),
+    svgBlossomFlower(704, 34, 0.92, 10, 'ttCtvTetHero'),
+    svgBlossomFlower(942, 86, 1.48, -8, 'ttCtvTetHero'),
+    svgBlossomFlower(902, 108, 1.28, 20, 'ttCtvTetHero'),
+    svgBlossomFlower(866, 92, 1.05, -22, 'ttCtvTetHero'),
+    svgBlossomFlower(744, 62, 0.88, 14, 'ttCtvTetHero'),
     // Lower-right accent blossoms
-    svgBlossomFlower(912, 232, 1.36, 12),
-    svgBlossomFlower(884, 256, 1.06, -15),
-    svgBlossomFlower(944, 256, 1.12, 28),
+    svgBlossomFlower(912, 232, 1.36, 12, 'ttCtvTetHero'),
+    svgBlossomFlower(884, 256, 1.06, -15, 'ttCtvTetHero'),
+    svgBlossomFlower(944, 256, 1.12, 28, 'ttCtvTetHero'),
     // Golden buds
     '<circle cx="672" cy="34" r="4" fill="#F8D247"/>',
     '<circle cx="722" cy="70" r="3.5" fill="#FFE680"/>',
