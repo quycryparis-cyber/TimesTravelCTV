@@ -35,6 +35,15 @@ const TimesSheet = (() => {
     s = s.replace(/\bngày\s+(\d{1,2}[/.]\d{1,2})/giu, '$1');
     return s;
   }
+  function extractYearsFromText(raw) {
+    const ys = [];
+    const s = normalizeViDateText(raw);
+    for (const m of s.matchAll(/\b(202[4-9]|203\d)\b/g)) ys.push(Number(m[1]));
+    for (const m of s.matchAll(/(?<!\d)\d{1,2}[/.]\d{1,2}[/.](20\d{2}|2[4-9]|3\d)(?!\d)/g)) {
+      ys.push(expandYear(m[1]));
+    }
+    return [...new Set(ys)];
+  }
   function filterStayWindowsForYear(stayWindows, defaultYear) {
     if (!Array.isArray(stayWindows) || !stayWindows.length) return [];
     if (!defaultYear) return stayWindows;
@@ -68,137 +77,180 @@ const TimesSheet = (() => {
     return hits.length === 1 ? hits[0] : null;
   }
   function parseFlexibleDateSpans(source, defaultYear = null, stayWindows = null, seqState = null) {
-    const s = normalizeViDateText(source);
+    const rawNorm = normalizeViDateText(source);
+    if (!rawNorm.trim()) return [];
     const spans = [];
-    const used = [];
-    const effStayWindows = filterStayWindowsForYear(stayWindows, defaultYear);
-    const range = /(?<!\d)(\d{1,2})(?:[/.](\d{1,2})(?:[/.](20\d{2}|2\d|3\d))?)?\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/giu;
-    let m;
-    while ((m = range.exec(s))) {
-      const y = expandYear(m[6]), mEnd = +m[5], mStart = +(m[2] || mEnd);
-      const yStart = m[3] ? expandYear(m[3]) : (m[2] && mStart > mEnd ? y - 1 : y);
-      const end = validIso(+m[4], mEnd, y), start = validIso(+m[1], mStart, yStart);
-      if (start && end) {
-        spans.push({ from: start, to: end, conflict: start > end });
-        if (seqState) { seqState.lastYear = y; seqState.lastMonth = mEnd; }
-      }
-      used.push([m.index, range.lastIndex]);
-    }
-    const shortRange = /(?<![\d/.])(\d{1,2})(?:[/.](\d{1,2}))?(?![/.]\d)\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})(?![/.]\d)/giu;
-    while ((m = shortRange.exec(s))) {
-      if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
-      const d1 = +m[1], m2 = +m[4], m1 = m[2] ? +m[2] : m2, d2 = +m[3];
-      if (d1 < 1 || d1 > 31 || d2 < 1 || d2 > 31 || m1 < 1 || m1 > 12 || m2 < 1 || m2 > 12 || (!m[2] && d2 < d1)) continue;
-      let resolved = fitYearlessSpanToWindows(d1, m1, d2, m2, effStayWindows);
-      if (!resolved) {
-        let yStart = defaultYear;
-        if (!yStart && seqState && seqState.lastYear) {
-          yStart = (m1 < seqState.lastMonth) ? seqState.lastYear + 1 : seqState.lastYear;
+    const seq = seqState || { lastYear: null, lastMonth: 0 };
+    const lines = rawNorm.split(/\r?\n/);
+    for (let li = 0; li < lines.length; li++) {
+      const s = lines[li];
+      if (!s.trim()) continue;
+      const used = [];
+      const lineYears = extractYearsFromText(s);
+      const remainingYears = lineYears.length ? [] : extractYearsFromText(lines.slice(li + 1).join('\n'));
+      const trailingYear = remainingYears.length === 1 && (!seq.lastYear || seq.lastYear === remainingYears[0])
+        ? remainingYears[0]
+        : null;
+      const effDefaultYear = defaultYear ?? (lineYears.length === 1 ? lineYears[0] : trailingYear);
+      const effStayWindows = filterStayWindowsForYear(stayWindows, effDefaultYear);
+      const range = /(?<!\d)(\d{1,2})(?:[/.](\d{1,2})(?:[/.](20\d{2}|2\d|3\d))?)?\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/giu;
+      let m;
+      while ((m = range.exec(s))) {
+        const y = expandYear(m[6]), mEnd = +m[5], mStart = +(m[2] || mEnd);
+        const yStart = m[3] ? expandYear(m[3]) : (m[2] && mStart > mEnd ? y - 1 : y);
+        const end = validIso(+m[4], mEnd, y), start = validIso(+m[1], mStart, yStart);
+        if (start && end) {
+          spans.push({ from: start, to: end, conflict: start > end });
+          seq.lastYear = y; seq.lastMonth = mEnd;
         }
-        if (yStart) {
-          const yEnd = (m2 < m1 || (m2 === m1 && d2 < d1)) ? yStart + 1 : yStart;
-          const start = validIso(d1, m1, yStart), end = validIso(d2, m2, yEnd);
-          if (start && end) resolved = { from: start, to: end, conflict: false };
+        used.push([m.index, range.lastIndex]);
+      }
+      const shortRange = /(?<![\d/.])(\d{1,2})(?:[/.](\d{1,2}))?(?![/.]\d)\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})(?![/.]\d)/giu;
+      while ((m = shortRange.exec(s))) {
+        if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
+        const d1 = +m[1], m2 = +m[4], m1 = m[2] ? +m[2] : m2, d2 = +m[3];
+        if (d1 < 1 || d1 > 31 || d2 < 1 || d2 > 31 || m1 < 1 || m1 > 12 || m2 < 1 || m2 > 12 || (!m[2] && d2 < d1)) continue;
+        let resolved = fitYearlessSpanToWindows(d1, m1, d2, m2, effStayWindows);
+        if (!resolved) {
+          let yStart = effDefaultYear;
+          if (!yStart && seq.lastYear) {
+            yStart = (m1 < seq.lastMonth) ? seq.lastYear + 1 : seq.lastYear;
+          }
+          if (yStart) {
+            const yEnd = (m2 < m1 || (m2 === m1 && d2 < d1)) ? yStart + 1 : yStart;
+            const start = validIso(d1, m1, yStart), end = validIso(d2, m2, yEnd);
+            if (start && end) resolved = { from: start, to: end, conflict: false };
+          }
+        }
+        if (resolved) {
+          spans.push(resolved);
+          seq.lastYear = Number(resolved.to.slice(0, 4)); seq.lastMonth = Number(resolved.to.slice(5, 7));
+          used.push([m.index, shortRange.lastIndex]);
         }
       }
-      if (resolved) {
-        spans.push(resolved);
-        if (seqState) { seqState.lastYear = Number(resolved.to.slice(0, 4)); seqState.lastMonth = Number(resolved.to.slice(5, 7)); }
-        used.push([m.index, shortRange.lastIndex]);
+      const nowOrUntil = /(?:(?:từ\s+nay|nay|hiện\s*tại|now)\s*(?:-|đến|tới|to)\s*(?:hết\s*)?|(?:hiệu\s*lực\s*(?:đến|tới)|áp\s*dụng\s*(?:đến|tới)|đến\s*(?:hết)?|tới\s*(?:hết)?|until|through)\s*(?:ngày\s*)?)(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/giu;
+      while ((m = nowOrUntil.exec(s))) {
+        if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
+        const yy = expandYear(m[3]), end = validIso(+m[1], +m[2], yy), start = validIso(1, 1, Math.min(yy, 2026));
+        if (start && end && start <= end) {
+          spans.push({ from: start, to: end, conflict: false });
+          seq.lastYear = yy; seq.lastMonth = +m[2];
+          used.push([m.index, nowOrUntil.lastIndex]);
+        }
       }
-    }
-    const nowOrUntil = /(?:(?:từ\s+nay|nay|hiện\s*tại|now)\s*(?:-|đến|tới|to)\s*(?:hết\s*)?|(?:hiệu\s*lực\s*(?:đến|tới)|áp\s*dụng\s*(?:đến|tới)|đến\s*(?:hết)?|tới\s*(?:hết)?|until|through)\s*(?:ngày\s*)?)(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/giu;
-    while ((m = nowOrUntil.exec(s))) {
-      if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
-      const yy = expandYear(m[3]), end = validIso(+m[1], +m[2], yy), start = validIso(1, 1, Math.min(yy, 2026));
-      if (start && end && start <= end) {
-        spans.push({ from: start, to: end, conflict: false });
-        if (seqState) { seqState.lastYear = yy; seqState.lastMonth = +m[2]; }
-        used.push([m.index, nowOrUntil.lastIndex]);
+      const isWeekdayTokenNotMonth = (prefix, bodyText, hasExplicitYear, matchIdx, fullNorm) => {
+        if (prefix !== 'T') return false;
+        const before = fullNorm.slice(Math.max(0, matchIdx - 6), matchIdx);
+        if (/(?:CN|CHU\s*NHAT)\s*[-/&,]\s*$/.test(before)) return true;
+        const nums = [...String(bodyText || '').matchAll(/\d{1,2}/g)].map(x => Number(x[0]));
+        if (!nums.length) return true;
+        // Never treat Vietnamese weekday ranges/pairs (T2-T5, T2-T6, T2-T7, T5-T7, T6-T7, T6, T7) as months!
+        const allInWeekdayRange = nums.every(n => n >= 2 && n <= 7);
+        const hasZeroPad = /\b0\d\b/.test(String(bodyText || ''));
+        if (allInWeekdayRange && !hasZeroPad) {
+          if (!hasExplicitYear) return true;
+          // Even with a year token nearby, T6-T7 / T5-T7 / T2-T5 / T2-T6 / CN-T5 are weekdays unless written with THANG
+          if (nums.length === 2 && nums[0] >= 2 && nums[1] <= 7) return true;
+        }
+        return false;
+      };
+      const mRange = /\b(THANG|T)\s*(\d{1,2})\s*(?:-|DEN|TOI|TO)\s*(?:THANG|T)?\s*(\d{1,2})(?:\s*(?:NAM|[/.]|,|\()\s*(20\d{2}|2\d|3\d)\)?)?(?!\d)/g;
+      const sNormLine = norm(s);
+      // BUG-08: Support comma-separated month lists e.g. "THANG 1-5, 12" or "THANG 3, 4, 5, 9, 10 (2027)"
+      const mListRx = /\b(THANG|T)\s*((?:\d{1,2}(?:\s*(?:-|DEN|TOI|TO)\s*\d{1,2})?(?:\s*[,&]\s*|\s+VA\s+))+\d{1,2}(?:\s*(?:-|DEN|TOI|TO)\s*\d{1,2})?)(?:\s*(?:NAM|[/.]|,|\()\s*(20\d{2}|2\d|3\d)\)?)?(?!\d)/g;
+      while ((m = mListRx.exec(sNormLine))) {
+        if (isWeekdayTokenNotMonth(m[1], m[2], Boolean(m[3]), m.index, sNormLine)) continue;
+        const yy = m[3] ? expandYear(m[3]) : effDefaultYear;
+        if (!yy) continue;
+        const parts = String(m[2]).split(/\s*(?:[,&]|VA)\s*/).map(x => x.trim()).filter(Boolean);
+        for (const part of parts) {
+          const rm = /^(\d{1,2})(?:\s*(?:-|DEN|TOI|TO)\s*(\d{1,2}))?$/.exec(part);
+          if (!rm) continue;
+          const mo1 = +rm[1], mo2 = rm[2] ? +rm[2] : mo1;
+          if (mo1 >= 1 && mo1 <= 12 && mo2 >= 1 && mo2 <= 12 && mo1 <= mo2) {
+            const lastDay = new Date(Date.UTC(yy, mo2, 0)).getUTCDate();
+            const start = validIso(1, mo1, yy), end = validIso(lastDay, mo2, yy);
+            if (start && end) {
+              spans.push({ from: start, to: end, conflict: false });
+              seq.lastYear = yy; seq.lastMonth = mo2;
+            }
+          }
+        }
       }
-    }
-    const isWeekdayTokenNotMonth = (prefix, bodyText, hasExplicitYear, matchIdx, fullNorm) => {
-      if (prefix !== 'T') return false;
-      const before = fullNorm.slice(Math.max(0, matchIdx - 6), matchIdx);
-      if (/(?:CN|CHU\s*NHAT)\s*[-/&,]\s*$/.test(before)) return true;
-      const nums = [...String(bodyText || '').matchAll(/\d{1,2}/g)].map(x => Number(x[0]));
-      if (!nums.length) return true;
-      // Never treat Vietnamese weekday ranges/pairs (T2-T5, T2-T6, T2-T7, T5-T7, T6-T7, T6, T7) as months!
-      const allInWeekdayRange = nums.every(n => n >= 2 && n <= 7);
-      const hasZeroPad = /\b0\d\b/.test(String(bodyText || ''));
-      if (allInWeekdayRange && !hasZeroPad) {
-        if (!hasExplicitYear) return true;
-        // Even with a year token nearby, T6-T7 / T5-T7 / T2-T5 / T2-T6 / CN-T5 are weekdays unless written with THANG
-        if (nums.length === 2 && nums[0] >= 2 && nums[1] <= 7) return true;
-      }
-      return false;
-    };
-    const mRange = /\b(THANG|T)\s*(\d{1,2})\s*(?:-|DEN|TOI|TO)\s*(?:THANG|T)?\s*(\d{1,2})(?:\s*(?:NAM|[/.]|,|\()\s*(20\d{2}|2\d|3\d)\)?)?(?!\d)/g;
-    const sNormLine = norm(s);
-    // BUG-08: Support comma-separated month lists e.g. "THANG 1-5, 12" or "THANG 3, 4, 5, 9, 10 (2027)"
-    const mListRx = /\b(THANG|T)\s*((?:\d{1,2}(?:\s*(?:-|DEN|TOI|TO)\s*\d{1,2})?(?:\s*[,&]\s*|\s+VA\s+))+\d{1,2}(?:\s*(?:-|DEN|TOI|TO)\s*\d{1,2})?)(?:\s*(?:NAM|[/.]|,|\()\s*(20\d{2}|2\d|3\d)\)?)?(?!\d)/g;
-    while ((m = mListRx.exec(sNormLine))) {
-      if (isWeekdayTokenNotMonth(m[1], m[2], Boolean(m[3]), m.index, sNormLine)) continue;
-      const yy = m[3] ? expandYear(m[3]) : defaultYear;
-      if (!yy) continue;
-      const parts = String(m[2]).split(/\s*(?:[,&]|VA)\s*/).map(x => x.trim()).filter(Boolean);
-      for (const part of parts) {
-        const rm = /^(\d{1,2})(?:\s*(?:-|DEN|TOI|TO)\s*(\d{1,2}))?$/.exec(part);
-        if (!rm) continue;
-        const mo1 = +rm[1], mo2 = rm[2] ? +rm[2] : mo1;
-        if (mo1 >= 1 && mo1 <= 12 && mo2 >= 1 && mo2 <= 12 && mo1 <= mo2) {
+      while ((m = mRange.exec(sNormLine))) {
+        if (isWeekdayTokenNotMonth(m[1], `${m[2]}-${m[3]}`, Boolean(m[4]), m.index, sNormLine)) continue;
+        const mo1 = +m[2], mo2 = +m[3], yy = m[4] ? expandYear(m[4]) : effDefaultYear;
+        if (yy && mo1 >= 1 && mo1 <= 12 && mo2 >= 1 && mo2 <= 12 && mo1 <= mo2) {
           const lastDay = new Date(Date.UTC(yy, mo2, 0)).getUTCDate();
           const start = validIso(1, mo1, yy), end = validIso(lastDay, mo2, yy);
           if (start && end) {
             spans.push({ from: start, to: end, conflict: false });
-            if (seqState) { seqState.lastYear = yy; seqState.lastMonth = mo2; }
+            seq.lastYear = yy; seq.lastMonth = mo2;
           }
         }
       }
-    }
-    while ((m = mRange.exec(sNormLine))) {
-      if (isWeekdayTokenNotMonth(m[1], `${m[2]}-${m[3]}`, Boolean(m[4]), m.index, sNormLine)) continue;
-      const mo1 = +m[2], mo2 = +m[3], yy = m[4] ? expandYear(m[4]) : defaultYear;
-      if (yy && mo1 >= 1 && mo1 <= 12 && mo2 >= 1 && mo2 <= 12 && mo1 <= mo2) {
-        const lastDay = new Date(Date.UTC(yy, mo2, 0)).getUTCDate();
-        const start = validIso(1, mo1, yy), end = validIso(lastDay, mo2, yy);
-        if (start && end) {
-          spans.push({ from: start, to: end, conflict: false });
-          if (seqState) { seqState.lastYear = yy; seqState.lastMonth = mo2; }
+      // Support explicit day lists: "01,02/09/2026" and "29+30+31/8"
+      const dayList = /(?<![\d/.])((?:\d{1,2}\s*[,+]\s*)+\d{1,2})[/.](\d{1,2})(?:[/.](20\d{2}|2\d|3\d))?(?!\d)/g;
+      while ((m = dayList.exec(s))) {
+        if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
+        const mo = +m[2];
+        if (mo < 1 || mo > 12) continue;
+        const daysArr = m[1].split(/[,+]/).map(x => Number(x.trim())).filter(d => d >= 1 && d <= 31);
+        if (!daysArr.length) continue;
+        let yy = m[3] ? expandYear(m[3]) : effDefaultYear;
+        if (!yy && effStayWindows.length) {
+          const fit = fitYearlessSpanToWindows(daysArr[0], mo, daysArr[daysArr.length - 1], mo, effStayWindows);
+          if (fit) yy = Number(fit.from.slice(0, 4));
+        }
+        if (!yy && seq.lastYear) {
+          yy = (mo < seq.lastMonth) ? seq.lastYear + 1 : seq.lastYear;
+        }
+        if (!yy) continue;
+        let addedAny = false;
+        for (const dNum of daysArr) {
+          const dt = validIso(dNum, mo, yy);
+          if (dt) {
+            spans.push({ from: dt, to: dt, conflict: false });
+            addedAny = true;
+          }
+        }
+        if (addedAny) {
+          seq.lastYear = yy; seq.lastMonth = mo;
+          used.push([m.index, dayList.lastIndex]);
         }
       }
-    }
-    const exact = /(?<!\d)(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/g;
-    while ((m = exact.exec(s))) {
-      if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
-      const yy = expandYear(m[3]);
-      const dt = validIso(+m[1], +m[2], yy);
-      if (dt) {
-        spans.push({ from: dt, to: dt, conflict: false });
-        if (seqState) { seqState.lastYear = yy; seqState.lastMonth = +m[2]; }
-        used.push([m.index, exact.lastIndex]);
-      }
-    }
-    const shortSingle = /(?<![\d/.])(\d{1,2})[/.](\d{1,2})(?![/.]\d)/g;
-    while ((m = shortSingle.exec(s))) {
-      if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
-      const d1 = +m[1], m1 = +m[2];
-      if (d1 < 1 || d1 > 31 || m1 < 1 || m1 > 12) continue;
-      let resolved = fitYearlessSpanToWindows(d1, m1, d1, m1, effStayWindows);
-      if (!resolved) {
-        let yStart = defaultYear;
-        if (!yStart && seqState && seqState.lastYear) {
-          yStart = (m1 < seqState.lastMonth) ? seqState.lastYear + 1 : seqState.lastYear;
-        }
-        if (yStart) {
-          const dt = validIso(d1, m1, yStart);
-          if (dt) resolved = { from: dt, to: dt, conflict: false };
+      const exact = /(?<!\d)(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/g;
+      while ((m = exact.exec(s))) {
+        if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
+        const yy = expandYear(m[3]);
+        const dt = validIso(+m[1], +m[2], yy);
+        if (dt) {
+          spans.push({ from: dt, to: dt, conflict: false });
+          seq.lastYear = yy; seq.lastMonth = +m[2];
+          used.push([m.index, exact.lastIndex]);
         }
       }
-      if (resolved) {
-        spans.push(resolved);
-        if (seqState) { seqState.lastYear = Number(resolved.to.slice(0, 4)); seqState.lastMonth = Number(resolved.to.slice(5, 7)); }
-        used.push([m.index, shortSingle.lastIndex]);
+      const shortSingle = /(?<![\d/.])(\d{1,2})[/.](\d{1,2})(?![/.]\d)/g;
+      while ((m = shortSingle.exec(s))) {
+        if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
+        const d1 = +m[1], m1 = +m[2];
+        if (d1 < 1 || d1 > 31 || m1 < 1 || m1 > 12) continue;
+        let resolved = fitYearlessSpanToWindows(d1, m1, d1, m1, effStayWindows);
+        if (!resolved) {
+          let yStart = effDefaultYear;
+          if (!yStart && seq.lastYear) {
+            yStart = (m1 < seq.lastMonth) ? seq.lastYear + 1 : seq.lastYear;
+          }
+          if (yStart) {
+            const dt = validIso(d1, m1, yStart);
+            if (dt) resolved = { from: dt, to: dt, conflict: false };
+          }
+        }
+        if (resolved) {
+          spans.push(resolved);
+          seq.lastYear = Number(resolved.to.slice(0, 4)); seq.lastMonth = Number(resolved.to.slice(5, 7));
+          used.push([m.index, shortSingle.lastIndex]);
+        }
       }
     }
     const seen = new Set();
@@ -377,6 +429,8 @@ const TimesSheet = (() => {
     return false;
   };
 
+  const SURCHARGE_OR_ADDON_PRICE_ANCHOR_RE = /^BANG\s+GIA\s+(?:PHU\s+THU|CHINH\s+SACH\s+TRE\s+EM|TRE\s+EM|GIUONG\s+PHU|EXTRA\s*BED|BUA\s+AN|AN\s+UONG|AM\s+THUC|BUFFET|TIEC\s+TOI|GALA|SPA|XE\s+DUA\s+DON|DICH\s+VU\s+(?:BO\s+SUNG|DAT\s+THEM|KHAC|AN\s+UONG|SPA))\b/;
+
   const detectedProgram = (head, row) => {
     if (isPolicyStatementHeading(head)) return null;
     const cleanHead = String(head || '')
@@ -384,30 +438,29 @@ const TimesSheet = (() => {
       .replace(/^CHUONG\s+TRINH\s+(?:GIA\s+)?/, '')
       .trim();
     if (isPolicyStatementHeading(cleanHead)) return null;
-    if (/^(?:BANG\s+GIA\s+PHU\s+THU|PHU\s+THU\s+LE\s+TET|BANG\s+PHU\s+THU)\b/.test(cleanHead)) return null;
+    if (SURCHARGE_OR_ADDON_PRICE_ANCHOR_RE.test(cleanHead)) return null;
+    if (/^(?:PHU\s+THU\s+LE[\s/&-]*TET|BANG\s+PHU\s+THU|GIOI\s+HAN\s+PHU\s+THU|BANG\s+GIOI\s+HAN\s+PHU\s+THU)\b/.test(cleanHead)) return null;
+    if (/^BANG\s+GIA\s+LE[\s/&-]*TET\b/.test(cleanHead) && /\bPHU\s+THU\b/.test(cleanHead)) return null;
     if (/^COMMIT\s*\/\s*TOP ACCOUNT$/.test(cleanHead) && row.filter(c=>c.text.trim()).length === 1) return 'placeholder';
-    // Model 04 new anchors: BẢNG GIÁ KHÁCH SẠN / BẢNG GIÁ GÓI / BẢNG GIÁ LỄ TẾT
-    if (/^BANG\s+GIA\s+GOI\b/.test(cleanHead)) return 'package';
-    if (/^BANG\s+GIA\s+KHACH\s+SAN\b/.test(cleanHead)) {
-      if (/\b(?:PROMO|PROMOTION|CTKM|KHUYEN\s+MAI|OFFER|EARLY\s+BIRD|FLASH\s+SALE)\b/.test(cleanHead)) return 'promo';
-      if (/\bCOMMIT(?:MENT)?\b/.test(cleanHead)) return 'commit';
-      if (/\b(?:COMBO|PACKAGE|GOI)\b/.test(cleanHead)) return 'package';
+    // Universal BẢNG GIÁ table-anchor rule (non-surcharge): cleanly splits a new program
+    if (/^BANG\s+GIA\b/.test(cleanHead)) {
+      if (/\b(?:COMMIT(?:MENT)?|TOP\s*ACCOUNT)\b/.test(cleanHead)) return 'commit';
+      if (/^BANG\s+GIA\s+GOI\b/.test(cleanHead) || /\b(?:COMBO|PACKAGE|GOI)\b/.test(cleanHead)) return 'package';
+      if (/\b(?:PROMO|PROMOTION|CTKM|KHUYEN\s+MAI|UU\s+DAI|TACTICAL|OFFER|EARLY\s+BIRD|FLASH\s+SALE)\b/.test(cleanHead)) return 'promo';
+      if (/^BANG\s+GIA\s+LE[\s/&-]*TET\b/.test(cleanHead)) return 'holiday';
+      if (/\b(?:HOP\s+DONG|CONTRACT|WHOLESALES?|KHACH\s+SAN|PHONG|TARIFF)\b/.test(cleanHead)) return 'contract';
+      if (/^BANG\s+GIA\s+20\d\d\s*$/.test(cleanHead)) return 'untyped';
       return 'contract';
-    }
-    if (/^BANG\s+GIA\s+LE\s+TET\b/.test(cleanHead)) {
-      if (/\bPHU\s+THU\b/.test(cleanHead)) return null;
-      return 'holiday';
     }
     if (/^(?:(?:BANG GIA\s+|GIA PHONG\s+|GIA\s+)?(?:PROMO\b|PROMOTION\b|CTKM\b|KHUYEN\s+MAI\b|OPENING OFFER\b|SPECIAL OFFER\b|WHOLESALES?\s+TACTICAL\s+OFFER\b|TACTICAL\s+OFFER\b))/.test(cleanHead)) return 'promo';
     if (/^[A-Z0-9\s]{2,20}\s+PROMOTION\s+20\d\d\b/.test(cleanHead)) return 'promo';
     if (/(?:^|[-–—:|]\s*)(?:BANG GIA\s+|GIA PHONG\s+)?(?:PROMO\b|PROMOTION\b|KHUYEN\s+MAI\b|WHOLESALES?\s+TACTICAL\s+OFFER\b)\s*(?:20\d\d)?\b/.test(cleanHead)) return 'promo';
     if (/^CHUONG\s+TRINH\s+BANG\s+GIA\b/.test(head)) return 'contract';
-    if (/^(?:(?:BANG GIA\s+|GIA PHONG\s+|GIA\s+)?(?:HOP DONG\b|CONTRACT RATES?\b|TARIFF\b)|CHUONG TRINH BANG GIA 20\d\d\b|THI\s+TRUONG\s+(?:QUOC\s+TE|NOI\s+DIA)\s+KHACH\s+(?:LE|DOAN)\b)/.test(cleanHead)) return 'contract';
+    if (/^(?:(?:BANG GIA\s+|GIA PHONG\s+|GIA\s+)?(?:HOP DONG\b|CONTRACT RATES?\b|TARIFF\b)|WHOLESALES?\s+(?:20\d\d|FIT|GIT)\b|CHUONG TRINH BANG GIA 20\d\d\b|THI\s+TRUONG\s+(?:QUOC\s+TE|NOI\s+DIA)\s+KHACH\s+(?:LE|DOAN)\b)/.test(cleanHead)) return 'contract';
     if (/(?:^|[-–—:|]\s*)(?:BANG GIA\s+|GIA PHONG\s+)?(?:HOP DONG|CONTRACT|TARIFF)\s*(?:20\d\d)?\b/.test(cleanHead)) return 'contract';
     if (/^(?:(?:BANG GIA\s+|GIA PHONG\s+|GIA\s+)?(?:COMMIT(?:MENT)?\b|TOP\s*ACCOUNT\b))/.test(cleanHead)) return 'commit';
     if (/(?:^|[-–—:|]\s*)(?:BANG GIA\s+|GIA PHONG\s+)?(?:COMMIT(?:MENT)?|TOP\s*ACCOUNT)\s*20\d\d\b/.test(cleanHead)) return 'commit';
     if (/^(?:COMBO\b|PACKAGE\b|GOI\s+(?:PHONG|HALF\s*BOARD|FULL\s*BOARD|COMBO|TRON\s*GOI|NGHI\s*DUONG)\b)/.test(cleanHead)) return 'package';
-    if (/^BANG GIA 20\d\d\b/.test(cleanHead)) return 'untyped';
     return null;
   };
   function classify(s) {
@@ -419,8 +472,10 @@ const TimesSheet = (() => {
       if (/^GHI\s+CHU\b/.test(s)) return 'notes';
       return /\b(?:BAO\s+GOM|DICH\s+VU\s+BAO\s+GOM)\b/.test(s) ? 'includes' : 'terms';
     }
-    if (/^(?:BANG\s+GIA\s+PHU\s+THU|BANG\s+GIA\s+LE\s+TET\s*[-–—:]?\s*PHU\s+THU|CHINH SACH\s*&\s*PHU THU|BANG PHU THU TRE EM)/.test(s)) return 'supplement';
-    if (/^(?:GIOI\s+HAN\s+PHU\s+THU|BANG\s+GIOI\s+HAN\s+PHU\s+THU|GIOI\s+HAN\s+SUC\s+CHUA|GIOI\s+HAN\s+KHACH)/.test(s)) return 'rooms';
+    const stripped = String(s || '').replace(/^(?:(?:[IVX]+|\d+)[.)]\s*|PHAN\s+\d+\s*[:–—-]\s*)/, '').trim();
+    if (/^BANG\s+GIA\s+(?:CHINH\s+SACH\s+TRE\s+EM|TRE\s+EM|GIUONG\s+PHU|EXTRA\s*BED)\b/.test(stripped)) return 'children';
+    if (/^(?:BANG\s+GIA\s+(?:PHU\s+THU|BUA\s+AN|AN\s+UONG|AM\s+THUC|BUFFET|TIEC\s+TOI|GALA|SPA|XE\s+DUA\s+DON|DICH\s+VU\s+(?:BO\s+SUNG|DAT\s+THEM|KHAC|AN\s+UONG|SPA))|BANG\s+GIA\s+LE[\s/&-]*TET\s*[-–—:]?\s*PHU\s+THU|CHINH SACH\s*&\s*PHU THU|BANG PHU THU TRE EM)/.test(stripped)) return 'supplement';
+    if (/^(?:GIOI\s+HAN\s+PHU\s+THU|BANG\s+GIOI\s+HAN\s+PHU\s+THU|GIOI\s+HAN\s+SUC\s+CHUA|GIOI\s+HAN\s+KHACH)/.test(stripped)) return 'rooms';
     if (/^(?:CHINH SACH TRE EM|TRE EM|CHILD POLICY|GIUONG PHU|EXTRA BED)/.test(s)) return 'children';
     if (/^(?:GIA BAO GOM|QUYEN LOI BAO GOM|BAO GOM|QUYEN LOI|INCLUSIONS)/.test(s)) return 'includes';
     if (/^(?:PHU THU|BANG PHU THU|CHINH SACH PHU THU|BANG GIA BUA AN|BANG GIA TIEC TOI|GALA|MEAL RATES)/.test(s)) return 'supplement';
@@ -792,9 +847,15 @@ const TimesSheet = (() => {
     };
     const getMergedCellText = (rowNum, colIdx) => {
       const own = txt(rows, rowNum - 1, colIdx);
-      if (own) return own;
+      if (own.trim()) return own;
       const p = merges.map(a => covering(a, { n: rowNum, c: colIdx })).find(Boolean);
       return p ? txt(rows, p.r - 1, p.c) : '';
+    };
+    const getVertMergedCellText = (rowNum, colIdx, minStartRow = 1) => {
+      const own = txt(rows, rowNum - 1, colIdx);
+      if (own.trim()) return own;
+      const p = merges.map(a => covering(a, { n: rowNum, c: colIdx })).find(Boolean);
+      return (p && p.c === colIdx && p.r >= minStartRow) ? txt(rows, p.r - 1, p.c) : '';
     };
     const key = input.gid;
     const prelude = rows.slice(0,10).map((items,i)=>({row:i+1,items:items.filter(c=>c.text.trim())})).filter(r=>r.items.length);
@@ -808,7 +869,7 @@ const TimesSheet = (() => {
     };
     const isChildPolicy5ColRow = (subj, item, unit, note) => {
       const f = norm(`${subj} ${item} ${unit} ${note}`);
-      return /\b(?:TRE\s*EM|TRE\s*DUOI|DUOI\s*\d+\s*TUOI|\d+\s*[-–—]\s*<?\s*\d+\s*TUOI|TU\s*\d+\s*TUOI|TRE\s*\/\s*DEM|BE\s*THU|GIUONG\s*PHU|EXTRA\s*BED)\b/.test(f);
+      return /\b(?:TRE\s*EM|TRE\s*DUOI|DUOI\s*\d+\s*TUOI|\d+\s*[-–—]\s*(?:(?:DUOI|<)\s*)?\d+\s*TUOI|TU\s*\d+\s*TUOI|TRE\s*\/\s*DEM|BE\s*THU|GIUONG\s*PHU|EXTRA\s*BED)\b/.test(f);
     };
     const isTbaOrContactText = (s) => /\b(?:DUOC\s*CAP\s*NHAP?\s*SAU|CHUA\s*CONG\s*BO|THONG\s*BAO\s*SAU|LIEN\s*HE\s*SALES|TBA|CHUA\s*TU\s*AP\s*DUNG)\b/.test(norm(s || ''));
     let current=null, section=null, sectionHeading='', matrix=null, lastMatrix=null, limitTable=null, surchargeTable=null;
@@ -873,9 +934,9 @@ const TimesSheet = (() => {
         const colMap = { subject: 0, item: 1, price: 2, unit: 3, note: 4 };
         for (let ci = 0; ci < row.length; ci += 1) {
           const ch = norm(row[ci]?.text || '');
-          if (/^DOI\s*TUONG\b/.test(ch)) colMap.subject = ci;
-          else if (/\b(?:KHOAN\s*PHU\s*THU|NOI\s*DUNG)\b/.test(ch)) colMap.item = ci;
-          else if (/\b(?:DON\s*GIA|MUC\s*PHU\s*THU)\b/.test(ch)) colMap.price = ci;
+          if (/^(?:DOI\s*TUONG|LOAI\s*PHU\s*THU)\b/.test(ch)) colMap.subject = ci;
+          else if (/\b(?:KHOAN\s*PHU\s*THU|NOI\s*DUNG|MUC\s*AP\s*DUNG)\b/.test(ch)) colMap.item = ci;
+          else if (/\b(?:DON\s*GIA|MUC\s*PHU\s*THU|GIA\s*\(VND\))\b/.test(ch)) colMap.price = ci;
           else if (/\bDON\s*VI\b/.test(ch)) colMap.unit = ci;
           else if (/\b(?:CHINH\s*SACH|NGAY\s*AP\s*DUNG|GHI\s*CHU)\b/.test(ch)) colMap.note = ci;
         }
@@ -916,34 +977,40 @@ const TimesSheet = (() => {
         }
         limitTable = null;
       }
-      if (surchargeTable && !k) {
+      if (surchargeTable) {
         const cm = surchargeTable.colMap;
-        const rawSubj = String(getMergedCellText(r + 1, cm.subject) || '').trim();
-        const rawItem = String(getMergedCellText(r + 1, cm.item) || '').trim();
-        const rawPrice = String(getMergedCellText(r + 1, cm.price) || '').trim();
-        const rawUnit = String(getMergedCellText(r + 1, cm.unit) || '').trim();
-        const rawNote = String(getMergedCellText(r + 1, cm.note) || '').trim();
-        const isRowTba = isTbaOrContactText(rawItem) || isTbaOrContactText(rawPrice) || isTbaOrContactText(rawNote);
-        const effSubj = rawSubj || ((!rawPrice && rawItem && !isRowTba) ? surchargeTable.lastSubject : '');
-        const effPrice = rawPrice || ((!rawSubj && rawItem && !isRowTba) ? surchargeTable.lastPrice : '');
-        const effUnit = rawUnit || ((!rawSubj && rawItem && !isRowTba) ? surchargeTable.lastUnit : '');
-        if (rawSubj) surchargeTable.lastSubject = rawSubj;
-        if (rawPrice && !isRowTba) surchargeTable.lastPrice = rawPrice;
-        if (rawUnit && !isRowTba) surchargeTable.lastUnit = rawUnit;
-        if (rawNote && !isRowTba) surchargeTable.lastNote = rawNote;
-        const synthCells = [
-          effSubj ? { column: col(cm.subject), text: effSubj, number: null, links: [] } : null,
-          rawItem ? { column: col(cm.item), text: rawItem, number: null, links: [] } : null,
-          effPrice ? { column: col(cm.price), text: effPrice, number: null, links: [] } : null,
-          effUnit ? { column: col(cm.unit), text: effUnit, number: null, links: [] } : null,
-          rawNote ? { column: col(cm.note), text: rawNote, number: null, links: [] } : null
-        ].filter(Boolean);
-        if (synthCells.length) {
-          push('supplement', r, synthCells);
-          if (isChildPolicy5ColRow(effSubj, rawItem, effUnit, rawNote)) {
-            push('children', r, synthCells);
+        const hasRightColsData = row.slice(1).some(c => c.text.trim() || c.number !== null);
+        const isSurchargeBannerBreak = Boolean(k) && !hasRightColsData;
+        if (!isSurchargeBannerBreak && (hasRightColsData || !k)) {
+          const rawSubj = String(getVertMergedCellText(r + 1, cm.subject, surchargeTable.headerRow) || getMergedCellText(r + 1, cm.subject) || '').trim();
+          const rawItem = String(getVertMergedCellText(r + 1, cm.item, surchargeTable.headerRow) || '').trim();
+          const rawPrice = String(getVertMergedCellText(r + 1, cm.price, surchargeTable.headerRow) || '').trim();
+          const rawUnit = String(getVertMergedCellText(r + 1, cm.unit, surchargeTable.headerRow) || '').trim();
+          const rawNote = String(getVertMergedCellText(r + 1, cm.note, surchargeTable.headerRow) || getMergedCellText(r + 1, cm.note) || '').trim();
+          const isRowTba = isTbaOrContactText(rawItem) || isTbaOrContactText(rawPrice) || isTbaOrContactText(rawNote);
+          const ownSubjEmpty = !txt(rows, r, cm.subject).trim();
+          const effSubj = rawSubj || ((rawItem && !isRowTba) ? surchargeTable.lastSubject : '');
+          const effPrice = rawPrice || ((!rawSubj && rawItem && !isRowTba) ? surchargeTable.lastPrice : '');
+          const effUnit = rawUnit || ((!rawSubj && rawItem && !isRowTba) ? surchargeTable.lastUnit : '');
+          const effNote = rawNote || ((ownSubjEmpty && !merges.length && rawItem && !isRowTba) ? surchargeTable.lastNote : '');
+          if (rawSubj) surchargeTable.lastSubject = rawSubj;
+          if (rawPrice && !isRowTba) surchargeTable.lastPrice = rawPrice;
+          if (rawUnit && !isRowTba) surchargeTable.lastUnit = rawUnit;
+          if (rawNote && !isRowTba) surchargeTable.lastNote = rawNote;
+          const synthCells = [
+            effSubj ? { column: col(cm.subject), text: effSubj, number: null, links: [] } : null,
+            rawItem ? { column: col(cm.item), text: rawItem, number: null, links: [] } : null,
+            effPrice ? { column: col(cm.price), text: effPrice, number: null, links: [] } : null,
+            effUnit ? { column: col(cm.unit), text: effUnit, number: null, links: [] } : null,
+            effNote ? { column: col(cm.note), text: effNote, number: null, links: [] } : null
+          ].filter(Boolean);
+          if (synthCells.length) {
+            push('supplement', r, synthCells);
+            if (isChildPolicy5ColRow(effSubj, rawItem, effUnit, effNote)) {
+              push('children', r, synthCells);
+            }
+            continue;
           }
-          continue;
         }
         surchargeTable = null;
       }
@@ -979,7 +1046,7 @@ const TimesSheet = (() => {
       const hNorm = norm(sec.heading);
       const secYears = [...hNorm.matchAll(/\b(20\d{2})\b/g)].map(m => Number(m[1]));
       const isExplicitMulti = /\b(?:HAI\s+CHUONG\s+TRINH|CAC\s+CHUONG\s+TRINH|TAT\s+CA\s+CHUONG\s+TRINH|SPRING\s+SALE\s+VA\s+COMMIT|VA\s+COMMIT)\b/.test(hNorm)
-        || (/^(?:PHU\s+THU\s+LE\s+TET|BANG\s+GIA\s+PHU\s+THU)\b/.test(hNorm) && secYears.length > 0);
+        || (/^(?:PHU\s+THU\s+LE[\s/&-]*TET|BANG\s+GIA\s+PHU\s+THU)\b/.test(hNorm) && secYears.length > 0 && !/\b(?:TACTICAL|OFFER|HOP\s+DONG|CONTRACT)\b/.test(hNorm));
       if (!isExplicitMulti) continue;
       const mentionsSpring = /\bSPRING\b/.test(hNorm);
       const mentionsCommit = /\bCOMMIT\b/.test(hNorm);
@@ -1055,7 +1122,9 @@ const TimesSheet = (() => {
         const labels=[...new Set(effectiveGrid.map(rArr => rArr[c]).filter(Boolean))];
         const joinedLabels = labels.join(' · ');
         const marketInfo = extractRawMarketInfo(joinedLabels);
-        const dateSpans = parseFlexibleDateSpans(joinedLabels, defaultYear, stayWins);
+        const colBlackouts = extractSemanticBlackouts(joinedLabels, { fallbackYear: defaultYear, stayWindows: stayWins });
+        const positiveLabels = colBlackouts.length ? stripBlackoutClausesForRule_(joinedLabels) : joinedLabels;
+        const dateSpans = parseFlexibleDateSpans(positiveLabels, defaultYear, stayWins);
         const unit = parseHeaderUnit(joinedLabels);
         const colCondition = parseRateColumnCondition(joinedLabels);
         return {
@@ -1063,6 +1132,7 @@ const TimesSheet = (() => {
           labels,
           stayNightsRule: parseStayNightsRule(joinedLabels),
           ...(dateSpans.length ? { dateSpans } : {}),
+          ...(colBlackouts.length ? { blackouts: colBlackouts } : {}),
           ...(unit ? { unit } : {}),
           ...(colCondition.hasCondition ? { condition: colCondition } : {}),
           ...(isOccupancyHeaderText(joinedLabels) ? { isOccupancyColumn: true } : {}),
@@ -1084,7 +1154,7 @@ const TimesSheet = (() => {
           if (!trimmed) continue;
           const folded = norm(trimmed);
           // Skip sentences scoping min-nights only to holidays, weekends, or specific sub-events
-          if (/\b(?:LE\s*\/?\s*TET|NGAY\s*LE|CUOI\s*TUAN|WEEKEND|PHAO\s*HOA|DIFF|GALA|CHI\s*AP\s*DUNG|VOI\s*GIAI\s*DOAN\s*LE|TRONG\s*(?:DIP|CAC\s*GIAI\s*DOAN)\s*(?:CUOI\s*TUAN|LE))\b/.test(folded)) {
+          if (/\b(?:LE[\s/&-]*TET|NGAY\s*LE|CUOI\s*TUAN|WEEKEND|PHAO\s*HOA|DIFF|GALA|CHI\s*AP\s*DUNG|VOI\s*GIAI\s*DOAN\s*LE|TRONG\s*(?:DIP|CAC\s*GIAI\s*DOAN)\s*(?:CUOI\s*TUAN|LE))\b/.test(folded)) {
             continue;
           }
           const rule = parseStayNightsRule(trimmed);
@@ -1114,7 +1184,8 @@ const TimesSheet = (() => {
     const preludeStayWindows = preludeStaySpansRaw.length ? preludeStaySpansRaw : parseFlexibleDateSpans(preludeText, null, null);
     const preludeStayYears = [...new Set(preludeStayWindows.flatMap(w => [Number(String(w.from).slice(0, 4)), Number(String(w.to).slice(0, 4))]).filter(y => y >= 2020 && y <= 2100))];
     const preludeDefaultYear = preludeStayYears.length === 1 ? preludeStayYears[0] : null;
-    const isDedicatedHolidayColumn = (joinedNorm) => /\b(?:CAC\s*NGAY\s*LE|NGAY\s*LE|LE\s*\/?\s*TET|GIA\s*LE|HOLIDAYS?|FESTIVE)\b/.test(joinedNorm) && !/\bTRU\s+(?:LE|NGAY\s*LE|LE\s*\/?\s*TET)\b/.test(joinedNorm);
+    const isDedicatedHolidayColumn = (joinedNorm) => /\b(?:CAC\s*NGAY\s*LE|NGAY\s*LE|LE[\s/&-]*TET|GIA\s*LE|HOLIDAYS?|FESTIVE)\b/.test(joinedNorm) && !/\bTRU\s+(?:CAC\s+)?(?:NGAY\s*)?(?:LE|LE[\s/&-]*TET)\b/.test(joinedNorm);
+    const isHolidayExcludedColumn = (joinedNorm) => /\b(?:TRU|NGOAI\s*TRU|LOAI\s*TRU|EXCEPT|EXCLUDING)\s+(?:CAC\s+)?(?:NGAY\s*)?(?:LE[\s/&-]*TET|LE|HOLIDAYS?)\b/.test(joinedNorm);
     const allKnownRooms = [];
     for(const p of programs) {
       const progYears = [...new Set([...String(p.label || '').matchAll(/\b(20\d{2})\b/g)].map(m => Number(m[1])))];
@@ -1147,10 +1218,10 @@ const TimesSheet = (() => {
             let keyNorm = norm(mLeg[1]).replace(/\s+/g, ' ').trim();
             const spans = parseFlexibleDateSpans(mLeg[2], progDefaultYear, yearSafePreludeWins).filter(sp => sp && !sp.conflict);
             if (keyNorm && spans.length) {
-              if (/^LE\s*\/?\s*TET\b/.test(keyNorm)) prevPrefix = 'LE/TET ';
+              if (/^LE[\s/&-]*TET\b/.test(keyNorm)) prevPrefix = 'LE/TET ';
               else if (prevPrefix && /^KY\s+[A-Z0-9]\b/.test(keyNorm)) keyNorm = (prevPrefix + keyNorm).replace(/\s+/g, ' ').trim();
               footerDateLegends.push({ keyNorm, rawKey: mLeg[1].trim(), spans });
-              if (/\b(?:LE\s*\/?\s*TET|GIAI\s*DOAN\s*TET|NGAY\s*LE|TET\s*DUONG|TET\s*AM|TET\s*NGUYEN|GIO\s*TO|QUOC\s*KHANH|GIANG\s*SINH|NAM\s*MOI|GIAI\s*PHONG|CHIEN\s*THANG)\b/.test(keyNorm)) {
+              if (/\b(?:LE[\s/&-]*TET|GIAI\s*DOAN\s*TET|NGAY\s*LE|TET\s*DUONG|TET\s*AM|TET\s*NGUYEN|GIO\s*TO|QUOC\s*KHANH|GIANG\s*SINH|NAM\s*MOI|GIAI\s*PHONG|CHIEN\s*THANG)\b/.test(keyNorm)) {
                 for (const sp of spans) {
                   const hk = `${sp.from}..${sp.to}`;
                   if (!seenHol.has(hk)) { seenHol.add(hk); programHolidaySpans.push(sp); }
@@ -1200,7 +1271,10 @@ const TimesSheet = (() => {
           const colNorm = norm((colDef.labels || []).join(' ')).replace(/\s+/g, ' ').trim();
           if (!colNorm) continue;
           if (footerDateLegends.length) {
-            const matchedLeg = footerDateLegends.find((leg) => colNorm === leg.keyNorm || colNorm.includes(leg.keyNorm));
+            const matchedLeg = footerDateLegends.find((leg) => colNorm === leg.keyNorm)
+              || footerDateLegends
+                .filter((leg) => colNorm.includes(leg.keyNorm))
+                .sort((a, b) => b.keyNorm.length - a.keyNorm.length)[0];
             if (matchedLeg) {
               colDef.dateSpans = matchedLeg.spans;
               colDef.dateLegendKey = matchedLeg.rawKey;
@@ -1216,6 +1290,38 @@ const TimesSheet = (() => {
           if (effStayWins.length) {
             colDef.dateSpans = effStayWins;
             colDef.inheritedStayWindow = true;
+          }
+        }
+        // Inherit sibling dedicated holiday column dateSpans into "(trừ ngày lễ)" columns' blackouts
+        const siblingHolSpans = [];
+        const seenSibHol = new Set();
+        for (let ci = 1; ci < m.columns.length; ci++) {
+          const colDef = m.columns[ci];
+          if (!colDef || colDef.isOccupancyColumn || !Array.isArray(colDef.dateSpans) || !colDef.dateSpans.length) continue;
+          const colNorm = norm((colDef.labels || []).join(' ')).replace(/\s+/g, ' ').trim();
+          if (!isDedicatedHolidayColumn(colNorm)) continue;
+          for (const sp of colDef.dateSpans) {
+            if (!sp?.from || !sp?.to || sp.conflict) continue;
+            const hk = `${sp.from}..${sp.to}`;
+            if (!seenSibHol.has(hk)) {
+              seenSibHol.add(hk);
+              siblingHolSpans.push({ from: sp.from, to: sp.to, conflict: false });
+            }
+          }
+        }
+        if (siblingHolSpans.length) {
+          for (let ci = 1; ci < m.columns.length; ci++) {
+            const colDef = m.columns[ci];
+            if (!colDef || colDef.isOccupancyColumn) continue;
+            const colNorm = norm((colDef.labels || []).join(' ')).replace(/\s+/g, ' ').trim();
+            if (!isHolidayExcludedColumn(colNorm)) continue;
+            const curBo = Array.isArray(colDef.blackouts) ? [...colDef.blackouts] : [];
+            const seenBo = new Set(curBo.map(x => `${x.from}..${x.to}`));
+            for (const hs of siblingHolSpans) {
+              const hk = `${hs.from}..${hs.to}`;
+              if (!seenBo.has(hk)) { seenBo.add(hk); curBo.push({ ...hs }); }
+            }
+            colDef.blackouts = curBo;
           }
         }
         // Extract occupancy column values (SỐ KHÁCH / SỐ KHÁCH TIÊU CHUẨN)
@@ -1322,6 +1428,7 @@ const TimesSheet = (() => {
     schemaVersion,
     isPolicyStatementHeading,
     normalizeViDateText,
+    extractYearsFromText,
     parseFlexibleDateSpans,
     extractSemanticBlackouts,
     parseRateColumnCondition,
