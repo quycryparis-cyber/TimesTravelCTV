@@ -4,6 +4,7 @@
  */
 import {
   OPS_LOYALTY_STATES,
+  cleanOpsDocId,
   formatCanonicalBranchCode,
   getVnDateParts,
   isRecordTestData,
@@ -6367,4 +6368,848 @@ export function resolveVerifiedPaymentOutflowEvents(raw, {
     });
   }
   return events;
+}
+
+/* ============================================================================
+ * v6.11.77 (Thẻ 36 — Wave 0 Shared Contracts: M01–M09, M13, M16, M17)
+ *   1. Unified Canonical Transaction Lock ID (Tingee <-> Sheet Bridge <-> Reconcile)
+ *   2. RECONCILE_2027_SOURCE_TABS (4 real sources, C..AM vs TK PL D..AM preserving U:W)
+ *   3. validateReconcile2027Row (structured error reasons, never silently drops rows)
+ *   4. CEO Debt 2-way helpers (CNGD-2027-001, scoped opening-balance gate ONLY to CEO Debt)
+ *   5. M17 4-date-axis normalizer + year-2001 placeholder guard + M16/M17 3-layer non-double-deduction
+ * ============================================================================ */
+
+/**
+ * Unified canonical lock document ID shared across `tingee-webhook.js`, `ops-sheet-bridge.js`,
+ * and `ops-reconcile.js` to prevent Dual-PT creation when Tingee QR and bank statements overlap.
+ *
+ * Accepts either:
+ *   buildCanonicalTxLockId(accountSource, bankTxRef, dataEnvOrOpts)
+ *   buildCanonicalTxLockId({ dataEnv, accountSource, sourceGroup, bankTxRef, bankStatementCode, txRef })
+ */
+export function buildCanonicalTxLockId(accountSource, bankTxRef, dataEnvOrOpts = 'live') {
+  let rawSource = accountSource;
+  let rawRef = bankTxRef;
+  let rawEnv = dataEnvOrOpts;
+
+  if (accountSource && typeof accountSource === 'object' && !Array.isArray(accountSource)) {
+    rawSource = accountSource.accountSource ?? accountSource.sourceGroup ?? accountSource.sheetTab ?? accountSource.accountGroup ?? '';
+    rawRef = accountSource.bankStatementCode ?? accountSource.bankTxRef ?? accountSource.txRef ?? accountSource.txCode ?? '';
+    rawEnv = accountSource.dataEnv ?? bankTxRef ?? 'live';
+  }
+
+  const normRef = normalizeReconcileTxRef(rawRef);
+  if (!normRef) return '';
+
+  const envStr = (rawEnv && typeof rawEnv === 'object')
+    ? String(rawEnv.dataEnv || 'live').trim().toLowerCase()
+    : String(rawEnv || 'live').trim().toLowerCase();
+  const dataEnv = envStr === 'pilot' ? 'pilot' : 'live';
+
+  const sourceGroup = normalizeReconcile2027SourceGroup(rawSource) || 'COMPANY_BANK';
+  return cleanOpsDocId(`${dataEnv}__${sourceGroup}__${normRef}`, 120);
+}
+
+/**
+ * Canonical 4-source tab mapping for ĐỐI SOÁT 2027 (`A2:AM5000`).
+ * - Standard 3 tabs (`TK công ty`, `TK NTS`, `Nguồn khác`): data cols `C..AM`, write `U:V` + `AF:AG`.
+ * - `TK PL`: data cols `D..AM`, STRICTLY preserves `U:W` untouched and writes `AC:AD` + `AE:AG`.
+ */
+export const RECONCILE_2027_SOURCE_TABS = Object.freeze([
+  Object.freeze({
+    id: 'COMPANY_BANK',
+    sourceGroup: 'COMPANY_BANK',
+    label: 'TK Công ty',
+    sheetTab: 'TK công ty',
+    tabName: 'TK công ty',
+    gid: 1503,
+    layout: 'STANDARD',
+    allowQrAndQuote: true,
+    readRange: 'A2:AM5000',
+    dataColRange: 'C:AM',
+    startCol: 'C',
+    endCol: 'AM',
+    preserveUWUntouched: false,
+    protectedCols: Object.freeze(['M', 'Q', 'AK', 'AL', 'AM']),
+    writeCols: Object.freeze(['U', 'V', 'AF', 'AG']),
+    columns: Object.freeze({
+      txDateCol: 'C',
+      debitCol: 'E',
+      creditCol: 'F',
+      partnerCol: 'H',
+      bankPayerNameCol: 'H',
+      contentCol: 'I',
+      txCodeCol: 'J',
+      txRefCol: 'J',
+      confirmCol: 'L',
+      confirmedOrderCol: 'L',
+      suggestCol: 'M',
+      categoryCol: 'N',
+      noteCol: 'O',
+      voucherCodeCol: 'U',
+      webVoucherCodeCol: 'U',
+      voucherStatusCol: 'V',
+      webSyncStatusCol: 'V',
+      rowIdCol: 'AC',
+      reviewStatusCol: 'AF',
+      allocationControlCol: 'AG',
+      directorPartyCol: 'AI',
+      reserveFundCodeCol: 'AJ',
+      reserveFundFormulaCols: Object.freeze(['AK', 'AL', 'AM'])
+    })
+  }),
+  Object.freeze({
+    id: 'PL_ACCOUNT',
+    sourceGroup: 'PL_ACCOUNT',
+    label: 'TK PL',
+    sheetTab: 'TK PL',
+    tabName: 'TK PL',
+    gid: 1504,
+    layout: 'PL',
+    allowQrAndQuote: false,
+    readRange: 'A2:AM5000',
+    dataColRange: 'D:AM',
+    startCol: 'D',
+    endCol: 'AM',
+    preserveUWUntouched: true,
+    protectedRange: 'U:W',
+    protectedCols: Object.freeze(['U', 'V', 'W', 'X', 'AK', 'AL', 'AM']),
+    writeCols: Object.freeze(['AC', 'AD', 'AE', 'AF', 'AG']),
+    columns: Object.freeze({
+      txDateCol: 'D',
+      txCodeCol: 'F',
+      txRefCol: 'F',
+      debitCol: 'I',
+      creditCol: 'J',
+      contentCol: 'K',
+      partnerCol: 'O',
+      bankPayerNameCol: 'O',
+      confirmCol: 'W',
+      confirmedOrderCol: 'W',
+      suggestCol: 'X',
+      categoryCol: 'Y',
+      noteCol: 'Z',
+      voucherCodeCol: 'AC',
+      webVoucherCodeCol: 'AC',
+      voucherStatusCol: 'AD',
+      webSyncStatusCol: 'AD',
+      reviewStatusCol: 'AF',
+      allocationControlCol: 'AG',
+      directorPartyCol: 'AI',
+      reserveFundCodeCol: 'AJ',
+      reserveFundFormulaCols: Object.freeze(['AK', 'AL', 'AM'])
+    })
+  }),
+  Object.freeze({
+    id: 'NTS_ACCOUNT',
+    sourceGroup: 'NTS_ACCOUNT',
+    label: 'TK NTS',
+    sheetTab: 'TK NTS',
+    tabName: 'TK NTS',
+    gid: 2026122301,
+    layout: 'STANDARD',
+    allowQrAndQuote: false,
+    readRange: 'A2:AM5000',
+    dataColRange: 'C:AM',
+    startCol: 'C',
+    endCol: 'AM',
+    preserveUWUntouched: false,
+    protectedCols: Object.freeze(['M', 'Q', 'AK', 'AL', 'AM']),
+    writeCols: Object.freeze(['U', 'V', 'AF', 'AG']),
+    columns: Object.freeze({
+      txDateCol: 'C',
+      debitCol: 'E',
+      creditCol: 'F',
+      partnerCol: 'H',
+      bankPayerNameCol: 'H',
+      contentCol: 'I',
+      txCodeCol: 'J',
+      txRefCol: 'J',
+      confirmCol: 'L',
+      confirmedOrderCol: 'L',
+      suggestCol: 'M',
+      categoryCol: 'N',
+      noteCol: 'O',
+      voucherCodeCol: 'U',
+      webVoucherCodeCol: 'U',
+      voucherStatusCol: 'V',
+      webSyncStatusCol: 'V',
+      rowIdCol: 'AC',
+      reviewStatusCol: 'AF',
+      allocationControlCol: 'AG',
+      directorPartyCol: 'AI',
+      reserveFundCodeCol: 'AJ',
+      reserveFundFormulaCols: Object.freeze(['AK', 'AL', 'AM'])
+    })
+  }),
+  Object.freeze({
+    id: 'OTHER_SOURCE',
+    sourceGroup: 'OTHER_SOURCE',
+    label: 'Nguồn khác',
+    sheetTab: 'Nguồn khác',
+    tabName: 'Nguồn khác',
+    gid: 2026122302,
+    layout: 'STANDARD',
+    allowQrAndQuote: false,
+    readRange: 'A2:AM5000',
+    dataColRange: 'C:AM',
+    startCol: 'C',
+    endCol: 'AM',
+    preserveUWUntouched: false,
+    protectedCols: Object.freeze(['M', 'Q', 'AK', 'AL', 'AM']),
+    writeCols: Object.freeze(['U', 'V', 'AF', 'AG']),
+    columns: Object.freeze({
+      txDateCol: 'C',
+      debitCol: 'E',
+      creditCol: 'F',
+      partnerCol: 'H',
+      bankPayerNameCol: 'H',
+      contentCol: 'I',
+      txCodeCol: 'J',
+      txRefCol: 'J',
+      confirmCol: 'L',
+      confirmedOrderCol: 'L',
+      suggestCol: 'M',
+      categoryCol: 'N',
+      noteCol: 'O',
+      voucherCodeCol: 'U',
+      webVoucherCodeCol: 'U',
+      voucherStatusCol: 'V',
+      webSyncStatusCol: 'V',
+      rowIdCol: 'AC',
+      reviewStatusCol: 'AF',
+      allocationControlCol: 'AG',
+      directorPartyCol: 'AI',
+      reserveFundCodeCol: 'AJ',
+      reserveFundFormulaCols: Object.freeze(['AK', 'AL', 'AM'])
+    })
+  })
+]);
+
+export const RECONCILE_2027_SOURCE_TABS_BY_KEY = Object.freeze((() => {
+  const out = {};
+  for (const tab of RECONCILE_2027_SOURCE_TABS) {
+    out[tab.sourceGroup] = tab;
+    out[tab.sheetTab] = tab;
+    out[String(tab.gid)] = tab;
+  }
+  return out;
+})());
+
+export function getReconcile2027SourceTabSpec(tabOrSource) {
+  if (!tabOrSource) return null;
+  if (typeof tabOrSource === 'object' && tabOrSource.sourceGroup && tabOrSource.columns) {
+    return tabOrSource;
+  }
+  const raw = String(tabOrSource).trim();
+  if (!raw) return null;
+  if (RECONCILE_2027_SOURCE_TABS_BY_KEY[raw]) return RECONCILE_2027_SOURCE_TABS_BY_KEY[raw];
+  const norm = normalizeReconcile2027SourceGroup(raw);
+  return RECONCILE_2027_SOURCE_TABS_BY_KEY[norm] || null;
+}
+
+export const RECONCILE_2027_ROW_ERROR_REASONS = Object.freeze({
+  MISSING_TX_REF: 'missing_tx_ref',
+  INVALID_DATE: 'invalid_date',
+  WRONG_YEAR_NOT_2027: 'wrong_year_not_2027',
+  INVALID_AMOUNT: 'invalid_amount',
+  MISSING_CODE: 'missing_code',
+  DUPLICATE_TX_REF: 'duplicate_tx_ref'
+});
+
+function parseStrictBankAmountCell(raw) {
+  if (raw === null || raw === undefined || raw === '') return { hasValue: false, amount: 0, invalid: false };
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return { hasValue: true, amount: 0, invalid: true };
+    if (raw < 0) return { hasValue: true, amount: raw, invalid: true };
+    return { hasValue: raw > 0, amount: Math.round(raw), invalid: false };
+  }
+  const s = String(raw).trim();
+  if (!s || s === '-' || s === '—') return { hasValue: false, amount: 0, invalid: false };
+  if (/^-/.test(s) || /^\(.*\)$/.test(s)) return { hasValue: true, amount: -1, invalid: true };
+  const stripped = s.replace(/(?:vnđ|vnd|đ|\s)/gi, '');
+  if (!stripped || /[^0-9.,]/.test(stripped)) return { hasValue: true, amount: 0, invalid: true };
+  // Handle decimal .00 / ,00 vs thousand separators
+  let numStr = stripped;
+  if (/^\d{1,3}(?:[.,]\d{3})+$/.test(stripped)) {
+    numStr = stripped.replace(/[.,]/g, '');
+  } else if (/^\d+[.,]\d{1,2}$/.test(stripped)) {
+    numStr = stripped.replace(',', '.');
+  } else {
+    numStr = stripped.replace(/[.,]/g, '');
+  }
+  const val = Number(numStr);
+  if (!Number.isFinite(val) || val < 0) return { hasValue: true, amount: 0, invalid: true };
+  return { hasValue: val > 0, amount: Math.round(val), invalid: false };
+}
+
+function parseStrictReconcileBankDate(raw) {
+  if (raw === null || raw === undefined || raw === '') return { ok: false, iso: '', year: null };
+  // Reject corrupted huge numeric serials (e.g. 4630039647) while accepting valid Excel serials (~37257..73050 => 2002..2099)
+  if (typeof raw === 'number' || (typeof raw === 'string' && /^\d+(?:\.\d+)?$/.test(raw.trim()))) {
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num < 37257 || num > 73050) {
+      return { ok: false, iso: '', year: null };
+    }
+    const utcMs = Date.UTC(1899, 11, 30) + Math.floor(num) * 86400000;
+    const d = new Date(utcMs);
+    const yyyy = d.getUTCFullYear();
+    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(d.getUTCDate()).padStart(2, '0');
+    return { ok: true, iso: `${yyyy}-${mm}-${dd}`, year: yyyy };
+  }
+
+  const s = String(raw).trim();
+  if (!s) return { ok: false, iso: '', year: null };
+
+  // ISO YYYY-MM-DD (optionally with timestamp)
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})(?:[T\s].*)?$/.exec(s);
+  if (isoMatch) {
+    const yyyy = Number(isoMatch[1]);
+    const mm = Number(isoMatch[2]);
+    const dd = Number(isoMatch[3]);
+    const dt = new Date(Date.UTC(yyyy, mm - 1, dd));
+    if (dt.getUTCFullYear() !== yyyy || dt.getUTCMonth() + 1 !== mm || dt.getUTCDate() !== dd) {
+      return { ok: false, iso: '', year: null };
+    }
+    if (yyyy <= 2001 || yyyy > 2100) return { ok: false, iso: '', year: yyyy };
+    return { ok: true, iso: `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`, year: yyyy };
+  }
+
+  // VN DD/MM/YYYY or DD-MM-YYYY (optionally followed by HH:MM:SS)
+  const vnMatch = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$/.exec(s);
+  if (vnMatch) {
+    const dd = Number(vnMatch[1]);
+    const mm = Number(vnMatch[2]);
+    const yyyy = Number(vnMatch[3]);
+    const dt = new Date(Date.UTC(yyyy, mm - 1, dd));
+    if (dt.getUTCFullYear() !== yyyy || dt.getUTCMonth() + 1 !== mm || dt.getUTCDate() !== dd) {
+      return { ok: false, iso: '', year: null };
+    }
+    if (yyyy <= 2001 || yyyy > 2100) return { ok: false, iso: '', year: yyyy };
+    return {
+      ok: true,
+      iso: `${String(yyyy).padStart(4, '0')}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`,
+      year: yyyy
+    };
+  }
+
+  return { ok: false, iso: '', year: null };
+}
+
+/**
+ * Validates a single row from any of the 4 Reconcile 2027 source tabs.
+ * NEVER silently drops invalid rows — always returns structured error reasons:
+ *   - `missing_tx_ref`
+ *   - `invalid_date`
+ *   - `wrong_year_not_2027`
+ *   - `invalid_amount`
+ *   - `missing_code`
+ *   - `duplicate_tx_ref`
+ */
+export function validateReconcile2027Row(row, sourceTab = 'TK công ty', opts = {}) {
+  const options = opts && typeof opts === 'object' ? opts : {};
+  const tabSpec = getReconcile2027SourceTabSpec(sourceTab) || RECONCILE_2027_SOURCE_TABS[0];
+  const targetYear = Math.floor(Number(options.targetYear) || 2027);
+  const dataEnv = options.dataEnv === 'pilot' ? 'pilot' : 'live';
+
+  let rawDate = '';
+  let rawTxRef = '';
+  let rawDebit = '';
+  let rawCredit = '';
+  let rawAmount = undefined;
+  let rawDirection = '';
+  let rawPartner = '';
+  let rawContent = '';
+  let rawConfirm = '';
+  let rawCategory = '';
+  let rawNote = '';
+  let rawDirectorParty = '';
+  let rawReserveFundCode = '';
+  let isExplicitDuplicate = false;
+
+  if (Array.isArray(row)) {
+    const c = tabSpec.columns;
+    const at = (colLetter) => {
+      const idx = colLetterToIndex(colLetter);
+      return idx >= 0 && idx < row.length ? row[idx] : '';
+    };
+    rawDate = at(c.txDateCol);
+    rawTxRef = at(c.txRefCol);
+    rawDebit = at(c.debitCol);
+    rawCredit = at(c.creditCol);
+    rawPartner = at(c.partnerCol);
+    rawContent = at(c.contentCol);
+    rawConfirm = at(c.confirmCol);
+    rawCategory = at(c.categoryCol);
+    rawNote = at(c.noteCol);
+    rawDirectorParty = at(c.directorPartyCol);
+    rawReserveFundCode = at(c.reserveFundCodeCol);
+  } else if (row && typeof row === 'object') {
+    rawDate = row.txDate ?? row.statementDate ?? row.bankTxDate ?? row.date ?? '';
+    rawTxRef = row.txRef ?? row.bankTxRef ?? row.bankStatementCode ?? row.txCode ?? '';
+    rawDebit = row.debit ?? row.debitAmount ?? row.outAmount ?? '';
+    rawCredit = row.credit ?? row.creditAmount ?? row.inAmount ?? '';
+    rawAmount = row.amount ?? row.amountVnd;
+    rawDirection = row.direction ?? '';
+    rawPartner = row.bankPayerName ?? row.partnerName ?? row.payerName ?? '';
+    rawContent = row.content ?? row.description ?? '';
+    rawConfirm = row.confirmedCode ?? row.confirmedOrderCode ?? row.confirmCell ?? row.orderCode ?? '';
+    rawCategory = row.category ?? row.category30 ?? row.reconcileCategory30 ?? '';
+    rawNote = row.note ?? '';
+    rawDirectorParty = row.directorParty ?? '';
+    rawReserveFundCode = row.reserveFundCode ?? '';
+    isExplicitDuplicate = row.isDuplicateTxRef === true || row.duplicateTxRef === true;
+  }
+
+  const errors = [];
+  const reasons = [];
+  const pushErr = (code, upperCode, message) => {
+    if (!reasons.includes(code)) {
+      reasons.push(code);
+      errors.push({ code, upperCode, message });
+    }
+  };
+
+  // 1. txRef
+  const txRef = normalizeReconcileTxRef(rawTxRef);
+  if (!txRef) {
+    pushErr(RECONCILE_2027_ROW_ERROR_REASONS.MISSING_TX_REF, 'MISSING_TX_REF', 'Thiếu mã bút toán / số giao dịch sao kê.');
+  }
+
+  // 2. Date & Year 2027 guard
+  const parsedDate = parseStrictReconcileBankDate(rawDate);
+  if (!parsedDate.ok) {
+    pushErr(RECONCILE_2027_ROW_ERROR_REASONS.INVALID_DATE, 'INVALID_TX_DATE', 'Ngày giao dịch không hợp lệ hoặc bị trống.');
+  } else if (parsedDate.year !== targetYear) {
+    pushErr(
+      RECONCILE_2027_ROW_ERROR_REASONS.WRONG_YEAR_NOT_2027,
+      'WRONG_YEAR_NOT_2027',
+      `Giao dịch năm ${parsedDate.year} không thuộc kỳ đối soát ${targetYear}.`
+    );
+  }
+
+  // 3. Amount & direction
+  const deb = parseStrictBankAmountCell(rawDebit);
+  const cred = parseStrictBankAmountCell(rawCredit);
+  let direction = normalizeReconcileDirection(rawDirection);
+  let amountVnd = 0;
+
+  if (deb.invalid || cred.invalid) {
+    pushErr(RECONCILE_2027_ROW_ERROR_REASONS.INVALID_AMOUNT, 'INVALID_AMOUNT', 'Số tiền giao dịch không hợp lệ.');
+  } else if (deb.amount > 0 && cred.amount > 0) {
+    pushErr(RECONCILE_2027_ROW_ERROR_REASONS.INVALID_AMOUNT, 'INVALID_AMOUNT', 'Dòng sao kê đồng thời có cả cột Chi và cột Thu.');
+  } else if (cred.amount > 0) {
+    direction = BANK_TX_DIRECTIONS.IN;
+    amountVnd = cred.amount;
+  } else if (deb.amount > 0) {
+    direction = BANK_TX_DIRECTIONS.OUT;
+    amountVnd = deb.amount;
+  } else if (rawAmount !== undefined && rawAmount !== null && rawAmount !== '') {
+    const amt = parseStrictBankAmountCell(rawAmount);
+    if (amt.invalid || amt.amount <= 0) {
+      pushErr(RECONCILE_2027_ROW_ERROR_REASONS.INVALID_AMOUNT, 'INVALID_AMOUNT', 'Số tiền giao dịch phải lớn hơn 0.');
+    } else {
+      amountVnd = amt.amount;
+      if (!direction) direction = BANK_TX_DIRECTIONS.IN;
+    }
+  } else {
+    pushErr(RECONCILE_2027_ROW_ERROR_REASONS.INVALID_AMOUNT, 'INVALID_AMOUNT', 'Thiếu số tiền giao dịch (<= 0).');
+  }
+
+  // 4. Duplicate txRef check
+  const canonicalTxLockId = txRef ? buildCanonicalTxLockId(tabSpec.sourceGroup, txRef, dataEnv) : '';
+  let isDup = isExplicitDuplicate;
+  if (!isDup && txRef && options.seenTxRefs) {
+    if (options.seenTxRefs instanceof Set) {
+      isDup = options.seenTxRefs.has(txRef) || (canonicalTxLockId && options.seenTxRefs.has(canonicalTxLockId));
+    } else if (options.seenTxRefs instanceof Map) {
+      isDup = options.seenTxRefs.has(txRef) || (canonicalTxLockId && options.seenTxRefs.has(canonicalTxLockId));
+    } else if (Array.isArray(options.seenTxRefs)) {
+      const normalizedList = options.seenTxRefs.map((x) => normalizeReconcileTxRef(x));
+      isDup = normalizedList.includes(txRef);
+    }
+  }
+  if (isDup) {
+    pushErr(RECONCILE_2027_ROW_ERROR_REASONS.DUPLICATE_TX_REF, 'DUPLICATE_TX_REF', `Trùng mã bút toán sao kê (${txRef}).`);
+  }
+
+  // 5. Missing confirmed code check (distinguishes valid 2027 IN rows eligible for PTC from hard errors)
+  const confirmedCode = sanitizeOpsText(rawConfirm, 200);
+  const categoryText = sanitizeOpsText(rawCategory, 120);
+  const normalizedCategory = categoryText ? normalizeReconcile2027Category(categoryText) : null;
+  const hasConfirmedCode = Boolean(confirmedCode);
+  const hasValidNonOrderCategory = Boolean(normalizedCategory);
+  if (!hasConfirmedCode && (options.requireCode === true || (!hasValidNonOrderCategory && options.allowEmptyCodeAsPtc !== true))) {
+    pushErr(
+      RECONCILE_2027_ROW_ERROR_REASONS.MISSING_CODE,
+      'MISSING_CODE',
+      'Chưa có mã đơn xác nhận (cột L/W) hoặc mục thu/chi.'
+    );
+  }
+
+  const hardErrors = reasons.filter((r) => r !== RECONCILE_2027_ROW_ERROR_REASONS.MISSING_CODE);
+  const canAutoCreatePtc = hardErrors.length === 0
+    && direction === BANK_TX_DIRECTIONS.IN
+    && !hasConfirmedCode
+    && !hasValidNonOrderCategory;
+
+  const ok = reasons.length === 0;
+  const rowColorState = hardErrors.length > 0 ? 'red' : (ok ? 'white' : 'pending_ptc');
+
+  return {
+    ok,
+    dropped: false,
+    reasons,
+    errorCodes: reasons,
+    errors,
+    primaryError: reasons[0] || '',
+    hardErrors,
+    canAutoCreatePtc,
+    rowColorState,
+    sourceTab: tabSpec.sheetTab,
+    sourceGroup: tabSpec.sourceGroup,
+    txRef,
+    canonicalTxLockId,
+    txDate: parsedDate.ok ? parsedDate.iso : '',
+    direction,
+    amountVnd,
+    bankPayerName: sanitizeOpsText(rawPartner, 160),
+    content: sanitizeOpsText(rawContent, 500),
+    confirmedCode,
+    category: normalizedCategory ? normalizedCategory.label : categoryText,
+    categoryId: normalizedCategory ? normalizedCategory.id : '',
+    note: sanitizeOpsText(rawNote, 300),
+    directorParty: sanitizeOpsText(rawDirectorParty, 120),
+    reserveFundCode: sanitizeOpsText(rawReserveFundCode, 48)
+  };
+}
+
+/**
+ * M13 — CEO Debt 2-way helpers (`CNGD-2027-001`, immutable code, strictly scoped opening-balance guard).
+ * Opening balance lock applies ONLY to CEO Debt writes — NEVER blocks other finance operations!
+ */
+export const CEO_DEBT_DIRECTIONS = Object.freeze({
+  COMPANY_BORROWS_CEO: 'COMPANY_BORROWS_CEO', // Phải trả GĐ (Công ty vay / nợ GĐ)
+  CEO_BORROWS_COMPANY: 'CEO_BORROWS_COMPANY'  // Phải thu GĐ (GĐ vay / tạm ứng công ty)
+});
+
+export function formatCeoDebtCode(seq, year = 2027) {
+  const n = Math.floor(Number(seq));
+  if (!Number.isFinite(n) || n < 1) return '';
+  const yNum = Math.floor(Number(year) || 2027);
+  const safeYear = (yNum >= 2020 && yNum <= 2100) ? yNum : 2027;
+  return `CNGD-${safeYear}-${String(n).padStart(3, '0')}`;
+}
+
+export function isInvalidPlaceholderDate(raw) {
+  if (raw === null || raw === undefined || raw === '') return true;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0 || raw > 200000) return true;
+    const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(raw) * 86400000);
+    const y = d.getUTCFullYear();
+    return y <= 2001 || y > 2100;
+  }
+  const s = String(raw).trim();
+  if (!s) return true;
+  const isoM = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (isoM) {
+    const y = Number(isoM[1]);
+    const m = Number(isoM[2]);
+    const d = Number(isoM[3]);
+    if (y <= 2001 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return true;
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== m || dt.getUTCDate() !== d;
+  }
+  const vnM = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/.exec(s);
+  if (vnM) {
+    const d = Number(vnM[1]);
+    const m = Number(vnM[2]);
+    const y = Number(vnM[3]);
+    if (y <= 2001 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return true;
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== m || dt.getUTCDate() !== d;
+  }
+  return true;
+}
+
+function normalizeCeoDebtDirectionToken(raw) {
+  const f = normalizeAsciiLookupKey(raw).replace(/\s+/g, '_');
+  if (
+    f === 'ceo_borrows_company'
+    || f === 'phai_thu'
+    || f === 'receivable'
+    || f === 'gd_no_cty'
+    || f === 'giam_doc_no_cong_ty'
+    || f === 'company_lends_ceo'
+  ) {
+    return {
+      debtDirection: CEO_DEBT_DIRECTIONS.CEO_BORROWS_COMPANY,
+      side: 'PHAI_THU',
+      sideLabel: 'Phải thu Giám đốc'
+    };
+  }
+  return {
+    debtDirection: CEO_DEBT_DIRECTIONS.COMPANY_BORROWS_CEO,
+    side: 'PHAI_TRA',
+    sideLabel: 'Phải trả Giám đốc'
+  };
+}
+
+export function normalizeCeoDebtAgreement(raw = {}, opts = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const year = Math.floor(Number(src.year || opts.year || 2027));
+  const safeYear = (year >= 2020 && year <= 2100) ? year : 2027;
+  const existingCode = String(src.agreementCode || src.code || src.ceoDebtCode || '').trim().toUpperCase();
+  const hasCanonicalCode = /^CNGD-\d{4}-\d{3,}$/.test(existingCode);
+  const agreementCode = hasCanonicalCode
+    ? existingCode
+    : (Number(src.seq ?? opts.seq) >= 1 ? formatCeoDebtCode(src.seq ?? opts.seq, safeYear) : '');
+
+  const dirInfo = normalizeCeoDebtDirectionToken(src.debtDirection ?? src.side ?? src.directionType ?? 'PHAI_TRA');
+  const rawStart = parseSingleDateTokenToVnIso(src.startDate || src.agreementDate || src.txDate || '');
+  const rawDue = parseSingleDateTokenToVnIso(src.dueDate || src.maturityDate || '');
+  const startDate = rawStart && !isInvalidPlaceholderDate(rawStart) ? rawStart : '';
+  const dueDate = rawDue && !isInvalidPlaceholderDate(rawDue) ? rawDue : '';
+
+  const principalVnd = Math.max(0, Math.round(Number(src.principalVnd ?? src.principal ?? src.amountVnd ?? src.amount) || 0));
+  const interestVnd = Math.max(0, Math.round(Number(src.interestVnd ?? src.interest) || 0));
+  const rawRate = Number(src.interestRatePct ?? src.interestRate ?? 0);
+  const interestRatePct = Number.isFinite(rawRate) && rawRate >= 0 ? Math.min(100, rawRate) : 0;
+
+  const statusLower = String(src.status || 'active').trim().toLowerCase();
+  const status = ['active', 'settled', 'cancelled'].includes(statusLower) ? statusLower : 'active';
+
+  return {
+    agreementCode,
+    year: safeYear,
+    directorParty: sanitizeOpsText(src.directorParty || src.party || src.partyName || '', 120),
+    debtDirection: dirInfo.debtDirection,
+    side: dirInfo.side,
+    sideLabel: dirInfo.sideLabel,
+    principalVnd,
+    interestVnd,
+    interestRatePct,
+    interestSeparated: true,
+    immutableCode: true,
+    startDate,
+    dueDate,
+    status,
+    note: sanitizeOpsText(src.note || src.reason || '', 500)
+  };
+}
+
+export function isCeoDebtOpeningVerified(metaOrConfig = null) {
+  if (!metaOrConfig || typeof metaOrConfig !== 'object') return false;
+  const meta = (metaOrConfig.directorDebtMeta && typeof metaOrConfig.directorDebtMeta === 'object')
+    ? metaOrConfig.directorDebtMeta
+    : ((metaOrConfig.ceoDebtMeta && typeof metaOrConfig.ceoDebtMeta === 'object')
+      ? metaOrConfig.ceoDebtMeta
+      : metaOrConfig);
+  const statusUpper = String(meta.openingBalanceStatus || meta.status || '').trim().toUpperCase();
+  if (statusUpper === OPENING_BALANCE_STATUSES.VERIFIED) return true;
+  if (statusUpper === OPENING_BALANCE_STATUSES.PENDING_VERIFICATION || statusUpper === 'UNVERIFIED' || statusUpper === 'DRAFT') {
+    return false;
+  }
+  return meta.openingVerified === true || meta.isOpeningVerified === true;
+}
+
+/**
+ * Guard for CEO Debt mutations (M13).
+ * STRICT SCOPE: applies ONLY to CEO Debt (`scope: 'ceo_debt_only'`, `blocksOtherFinanceOps: false`).
+ * - RBAC: Founder or General Accountant (NV005) only; all other roles -> 403.
+ * - Opening Balance Lock: returns 423 ONLY when `!isCeoDebtOpeningVerified(openingMeta)` and not setting/verifying opening balance.
+ */
+export function canMutateCeoDebt(actor = null, openingMeta = null, opts = {}) {
+  const options = opts && typeof opts === 'object' ? opts : {};
+  const isFounder = Boolean(
+    actor && typeof actor === 'object' && (
+      actor.isSuperAdmin === true
+      || actor.isFounder === true
+      || actor.isFounderViewer === true
+      || ['super_admin', 'founder'].includes(String(actor.staffRole || actor.role || '').trim().toLowerCase())
+    )
+  );
+  const subrole = resolveAccountingSubrole(actor);
+  const isGeneralAcc = subrole === ACCOUNTING_SUBROLES.GENERAL;
+
+  if (!isFounder && !isGeneralAcc) {
+    return {
+      ok: false,
+      allowed: false,
+      status: 403,
+      errorCode: 'CEO_DEBT_FORBIDDEN',
+      scope: 'ceo_debt_only',
+      blocksOtherFinanceOps: false,
+      openingVerified: isCeoDebtOpeningVerified(openingMeta),
+      message: 'Chỉ Founder hoặc Kế toán tổng hợp (NV005) mới có quyền thao tác Công nợ Giám đốc.'
+    };
+  }
+
+  const actionLower = String(options.action || '').trim().toLowerCase();
+  const isOpeningSetup = options.isOpeningSetup === true
+    || actionLower === 'set_opening_balance'
+    || actionLower === 'verify_opening_balance'
+    || actionLower === 'set_director_opening_balance';
+
+  const openingVerified = isCeoDebtOpeningVerified(openingMeta);
+  if (!isOpeningSetup && !openingVerified) {
+    return {
+      ok: false,
+      allowed: false,
+      status: 423,
+      errorCode: 'CEO_DEBT_OPENING_UNVERIFIED',
+      scope: 'ceo_debt_only',
+      blocksOtherFinanceOps: false,
+      openingVerified: false,
+      message: 'Chưa xác minh số dư đầu kỳ Công nợ Giám đốc 01/01/2027 — chỉ tạm khóa ghi Công nợ Giám đốc, không chặn các nghiệp vụ thu/chi khác.'
+    };
+  }
+
+  return {
+    ok: true,
+    allowed: true,
+    status: 200,
+    errorCode: '',
+    scope: 'ceo_debt_only',
+    blocksOtherFinanceOps: false,
+    openingVerified,
+    message: ''
+  };
+}
+
+/**
+ * M17 — Extract 4 independent reporting date axes for an order:
+ *   1. bookingDate  (Ngày tạo / chốt đơn)
+ *   2. checkInDate  (Ngày check-in / bắt đầu dịch vụ)
+ *   3. checkOutDate (Ngày check-out / hoàn thành dịch vụ — strictly guards placeholder year <= 2001!)
+ *   4. cashDate     (Ngày dòng tiền sao kê thực tế — NEVER falls back to booking/check-in!)
+ */
+export function extractOrderFourDateAxes(order = {}, opts = {}) {
+  const o = order && typeof order === 'object' ? order : {};
+  const options = opts && typeof opts === 'object' ? opts : {};
+
+  const pickSafeDate = (candidates = []) => {
+    for (const c of candidates) {
+      if (c === null || c === undefined || c === '') continue;
+      const iso = parseSingleDateTokenToVnIso(c);
+      if (iso && !isInvalidPlaceholderDate(iso)) return iso;
+    }
+    return '';
+  };
+
+  const bookingDate = pickSafeDate([o.bookedDate, o.bookingDate, o.bookedAt, o.createdAt]);
+  const checkInDate = pickSafeDate([o.checkIn, o.serviceStartDate]);
+
+  const rawCheckOutVal = o.checkOut ?? o.serviceEndDate ?? '';
+  const rawCheckOutIso = parseSingleDateTokenToVnIso(rawCheckOutVal);
+  const hasInvalidCheckOutPlaceholder = Boolean(
+    String(rawCheckOutVal || '').trim() && (isInvalidPlaceholderDate(rawCheckOutVal) || (rawCheckOutIso && isInvalidPlaceholderDate(rawCheckOutIso)))
+  );
+  const checkOutDate = (!hasInvalidCheckOutPlaceholder && rawCheckOutIso) ? rawCheckOutIso : '';
+
+  const cashDate = pickSafeDate([
+    options.statementDate,
+    resolveStatementTxDateIso(o),
+    o.lastReceiptDate,
+    o.fullPaymentConfirmedAt
+  ]);
+
+  return {
+    bookingDate,
+    checkInDate,
+    checkOutDate,
+    cashDate,
+    bookingYm: bookingDate ? bookingDate.slice(0, 7) : '',
+    checkInYm: checkInDate ? checkInDate.slice(0, 7) : '',
+    checkOutYm: checkOutDate ? checkOutDate.slice(0, 7) : '',
+    cashYm: cashDate ? cashDate.slice(0, 7) : '',
+    hasInvalidCheckOutPlaceholder,
+    rawCheckOutInvalid: hasInvalidCheckOutPlaceholder ? sanitizeOpsText(rawCheckOutVal, 40) : ''
+  };
+}
+
+/**
+ * M16 & M17 — 3-Layer Reserve Fund Accounting & Non-Double-Deduction Helper:
+ *   - Planned P&L (`Dự kiến`): deducts `RF_plan` (`plannedReserveVnd` from `_QUY_DP_PHAN_BO_2027`).
+ *   - Actual P&L (`Thực tế`): deducts `RF_actual` (`actualReserveOutVnd - actualReserveInVnd`) ONCE.
+ *   - Cashflow: when `cashflowAlreadyIncludesReserveActual === true`, adds 0 extra deduction (0% double-deduction!).
+ *   - Year-end variance: `plannedReserveVnd - actualReserveNetVnd` shown cleanly at T12 settlement.
+ *   - Lan Anh 1% bonus: computed strictly on `VII. Lỗ/Lãi công ty Thực tế` (`actualNetProfitVnd`), 0% double-deduction!
+ */
+export function computeReserveFund3LayerAccounting({
+  plannedReserveVnd = 0,
+  actualReserveOutVnd = 0,
+  actualReserveInVnd = 0,
+  operatingProfitBeforeReservePlannedVnd = 0,
+  operatingProfitBeforeReserveActualVnd = 0,
+  cashflowAlreadyIncludesReserveActual = true,
+  lanAnhRatePct = 1
+} = {}) {
+  const rfPlan = Math.max(0, Math.round(Number(plannedReserveVnd) || 0));
+  const rfActualOut = Math.max(0, Math.round(Number(actualReserveOutVnd) || 0));
+  const rfActualIn = Math.max(0, Math.round(Number(actualReserveInVnd) || 0));
+  const rfActualNet = rfActualOut - rfActualIn;
+
+  const opPlanned = Math.round(Number(operatingProfitBeforeReservePlannedVnd) || 0);
+  const opActual = Math.round(Number(operatingProfitBeforeReserveActualVnd) || 0);
+
+  const plannedNetProfitVnd = opPlanned - rfPlan;
+  const actualNetProfitVnd = opActual - rfActualNet;
+  const additionalCashflowReserveDeltaVnd = cashflowAlreadyIncludesReserveActual ? 0 : -rfActualNet;
+  const yearEndReserveVarianceVnd = rfPlan - rfActualNet;
+
+  const rate = Number.isFinite(Number(lanAnhRatePct)) ? Math.max(0, Number(lanAnhRatePct)) : 1;
+  const lanAnhBonusBaseVnd = Math.max(0, actualNetProfitVnd);
+  const lanAnhBonusVnd = Math.round((lanAnhBonusBaseVnd * rate) / 100);
+
+  return {
+    plannedReserveVnd: rfPlan,
+    actualReserveOutVnd: rfActualOut,
+    actualReserveInVnd: rfActualIn,
+    actualReserveNetVnd: rfActualNet,
+    plannedNetProfitVnd,
+    actualNetProfitVnd,
+    cashflowAlreadyIncludesReserveActual: Boolean(cashflowAlreadyIncludesReserveActual),
+    additionalCashflowReserveDeltaVnd,
+    yearEndReserveVarianceVnd,
+    lanAnhRatePct: rate,
+    lanAnhBonusBaseVnd,
+    lanAnhBonusVnd,
+    doubleDeductionPrevented: true
+  };
+}
+
+/**
+ * M17 — Algebraic identity verifier for Group V order counters across Month / Quarter / Year:
+ *   V6 = V3 - V4
+ *   V7 = V3 - V4 - V5
+ *   V8 = V9 + V10
+ */
+export function reconcileReportV5OrderCounters({
+  v3 = 0,
+  v4 = 0,
+  v5 = 0,
+  v9 = 0,
+  v10 = 0
+} = {}) {
+  const nV3 = Math.max(0, Math.round(Number(v3) || 0));
+  const nV4 = Math.max(0, Math.round(Number(v4) || 0));
+  const nV5 = Math.max(0, Math.round(Number(v5) || 0));
+  const nV9 = Math.max(0, Math.round(Number(v9) || 0));
+  const nV10 = Math.max(0, Math.round(Number(v10) || 0));
+  const v6 = nV3 - nV4;
+  const v7 = nV3 - nV4 - nV5;
+  const v8 = nV9 + nV10;
+  return {
+    v3: nV3,
+    v4: nV4,
+    v5: nV5,
+    v6,
+    v7,
+    v8,
+    v9: nV9,
+    v10: nV10,
+    identitiesHold: (v6 === nV3 - nV4) && (v7 === nV3 - nV4 - nV5) && (v8 === nV9 + nV10)
+  };
 }

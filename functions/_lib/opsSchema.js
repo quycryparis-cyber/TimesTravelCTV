@@ -1416,6 +1416,16 @@ const CUSTOMER_SOURCE_SHORT_REV = Object.freeze({
   f: 'fanpage',
   z: 'zalo_oa'
 });
+const CUSTOMER_TYPE_SHORT_MAP = Object.freeze({
+  CTV: 'C',
+  AGENCY: 'A',
+  RETAIL: 'R'
+});
+const CUSTOMER_TYPE_SHORT_REV = Object.freeze({
+  C: 'CTV',
+  A: 'AGENCY',
+  R: 'RETAIL'
+});
 const COMMENT_EDIT_SHORT_MAP = Object.freeze({ open: 'O', submitted_recheck: 'S', resolved: 'R' });
 const COMMENT_EDIT_SHORT_REV = Object.freeze({ O: 'open', S: 'submitted_recheck', R: 'resolved' });
 const INDEX_UTF8_ENC = new TextEncoder();
@@ -1647,35 +1657,67 @@ export function encodeOrderIndexEntry(order = {}) {
     entry.sr = CUSTOMER_SOURCE_SHORT_MAP[ordSrcKey];
   }
 
-  // Hard UTF-8 <= 335B cap guard (trims non-key display text gracefully on worst-case multi-byte Vietnamese)
-  // v6.11.65 (Item #10b): keep entry.sn up to 36 chars so full Vietnamese sales names (e.g. "Nguyễn Thị Ngọc") are never truncated.
+  // v6.11.77 (M23): Protected 1-char customerType ('C'=CTV, 'A'=AGENCY, 'R'=RETAIL) — NEVER stripped!
+  const rawCustType = String(order.customerType || '').trim();
+  if (rawCustType) {
+    const normCt = normalizeCustomerTypeV6812(rawCustType);
+    if (CUSTOMER_TYPE_SHORT_MAP[normCt]) {
+      entry.ct = CUSTOMER_TYPE_SHORT_MAP[normCt];
+    }
+  }
+
+  // Hard UTF-8 <= 335B cap guard (v6.11.77 M23):
+  // - NEVER strips `ct`, `pd`, `sr`
+  // - Preserves `svc` >= 20-28 chars & `ctv` >= 14-20 chars (ZERO 6-char slash like "KOI RE" / "Ngọc B")
+  // - Drops secondary fields (`at`/`ph`/`ls`/`cd`/`sc`) first so `sn` fits when possible,
+  //   then drops `sn` (36B, RAM-hydrated) if still > 335B so `ct`/`svc`/`ctv` stay intact!
   let serialized = JSON.stringify(entry);
   if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
-    entry.svc = sanitizeOpsText(entry.svc || '', 18);
-    entry.g = sanitizeOpsText(entry.g || '', 18);
-    if (entry.ctv) entry.ctv = sanitizeOpsText(entry.ctv, 10);
-    entry.sn = sanitizeOpsText(entry.sn || '', 36);
-    serialized = JSON.stringify(entry);
-  }
-  if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
     if (entry.at) delete entry.at;
-    if (entry.ctv) entry.ctv = sanitizeOpsText(entry.ctv, 6);
-    entry.svc = sanitizeOpsText(entry.svc || '', 12);
-    entry.g = sanitizeOpsText(entry.g || '', 12);
+    entry.g = sanitizeOpsText(entry.g || '', 20);
+    entry.svc = sanitizeOpsText(entry.svc || '', 28);
+    if (entry.ctv) entry.ctv = sanitizeOpsText(entry.ctv, 18);
     serialized = JSON.stringify(entry);
   }
   if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
-    delete entry.ctv;
-    delete entry.ph;
-    delete entry.cd;
-    delete entry.ls;
-    delete entry.sn;
-    entry.svc = sanitizeOpsText(entry.svc || '', 6);
+    if (entry.ph) delete entry.ph;
+    if (entry.ls) delete entry.ls;
+    entry.g = sanitizeOpsText(entry.g || '', 16);
+    entry.svc = sanitizeOpsText(entry.svc || '', 26);
+    if (entry.ctv) entry.ctv = sanitizeOpsText(entry.ctv, 16);
+    serialized = JSON.stringify(entry);
+  }
+  if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
+    if (entry.cd) delete entry.cd;
+    if (entry.sc) delete entry.sc;
+    entry.g = sanitizeOpsText(entry.g || '', 14);
+    entry.svc = sanitizeOpsText(entry.svc || '', 24);
+    if (entry.ctv) entry.ctv = sanitizeOpsText(entry.ctv, 16);
+    serialized = JSON.stringify(entry);
+  }
+  if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
+    // Drop `sn` (36B) when needed — salesName is hydrated from RAM staff directory
+    if (entry.sn) delete entry.sn;
+    entry.g = sanitizeOpsText(entry.g || '', 12);
+    entry.svc = sanitizeOpsText(entry.svc || '', 22);
+    if (entry.ctv) entry.ctv = sanitizeOpsText(entry.ctv, 14);
+    serialized = JSON.stringify(entry);
+  }
+  if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
+    if (entry.ho) delete entry.ho;
+    entry.g = sanitizeOpsText(entry.g || '', 8);
+    entry.svc = sanitizeOpsText(entry.svc || '', 20);
+    if (entry.ctv) entry.ctv = sanitizeOpsText(entry.ctv, 14);
+    serialized = JSON.stringify(entry);
+  }
+  if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
+    // Extreme multi-byte fallback: keep `ct` protected, drop `ctv` only as last resort before `svc`
+    if (entry.ctv) delete entry.ctv;
     entry.g = sanitizeOpsText(entry.g || '', 6);
     serialized = JSON.stringify(entry);
   }
   if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
-    delete entry.svc;
+    entry.svc = sanitizeOpsText(entry.svc || '', 12);
     entry.g = sanitizeOpsText(entry.g || '', 3);
     serialized = JSON.stringify(entry);
   }
@@ -1716,6 +1758,7 @@ export function decodeOrderIndexEntry(raw) {
     : [];
   const customerSource = CUSTOMER_SOURCE_SHORT_REV[e.sr] || '';
   const customerSourceLabel = customerSource ? (CRM_CUSTOMER_SOURCE_LABELS[customerSource] || '') : '';
+  const customerType = CUSTOMER_TYPE_SHORT_REV[e.ct] || '';
   return {
     orderCode: e.c,
     orderType: typeMap[e.t] || OPS_ORDER_TYPES.BOOKING,
@@ -1724,6 +1767,7 @@ export function decodeOrderIndexEntry(raw) {
     guestRepName: e.g || '',
     guestPhone: e.ph || '',
     ctvName: e.ctv || '',
+    customerType,
     customerSource,
     customerSourceLabel,
     salesEmail: e.s || '',
@@ -6989,4 +7033,210 @@ export function isProtectedReconcile2027BankCol(tabOrGroupOrGid, colLetter) {
  */
 export function isRecordTestData(rec) {
   return Boolean(rec && typeof rec === 'object' && (rec.isTestData === true || rec.isAcceptanceTest === true));
+}
+
+/* ============================================================================
+ * v6.11.77 (Thẻ 36 — Wave 0 Shared Contracts: M10, M18, M19, M23)
+ *   - validateMandatoryCustomerSource (strict 6-source guard, rejects blank/empty)
+ *   - canActorSaveKpiTargets (Founder + NV005 Lan Anh KTTH; commission policy remains Founder-only)
+ *   - supplierCodeHistory & codeConflictAlert additive Zero-Wipe helpers
+ * ============================================================================ */
+
+/**
+ * M18: Strictly validates `customerSource` against the 6 allowed canonical sources:
+ *   company, personal, online_web, tiktok, fanpage, zalo_oa.
+ * Rejects empty/blank with CUSTOMER_SOURCE_REQUIRED and unrecognized/legacy `'all'`/`'outside_web'`
+ * with INVALID_CUSTOMER_SOURCE.
+ */
+export function validateMandatoryCustomerSource(source) {
+  const raw = String(source ?? '').trim();
+  if (!raw) {
+    return {
+      ok: false,
+      key: '',
+      label: '',
+      status: 400,
+      error: 'CUSTOMER_SOURCE_REQUIRED',
+      errorCode: 'CUSTOMER_SOURCE_REQUIRED',
+      message: 'Vui lòng chọn Nguồn khách (bắt buộc chọn 1 trong 6 nguồn chuẩn).'
+    };
+  }
+  const key = getStrictOrderCustomerSourceKey(raw);
+  if (!key || !VALID_ORDER_CUSTOMER_SOURCE_KEYS.includes(key)) {
+    return {
+      ok: false,
+      key: '',
+      label: '',
+      status: 400,
+      error: 'INVALID_CUSTOMER_SOURCE',
+      errorCode: 'INVALID_CUSTOMER_SOURCE',
+      message: 'Nguồn khách không hợp lệ. Vui lòng chọn 1 trong 6 nguồn chuẩn.'
+    };
+  }
+  return {
+    ok: true,
+    key,
+    label: CRM_CUSTOMER_SOURCE_LABELS[key] || '',
+    status: 200,
+    error: '',
+    errorCode: '',
+    message: ''
+  };
+}
+
+/**
+ * M10 (Chốt A): Allows BOTH Founder AND NV005 (Lan Anh / General Accountant KTTH)
+ * to edit, copy, and save monthly KPI targets while keeping commission policy config Founder-only.
+ */
+export function canActorSaveKpiTargets(actor, opts = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.active === false || actor.departed === true) return false;
+  if (canActorActAsFounder(actor)) return true;
+  if (isLanAnhGeneralAccountant(actor, opts)) return true;
+
+  // Also allow explicit active General Accountant (accountant_general) when not in read-only persona preview
+  const isBlockedPersona = Boolean(
+    (actor.pilotPersonaActive && !(actor.isPilotInteractiveTest === true && actor.isPersonaReadOnly === false && (actor.pilotPersonaActive === 'accountant' || actor.pilotPersonaActive === 'accountant_general')))
+    || actor.isPersonaPreview === true
+    || actor.isPersonaReadOnly === true
+  );
+  if (isBlockedPersona) return false;
+  if (actor.isTaxAccountant === true || actor.isPaymentAccountant === true || actor.isCeo === true || actor.isCtv === true) {
+    return false;
+  }
+  const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+  if (perms.revokeGeneralAccountant === true || perms.ops_vat_only === true || perms.col_BK === true || perms.ops_payment_only === true || perms.col_BL === true) {
+    return false;
+  }
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const subrole = String(actor.accountingSubrole || '').trim().toLowerCase();
+  const staffId = String(actor.staffId || actor.staffCode || '').trim().toUpperCase();
+  if (staffId === TAX_ACCOUNTANT_STAFF_ID || staffId === PAYMENT_ACCOUNTANT_STAFF_ID) return false;
+  if (['sales', 'manager', 'branch_manager', 'team_lead', 'product', 'operator', 'tour_operator', 'ceo', 'it', 'tech', 'ctv', 'accountant_tax', 'accountant_payment'].includes(role)) {
+    return false;
+  }
+  return Boolean(
+    staffId === LAN_ANH_STAFF_ID
+    || actor.isGeneralAccountant === true
+    || role === 'accountant_general'
+    || subrole === 'accountant_general'
+  );
+}
+
+/**
+ * M10 (Chốt A): Commission policy / formula configuration remains strictly Founder-only.
+ */
+export function canActorEditCommissionPolicies(actor) {
+  return canActorActAsFounder(actor);
+}
+
+/**
+ * M19 (Additive Zero-Wipe): Normalize a single supplier CODE history entry while preserving
+ * exact text casing, hyphens/slashes, and leading zeros (e.g. '001234', 'Party 1234567', 'AB-00123').
+ */
+export function normalizeSupplierCodeHistoryEntry(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const code = sanitizeOpsText(src.code ?? src.supplierCodeRef ?? '', 64);
+  const previousCode = sanitizeOpsText(src.previousCode ?? '', 64);
+  const source = sanitizeOpsText(src.source || 'manual', 32).toLowerCase() || 'manual';
+  const sourceLabel = sanitizeOpsText(
+    src.sourceLabel || (source === 'ai_email' ? 'AI đọc email NCC' : (source === 'ocr_relay' ? 'AI OCR tệp đính kèm' : 'Nhập tay')),
+    80
+  );
+  return {
+    code,
+    previousCode,
+    source,
+    sourceLabel,
+    confidence: sanitizeOpsText(src.confidence || '', 24),
+    emailMessageId: sanitizeOpsText(src.emailMessageId || '', 120),
+    emailThreadId: sanitizeOpsText(src.emailThreadId || '', 120),
+    evidenceSnippet: sanitizeOpsText(src.evidenceSnippet || '', 240),
+    actorEmail: sanitizeOpsText(src.actorEmail || '', 120).toLowerCase(),
+    recordedAt: sanitizeOpsText(src.recordedAt || new Date().toISOString(), 40)
+  };
+}
+
+/**
+ * M19 (Additive Zero-Wipe): Append a new CODE history record without mutating or wiping existing entries.
+ */
+export function appendSupplierCodeHistory(existingHistory = [], newEntry = {}, { maxEntries = 50 } = {}) {
+  const base = Array.isArray(existingHistory)
+    ? existingHistory.filter((x) => x && typeof x === 'object').map((x) => normalizeSupplierCodeHistoryEntry(x))
+    : [];
+  const next = normalizeSupplierCodeHistoryEntry(newEntry);
+  if (!next.code) return base;
+  const dup = base.some((h) => h.code === next.code && next.emailMessageId && h.emailMessageId === next.emailMessageId);
+  if (dup) return base;
+  const combined = [...base, next];
+  const cap = Math.max(5, Math.min(200, Math.floor(Number(maxEntries) || 50)));
+  return combined.length > cap ? combined.slice(combined.length - cap) : combined;
+}
+
+/**
+ * M19 (Additive Zero-Wipe): Normalize a `codeConflictAlert` object (returns null when cleared/inactive).
+ */
+export function normalizeCodeConflictAlert(raw = null) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (raw.active === false && !raw.resolvedAt) return null;
+  const existingCode = sanitizeOpsText(raw.existingCode ?? '', 64);
+  const incomingCode = sanitizeOpsText(raw.incomingCode ?? raw.suggestedCode ?? '', 64);
+  if (!existingCode || !incomingCode || existingCode === incomingCode) return null;
+  return {
+    active: raw.active !== false && !raw.resolvedAt,
+    existingCode,
+    incomingCode,
+    source: sanitizeOpsText(raw.source || 'ai_email', 32).toLowerCase(),
+    emailMessageId: sanitizeOpsText(raw.emailMessageId || '', 120),
+    emailThreadId: sanitizeOpsText(raw.emailThreadId || '', 120),
+    evidenceSnippet: sanitizeOpsText(raw.evidenceSnippet || '', 240),
+    detectedAt: sanitizeOpsText(raw.detectedAt || new Date().toISOString(), 40),
+    resolvedAt: sanitizeOpsText(raw.resolvedAt || '', 40),
+    resolvedBy: sanitizeOpsText(raw.resolvedBy || '', 120).toLowerCase(),
+    resolution: sanitizeOpsText(raw.resolution || '', 40)
+  };
+}
+
+/**
+ * M19 (Đề 17): Build a non-destructive conflict alert when an incoming CODE differs from existing CODE.
+ * NEVER overwrites existingCode; keeps existingCode active and flags conflict for human review.
+ */
+export function buildCodeConflictAlert({
+  existingCode = '',
+  incomingCode = '',
+  emailMessageId = '',
+  emailThreadId = '',
+  evidenceSnippet = '',
+  source = 'ai_email',
+  detectedAt = new Date().toISOString()
+} = {}) {
+  const cur = sanitizeOpsText(existingCode, 64);
+  const inc = sanitizeOpsText(incomingCode, 64);
+  if (!cur || !inc || cur === inc) return null;
+  return normalizeCodeConflictAlert({
+    active: true,
+    existingCode: cur,
+    incomingCode: inc,
+    source,
+    emailMessageId,
+    emailThreadId,
+    evidenceSnippet,
+    detectedAt
+  });
+}
+
+/**
+ * M19 (Additive Zero-Wipe): Project normalized supplierCodeHistory & codeConflictAlert fields onto an item.
+ */
+export function normalizeOrderItemSupplierCodeState(item = {}) {
+  const it = item && typeof item === 'object' ? item : {};
+  const supplierCodeHistory = Array.isArray(it.supplierCodeHistory)
+    ? it.supplierCodeHistory.filter((x) => x && typeof x === 'object').map((x) => normalizeSupplierCodeHistoryEntry(x))
+    : [];
+  const codeConflictAlert = normalizeCodeConflictAlert(it.codeConflictAlert || null);
+  return {
+    supplierCodeRef: sanitizeOpsText(it.supplierCodeRef || '', 64),
+    supplierCodeHistory,
+    codeConflictAlert
+  };
 }
