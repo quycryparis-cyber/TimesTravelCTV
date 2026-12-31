@@ -269,24 +269,34 @@ export async function unregisterOpsPushDevice({
   return { ok: true, unregistered, hadToken: Boolean(effectiveToken) };
 }
 
-async function resolveFirebaseAppForPush({ firebaseApp = null, fetcher = globalThis.fetch } = {}) {
-  if (firebaseApp) return firebaseApp;
-  if (globalThis.__TT_FIREBASE_APP__) return globalThis.__TT_FIREBASE_APP__;
-  if (typeof fetcher !== 'function') return null;
-  try {
-    const res = await fetcher('./firebase-client-config.json', { cache: 'default' });
-    if (!res?.ok) return null;
-    const cfg = await res.json().catch(() => null);
-    if (!cfg?.app?.apiKey || !cfg?.app?.projectId) return null;
-    const core = await import(DEFAULT_APP_SDK);
-    const existing = typeof core.getApps === 'function' ? core.getApps() : [];
-    const found = Array.isArray(existing) && existing.length ? existing[0] : null;
-    const app = found || core.initializeApp(cfg.app, 'TimesTravelCTV-Push');
-    try { globalThis.__TT_FIREBASE_APP__ = app; } catch (_) {}
-    return app;
-  } catch (_) {
-    return null;
+async function resolveFirebaseAppForPush({ firebaseApp = null, messagingSdk = null, fetcher = globalThis.fetch } = {}) {
+  // When a unit test injects a mock messagingSdk, reuse the caller's firebaseApp directly.
+  if (messagingSdk && firebaseApp) return firebaseApp;
+  // In real browsers, RequestClient's firebaseApp comes from the self-hosted firebase-auth.esm.js bundle
+  // which has a separate component registry from gstatic firebase-messaging.js.
+  // Always initialize/reuse a dedicated app from the SAME gstatic firebase-app.js module!
+  if (globalThis.__TT_FCM_GSTATIC_APP__) return globalThis.__TT_FCM_GSTATIC_APP__;
+  if (typeof fetcher === 'function') {
+    try {
+      const res = await fetcher('./firebase-client-config.json', { cache: 'default' });
+      if (res?.ok) {
+        const cfg = await res.json().catch(() => null);
+        if (cfg?.app?.apiKey && cfg?.app?.projectId) {
+          const core = await import(DEFAULT_APP_SDK);
+          const existing = typeof core.getApps === 'function' ? core.getApps() : [];
+          const found = Array.isArray(existing)
+            ? (existing.find((a) => a && a.name === 'TimesTravelCTV-FCM') || existing[0] || null)
+            : null;
+          const app = found || core.initializeApp(cfg.app, 'TimesTravelCTV-FCM');
+          try { globalThis.__TT_FCM_GSTATIC_APP__ = app; } catch (_) {}
+          return app;
+        }
+      }
+    } catch (_) {
+      // fall back below
+    }
   }
+  return firebaseApp || globalThis.__TT_FIREBASE_APP__ || null;
 }
 
 async function enableAfterPermission({
@@ -307,7 +317,7 @@ async function enableAfterPermission({
   // Request permission before awaiting any SDK/network work, within the button's user activation.
   const permission = await notifications.requestPermission();
   if (permission !== 'granted') return { ok: false, reason: 'PERMISSION_NOT_GRANTED', message: 'Chưa bật thông báo trên thiết bị.' };
-  const resolvedApp = await resolveFirebaseAppForPush({ firebaseApp, fetcher });
+  const resolvedApp = await resolveFirebaseAppForPush({ firebaseApp, messagingSdk, fetcher });
   if (!resolvedApp) {
     return { ok: false, reason: 'FIREBASE_APP_UNAVAILABLE', message: 'Chưa khởi tạo được kết nối Firebase trên trình duyệt. Vui lòng tải lại trang rồi thử lại.' };
   }
@@ -322,7 +332,7 @@ async function enableAfterPermission({
   const token = await sdk.getToken(messaging, { vapidKey, serviceWorkerRegistration });
   if (typeof token !== 'string' || !token) throw Error('MISSING_PUSH_TOKEN');
   const result = await register({ token, platform: supported.platform, deviceName });
-  if (result?.ok !== true) throw Error('PUSH_REGISTER_FAILED');
+  if (result?.ok !== true) throw Error(result?.error || 'PUSH_REGISTER_FAILED');
   safeStorageSet(storage, PUSH_TOKEN_STORAGE_KEY, token);
   if (boundUid) safeStorageSet(storage, PUSH_BOUND_UID_STORAGE_KEY, boundUid);
   return { ok: true, platform: supported.platform, message: 'Đã bật thông báo trên thiết bị này.', token };
@@ -365,7 +375,20 @@ export function enablePush({
     messagingSdk,
     fetcher,
     storage
-  }).catch(() => ({ ok: false, reason: 'PUSH_REGISTER_FAILED', message: 'Chưa đăng ký được thiết bị. Thử lại sau.' }));
+  }).catch((err) => {
+    const code = String(err?.code || err?.name || '').trim();
+    const detail = String(err?.message || '').trim().slice(0, 120);
+    try { console.error('[PushManager] enablePush failed:', code, detail, err); } catch (_) {}
+    const hint = code || detail;
+    return {
+      ok: false,
+      reason: 'PUSH_REGISTER_FAILED',
+      errorCode: code,
+      message: hint
+        ? `Chưa đăng ký được thiết bị (${hint}). Vui lòng tải lại trang và thử lại.`
+        : 'Chưa đăng ký được thiết bị. Thử lại sau.'
+    };
+  });
 }
 
 export async function disablePush({ firebaseApp, messagingSdk } = {}) {

@@ -1,7 +1,7 @@
 {
-  "version": "6.11.79",
-  "releasedAt": "2026-12-31T15:48:00Z",
-  "build": "v6.11.79-pro-1",
-  "notes": "v6.11.79: Sửa lỗi firebaseApp=null khi bấm Bật thông báo điện thoại trong /KLV (lộ globalThis.__TT_FIREBASE_APP__ từ RequestClient.js, tự khởi tạo fallback trong PushManager.js và nạp mới /api/ops-config khi bấm Kiểm tra lại cấu hình), đồng bộ FCM_WEB_PUSH_VAPID_KEY dạng secret_text trên Cloudflare Pages Production & quyền Firebase Cloud Messaging API Admin trên Google Cloud IAM.",
-  "updatedAt": "2026-12-31T22:48:00+07:00"
+  "version": "6.11.80",
+  "releasedAt": "2026-12-31T15:58:00Z",
+  "build": "v6.11.80-pro-1",
+  "notes": "v6.11.80: Sửa tận gốc 2 lỗi chặn đăng ký Push trên mọi thiết bị (Android, iPhone, Desktop): (1) mở CSP trong _headers cho https://www.gstatic.com (script-src) và https://fcmregistrations.googleapis.com + https://firebaseinstallations.googleapis.com (connect-src); (2) tách firebase-app instance cùng module gstatic trong PushManager.js để hết lỗi Component messaging has not been registered và hiển thị mã lỗi chi tiết nếu thất bại.",
+  "updatedAt": "2026-12-31T22:58:00+07:00"
 }
