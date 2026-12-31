@@ -530,6 +530,25 @@ const PAYHUB_CSS = `
     font-size: 12.5px;
   }
 }
+@media (max-width: 1023.98px) {
+  .ops-payhub-v65 { gap: 8px; }
+  .ops-ph65-title-group { display: none; }
+  .ops-ph65-top-row { justify-content: flex-end; }
+  .ops-ph65-tabs-card { padding: 4px; border-radius: 12px; gap: 4px; }
+  .ops-ph65-tabs { width: 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 4px; }
+  .ops-ph65-tabs::-webkit-scrollbar { display: none; }
+  .ops-ph65-tab { flex: 0 0 auto; padding: 7px 10px; font-size: 12.5px; border-radius: 9px; border: 0; }
+  .ops-ph65-tab.is-active { background: #FDECEF; color: #9F1239; font-weight: 800; }
+  .ops-ph65-tab-note { display: none; }
+  .ops-ph65-summary-bar { padding: 10px 12px; gap: 8px; border-radius: 12px; }
+  .ops-ph65-metrics { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .ops-ph65-metric { padding-right: 8px; }
+  .ops-ph65-metric-val { font-size: 16px; }
+  .ops-ph65-filters { width: 100%; min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .ops-ph65-input { grid-column: 1 / 2; min-width: 0; max-width: none; width: 100%; }
+  .ops-ph65-filters [data-action="apply-payment-filter"] { grid-column: 2 / 3; width: 100%; }
+  .ops-ph65-select { width: 100%; min-width: 0; }
+}
 `;
 
 function ensurePayHubStyles(doc) {
@@ -762,6 +781,18 @@ function normalizeVoucherRow(raw = {}, { stripForNv007 = false } = {}) {
     bucket = statusRaw || 'pending_approval';
   }
 
+  const normInternalPayText = (rawVal, fallback = '—') => {
+    const s = String(rawVal || '').trim();
+    if (!orderCode) {
+      if (!s) return fallback;
+      const low = s.toLowerCase();
+      if (low === 'chi ngoài đơn' || low === 'chi ngoài đơn hàng' || low === 'chi ngoai don' || low === 'chi ngoai don hang') {
+        return 'Chi nội bộ';
+      }
+    }
+    return s || fallback;
+  };
+
   return {
     ...base,
     id: String(base.id || pcNo || dncNo),
@@ -771,8 +802,8 @@ function normalizeVoucherRow(raw = {}, { stripForNv007 = false } = {}) {
     dncNo,
     orderCode,
     kind: String(base.disbursementKind || base.kind || (orderCode ? 'order' : 'outside_order')).trim().toLowerCase(),
-    supplierName: String(base.supplierName || base.beneficiaryName || base.recipientName || base.partyName || base.receiverName || '—').trim(),
-    content: String(base.content || base.reason || base.description || '—').trim(),
+    supplierName: normInternalPayText(base.supplierName || base.beneficiaryName || base.recipientName || base.partyName || base.receiverName, orderCode ? 'Nhà cung cấp' : 'Chi nội bộ'),
+    content: normInternalPayText(base.content || base.reason || base.description, '—'),
     fundAccountGroup: normalizeSourceKey(base.fundAccountGroup || base.sourceGroup || base.accountGroup || 'COMPANY_BANK'),
     amountVnd,
     dueDate,

@@ -4167,7 +4167,206 @@
   }
 }
 
+#tt-ops-root .ops-vch-mobile-stmt-btn {
+  display: none;
+}
+
+#tt-ops-root .ops-pc-mobile-mid-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-pc-mobile-amt {
+  font-size: 16px;
+  font-weight: 800;
+  color: #143B2E;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-pc-mobile-subline {
+  font-size: 12.5px;
+  color: #6B7280;
+  line-height: 1.35;
+}
+
+#tt-ops-root .ops-pc-mobile-btn-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 8px;
+  margin-top: 4px;
+  border-top: 1px solid #EDF2F0;
+}
+
+#tt-ops-root .ops-pc-mobile-act-btn {
+  border: 1px solid #D6DFDC;
+  background: #FFFFFF;
+  color: #182420;
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-pc-mobile-act-btn:active {
+  background: #F4FAF7;
+}
+
 @media (max-width: 1023.98px) {
+  /* v6.11.69 Mobile Thu/Chi (05-Thu-Chi-mobile-gon.png) & Công nợ Compact Hierarchy */
+  #tt-ops-root .ops-rec-page {
+    gap: 8px;
+  }
+
+  #tt-ops-root .ops-vch-compact-header {
+    gap: 8px;
+  }
+
+  #tt-ops-root .ops-vch-row1 {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  #tt-ops-root .ops-vch-row1-left {
+    width: 100%;
+  }
+
+  #tt-ops-root .ops-vch-title,
+  #tt-ops-root .ops-vch-vat-btn,
+  #tt-ops-root .ops-vch-row1-right .ops-vch-btn-statement,
+  #tt-ops-root .ops-vch-row1-right .ops-vch-guide-btn {
+    display: none;
+  }
+
+  #tt-ops-root .ops-vch-tab-group {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    background: #FFFFFF;
+    border: 1px solid #DDE5E0;
+    border-radius: 12px;
+    padding: 3px;
+  }
+
+  #tt-ops-root .ops-vch-tab-pill {
+    border: 0;
+    background: transparent;
+    color: #1E293B;
+    border-radius: 9px;
+    padding: 8px 4px;
+    font-size: 12.5px;
+    justify-content: center;
+    gap: 4px;
+  }
+
+  #tt-ops-root .ops-vch-tab-pill.is-active {
+    background: #FDECEF;
+    color: #9F1239;
+    font-weight: 800;
+  }
+
+  #tt-ops-root .ops-vch-tab-cnt {
+    display: none;
+  }
+
+  #tt-ops-root .ops-vch-row1-right {
+    justify-content: flex-end;
+    gap: 6px;
+  }
+
+  #tt-ops-root .ops-vch-row2-wrap {
+    background: #E5F1EA;
+    border: 1px solid #C8DFD1;
+    border-radius: 12px;
+    padding: 8px 12px;
+  }
+
+  #tt-ops-root .ops-vch-row2 {
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  #tt-ops-root .ops-vch-row2-counter,
+  #tt-ops-root .ops-vch-prog-track,
+  #tt-ops-root .ops-vch-row2-hint,
+  #tt-ops-root .ops-vch-meta-pagesize {
+    display: none;
+  }
+
+  #tt-ops-root .ops-vch-mobile-stmt-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid #D1DDD8;
+    background: #FFFFFF;
+    color: #143B2E;
+    border-radius: 10px;
+    padding: 6px 14px;
+    font-size: 13px;
+    font-weight: 800;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  #tt-ops-root .ops-vch-row3 {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  #tt-ops-root .ops-vch-row3 > .ops-vch-bar-select {
+    display: none;
+  }
+
+  #tt-ops-root .ops-vch-search-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+    background: #FFFFFF;
+    min-height: 38px;
+  }
+
+  #tt-ops-root .ops-vch-more-filter-btn {
+    min-height: 38px;
+    padding: 6px 14px;
+    background: #FFFFFF;
+  }
+
+  #tt-ops-root .ops-vch-kpi-strip-4 {
+    border-radius: 12px;
+  }
+
+  #tt-ops-root .ops-vch-kpi-cell {
+    padding: 7px 10px;
+  }
+
+  #tt-ops-root .ops-vch-kpi-cell-val {
+    font-size: 14.5px;
+  }
+
+  #tt-ops-root [data-mobile-fund-chips="true"],
+  #tt-ops-root [data-pc-mau4-filter-bar="true"],
+  #tt-ops-root .ops-pc-mau4-legacy-detail {
+    display: none;
+  }
+
+  #tt-ops-root .ops-pc-mobile-compact-card {
+    padding: 12px 14px;
+    border-radius: 14px;
+    gap: 5px;
+  }
+
   #tt-ops-root .ops-vch-vdiv {
     display: none;
   }
@@ -4176,8 +4375,23 @@
     margin-left: 0;
   }
 
-  #tt-ops-root .ops-vch-bar-select {
-    flex: 1 1 140px;
-    max-width: none;
+  /* Compact Công nợ Mobile (< 1024px) */
+  #tt-ops-root .ops-congno-title-group {
+    display: none;
+  }
+
+  #tt-ops-root .ops-congno-seg-tabs {
+    width: 100%;
+    border-radius: 12px;
+    padding: 3px;
+  }
+
+  #tt-ops-root .ops-congno-seg-tabs .ops-fin-seg-btn.is-active {
+    background: #FDECEF;
+    color: #9F1239;
+  }
+
+  #tt-ops-root .ops-congno-kpi-strip .ops-fin-m-kpi-card {
+    padding: 10px 12px;
   }
 }

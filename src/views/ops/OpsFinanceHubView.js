@@ -201,7 +201,13 @@ const RESERVE_FUND_M02_CSS = `
 .ops-rf-m-cell-val.is-green { color: #164637; font-weight: 800; }
 .ops-rf-m-warn-line { font-size: 12.5px; color: #B45309; background: #FEF3C7; border-radius: 8px; padding: 6px 10px; font-weight: 600; }
 .ops-rf-footnote { font-size: 12.5px; color: #64748B; line-height: 1.5; margin: 2px 0 0; }
-@media (min-width: 768px) {
+.ops-rf-excel-btn { border: 1px solid #D4DFD9; background: #FFFFFF; color: #164637; border-radius: 10px; padding: 8px 14px; font-size: 13.5px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.ops-rf-excel-btn:hover { border-color: #164637; background: #F4FAF7; }
+.ops-rf-mobile-controls { display: flex; align-items: center; gap: 8px; width: 100%; }
+.ops-rf-m-grid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px 8px; }
+.ops-rf-m-unbudgeted-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.ops-rf-m-chevron { font-size: 16px; font-weight: 800; color: #9F1239; line-height: 1; }
+@media (min-width: 1024px) {
   .ops-rf-desktop-wrap { display: block; }
   .ops-rf-mobile-list { display: none; }
   .ops-rf-drawer-grid { grid-template-columns: minmax(290px, 42%) minmax(0, 58%); gap: 18px; align-items: start; }
@@ -213,7 +219,31 @@ const RESERVE_FUND_M02_CSS = `
   .ops-rf-btn-cancel { flex: 0 0 auto; min-width: 76px; }
   .ops-rf-btn-save { flex: 0 0 auto; min-width: 132px; }
 }
-/* v6.11.65 Item #12: Unified 1-Row Finance Navigation Bar */
+@media (max-width: 1023.98px) {
+  .ops-rf-wrap { gap: 10px; }
+  .ops-rf-title-row { display: none; }
+  .ops-rf-header { flex-direction: column; align-items: stretch; gap: 8px; }
+  .ops-rf-sec-right.ops-rf-head-controls { width: 100%; display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
+  .ops-rf-mobile-controls { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.9fr) minmax(0, 1fr); gap: 8px; }
+  .ops-rf-mobile-controls.is-readonly { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+  .ops-rf-picker-wrap { width: 100%; }
+  .ops-rf-picker-btn { width: 100%; justify-content: space-between; padding: 8px 10px; font-size: 13px; border-radius: 10px; }
+  .ops-rf-excel-btn { width: 100%; padding: 8px 8px; font-size: 13px; text-align: center; }
+  .ops-rf-create-btn { width: 100%; padding: 8px 10px; font-size: 13px; background: #9F1239; border-radius: 10px; text-align: center; }
+  .ops-rf-create-btn:hover { background: #881337; }
+  .ops-rf-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 14px; overflow: hidden; }
+  .ops-rf-kpi-card { border: 0; border-radius: 0; padding: 12px 14px; gap: 4px; border-bottom: 1px solid #EDF2EE; }
+  .ops-rf-kpi-card:nth-child(3), .ops-rf-kpi-card:nth-child(4) { border-bottom: 0; }
+  .ops-rf-kpi-val { font-size: 19px; color: #113B2B; }
+  .ops-rf-main-card { background: transparent; border: 0; padding: 0; gap: 8px; }
+  .ops-rf-sec-head { padding: 0 2px; }
+  .ops-rf-sec-title { font-size: 16px; }
+  .ops-rf-m-headbar { padding: 11px 13px 6px; }
+  .ops-rf-m-body { padding: 0 13px 11px; }
+  .ops-rf-m-cell-lbl { font-size: 11.5px; }
+  .ops-rf-m-cell-val { font-size: 12.5px; }
+}
+/* v6.11.65 Item #12 + v6.11.69 Unified Mobile Finance Shell (< 1024px) */
 .ops-fin-unified-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 14px; padding: 7px 12px; margin-bottom: 12px; }
 .ops-fin-unified-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .ops-fin-unified-back { display: inline-flex; align-items: center; gap: 5px; border: 1px solid #D5DFDA; background: #F8FAF9; color: #164637; border-radius: 9px; padding: 6px 10px; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap; }
@@ -227,7 +257,42 @@ const RESERVE_FUND_M02_CSS = `
 .ops-fin-inline-subbtn { border: 1px solid #D5E0DA; background: #F8FAF9; color: #334E44; border-radius: 999px; padding: 4px 12px; font-size: 12.5px; font-weight: 700; cursor: pointer; }
 .ops-fin-inline-subbtn.is-active { background: #E2F1EA; border-color: #164637; color: #134636; }
 
-/* v6.11.65 Item #6: Unified Summary Report (B01..B08 1:1) */
+/* Unified Mobile Finance Shell (04-Menu-tai-chinh-mobile.png) — strictly < 1024px */
+.ops-fin-mobile-shell-row { display: none; }
+.ops-fin-mobile-hub-bar { display: none; }
+@media (max-width: 1023.98px) {
+  .ops-fin-unified-bar { background: transparent; border: 0; border-radius: 0; padding: 0; margin-bottom: 8px; }
+  .ops-fin-unified-left, .ops-fin-unified-role { display: none; }
+  .ops-fin-mobile-shell-row { display: flex; align-items: center; gap: 8px; width: 100%; }
+  .ops-fin-mobile-hub-bar { display: flex; align-items: center; gap: 8px; width: 100%; margin-bottom: 6px; }
+  .ops-fin-mobile-back-pill { display: inline-flex; align-items: center; gap: 4px; border: 1px solid #D5E0DA; background: #FFFFFF; color: #113B2B; border-radius: 12px; padding: 9px 12px; font-size: 13.5px; font-weight: 800; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
+  .ops-fin-mobile-back-pill:active { background: #EEF6F2; }
+  .ops-fin-mobile-menu-trigger { flex: 1; min-width: 0; display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid #C5DDD0; background: #E3F1EA; color: #113B2B; border-radius: 12px; padding: 8px 12px; font-size: 14px; font-weight: 800; cursor: pointer; text-align: left; }
+  .ops-fin-mobile-menu-trigger-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .ops-fin-mobile-menu-trigger-right { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .ops-fin-mobile-env-pill { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 800; letter-spacing: 0.03em; background: #CDE5D8; color: #113B2B; }
+  .ops-fin-mobile-env-pill.is-pilot { background: #FEF3C7; color: #92400E; }
+  .ops-fin-inline-subtabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 12px; padding: 3px; margin: 0 0 8px; }
+  .ops-fin-inline-subbtn { border: 0; border-radius: 9px; background: transparent; color: #1E293B; padding: 8px 8px; font-size: 13px; font-weight: 700; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ops-fin-inline-subbtn.is-active { background: #FDECEF; border-color: transparent; color: #9F1239; font-weight: 800; }
+}
+.ops-fin-mobile-sheet-backdrop { position: fixed; inset: 0; z-index: 9996; background: rgba(15, 23, 42, 0.48); display: flex; align-items: flex-end; justify-content: center; padding: 0; }
+.ops-fin-mobile-sheet { width: 100%; max-width: 520px; max-height: 84vh; overflow-y: auto; background: #FFFFFF; border-radius: 22px 22px 0 0; padding: 10px 16px calc(22px + env(safe-area-inset-bottom, 0px)); box-shadow: 0 -10px 30px rgba(15, 23, 42, 0.2); display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; }
+.ops-fin-mobile-sheet-handle { width: 42px; height: 4px; border-radius: 999px; background: #CBD5D1; margin: 0 auto 2px; }
+.ops-fin-mobile-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid #E5ECE8; }
+.ops-fin-mobile-sheet-title { margin: 0; font-size: 20px; font-weight: 800; color: #113B2B; }
+.ops-fin-mobile-sheet-close { width: 34px; height: 34px; border-radius: 10px; border: 1px solid #DCE4DF; background: #FFFFFF; color: #113B2B; font-size: 19px; font-weight: 700; line-height: 1; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.ops-fin-mobile-sheet-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.ops-fin-mobile-sheet-card { border: 1px solid #DCE5E0; background: #FFFFFF; border-radius: 14px; padding: 14px 12px; display: flex; align-items: center; justify-content: space-between; gap: 6px; text-align: left; cursor: pointer; min-height: 62px; box-sizing: border-box; }
+.ops-fin-mobile-sheet-card:active { background: #F4FAF7; }
+.ops-fin-mobile-sheet-card.is-active { background: #E6F4EC; border-color: #A8D4BE; }
+.ops-fin-mobile-sheet-card-txt { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ops-fin-mobile-sheet-card-lbl { font-size: 14px; font-weight: 800; color: #112A22; line-height: 1.25; }
+.ops-fin-mobile-sheet-card.is-active .ops-fin-mobile-sheet-card-lbl { color: #113B2B; }
+.ops-fin-mobile-sheet-card-sub { font-size: 12px; font-weight: 600; color: #2D5A47; }
+.ops-fin-mobile-sheet-card-chev { font-size: 16px; font-weight: 800; color: #3A574D; flex-shrink: 0; }
+
+/* v6.11.65 Item #6 + v6.11.69 Unified Summary Report (B01..B08 + 06-Bao-cao-so-sanh-mobile-gon) */
 .ops-ur-wrap { display: flex; flex-direction: column; gap: 12px; }
 .ops-ur-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .ops-ur-head-left { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
@@ -238,6 +303,7 @@ const RESERVE_FUND_M02_CSS = `
 .ops-ur-controls { background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 14px; padding: 9px 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .ops-ur-ctrl-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ops-ur-ctrl-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ops-ur-period-bar { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .ops-ur-seg { display: inline-flex; align-items: center; gap: 4px; }
 .ops-ur-pill { border: 1px solid #D4DFD9; background: #FFFFFF; color: #1E293B; border-radius: 9px; padding: 7px 13px; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap; }
 .ops-ur-pill:hover { border-color: #134636; }
@@ -276,31 +342,62 @@ const RESERVE_FUND_M02_CSS = `
 .ops-ur-table tbody td.is-muted { color: #64748B; }
 .ops-ur-group-btn { border: 0; background: transparent; padding: 0; color: inherit; font: inherit; font-weight: 800; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; text-align: left; }
 .ops-ur-group-btn:hover { text-decoration: underline; }
-.ops-ur-mobile-hero { display: flex; flex-direction: column; gap: 6px; border: 1px solid #DDE5E0; border-radius: 14px; padding: 14px 16px; background: #E3F1EA; }
+.ops-ur-mobile-hero { display: flex; flex-direction: column; gap: 6px; border: 1px solid #C6E1D3; border-radius: 14px; padding: 12px 14px; background: #E3F1EA; }
 .ops-ur-mobile-hero.is-pink { background: #FCE7EE; border-color: #F3C2D1; }
+.ops-ur-mobile-hero-title { font-size: 14.5px; font-weight: 800; color: #113B2B; }
 .ops-ur-mobile-hero-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.ops-ur-mobile-card { background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 14px; padding: 8px 14px; display: flex; flex-direction: column; }
-.ops-ur-mobile-row { border: 0; border-bottom: 1px solid #EDF2EF; background: transparent; padding: 11px 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; text-align: left; cursor: pointer; }
-.ops-ur-mobile-row:last-of-type { border-bottom: 0; }
-.ops-ur-mobile-row-lbl { font-size: 14.5px; font-weight: 800; color: #134636; }
+.ops-ur-mobile-card { background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 14px; padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+.ops-ur-mobile-cmp-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.ops-ur-mobile-cmp-table thead th { background: #E3F1EA; color: #134636; font-size: 12.5px; font-weight: 800; padding: 9px 10px; text-align: right; border-bottom: 1px solid #CFE3D8; white-space: nowrap; }
+.ops-ur-mobile-cmp-table thead th:first-child { text-align: left; }
+.ops-ur-mobile-cmp-table tbody td { padding: 9px 10px; border-bottom: 1px solid #EDF2EF; color: #1E293B; text-align: right; white-space: nowrap; vertical-align: middle; }
+.ops-ur-mobile-cmp-table tbody td:first-child { text-align: left; white-space: normal; }
+.ops-ur-mobile-cmp-table tbody tr.is-m-group td:first-child { font-weight: 800; color: #113B2B; }
+.ops-ur-mobile-cmp-table tbody tr.is-m-group td:last-child { font-weight: 800; color: #113B2B; }
+.ops-ur-mobile-cmp-table tbody tr.is-m-sub td { background: #FAFCFB; padding-top: 7px; padding-bottom: 7px; font-size: 12.5px; }
+.ops-ur-mobile-cmp-table tbody tr.is-m-sub td:first-child { padding-left: 20px; color: #64748B; font-weight: 600; }
+.ops-ur-mobile-cmp-table tbody tr.is-m-sub td:last-child { font-weight: 700; color: #1E293B; }
+.ops-ur-mobile-cmp-table tbody tr.is-m-vii td { background: #E3F1EA; font-weight: 800; color: #113B2B; border-bottom: 0; }
+.ops-ur-mobile-cmp-table tbody td.is-neg { color: #B1123D; font-weight: 700; }
+.ops-ur-mobile-cmp-table tbody td.is-muted { color: #64748B; }
+.ops-ur-mobile-row-btn { border: 0; background: transparent; padding: 0; color: inherit; font: inherit; font-weight: 800; cursor: pointer; display: inline-flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; text-align: left; }
+.ops-ur-mobile-chev { color: #9F1239; font-weight: 800; font-size: 14px; }
+.ops-ur-mobile-row { border: 0; border-bottom: 1px solid #EDF2EF; background: transparent; padding: 11px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; text-align: left; cursor: pointer; }
+.ops-ur-mobile-row.is-m-sub-row { background: #FAFCFB; padding: 8px 14px 8px 26px; cursor: default; }
+.ops-ur-mobile-row.is-m-vii-row { background: #E3F1EA; border-bottom: 0; cursor: default; }
+.ops-ur-mobile-row-lbl { font-size: 13.5px; font-weight: 800; color: #134636; }
+.ops-ur-mobile-row.is-m-sub-row .ops-ur-mobile-row-lbl { font-size: 12.5px; font-weight: 600; color: #64748B; }
 .ops-ur-mobile-row-sub { font-size: 12px; color: #64748B; font-weight: 500; margin-top: 2px; }
-.ops-ur-mobile-row-val { font-size: 15px; font-weight: 800; color: #134636; font-variant-numeric: tabular-nums; text-align: right; }
-.ops-ur-mobile-cmp-hdr { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 6px 0; border-bottom: 1px solid #EDF2EF; text-align: right; font-size: 12px; font-weight: 700; color: #476359; }
-.ops-ur-mobile-cmp-vals { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; text-align: right; font-variant-numeric: tabular-nums; font-size: 14px; margin-top: 4px; }
+.ops-ur-mobile-row-val { font-size: 14px; font-weight: 800; color: #134636; font-variant-numeric: tabular-nums; text-align: right; }
 .ops-ur-mobile-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.ops-ur-mobile-actions .ops-ur-pill { padding: 10px 6px; font-size: 13px; text-align: center; border-radius: 12px; }
+.ops-ur-mobile-actions .ops-ur-pill.is-crimson { color: #113B2B; border-color: #D4DFD9; }
+.ops-ur-mobile-actions .ops-ur-pill.is-primary { background: #9F1239; border-color: #9F1239; color: #FFFFFF; }
 .ops-ur-footnote { font-size: 12px; color: #64748B; line-height: 1.5; margin: 0; }
 .ops-ur-empty-note { font-size: 12.5px; color: #475569; font-weight: 600; margin: 0; }
-@media (min-width: 768px) {
+@media (min-width: 1024px) {
   .ops-ur-kpi-grid { display: grid; }
   .ops-ur-desktop-card { display: block; }
   .ops-ur-mobile-hero, .ops-ur-mobile-card, .ops-ur-mobile-actions { display: none; }
 }
-@media (max-width: 767px) {
+@media (max-width: 1023.98px) {
+  .ops-ur-wrap { gap: 9px; }
+  .ops-ur-title { display: none; }
   .ops-ur-head-left { width: 100%; }
-  .ops-ur-view-switch { width: 100%; display: grid; grid-template-columns: 1fr 1fr; }
-  .ops-ur-view-btn { text-align: center; }
-  .ops-ur-view-btn.is-active { background: #134636; border-color: #134636; color: #FFFFFF; }
+  .ops-ur-view-switch { width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 12px; padding: 3px; }
+  .ops-ur-view-btn { text-align: center; border: 0; border-radius: 9px; padding: 8px 8px; font-size: 13.5px; color: #1E293B; }
+  .ops-ur-view-btn.is-active { background: #FDECEF; border-color: transparent; color: #9F1239; font-weight: 800; }
   .ops-ur-ctrl-right { display: none; }
+  .ops-ur-controls { background: transparent; border: 0; padding: 0; gap: 8px; }
+  .ops-ur-ctrl-left { width: 100%; flex-direction: column; align-items: stretch; gap: 8px; }
+  .ops-ur-period-bar { width: 100%; background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 12px; padding: 5px 6px; display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; }
+  .ops-ur-period-bar .ops-ur-seg { gap: 2px; flex-shrink: 0; }
+  .ops-ur-period-bar .ops-ur-seg .ops-ur-pill { border: 0; padding: 6px 8px; font-size: 12.5px; border-radius: 8px; }
+  .ops-ur-period-bar .ops-ur-picker-wrap { flex: 1; min-width: 0; }
+  .ops-ur-period-bar .ops-ur-picker-wrap > .ops-ur-pill { width: 100%; display: inline-flex; align-items: center; justify-content: space-between; gap: 4px; padding: 6px 8px; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; }
+  .ops-ur-mode-seg { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 12px; padding: 3px; }
+  .ops-ur-mode-seg .ops-ur-pill { border: 0; border-radius: 9px; padding: 8px 6px; font-size: 13px; text-align: center; }
+  .ops-ur-mode-seg .ops-ur-pill.is-active { background: #FDECEF; color: #9F1239; font-weight: 800; }
 }
 /* v6.11.68 Desktop Compactness (>= 1024px ONLY — Mobile < 1024px untouched) */
 @media (min-width: 1024px) {
@@ -3226,7 +3323,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       dpSection.setAttribute('data-reserve-design-v35', 'img18-img19');
       dpSection.setAttribute('data-can-edit-reserve-funds', String(canEditReserveFunds));
 
-      // Header row: "Quỹ dự phòng" + role subtitle on left | [Báo cáo tổng hợp | Quỹ dự phòng] switch + Month dropdown on right
+      // Header row: "Quỹ dự phòng" + role subtitle on left | [Báo cáo tổng hợp | Quỹ dự phòng] switch + [Month | Xuất Excel | + Tạo quỹ] on right
       const rfHead = el(doc, 'div', 'ops-rf-header');
       const rfTitleRow = el(doc, 'div', 'ops-rf-title-row');
       rfTitleRow.append(
@@ -3234,7 +3331,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         el(doc, 'p', 'ops-rf-sub', roleSubtitle)
       );
 
-      const rfRightControls = el(doc, 'div', 'ops-rf-sec-right');
+      const rfRightControls = el(doc, 'div', 'ops-rf-sec-right ops-rf-head-controls');
       const rfViewSwitch = el(doc, 'div', 'ops-ur-view-switch');
       rfViewSwitch.setAttribute('data-report-view-switch', 'true');
       const goUnifiedBtn = el(doc, 'button', 'ops-ur-view-btn', 'Báo cáo tổng hợp');
@@ -3246,6 +3343,9 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       stayReserveBtn.setAttribute('data-report-view-tab', 'reserve_funds');
       rfViewSwitch.append(goUnifiedBtn, stayReserveBtn);
       rfRightControls.appendChild(rfViewSwitch);
+
+      const rfControlsBar = el(doc, 'div', `ops-rf-mobile-controls${canEditReserveFunds ? '' : ' is-readonly'}`);
+      rfControlsBar.setAttribute('data-reserve-header-controls', 'true');
 
       const pickerWrap = el(doc, 'div', 'ops-rf-picker-wrap');
       const pickerBtn = el(doc, 'button', 'ops-rf-picker-btn');
@@ -3289,11 +3389,36 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         }
         pickerWrap.appendChild(menu);
       }
-      rfRightControls.appendChild(pickerWrap);
+      rfControlsBar.appendChild(pickerWrap);
+
+      const exportReserveBtn = el(doc, 'button', 'ops-rf-excel-btn', 'Xuất Excel');
+      exportReserveBtn.type = 'button';
+      exportReserveBtn.setAttribute('data-action', 'export-reserve-funds-xlsx');
+      exportReserveBtn.addEventListener('click', () => {
+        exportReserveFunds2027Xlsx({
+          items: reportsReadOnlyState.reserveFunds.items || [],
+          totals: reportsReadOnlyState.reserveFunds.totals || {},
+          year: reportsReadOnlyState.reserveYear,
+          month: reportsReadOnlyState.reserveMonth,
+          download: true
+        });
+        toast(`Đã xuất Quỹ dự phòng Tháng ${reportsReadOnlyState.reserveMonth}/${reportsReadOnlyState.reserveYear} (.xlsx).`, 'success');
+      });
+      rfControlsBar.appendChild(exportReserveBtn);
+
+      if (canEditReserveFunds) {
+        const createBtn = el(doc, 'button', 'ops-rf-create-btn', '+ Tạo quỹ');
+        createBtn.type = 'button';
+        createBtn.setAttribute('data-action', 'open-create-reserve-fund');
+        createBtn.addEventListener('click', openCreateReserveFundInline);
+        rfControlsBar.appendChild(createBtn);
+      }
+
+      rfRightControls.appendChild(rfControlsBar);
       rfHead.append(rfTitleRow, rfRightControls);
       dpSection.appendChild(rfHead);
 
-      // 4 Summary KPI Cards (4x1 Desktop, 2x2 Mobile — comma-formatted VND matching IMG_18 & IMG_19)
+      // 4 Summary KPI Cards (4x1 Desktop, 2x2 Mobile — comma-formatted VND matching 07-Quy-du-phong)
       const totals = reportsReadOnlyState.reserveFunds.totals || {};
       const kpiGrid = el(doc, 'div', 'ops-rf-kpi-grid');
       kpiGrid.setAttribute('data-reserve-kpi-grid', '4');
@@ -3332,19 +3457,12 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       const mainCard = el(doc, 'div', 'ops-rf-main-card');
       mainCard.setAttribute('data-reserve-list-card', 'true');
 
-      // Section Header: "<N> quỹ dự phòng" | "VND · Lũy kế đến tháng M" + "+ Tạo quỹ" (Founder & KTTH only)
+      // Section Header: "<N> quỹ dự phòng" | "Lũy kế đến tháng M"
       const secHead = el(doc, 'div', 'ops-rf-sec-head');
       const secTitle = el(doc, 'h3', 'ops-rf-sec-title', `${dpItems.length} quỹ dự phòng`);
       secTitle.setAttribute('data-reserve-fund-count', String(dpItems.length));
       const secRight = el(doc, 'div', 'ops-rf-sec-right');
-      secRight.appendChild(el(doc, 'span', 'ops-rf-sec-meta', `VND \u00b7 Lũy kế đến tháng ${reportsReadOnlyState.reserveMonth}`));
-      if (canEditReserveFunds) {
-        const createBtn = el(doc, 'button', 'ops-rf-create-btn', '+ Tạo quỹ');
-        createBtn.type = 'button';
-        createBtn.setAttribute('data-action', 'open-create-reserve-fund');
-        createBtn.addEventListener('click', openCreateReserveFundInline);
-        secRight.appendChild(createBtn);
-      }
+      secRight.appendChild(el(doc, 'span', 'ops-rf-sec-meta', `Lũy kế đến tháng ${reportsReadOnlyState.reserveMonth}`));
       secHead.append(secTitle, secRight);
       mainCard.appendChild(secHead);
 
@@ -3486,17 +3604,8 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           }
         });
 
-        const mRightStatus = el(doc, 'span', 'ops-rf-name-line');
-        mRightStatus.appendChild(el(
-          doc,
-          'span',
-          item.budgetConfigured ? 'ops-rf-val-bold' : 'ops-rf-val-muted',
-          item.budgetConfigured ? formatReserveCommaVnd(item.annualBudget) : 'Chưa đặt ngân sách'
-        ));
-        if (canEditReserveFunds) {
-          mRightStatus.appendChild(el(doc, 'span', `ops-rf-chevron${isExpandedMobile ? ' is-open' : ''}`, '\u25BE'));
-        }
-        mHeadBar.append(mNameBtn, mRightStatus);
+        const mChevBtn = el(doc, 'span', 'ops-rf-m-chevron', isExpandedMobile ? '\u25BE' : '\u203A');
+        mHeadBar.append(mNameBtn, mChevBtn);
         mRow.appendChild(mHeadBar);
 
         if (isExpandedMobile) {
@@ -3505,22 +3614,22 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           mRow.appendChild(mEditWrap);
         } else if (item.budgetConfigured) {
           const mBody = el(doc, 'div', 'ops-rf-m-body');
-          const g2x2 = el(doc, 'div', 'ops-rf-m-grid2x2');
-          g2x2.setAttribute('data-reserve-mobile-grid', '2x2');
+          const g4 = el(doc, 'div', 'ops-rf-m-grid4');
+          g4.setAttribute('data-reserve-mobile-grid', '4col');
           [
-            { lbl: 'Ngân sách năm', val: formatReserveCommaVnd(item.annualBudget), green: false },
-            { lbl: 'Đã trích', val: formatReserveCommaVnd(item.accruedYtd), green: false },
-            { lbl: 'Thực chi', val: formatReserveCommaVnd(item.actualNetSpend || 0), green: false },
-            { lbl: 'Còn ngân sách', val: formatReserveCommaVnd(item.remainingBudget), green: true }
+            { lbl: 'Ngân sách', val: formatReserveCommaNumber(item.annualBudget), green: false },
+            { lbl: 'Đã trích', val: formatReserveCommaNumber(item.accruedYtd), green: false },
+            { lbl: 'Thực chi', val: formatReserveCommaNumber(item.actualNetSpend || 0), green: false },
+            { lbl: 'Còn lại', val: formatReserveCommaNumber(item.remainingBudget), green: true }
           ].forEach((cell) => {
             const c = el(doc, 'div', 'ops-rf-m-cell');
             c.append(
               el(doc, 'span', 'ops-rf-m-cell-lbl', cell.lbl),
               el(doc, 'span', `ops-rf-m-cell-val${cell.green ? ' is-green' : ''}`, cell.val)
             );
-            g2x2.appendChild(c);
+            g4.appendChild(c);
           });
-          mBody.appendChild(g2x2);
+          mBody.appendChild(g4);
           mRow.appendChild(mBody);
         } else if (item.hasUnbudgetedSpendAlert) {
           const mBody = el(doc, 'div', 'ops-rf-m-body');
@@ -3533,7 +3642,15 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           ));
           mRow.appendChild(mBody);
         } else {
-          mHeadBar.setAttribute('data-reserve-mobile-unbudgeted', 'true');
+          const mBody = el(doc, 'div', 'ops-rf-m-body');
+          mBody.setAttribute('data-reserve-mobile-unbudgeted', 'true');
+          const uFoot = el(doc, 'div', 'ops-rf-m-unbudgeted-foot');
+          uFoot.append(
+            el(doc, 'span', 'ops-rf-val-muted', 'Chưa đặt ngân sách'),
+            el(doc, 'strong', 'ops-rf-val-bold', `Thực chi ${formatReserveCommaVnd(item.actualNetSpend || 0)}`)
+          );
+          mBody.appendChild(uFoot);
+          mRow.appendChild(mBody);
         }
         mobileList.appendChild(mRow);
       }
@@ -3544,96 +3661,15 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         doc,
         'p',
         'ops-rf-footnote',
-        'Trích dự phòng là chi phí quản trị; thực chi được lấy từ sao kê đã đối soát.'
+        'Đơn vị VND \u00b7 Chạm tên quỹ để xem / chỉnh sửa'
       ));
 
       wrap.appendChild(dpSection);
 
-      // 2. Báo cáo 2027 (7 nhóm x 5 cột) — Read-Only Preview + Excel Export (M35.12 comma integer format)
-      const repCard = el(doc, 'section', 'ops-card');
-      repCard.setAttribute('data-report-2027-panel', 'true');
-
-      const repHead = el(doc, 'div', 'ops-fin-m-card-top');
-      repHead.appendChild(el(doc, 'h2', 'ops-section-title', 'Báo cáo 2027'));
-
-      // View-mode switch buttons + Export Excel button (purely read-only controls, NOT a data-entry form)
-      const modeRow = el(doc, 'div', 'ops-fin-pill-row');
-      [
-        { key: 'ACTUAL', label: 'Thực tế' },
-        { key: 'PLANNED', label: 'Kế hoạch' }
-      ].forEach((m) => {
-        const b = el(doc, 'button', `ops-fin-pill-btn${reportsReadOnlyState.mode === m.key ? ' is-active' : ''}`, m.label);
-        b.type = 'button';
-        b.setAttribute('data-report-2027-mode', m.key);
-        b.addEventListener('click', async () => {
-          reportsReadOnlyState.mode = m.key;
-          await loadReportsReadOnlyData();
-          paint();
-        });
-        modeRow.appendChild(b);
-      });
-      const expRepBtn = el(doc, 'button', 'ops-fin-pill-btn', 'Xuất Excel');
-      expRepBtn.type = 'button';
-      expRepBtn.setAttribute('data-action', 'export-report-2027-xlsx');
-      expRepBtn.addEventListener('click', () => {
-        exportReport2027Xlsx({
-          groups: reportsReadOnlyState.report2027.groups || REPORT_2027_GROUPS_7_UI,
-          mode: reportsReadOnlyState.mode,
-          year: reportsReadOnlyState.reserveYear,
-          month: reportsReadOnlyState.reserveMonth,
-          download: true
-        });
-        toast('Đã xuất Báo cáo 2027 (.xlsx định dạng dấu phẩy chuẩn kế toán).', 'success');
-      });
-      modeRow.appendChild(expRepBtn);
-      repHead.appendChild(modeRow);
-      repCard.appendChild(repHead);
-
-      const lanAnhBanner = el(
-        doc,
-        'div',
-        'ops-alert ops-alert-amber',
-        `${reportsReadOnlyState.report2027.bannerText || 'Chờ Lan Anh xác nhận công thức chính thức'}`
-      );
-      lanAnhBanner.setAttribute('data-lan-anh-formula-banner', 'true');
-      lanAnhBanner.style.margin = '8px 0 10px';
-      repCard.appendChild(lanAnhBanner);
-
-      const repWrap = el(doc, 'div', 'ops-table-wrap');
-      const repTable = el(doc, 'table', 'ops-table');
-      repTable.setAttribute('data-report-2027-table', 'true');
-      const rThead = doc.createElement('thead');
-      const rHr = doc.createElement('tr');
-      rHr.appendChild(el(doc, 'th', '', 'Nhóm chỉ tiêu'));
-      for (const col of REPORT_2027_COLS_5_UI) {
-        const th = el(doc, 'th', '', col.label);
-        th.setAttribute('data-report-col', col.key);
-        rHr.appendChild(th);
-      }
-      rThead.appendChild(rHr);
-      repTable.appendChild(rThead);
-
-      const rTbody = doc.createElement('tbody');
-      const activeModeField = reportsReadOnlyState.mode === 'PLANNED' ? 'planned' : 'actual';
-      for (const g of (reportsReadOnlyState.report2027.groups || REPORT_2027_GROUPS_7_UI)) {
-        const tr = doc.createElement('tr');
-        tr.setAttribute('data-report-group', g.id);
-        tr.appendChild(el(doc, 'td', '', `${g.order ? `${g.order}. ` : ''}${g.label}`));
-        for (const col of REPORT_2027_COLS_5_UI) {
-          const val = Number(g?.[activeModeField]?.[col.key] ?? g[col.key] ?? g.columns?.[col.key] ?? 0) || 0;
-          tr.appendChild(el(doc, 'td', col.isTotal ? 'is-num' : '', formatReserveCommaVnd(val)));
-        }
-        rTbody.appendChild(tr);
-      }
-      repTable.appendChild(rTbody);
-      repWrap.appendChild(repTable);
-      repCard.appendChild(repWrap);
-      wrap.appendChild(repCard);
-
       subHost.appendChild(wrap);
     };
 
-    subHost.innerHTML = '<div class="ops-loading-box">Đang tải Quỹ dự phòng và Báo cáo 2027...</div>';
+    subHost.innerHTML = '<div class="ops-loading-box">Đang tải Quỹ dự phòng...</div>';
     await loadReportsReadOnlyData();
     paint();
   }
@@ -3642,12 +3678,22 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   // Zone 4 Default: 1 màn Báo cáo tổng hợp duy nhất (B01..B08 Desktop & Mobile)
   // --------------------------------------------------------------------------
   const UNIFIED_OFFICE_OPTS = [
-    { key: 'ALL', label: 'Tất cả đơn vị' },
-    { key: 'VPPT', label: 'VP Phú Thọ' },
-    { key: 'VPDN', label: 'VP Đà Nẵng' },
-    { key: 'VPHN', label: 'VP Hà Nội' },
-    { key: 'HQ', label: 'Trụ sở' }
+    { key: 'ALL', label: 'Toàn công ty', shortLabel: 'Toàn công ty' },
+    { key: 'VPPT', label: 'VP Phú Thọ', shortLabel: 'VPPT' },
+    { key: 'VPDN', label: 'VP Đà Nẵng', shortLabel: 'VPĐN' },
+    { key: 'VPHN', label: 'VP Hà Nội', shortLabel: 'VPHN' },
+    { key: 'HQ', label: 'Trụ sở', shortLabel: 'Trụ sở' }
   ];
+
+  const MOBILE_UNIFIED_GROUP_LABELS = Object.freeze({
+    GROUP_I_REVENUE: 'I. Thu',
+    GROUP_II_COSTS: 'II. Tổng chi phí',
+    GROUP_III_BOOKING_PROFIT: 'III. LN booking',
+    GROUP_IV_REMAINING_RECEIVABLE: 'IV. Còn phải thu',
+    GROUP_V_TOTAL_ORDERS: 'V. Tổng số đơn',
+    GROUP_VI_OTHER_COSTS: 'VI. Chi phí khác',
+    GROUP_VII_COMPANY_NET_PL: 'VII. Lỗ / Lãi'
+  });
 
   function buildUnifiedPeriodOptions(periodType) {
     const out = [];
@@ -4035,10 +4081,12 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       head.append(headLeft, ctrlRight);
       wrap.appendChild(head);
 
-      // 2. Single-Row Control Bar (B01/B03/B05/B07 Desktop, clean stacked card Mobile B02/B04/B06/B08)
+      // 2. Single-Row Control Bar (B01/B03/B05/B07 Desktop, clean stacked Mobile 06-Bao-cao-so-sanh-mobile-gon)
       const ctrl = el(doc, 'div', 'ops-ur-controls');
       ctrl.setAttribute('data-unified-report-controls', 'true');
       const ctrlLeft = el(doc, 'div', 'ops-ur-ctrl-left');
+
+      const periodBar = el(doc, 'div', 'ops-ur-period-bar');
 
       // [Tháng | Quý | Năm]
       const pTypeSeg = el(doc, 'div', 'ops-ur-seg');
@@ -4060,18 +4108,23 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         });
         pTypeSeg.appendChild(b);
       });
-      ctrlLeft.appendChild(pTypeSeg);
+      periodBar.appendChild(pTypeSeg);
 
       // Period Picker dropdown button (0 <select>/<input> -> 100% read-only compliance)
       const pPickerWrap = el(doc, 'div', 'ops-ur-picker-wrap');
-      const pPickerBtn = el(
-        doc,
-        'button',
-        'ops-ur-pill',
-        formatUnifiedPeriodLabel(unifiedReportState.periodType, unifiedReportState.periodKey)
-      );
+      const fullPeriodLbl = formatUnifiedPeriodLabel(unifiedReportState.periodType, unifiedReportState.periodKey);
+      const compactPeriodMatch = /^(\d{4})-(\d{2})$/.exec(unifiedReportState.periodKey);
+      const compactPeriodLbl = unifiedReportState.periodType === 'month' && compactPeriodMatch
+        ? `${compactPeriodMatch[2]}/${compactPeriodMatch[1]}`
+        : fullPeriodLbl;
+      const pPickerBtn = el(doc, 'button', 'ops-ur-pill');
       pPickerBtn.type = 'button';
       pPickerBtn.setAttribute('data-unified-period-picker', 'true');
+      pPickerBtn.title = fullPeriodLbl;
+      pPickerBtn.append(
+        el(doc, 'span', '', compactPeriodLbl),
+        el(doc, 'span', '', '\u25BE')
+      );
       pPickerBtn.addEventListener('click', () => {
         unifiedReportState.openDropdown = unifiedReportState.openDropdown === 'period' ? '' : 'period';
         paint();
@@ -4094,14 +4147,19 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         }
         pPickerWrap.appendChild(menu);
       }
-      ctrlLeft.appendChild(pPickerWrap);
+      periodBar.appendChild(pPickerWrap);
 
       // Office Picker dropdown button
       const oPickerWrap = el(doc, 'div', 'ops-ur-picker-wrap');
       const curOfficeObj = UNIFIED_OFFICE_OPTS.find((o) => o.key === office) || UNIFIED_OFFICE_OPTS[0];
-      const oPickerBtn = el(doc, 'button', 'ops-ur-pill', curOfficeObj.label);
+      const oPickerBtn = el(doc, 'button', 'ops-ur-pill');
       oPickerBtn.type = 'button';
       oPickerBtn.setAttribute('data-unified-office-picker', 'true');
+      oPickerBtn.title = curOfficeObj.label;
+      oPickerBtn.append(
+        el(doc, 'span', '', curOfficeObj.shortLabel || curOfficeObj.label),
+        el(doc, 'span', '', '\u25BE')
+      );
       oPickerBtn.addEventListener('click', () => {
         unifiedReportState.openDropdown = unifiedReportState.openDropdown === 'office' ? '' : 'office';
         paint();
@@ -4124,10 +4182,11 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         }
         oPickerWrap.appendChild(menu);
       }
-      ctrlLeft.appendChild(oPickerWrap);
+      periodBar.appendChild(oPickerWrap);
+      ctrlLeft.appendChild(periodBar);
 
       // [Dự kiến | Thực tế | So sánh]
-      const modeSeg = el(doc, 'div', 'ops-ur-seg');
+      const modeSeg = el(doc, 'div', 'ops-ur-seg ops-ur-mode-seg');
       [
         { id: 'projected', label: 'Dự kiến' },
         { id: 'actual', label: 'Thực tế' },
@@ -4204,31 +4263,33 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       }
       wrap.appendChild(kpiGrid);
 
-      // 4. Mobile Hero Card (B02/B04/B06/B08)
+      // 4. Mobile Hero Card (06-Bao-cao-so-sanh-mobile-gon / B02/B04/B06/B08)
+      const mobileHeroProjPL = g7?.projected?.[activeColKey] ?? valProjPL;
+      const mobileHeroActPL = g7?.actual?.[activeColKey] ?? valActualPL;
       const mobileHeroIsNeg = mode === 'projected'
-        ? (valProjPL !== null && valProjPL < 0)
-        : (valActualPL !== null && valActualPL < 0);
+        ? (mobileHeroProjPL !== null && mobileHeroProjPL < 0)
+        : (mobileHeroActPL !== null && mobileHeroActPL < 0);
       const mobileHero = el(doc, 'div', `ops-ur-mobile-hero${mobileHeroIsNeg ? ' is-pink' : ''}`);
       mobileHero.setAttribute('data-unified-mobile-hero', 'true');
       if (mode === 'compare') {
-        mobileHero.appendChild(el(doc, 'div', 'ops-ur-kpi-lbl', 'Lỗ / Lãi công ty'));
+        mobileHero.appendChild(el(doc, 'div', 'ops-ur-mobile-hero-title', 'Lỗ / Lãi công ty'));
         const cols2 = el(doc, 'div', 'ops-ur-mobile-hero-cols');
         const cProj = el(doc, 'div', '');
         cProj.append(
           el(doc, 'div', 'ops-ur-kpi-lbl', 'Dự kiến'),
-          el(doc, 'div', `ops-ur-kpi-val${(valProjPL !== null && valProjPL < 0) ? ' is-neg' : ''}`, fmtCell(valProjPL, 'VND', true))
+          el(doc, 'div', `ops-ur-kpi-val${(mobileHeroProjPL !== null && mobileHeroProjPL < 0) ? ' is-neg' : ''}`, fmtCell(mobileHeroProjPL, 'VND', true))
         );
         const cAct = el(doc, 'div', '');
         cAct.append(
           el(doc, 'div', 'ops-ur-kpi-lbl', 'Thực tế'),
-          el(doc, 'div', `ops-ur-kpi-val${(valActualPL !== null && valActualPL < 0) ? ' is-neg' : ''}`, fmtCell(valActualPL, 'VND', true))
+          el(doc, 'div', `ops-ur-kpi-val${(mobileHeroActPL !== null && mobileHeroActPL < 0) ? ' is-neg' : ''}`, fmtCell(mobileHeroActPL, 'VND', true))
         );
         cols2.append(cProj, cAct);
         mobileHero.appendChild(cols2);
       } else {
-        const heroVal = mode === 'projected' ? valProjPL : valActualPL;
+        const heroVal = mode === 'projected' ? mobileHeroProjPL : mobileHeroActPL;
         mobileHero.append(
-          el(doc, 'div', 'ops-ur-kpi-lbl', mode === 'projected' ? 'VII. Lỗ / Lãi dự kiến' : 'VII. Lỗ / Lãi công ty'),
+          el(doc, 'div', 'ops-ur-mobile-hero-title', mode === 'projected' ? 'VII. Lỗ / Lãi dự kiến' : 'VII. Lỗ / Lãi công ty'),
           el(doc, 'div', `ops-ur-kpi-val${(heroVal !== null && heroVal < 0) ? ' is-neg' : ''}`, fmtCell(heroVal, 'VND', true))
         );
       }
@@ -4353,48 +4414,123 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       desktopCard.appendChild(tableScroll);
       wrap.appendChild(desktopCard);
 
-      // 6. Mobile 7-Group List Card (B02, B04, B06, B08)
+      // 6. Mobile 7-Group View (06-Bao-cao-so-sanh-mobile-gon: 3-col table with ALL 7 groups + Đã chi / Còn phải chi sub-rows)
       const mobileCard = el(doc, 'div', 'ops-ur-mobile-card');
       mobileCard.setAttribute('data-unified-mobile-list', 'true');
-      if (mode === 'compare') {
-        const cmpHdr = el(doc, 'div', 'ops-ur-mobile-cmp-hdr');
-        cmpHdr.append(el(doc, 'span', '', 'Dự kiến'), el(doc, 'span', '', 'Thực tế'));
-        mobileCard.appendChild(cmpHdr);
-      }
-      for (const g of groups) {
-        if (g.id === 'GROUP_VII_COMPANY_NET_PL') continue;
-        const mBtn = el(doc, 'button', 'ops-ur-mobile-row');
-        mBtn.type = 'button';
-        mBtn.setAttribute('data-unified-mobile-group', g.id);
-        mBtn.addEventListener('click', () => openUnifiedGroupDrilldownModal(report, g));
 
-        if (mode === 'compare') {
-          mBtn.style.flexDirection = 'column';
-          mBtn.style.alignItems = 'stretch';
-          mBtn.appendChild(el(doc, 'div', 'ops-ur-mobile-row-lbl', g.label));
-          const vals2 = el(doc, 'div', 'ops-ur-mobile-cmp-vals');
-          vals2.append(
-            el(doc, 'span', '', fmtCell(g.projected?.[activeColKey] ?? null, g.unit, g.unit !== 'COUNT')),
-            el(doc, 'strong', '', fmtCell(g.actual?.[activeColKey] ?? null, g.unit, g.unit !== 'COUNT'))
-          );
-          mBtn.appendChild(vals2);
-        } else {
-          const lCol = el(doc, 'div', '');
-          lCol.appendChild(el(doc, 'div', 'ops-ur-mobile-row-lbl', g.label));
-          if (g.id === 'GROUP_II_COSTS') {
-            lCol.appendChild(el(doc, 'div', 'ops-ur-mobile-row-sub', 'Đã chi / còn phải chi'));
+      const getCostSubRowsForMobile = (costGroup) => {
+        const rawSubs = Array.isArray(costGroup?.subRows) ? costGroup.subRows : [];
+        const paidRow = rawSubs.find((s) => s.key === 'paid') || {
+          key: 'paid',
+          label: 'Đã chi',
+          actual: { [activeColKey]: null },
+          projected: { [activeColKey]: null }
+        };
+        const remRow = rawSubs.find((s) => s.key === 'remaining_payable') || {
+          key: 'remaining_payable',
+          label: 'Còn phải chi',
+          actual: { [activeColKey]: null },
+          projected: { [activeColKey]: null }
+        };
+        return [
+          { ...paidRow, label: 'Đã chi' },
+          { ...remRow, label: 'Còn phải chi' }
+        ];
+      };
+
+      if (mode === 'compare') {
+        const mTbl = el(doc, 'table', 'ops-ur-mobile-cmp-table');
+        mTbl.setAttribute('data-unified-mobile-compare-table', 'true');
+        const mThead = doc.createElement('thead');
+        const mHr = doc.createElement('tr');
+        ['Chỉ tiêu', 'Dự kiến', 'Thực tế'].forEach((h) => mHr.appendChild(el(doc, 'th', '', h)));
+        mThead.appendChild(mHr);
+        mTbl.appendChild(mThead);
+
+        const mTbody = doc.createElement('tbody');
+        for (const g of groups) {
+          const isVii = g.id === 'GROUP_VII_COMPANY_NET_PL';
+          const shortLbl = MOBILE_UNIFIED_GROUP_LABELS[g.id] || g.label;
+          const tr = el(doc, 'tr', isVii ? 'is-m-vii' : 'is-m-group');
+          tr.setAttribute('data-unified-mobile-group', g.id);
+
+          const tdLbl = doc.createElement('td');
+          if (isVii) {
+            tdLbl.textContent = shortLbl;
+          } else {
+            const rBtn = el(doc, 'button', 'ops-ur-mobile-row-btn');
+            rBtn.type = 'button';
+            rBtn.append(el(doc, 'span', '', shortLbl), el(doc, 'span', 'ops-ur-mobile-chev', '\u203A'));
+            rBtn.addEventListener('click', () => openUnifiedGroupDrilldownModal(report, g));
+            tdLbl.appendChild(rBtn);
           }
+
+          const pv = g.projected?.[activeColKey] ?? null;
+          const av = g.actual?.[activeColKey] ?? null;
+          const tdP = el(doc, 'td', pv === null ? 'is-muted' : (pv < 0 ? 'is-neg' : ''), fmtCell(pv, g.unit, false));
+          const tdA = el(doc, 'td', av === null ? 'is-muted' : (av < 0 ? 'is-neg' : ''), fmtCell(av, g.unit, false));
+          tr.append(tdLbl, tdP, tdA);
+          mTbody.appendChild(tr);
+
+          if (g.id === 'GROUP_II_COSTS') {
+            for (const sr of getCostSubRowsForMobile(g)) {
+              const sTr = el(doc, 'tr', 'is-m-sub');
+              sTr.setAttribute('data-unified-mobile-subrow', sr.key);
+              const spv = sr.projected?.[activeColKey] ?? null;
+              const sav = sr.actual?.[activeColKey] ?? null;
+              sTr.append(
+                el(doc, 'td', '', sr.label),
+                el(doc, 'td', spv === null ? 'is-muted' : (spv < 0 ? 'is-neg' : ''), fmtCell(spv, 'VND', false)),
+                el(doc, 'td', sav === null ? 'is-muted' : (sav < 0 ? 'is-neg' : ''), fmtCell(sav, 'VND', false))
+              );
+              mTbody.appendChild(sTr);
+            }
+          }
+        }
+        mTbl.appendChild(mTbody);
+        mobileCard.appendChild(mTbl);
+      } else {
+        for (const g of groups) {
+          const isVii = g.id === 'GROUP_VII_COMPANY_NET_PL';
+          const shortLbl = MOBILE_UNIFIED_GROUP_LABELS[g.id] || g.label;
           const src = mode === 'projected' ? g.projected : g.actual;
           const v = src?.[activeColKey] ?? null;
-          mBtn.append(lCol, el(doc, 'div', 'ops-ur-mobile-row-val', fmtCell(v, g.unit, g.unit !== 'COUNT')));
+
+          const mRow = isVii
+            ? el(doc, 'div', 'ops-ur-mobile-row is-m-vii-row')
+            : el(doc, 'button', 'ops-ur-mobile-row');
+          if (!isVii) {
+            mRow.type = 'button';
+            mRow.addEventListener('click', () => openUnifiedGroupDrilldownModal(report, g));
+          }
+          mRow.setAttribute('data-unified-mobile-group', g.id);
+          const lCol = el(doc, 'div', '');
+          lCol.appendChild(el(doc, 'div', 'ops-ur-mobile-row-lbl', shortLbl));
+          mRow.append(lCol, el(doc, 'div', `ops-ur-mobile-row-val${(v !== null && v < 0) ? ' is-neg' : ''}`, fmtCell(v, g.unit, g.unit !== 'COUNT')));
+          mobileCard.appendChild(mRow);
+
+          if (g.id === 'GROUP_II_COSTS') {
+            for (const sr of getCostSubRowsForMobile(g)) {
+              const sSrc = mode === 'projected' ? sr.projected : sr.actual;
+              const sv = sSrc?.[activeColKey] ?? null;
+              const sRow = el(doc, 'div', 'ops-ur-mobile-row is-m-sub-row');
+              sRow.setAttribute('data-unified-mobile-subrow', sr.key);
+              sRow.append(
+                el(doc, 'div', 'ops-ur-mobile-row-lbl', sr.label),
+                el(doc, 'div', 'ops-ur-mobile-row-val', fmtCell(sv, 'VND', true))
+              );
+              mobileCard.appendChild(sRow);
+            }
+          }
         }
-        mobileCard.appendChild(mBtn);
       }
-      mobileCard.appendChild(el(doc, 'p', 'ops-ur-footnote', 'Chạm vào từng nhóm để xem chi tiết'));
       wrap.appendChild(mobileCard);
 
-      // Mobile Bottom Action Buttons
+      wrap.appendChild(el(doc, 'p', 'ops-ur-footnote', 'Đơn vị: VND, trừ số đơn'));
+
+      // Mobile Bottom Action Buttons (Dòng tiền | Kiểm tra số liệu | Xuất Excel)
       const mobileActions = el(doc, 'div', 'ops-ur-mobile-actions');
+      mobileActions.setAttribute('data-unified-mobile-actions', 'true');
       mobileActions.append(...makeActionButtons('mobile'));
       wrap.appendChild(mobileActions);
 
@@ -4409,12 +4545,6 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         emptyNote.setAttribute('data-unified-empty-note', 'true');
         wrap.appendChild(emptyNote);
       }
-      wrap.appendChild(el(
-        doc,
-        'p',
-        'ops-ur-footnote',
-        'Bấm từng nhóm xem chi tiết; Dòng tiền xem khoản đã đối soát theo nguồn tiền. Không tự thay công thức.'
-      ));
 
       subHost.appendChild(wrap);
     };
@@ -4422,6 +4552,133 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     subHost.innerHTML = '<div class="ops-loading-box">Đang tải Báo cáo tổng hợp...</div>';
     await loadUnifiedSummaryData();
     paint();
+  }
+
+  function getAuthorizedMobileFinanceModules() {
+    const visibleZones = FINANCE_HUB_4_ZONES.filter((z) => {
+      if (accountingSubrole === 'accountant_tax') return z.id === 'reconcile';
+      if (accountingSubrole === 'accountant_payment') return z.id === 'reconcile' || z.id === 'debts';
+      return true;
+    });
+    const list = [];
+    if (accountingSubrole !== 'accountant_payment' && accountingSubrole !== 'accountant_tax') {
+      list.push({ id: 'hub', label: 'Tổng quan', params: {} });
+    }
+    if (allowPaymentHub) {
+      list.push({ id: 'payment', label: 'Thanh toán', params: { workflowTab: 'pending_transfer' } });
+    }
+    if (allowDisbursement) {
+      list.push({ id: 'disbursement', label: 'Đề nghị chi', params: {} });
+    }
+    if (allowClassify) {
+      list.push({ id: 'cashflow_classify', label: 'Phân loại chi', params: {} });
+    }
+    for (const z of visibleZones) {
+      list.push({ id: z.id, label: z.label, params: {} });
+    }
+    return list;
+  }
+
+  function openFinanceMobileMenuSheet(currentId) {
+    closeModal();
+    const modules = getAuthorizedMobileFinanceModules();
+    const backdrop = el(doc, 'div', 'ops-fin-mobile-sheet-backdrop');
+    backdrop.setAttribute('data-finance-mobile-menu-modal', 'true');
+    activeModalBackdrop = backdrop;
+
+    const sheet = el(doc, 'div', 'ops-fin-mobile-sheet');
+    sheet.setAttribute('role', 'dialog');
+    sheet.setAttribute('aria-modal', 'true');
+    sheet.setAttribute('aria-label', 'Tài chính');
+
+    sheet.appendChild(el(doc, 'div', 'ops-fin-mobile-sheet-handle'));
+
+    const head = el(doc, 'div', 'ops-fin-mobile-sheet-head');
+    head.appendChild(el(doc, 'h3', 'ops-fin-mobile-sheet-title', 'Tài chính'));
+    const closeBtn = el(doc, 'button', 'ops-fin-mobile-sheet-close', '\u00d7');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', 'Đóng menu Tài chính');
+    closeBtn.setAttribute('data-action', 'close-finance-mobile-menu');
+    closeBtn.addEventListener('click', closeModal);
+    head.appendChild(closeBtn);
+    sheet.appendChild(head);
+
+    const grid = el(doc, 'div', 'ops-fin-mobile-sheet-grid');
+    grid.setAttribute('data-finance-mobile-menu-grid', String(modules.length));
+    for (const mod of modules) {
+      const isAct = mod.id === currentId;
+      const card = el(doc, 'button', `ops-fin-mobile-sheet-card${isAct ? ' is-active' : ''}`);
+      card.type = 'button';
+      card.setAttribute('data-finance-mobile-menu-item', mod.id);
+      card.setAttribute('data-active', isAct ? 'true' : 'false');
+      const txtWrap = el(doc, 'span', 'ops-fin-mobile-sheet-card-txt');
+      txtWrap.appendChild(el(doc, 'span', 'ops-fin-mobile-sheet-card-lbl', mod.label));
+      if (isAct) {
+        txtWrap.appendChild(el(doc, 'span', 'ops-fin-mobile-sheet-card-sub', 'Đang xem'));
+      }
+      card.append(txtWrap, el(doc, 'span', 'ops-fin-mobile-sheet-card-chev', '\u203A'));
+      card.addEventListener('click', () => {
+        closeModal();
+        if (mod.id !== currentId) {
+          openSection(mod.id, mod.params || {});
+        }
+      });
+      grid.appendChild(card);
+    }
+    sheet.appendChild(grid);
+
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) closeModal();
+    });
+    backdrop.appendChild(sheet);
+    rootModalHost.appendChild(backdrop);
+  }
+
+  function buildMobileFinanceShellRow(currentId, currentLabel, extraCls = '') {
+    const row = el(doc, 'div', `ops-fin-mobile-shell-row${extraCls ? ` ${extraCls}` : ''}`);
+    row.setAttribute('data-finance-mobile-bar', 'true');
+    if (accountingSubrole !== 'accountant_payment' && accountingSubrole !== 'accountant_tax') {
+      const backPill = el(doc, 'button', 'ops-fin-mobile-back-pill', '\u2039 Tổng quan');
+      backPill.type = 'button';
+      backPill.setAttribute('data-action', 'back-to-finance-hub-mobile');
+      backPill.setAttribute('data-finance-mobile-back', 'true');
+      backPill.addEventListener('click', () => openSection('hub', {}));
+      row.appendChild(backPill);
+    }
+
+    const trigger = el(doc, 'button', 'ops-fin-mobile-menu-trigger');
+    trigger.type = 'button';
+    trigger.setAttribute('data-action', 'open-finance-mobile-menu');
+    trigger.setAttribute('data-finance-mobile-current', currentId);
+    trigger.setAttribute('aria-haspopup', 'dialog');
+
+    const lblSpan = el(doc, 'span', 'ops-fin-mobile-menu-trigger-lbl', currentLabel);
+    const rightSpan = el(doc, 'span', 'ops-fin-mobile-menu-trigger-right');
+    const isLiveEnv = activeEnv === 'live';
+    const envBadge = el(
+      doc,
+      'span',
+      `ops-fin-mobile-env-pill${isLiveEnv ? '' : ' is-pilot'}`,
+      isLiveEnv ? 'LIVE' : 'PILOT'
+    );
+    const chevSvg = doc.createElementNS(SVG_NS, 'svg');
+    chevSvg.setAttribute('viewBox', '0 0 20 20');
+    chevSvg.setAttribute('width', '15');
+    chevSvg.setAttribute('height', '15');
+    chevSvg.setAttribute('fill', 'none');
+    chevSvg.setAttribute('stroke', 'currentColor');
+    chevSvg.setAttribute('stroke-width', '2.1');
+    chevSvg.setAttribute('stroke-linecap', 'round');
+    chevSvg.setAttribute('stroke-linejoin', 'round');
+    chevSvg.setAttribute('aria-hidden', 'true');
+    const chevPath = doc.createElementNS(SVG_NS, 'path');
+    chevPath.setAttribute('d', 'M5 7.5l5 5 5-5');
+    chevSvg.appendChild(chevPath);
+    rightSpan.append(envBadge, chevSvg);
+    trigger.append(lblSpan, rightSpan);
+    trigger.addEventListener('click', () => openFinanceMobileMenuSheet(currentId));
+    row.appendChild(trigger);
+    return row;
   }
 
   async function mountSubSection(zoneKey, subTabKey, subParams = {}) {
@@ -4441,8 +4698,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           : (FINANCE_HUB_4_ZONES.find((z) => z.id === zoneKey) || FINANCE_HUB_4_ZONES[0])));
     const effectiveSubTab = subTabKey || zoneDef.subTabs[0].id;
 
-    // v6.11.65 Item #12: Single compact 1-row Finance navigation bar
-    // (< Tổng quan + [Thanh toán | Đề nghị chi | Phân loại chi | Đối soát | Công nợ | Lương & hoa hồng | Báo cáo] + Role label right)
+    // v6.11.65 Item #12 (Desktop >= 1024px) + v6.11.69 Unified Mobile Finance Shell (< 1024px)
     ensureReserveFundM02Styles(doc);
     const visibleZones = FINANCE_HUB_4_ZONES.filter((z) => {
       if (accountingSubrole === 'accountant_tax') return z.id === 'reconcile';
@@ -4510,7 +4766,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
             : (canMutate ? 'Kế toán' : 'Chỉ xem'))));
     const roleSpan = el(doc, 'span', 'ops-fin-unified-role', roleRightLabel);
     roleSpan.setAttribute('data-finance-role-label', 'true');
-    unifiedBar.append(barLeft, roleSpan);
+    unifiedBar.append(barLeft, roleSpan, buildMobileFinanceShellRow(zoneDef.id, zoneDef.label));
     root.appendChild(unifiedBar);
 
     // Compact inline sub-tab chips ONLY for multi-subtab non-reports zones (removes bulky 2-col subBar!)
@@ -4642,7 +4898,11 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
   function renderHub() {
     if (destroyed) return;
+    ensureReserveFundM02Styles(doc);
     root.innerHTML = '';
+
+    // Unified Mobile Finance Shell row also available on Overview (< 1024px)
+    root.appendChild(buildMobileFinanceShellRow('hub', 'Tổng quan', 'ops-fin-mobile-hub-bar'));
 
     // 1. Top Header
     const head = el(doc, 'div', 'ops-fin-m1-head');

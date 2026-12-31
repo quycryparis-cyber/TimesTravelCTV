@@ -1445,9 +1445,22 @@ export function resolvePcMau4AutoReconcileState(voucher = {}, matchedTx = null, 
     ? (requester ? `${dncNo} \u00b7 ${requester}` : dncNo)
     : (requester || 'Lập trực tiếp');
 
-  const supplierName = String(
-    v.supplierName || v.partyName || v.receiverName || v.beneficiaryName || (orderCode ? 'Nhà cung cấp' : 'Chi ngoài đơn hàng')
-  ).trim();
+  const normOutsideText = (val, fallback) => {
+    const s = String(val || '').trim();
+    if (!orderCode) {
+      if (!s) return fallback;
+      const low = s.toLowerCase();
+      if (low === 'chi ngoài đơn' || low === 'chi ngoài đơn hàng' || low === 'chi ngoai don' || low === 'chi ngoai don hang') {
+        return 'Chi nội bộ';
+      }
+    }
+    return s || fallback;
+  };
+
+  const supplierName = normOutsideText(
+    v.supplierName || v.partyName || v.receiverName || v.beneficiaryName,
+    orderCode ? 'Nhà cung cấp' : 'Chi nội bộ'
+  );
 
   const rawStmtDate = tx?.statementDate || tx?.txDate || v.statementDate || v.bankTxDate || v.reconciledAt || '';
   const statementDateDisplay = formatIsoDisplayDdMmYyyy(rawStmtDate) || (ovMeta?.statementDateDisplay && ovMeta.statementDateDisplay !== 'Chờ sao kê' ? ovMeta.statementDateDisplay : 'Chờ sao kê');
@@ -1491,7 +1504,7 @@ export function resolvePcMau4AutoReconcileState(voucher = {}, matchedTx = null, 
     badgeLabel,
     badgeTone,
     supplierName,
-    orderCode: orderCode || 'Chi ngoài đơn',
+    orderCode: orderCode || 'Chi nội bộ',
     hasOrderCode: Boolean(orderCode),
     proposalSummary,
     actualPaidDateDisplay,
@@ -3390,7 +3403,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
   function openApproveOutsidePcModal(v, decision = 'approve') {
     if (!canApprovePaymentVoucher) {
-      toast('Chỉ Founder mới có quyền duyệt hoặc từ chối phiếu chi ngoài đơn.', 'warn');
+      toast('Chỉ Founder mới có quyền duyệt hoặc từ chối phiếu chi nội bộ.', 'warn');
       return;
     }
     const isReject = decision === 'reject';
@@ -3403,7 +3416,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     const modal = el(doc, 'div', 'ops-modal');
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
-    modal.setAttribute('aria-label', isReject ? 'Từ chối duyệt Phiếu chi ngoài đơn' : 'Duyệt chi Phiếu chi ngoài đơn');
+    modal.setAttribute('aria-label', isReject ? 'Từ chối duyệt Phiếu chi nội bộ' : 'Duyệt chi Phiếu chi nội bộ');
 
     const head = el(doc, 'div', 'ops-modal-head');
     head.appendChild(el(
@@ -7342,6 +7355,20 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         render();
       });
       row2Right.appendChild(barPgSel);
+      // Row 2 Mobile quick 'Nhập sao kê' button matching 05-Thu-Chi-mobile-gon.png
+      const mobStmtBtn = el(
+        doc,
+        'button',
+        `ops-vch-mobile-stmt-btn${reconcile2027ToolsOpen ? ' is-active' : ''}`,
+        'Nhập sao kê'
+      );
+      mobStmtBtn.type = 'button';
+      mobStmtBtn.setAttribute('data-action', 'toggle-reconcile-2027-tools-mobile');
+      mobStmtBtn.addEventListener('click', () => {
+        reconcile2027ToolsOpen = !reconcile2027ToolsOpen;
+        render();
+      });
+      row2Right.appendChild(mobStmtBtn);
     }
 
     row2.append(recLeft, row2Right);
@@ -8342,24 +8369,34 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
           // Col 3: Người nộp/nhận / Mã đơn
           const td3 = doc.createElement('td');
+          const normLegacyStr = (s) => {
+            const clean = String(s || '').trim();
+            if (!v.orderCode) {
+              const low = clean.toLowerCase();
+              if (low === 'chi ngoài đơn' || low === 'chi ngoài đơn hàng' || low === 'chi ngoai don' || low === 'chi ngoai don hang') {
+                return 'Chi nội bộ';
+              }
+            }
+            return clean;
+          };
           const partyText = thuchiTab === 'PC'
-            ? (mau4?.supplierName || v.receiverName || v.supplierName || v.partyName || '—')
+            ? (normLegacyStr(mau4?.supplierName || v.receiverName || v.supplierName || v.partyName) || '—')
             : (v.payerName || v.partyName || '—');
           const subPartyText = v.orderCode
             ? v.orderCode
             : (String(v.businessCategory || '').toUpperCase() === 'OFFICE_INCOME' || v.isOfficeIncome
                 ? resolveDesktopBranchDisplay(v)
-                : '—');
+                : (thuchiTab === 'PC' ? 'Chi nội bộ' : '—'));
           td3.append(
             el(doc, 'div', 'ops-vch-cell-bold', partyText),
             el(doc, 'div', 'ops-vch-cell-sub', subPartyText)
           );
 
           // Col 4: Nội dung
-          const contentText = v.reason
-            || v.note
+          const rawReason = normLegacyStr(v.reason || v.note);
+          const contentText = rawReason
             || (v.category30Label && normalizeAsciiTextKey(v.category30Label).startsWith('thu van phong') ? v.category30Label : '')
-            || (isVoucherQrAutoReceipt(v) ? 'QR tự lập phiếu' : (thuchiTab === 'PC' ? 'Chi thanh toán' : 'Thu tiền booking'));
+            || (isVoucherQrAutoReceipt(v) ? 'QR tự lập phiếu' : (thuchiTab === 'PC' ? 'Chi nội bộ' : 'Thu tiền booking'));
           const td4 = el(doc, 'td', 'ops-vch-cell-note', contentText);
 
           // Col 5: Nguồn tiền / Nguồn chi
@@ -8542,19 +8579,59 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
             pairWrap.setAttribute('data-pc-mau4-status', mau4.statusKey);
             if (isOutsidePc) pairWrap.setAttribute('data-outside-pc-card', 'true');
 
-            // Left / Top Card: Phiếu chi PCxxxx
-            const leftCard = el(doc, 'section', 'ops-pc-mau4-card');
+            // Left / Top Card: Compact Mobile PC Card (05-Thu-Chi-mobile-gon.png) + full backward-compat metadata
+            const leftCard = el(doc, 'section', 'ops-pc-mau4-card ops-pc-mobile-compact-card');
             leftCard.setAttribute('data-pc-mau4-voucher-card', 'true');
 
             const lHead = el(doc, 'div', 'ops-pc-mau4-card-head');
-            lHead.appendChild(el(doc, 'h3', 'ops-pc-mau4-title', `Phiếu chi ${mau4.pcNo}`));
+            const pcTitleH3 = el(doc, 'h3', 'ops-pc-mau4-title');
+            pcTitleH3.append(
+              el(doc, 'span', 'ops-pc-mau4-legacy-detail', 'Phiếu chi '),
+              doc.createTextNode(mau4.pcNo)
+            );
+            lHead.appendChild(pcTitleH3);
             const statusPill = el(doc, 'span', `ops-fin-pill-tag ${mau4.badgeTone}`, mau4.badgeLabel);
             statusPill.setAttribute('data-pc-mau4-badge', mau4.statusKey);
             lHead.appendChild(statusPill);
             leftCard.appendChild(lHead);
 
-            leftCard.appendChild(el(doc, 'div', 'ops-pc-mau4-supplier', mau4.supplierName));
+            const midRow = el(doc, 'div', 'ops-pc-mobile-mid-row');
+            midRow.append(
+              el(doc, 'div', 'ops-pc-mau4-supplier', mau4.supplierName),
+              el(doc, 'strong', 'ops-pc-mobile-amt', formatVndCommaNumber(mau4.actualPaidAmount) + 'đ')
+            );
+            leftCard.appendChild(midRow);
 
+            const subMetaLine = el(
+              doc,
+              'div',
+              'ops-pc-mobile-subline',
+              `${mau4.fundSourceLabel} \u00b7 ${mau4.statementContent}`
+            );
+            leftCard.appendChild(subMetaLine);
+
+            const mobActions2 = el(doc, 'div', 'ops-pc-mobile-btn-row');
+            const copyPcBtn = el(doc, 'button', 'ops-pc-mobile-act-btn', 'Sao chép mã PC');
+            copyPcBtn.type = 'button';
+            copyPcBtn.setAttribute('data-action', 'copy-pc-code-mobile');
+            copyPcBtn.setAttribute('data-copy-pc', mau4.pcNo);
+            copyPcBtn.addEventListener('click', async () => {
+              try {
+                if (doc?.defaultView?.navigator?.clipboard?.writeText) {
+                  await doc.defaultView.navigator.clipboard.writeText(mau4.pcNo);
+                }
+              } catch (_) {}
+              toast(`Đã sao chép mã ${mau4.pcNo}`, 'success');
+            });
+            const viewPcBtn = el(doc, 'button', 'ops-pc-mobile-act-btn', 'Xem phiếu');
+            viewPcBtn.type = 'button';
+            viewPcBtn.setAttribute('data-action', 'view-pc-detail-mobile');
+            viewPcBtn.setAttribute('data-voucher-no', v.voucherNo || '');
+            viewPcBtn.addEventListener('click', () => openPcFullDetailModal(v, matchedTx, mau4));
+            mobActions2.append(copyPcBtn, viewPcBtn);
+            leftCard.appendChild(mobActions2);
+
+            const legacyDetailWrap = el(doc, 'div', 'ops-pc-mau4-legacy-detail');
             const kvLeft = el(doc, 'div', 'ops-pc-mau4-kv');
             const addKvRow = (target, lbl, val, valCls = '') => {
               const row = el(doc, 'div', 'ops-pc-mau4-kv-row');
@@ -8569,7 +8646,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
             addKvRow(kvLeft, 'Ngày thực chi', mau4.actualPaidDateDisplay);
             addKvRow(kvLeft, 'Nguồn chi', mau4.fundSourceLabel);
             addKvRow(kvLeft, 'Số tiền thực chi', formatVnd(mau4.actualPaidAmount), 'is-forest');
-            leftCard.appendChild(kvLeft);
+            legacyDetailWrap.appendChild(kvLeft);
 
             // Preserve v6.10.7 date & 2-layer approval/disbursement metadata seamlessly
             const datesRow = el(doc, 'div', 'ops-fin-m-meta');
@@ -8581,7 +8658,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
             stmtDateSpan.setAttribute('data-voucher-statement-date', 'true');
             stmtDateSpan.setAttribute('data-readonly', 'true');
             datesRow.append(txDateSpan, sepDot, stmtDateSpan);
-            leftCard.appendChild(datesRow);
+            legacyDetailWrap.appendChild(datesRow);
 
             const statusStrip = el(doc, 'div', 'ops-fin-pill-row');
             if (isOutsidePc) {
@@ -8597,7 +8674,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
               offPill.setAttribute('data-offset-source-badge', 'true');
               statusStrip.appendChild(offPill);
             }
-            if (statusStrip.childNodes.length > 0) leftCard.appendChild(statusStrip);
+            if (statusStrip.childNodes.length > 0) legacyDetailWrap.appendChild(statusStrip);
 
             const leftFoot = el(doc, 'div', 'ops-pc-mau4-foot-actions');
             const extraBtns = el(doc, 'div', 'ops-fin-inline-flex');
@@ -8642,10 +8719,11 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
             viewDocBtn.setAttribute('data-voucher-no', v.voucherNo || '');
             viewDocBtn.addEventListener('click', () => openPcDocumentModal(v, mau4));
             leftFoot.appendChild(viewDocBtn);
-            leftCard.appendChild(leftFoot);
+            legacyDetailWrap.appendChild(leftFoot);
+            leftCard.appendChild(legacyDetailWrap);
 
-            // Right / Bottom Card: Đối soát tự động
-            const rightCard = el(doc, 'section', 'ops-pc-mau4-card');
+            // Right / Bottom Card: Đối soát tự động (kept in DOM for backward compat; collapsed on compact mobile view)
+            const rightCard = el(doc, 'section', 'ops-pc-mau4-card ops-pc-mau4-legacy-detail');
             rightCard.setAttribute('data-pc-mau4-reconcile-card', 'true');
             rightCard.appendChild(el(doc, 'h3', 'ops-pc-mau4-title', 'Đối soát tự động'));
 
