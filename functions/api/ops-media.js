@@ -198,6 +198,16 @@ function resolveUncDriver(env, config) {
   return 'gdrive_gas_private';
 }
 
+function bytesToStandardBase64(bytes) {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -212,68 +222,108 @@ export async function onRequestPost(context) {
   const roBlock = assertNotReadOnlyPersona(auth.actor, corsHeaders);
   if (roBlock) return roBlock;
 
-  let body;
-  try {
-    body = await request.json();
-  } catch {
-    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400);
+  const contentType = String(request.headers.get('Content-Type') || '').toLowerCase();
+  const isMultipart = contentType.includes('multipart/form-data');
+
+  let action = '';
+  let orderCode = '';
+  let itemId = '';
+  let rawFileName = '';
+  let multipartFile = null;
+  let jsonBody = null;
+
+  if (isMultipart) {
+    let form;
+    try {
+      form = await request.formData();
+    } catch {
+      return jsonResponse({ ok: false, error: 'INVALID_MULTIPART_FORM' }, 400, corsHeaders);
+    }
+    action = String(form.get('action') || 'upload_unc').trim();
+    orderCode = cleanOpsDocId(form.get('orderCode') || '', 40).toUpperCase();
+    itemId = cleanOpsDocId(form.get('itemId') || '', 96);
+    multipartFile = form.get('file');
+    rawFileName = String(form.get('fileName') || multipartFile?.name || 'unc');
+  } else {
+    try {
+      jsonBody = await request.json();
+    } catch {
+      return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
+    }
+    action = String(jsonBody?.action || '').trim();
+    orderCode = cleanOpsDocId(jsonBody?.orderCode || '', 40).toUpperCase();
+    itemId = cleanOpsDocId(jsonBody?.itemId || '', 96);
+    rawFileName = String(jsonBody?.fileName || 'unc');
   }
 
-  const action = String(body?.action || '').trim();
   if (action !== 'upload_unc') {
-    return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400);
+    return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   }
 
-  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
-  const itemId = cleanOpsDocId(body?.itemId || '', 96);
   if (!orderCode || !itemId) {
-    return jsonResponse({ ok: false, error: 'MISSING_ORDER_OR_ITEM_ID' }, 400);
+    return jsonResponse({ ok: false, error: 'MISSING_ORDER_OR_ITEM_ID' }, 400, corsHeaders);
   }
 
   try {
     const { saToken, actor } = auth;
     const orderDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.ORDERS, orderCode, fetcher);
     if (!orderDoc?.data) {
-      return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404);
+      return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404, corsHeaders);
     }
     const order = { orderCode, ...orderDoc.data };
     if (!canActorAccessOrderForMedia(actor, order)) {
-      return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403);
+      return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403, corsHeaders);
     }
 
     enforceOrderNotLocked(order);
 
     const itemDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, itemId, fetcher);
     if (!itemDoc?.data) {
-      return jsonResponse({ ok: false, error: 'ORDER_ITEM_NOT_FOUND' }, 404);
+      return jsonResponse({ ok: false, error: 'ORDER_ITEM_NOT_FOUND' }, 404, corsHeaders);
     }
     const item = { itemId, ...itemDoc.data };
     if (item.orderCode && String(item.orderCode).toUpperCase() !== orderCode) {
-      return jsonResponse({ ok: false, error: 'ITEM_ORDER_MISMATCH' }, 400);
+      return jsonResponse({ ok: false, error: 'ITEM_ORDER_MISMATCH' }, 400, corsHeaders);
     }
 
-    // 1. Decode base64 payload & enforce <= 4 MB limit
-    const decoded = decodeBase64Payload(body.dataBase64 || body.dataUrl || '');
-    if (!decoded || decoded.bytes.length === 0) {
-      return jsonResponse({ ok: false, error: 'INVALID_BASE64_PAYLOAD' }, 400);
+    // 1. Read binary bytes (multipart zero-decode or legacy JSON base64) & enforce <= 4 MB limit
+    let rawBytes = null;
+    let cleanBase64 = '';
+    if (isMultipart) {
+      if (!multipartFile || typeof multipartFile.arrayBuffer !== 'function') {
+        return jsonResponse({ ok: false, error: 'MISSING_FILE' }, 400, corsHeaders);
+      }
+      const buf = await multipartFile.arrayBuffer();
+      rawBytes = new Uint8Array(buf || new ArrayBuffer(0));
+      if (rawBytes.length === 0) {
+        return jsonResponse({ ok: false, error: 'INVALID_MAGIC_BYTES' }, 400, corsHeaders);
+      }
+    } else {
+      const decoded = decodeBase64Payload(jsonBody.dataBase64 || jsonBody.dataUrl || '');
+      if (!decoded || decoded.bytes.length === 0) {
+        return jsonResponse({ ok: false, error: 'INVALID_BASE64_PAYLOAD' }, 400, corsHeaders);
+      }
+      rawBytes = decoded.bytes;
+      cleanBase64 = decoded.cleanBase64;
     }
-    if (decoded.bytes.length > OPS_CONSTANTS.MAX_UNC_BYTES) {
+
+    if (rawBytes.length > OPS_CONSTANTS.MAX_UNC_BYTES) {
       return jsonResponse({
         ok: false,
         error: 'FILE_TOO_LARGE',
         maxBytes: OPS_CONSTANTS.MAX_UNC_BYTES,
-        actualBytes: decoded.bytes.length
-      }, 413);
+        actualBytes: rawBytes.length
+      }, 413, corsHeaders);
     }
 
     // 2. Strict binary Magic Bytes check (rejects .html, .svg, scripts, spoofed headers)
-    const detected = detectAllowedUncMagicBytes(decoded.bytes);
+    const detected = detectAllowedUncMagicBytes(rawBytes);
     if (!detected) {
       return jsonResponse({
         ok: false,
         error: 'INVALID_MAGIC_BYTES',
         message: 'Chỉ chấp nhận tệp UNC định dạng PDF, PNG, JPEG hoặc WebP hợp lệ.'
-      }, 400);
+      }, 400, corsHeaders);
     }
 
     const config = await loadOpsSystemConfig(env, saToken, fetcher);
@@ -281,7 +331,7 @@ export async function onRequestPost(context) {
     const dataEnv = order.dataEnv === 'live' ? 'live' : 'pilot';
     const rand = Math.random().toString(36).slice(2, 8);
     const fileId = cleanOpsDocId(`unc_${Date.now()}_${rand}`, 64);
-    const safeFileName = sanitizeSafeFileName(body.fileName, detected.ext);
+    const safeFileName = sanitizeSafeFileName(rawFileName, detected.ext);
 
     let storageRef = '';
 
@@ -293,9 +343,10 @@ export async function onRequestPost(context) {
           ok: false,
           error: 'UNC_VAULT_NOT_CONFIGURED',
           message: 'Kho lưu chứng từ UNC riêng tư (OPS_UNC_WEBHOOK_SECRET / GAS URL) chưa được cấu hình.'
-        }, 503);
+        }, 503, corsHeaders);
       }
 
+      const b64ForGas = cleanBase64 || bytesToStandardBase64(rawBytes);
       const gasRes = await fetcher(gasUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
@@ -308,7 +359,7 @@ export async function onRequestPost(context) {
           fileId,
           fileName: safeFileName,
           mimeType: detected.mime,
-          dataBase64: decoded.cleanBase64,
+          dataBase64: b64ForGas,
           privateOnly: true
         })
       });
@@ -325,7 +376,7 @@ export async function onRequestPost(context) {
           ok: false,
           error: gasData?.error || 'UNC_GDRIVE_UPLOAD_FAILED',
           message: 'Không thể lưu tệp UNC vào kho Google Drive riêng tư.'
-        }, 502);
+        }, 502, corsHeaders);
       }
       storageRef = driveFileId;
     } else if (driver === 'r2_private') {
@@ -334,10 +385,10 @@ export async function onRequestPost(context) {
           ok: false,
           error: 'UNC_VAULT_NOT_CONFIGURED',
           message: 'Kho R2 riêng tư (TT_MEDIA_R2) chưa được cấu hình.'
-        }, 503);
+        }, 503, corsHeaders);
       }
       const objectKey = `ops-unc/${dataEnv}/${orderCode}/${itemId}/${fileId}.${detected.ext}`;
-      await env.TT_MEDIA_R2.put(objectKey, decoded.bytes, {
+      await env.TT_MEDIA_R2.put(objectKey, rawBytes, {
         httpMetadata: {
           contentType: detected.mime,
           cacheControl: 'private, no-store'
@@ -351,7 +402,7 @@ export async function onRequestPost(context) {
       });
       storageRef = objectKey;
     } else {
-      return jsonResponse({ ok: false, error: 'UNC_VAULT_NOT_CONFIGURED', driver }, 503);
+      return jsonResponse({ ok: false, error: 'UNC_VAULT_NOT_CONFIGURED', driver }, 503, corsHeaders);
     }
 
     const nowIso = new Date().toISOString();
@@ -362,7 +413,7 @@ export async function onRequestPost(context) {
       itemId,
       fileName: safeFileName,
       mimeType: detected.mime,
-      sizeBytes: decoded.bytes.length,
+      sizeBytes: rawBytes.length,
       driver,
       storageRef,
       uploadedBy: actor.email,
@@ -390,7 +441,7 @@ export async function onRequestPost(context) {
           fileId,
           fileName: safeFileName,
           mimeType: detected.mime,
-          sizeBytes: decoded.bytes.length,
+          sizeBytes: rawBytes.length,
           driver
         }
       });
@@ -402,11 +453,11 @@ export async function onRequestPost(context) {
       itemId,
       file: fileMeta,
       uncFiles: nextUncFiles
-    });
+    }, 200, corsHeaders);
   } catch (err) {
     const status = Number(err?.status) || 500;
     const code = err?.code || err?.message || 'OPS_MEDIA_UPLOAD_ERROR';
-    return jsonResponse({ ok: false, error: code, message: err?.message || code }, status);
+    return jsonResponse({ ok: false, error: code, message: err?.message || code }, status, corsHeaders);
   }
 }
 

@@ -7,6 +7,7 @@
  * - Locked orders (isLocked === true): 100% read-only UI + API 409 ORDER_LOCKED enforcement
  */
 import { mountDateRangePicker, diffCalendarNights, formatCompactRangeLabel } from '../../utils/DateRangePicker.js';
+import { compressImageFile } from '../../utils/ImageCompressor.js';
 import {
   OPS_UI_EVENTS,
   resolveHotelRoomTypeOptions,
@@ -10071,16 +10072,58 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           uploadBtn.disabled = true;
           uploadBtn.textContent = 'Đang tải...';
           try {
-            const dataBase64 = await fileToBase64(f);
-            await ctx.client.uploadUncFile({
-              orderCode: order.orderCode,
-              itemId: item.itemId,
-              fileName: f.name,
-              mimeType: f.type || 'application/octet-stream',
-              dataBase64
-            });
+            const canUseMultipart = typeof FormData === 'function' && typeof Blob === 'function';
+            const mimeLower = String(f.type || '').toLowerCase();
+            const isCompressibleImage = mimeLower === 'image/jpeg' || mimeLower === 'image/png' || mimeLower === 'image/webp';
+            let uploadPayload = null;
+
+            if (canUseMultipart) {
+              if (isCompressibleImage) {
+                try {
+                  const compressed = await compressImageFile(f, {
+                    maxDim: 1800,
+                    quality: 0.84,
+                    maxBytes: 450 * 1024,
+                    skipDataUrl: true
+                  });
+                  if (compressed?.blob) {
+                    uploadPayload = {
+                      orderCode: order.orderCode,
+                      itemId: item.itemId,
+                      fileName: compressed.fileName || f.name,
+                      mimeType: compressed.mime || f.type || 'image/jpeg',
+                      fileBlob: compressed.blob
+                    };
+                  }
+                } catch (_) {
+                  // Fall back to raw fileBlob or Base64 below
+                }
+              }
+              if (!uploadPayload && (f instanceof Blob)) {
+                uploadPayload = {
+                  orderCode: order.orderCode,
+                  itemId: item.itemId,
+                  fileName: f.name,
+                  mimeType: f.type || 'application/octet-stream',
+                  fileBlob: f
+                };
+              }
+            }
+
+            if (!uploadPayload) {
+              const dataBase64 = await fileToBase64(f);
+              uploadPayload = {
+                orderCode: order.orderCode,
+                itemId: item.itemId,
+                fileName: f.name,
+                mimeType: f.type || 'application/octet-stream',
+                dataBase64
+              };
+            }
+
+            await ctx.client.uploadUncFile(uploadPayload);
             openUncItemIds.add(item.itemId);
-            ctx.onToast(`Đã tải lên chứng từ ${f.name}.`, 'success');
+            ctx.onToast(`Đã tải lên chứng từ ${uploadPayload.fileName}.`, 'success');
             await fetchDetail();
           } catch (err) {
             ctx.onToast(err?.message || 'Tải chứng từ UNC thất bại.', 'error');

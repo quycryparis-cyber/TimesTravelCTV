@@ -3,7 +3,7 @@
 import { normalizeMediaUrl, SUPER_ADMIN_EMAIL, STAFF_ROLES, STAFF_ROLE_LABELS, ADMIN_PERMISSIONS, DEFAULT_THEME, DEFAULT_INCENTIVES, defaultAdminPermissions, defaultPermsForRole, DEFAULT_COMPANY_DIRECTORY, getPortalStaffDirectoryV68 } from '../FirestoreCatalog.js';
 import { isStaffActiveForPublicDirectory, normalizeDirectoryStaffList } from '../utils/StaffDirectoryRules.js';
 import { renderLandtourEditor } from './LandtourEditor.js';
-import { compressAndUploadMedia } from '../utils/MediaUploader.js';
+import { compressAndUploadMedia, runWithConcurrency } from '../utils/MediaUploader.js';
 import { mountHotelSearchPicker } from '../utils/HotelSearchPicker.js';
 
 const el = (tag, text, cls) => {
@@ -1083,18 +1083,30 @@ export function renderDesignStudio(container, ctx) {
       multiInput.onchange = async () => {
         const files = [...(multiInput.files || [])].slice(0, 8);
         if (!files.length) return;
-        addMultiBtn.disabled = true; addMultiBtn.textContent = 'Đang xử lý ' + files.length + ' ảnh…';
+        addMultiBtn.disabled = true;
+        let doneCount = 0;
+        addMultiBtn.textContent = `Đang tải 0/${files.length} ảnh…`;
         const uploadErrs = [];
-        for (const f of files) {
+        const results = await runWithConcurrency(files, 3, async (f) => {
           try {
             const up = await compressAndUploadMedia(f, { ...uploadCtxFor('hotel'), allowTinyInlineFallback: false });
             if (!up?.url || /^data:/i.test(String(up.url))) {
               throw new Error('Không cho phép nhúng ảnh Base64 vào dữ liệu hiển thị.');
             }
-            hm.gallery.push(up.url);
-            if (!hm.thumbnail) hm.thumbnail = up.url;
+            return { ok: true, url: up.url };
           } catch (err) {
-            uploadErrs.push(`${f.name || 'Ảnh'}: ${err?.message || 'Lỗi tải ảnh lên máy chủ'}`);
+            return { ok: false, error: `${f.name || 'Ảnh'}: ${err?.message || 'Lỗi tải ảnh lên máy chủ'}` };
+          } finally {
+            doneCount++;
+            addMultiBtn.textContent = `Đang tải ${doneCount}/${files.length} ảnh…`;
+          }
+        }, { stopOnError: false });
+        for (const r of results) {
+          if (r?.ok && r.url) {
+            hm.gallery.push(r.url);
+            if (!hm.thumbnail) hm.thumbnail = r.url;
+          } else if (r?.error) {
+            uploadErrs.push(r.error);
           }
         }
         addMultiBtn.disabled = false; addMultiBtn.textContent = 'Tải nhiều ảnh từ máy';

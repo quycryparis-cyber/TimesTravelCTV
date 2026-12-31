@@ -3,8 +3,42 @@
  * - Forwards X-TT-Pilot-Persona header when active
  * - Localizes 100% technical error codes (never leaks raw SERVICE_UNAVAILABLE)
  */
-import { compressImageFile } from './ImageCompressor.js';
+import { compressImageFile, blobToDataUrl } from './ImageCompressor.js';
 import { normalizeMediaUrl } from '../FirestoreCatalog.js';
+
+export async function runWithConcurrency(items, concurrency = 3, taskFn, { stopOnError = true } = {}) {
+  const list = Array.isArray(items) ? items : Array.from(items || []);
+  if (!list.length) return [];
+  const limit = Math.max(1, Math.min(list.length, Math.floor(Number(concurrency) || 3)));
+  const results = new Array(list.length);
+  let nextIdx = 0;
+  let firstError = null;
+  let aborted = false;
+
+  const worker = async () => {
+    while (true) {
+      if (aborted) return;
+      const idx = nextIdx++;
+      if (idx >= list.length) return;
+      try {
+        results[idx] = await taskFn(list[idx], idx);
+      } catch (err) {
+        if (!firstError) firstError = err;
+        if (stopOnError) {
+          aborted = true;
+          return;
+        }
+        results[idx] = { ok: false, error: err };
+      }
+    }
+  };
+
+  const workers = [];
+  for (let i = 0; i < limit; i++) workers.push(worker());
+  await Promise.all(workers);
+  if (stopOnError && firstError) throw firstError;
+  return results;
+}
 
 export const MEDIA_PRESETS = Object.freeze({
   banner: { maxDim: 1280, quality: 0.82, maxBytes: 280 * 1024, folder: 'banners' },
@@ -30,11 +64,13 @@ function readClientPilotPersona() {
   }
 }
 
-function buildMediaAuthHeaders(token) {
+function buildMediaAuthHeaders(token, { includeJsonContentType = true } = {}) {
   const headers = {
-    'Content-Type': 'application/json',
     Authorization: 'Bearer ' + token
   };
+  if (includeJsonContentType) {
+    headers['Content-Type'] = 'application/json';
+  }
   const persona = readClientPilotPersona();
   if (persona) {
     headers['X-TT-Pilot-Persona'] = persona;
@@ -133,6 +169,10 @@ export async function compressAndUploadMedia(file, {
   const targetMaxBytes = maxBytes ?? cfg.maxBytes;
   const targetFolder = folder || cfg.folder;
 
+  const token = idToken || (typeof getAdminToken === 'function' ? await getAdminToken().catch(() => null) : null);
+  const canUseBinaryForm = typeof FormData === 'function' && typeof Blob === 'function';
+  const preferBinaryEdge = Boolean(token && isEdgeUploadOrigin() && canUseBinaryForm);
+
   onProgress?.('Đang nén ảnh sang WebP siêu nhẹ…');
   const compressed = await compressImageFile(file, {
     maxDim: targetMaxDim,
@@ -140,10 +180,19 @@ export async function compressAndUploadMedia(file, {
     maxBytes: targetMaxBytes,
     maxAnimBytes: 1_500_000,
     aspectRatio,
-    cropRect
+    cropRect,
+    skipDataUrl: preferBinaryEdge
   });
 
-  const token = idToken || (typeof getAdminToken === 'function' ? await getAdminToken().catch(() => null) : null);
+  const ensureCompressedDataUrl = async () => {
+    if (compressed.dataUrl) return compressed.dataUrl;
+    if (compressed.blob) {
+      compressed.dataUrl = await blobToDataUrl(compressed.blob);
+      return compressed.dataUrl;
+    }
+    return '';
+  };
+
   let lastErrorDetail = '';
   let lastRawCode = '';
   let lastHttpStatus = 0;
@@ -151,17 +200,50 @@ export async function compressAndUploadMedia(file, {
   // 1. Primary path: Cloudflare Edge Dual-Driver Gateway (/api/media-upload -> R2 / GDrive / Dual)
   if (token && isEdgeUploadOrigin()) {
     onProgress?.(`Đang tải ảnh ${compressed.animated ? 'động' : 'WebP'} (${Math.round(compressed.byteSize / 1024)} KB) lên máy chủ…`);
-    try {
-      const res = await fetcher('/api/media-upload', {
+    const postJsonEdge = async () => {
+      const dataUrl = await ensureCompressedDataUrl();
+      return fetcher('/api/media-upload', {
         method: 'POST',
-        headers: buildMediaAuthHeaders(token),
+        headers: buildMediaAuthHeaders(token, { includeJsonContentType: true }),
         body: JSON.stringify({
-          dataUrl: compressed.dataUrl,
+          dataUrl,
           fileName: compressed.fileName,
           folder: targetFolder
         })
       });
-      const json = await res.json().catch(() => null);
+    };
+    try {
+      let res = null;
+      let json = null;
+      if (preferBinaryEdge && compressed.blob) {
+        const fd = new FormData();
+        fd.append('file', compressed.blob, compressed.fileName);
+        fd.append('folder', targetFolder);
+        fd.append('fileName', compressed.fileName);
+        try {
+          res = await fetcher('/api/media-upload', {
+            method: 'POST',
+            headers: buildMediaAuthHeaders(token, { includeJsonContentType: false }),
+            body: fd
+          });
+          json = await res.json().catch(() => null);
+          if (!res.ok && (res.status === 415 || json?.error === 'INVALID_JSON')) {
+            res = await postJsonEdge();
+            json = await res.json().catch(() => null);
+          }
+        } catch (binErr) {
+          if (binErr instanceof SyntaxError || /JSON/i.test(String(binErr?.message || ''))) {
+            res = await postJsonEdge();
+            json = await res.json().catch(() => null);
+          } else {
+            throw binErr;
+          }
+        }
+      } else {
+        res = await postJsonEdge();
+        json = await res.json().catch(() => null);
+      }
+
       if (res.ok && json?.ok && json.url) {
         return {
           ok: true,
@@ -195,7 +277,8 @@ export async function compressAndUploadMedia(file, {
   if (token && webhookUrl && firestore && typeof firestore.uploadWebMedia === 'function') {
     onProgress?.(`Đang tải ảnh ${compressed.animated ? 'động' : 'WebP'} (${Math.round(compressed.byteSize / 1024)} KB) sang Google Drive…`);
     try {
-      const up = await firestore.uploadWebMedia(webhookUrl, token, compressed.dataUrl, compressed.fileName);
+      const dataUrl = await ensureCompressedDataUrl();
+      const up = await firestore.uploadWebMedia(webhookUrl, token, dataUrl, compressed.fileName);
       const rawUrl = up?.url || up?.result?.url || '';
       if (up?.ok && rawUrl) {
         return {
@@ -220,9 +303,10 @@ export async function compressAndUploadMedia(file, {
 
   // 3. Controlled tiny inline fallback (disabled by default; strictly requires explicit opt-in and <= 42 KB)
   if (allowTinyInlineFallback === true && compressed.byteSize <= 42 * 1024) {
+    const dataUrl = await ensureCompressedDataUrl();
     return {
       ok: true,
-      url: compressed.dataUrl,
+      url: dataUrl,
       driver: 'inline_tiny',
       byteSize: compressed.byteSize,
       width: compressed.width,

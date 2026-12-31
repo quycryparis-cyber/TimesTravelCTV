@@ -721,7 +721,47 @@ export class OpsClient {
   }
 
   // Private UNC Media Proxy
-  uploadUncFile({ orderCode, itemId, fileName, mimeType, dataBase64 }) {
+  async uploadUncFile({ orderCode, itemId, fileName, mimeType, dataBase64, fileBlob }) {
+    if (fileBlob && typeof FormData === 'function') {
+      const token = await this.getToken();
+      if (!token) {
+        throw Object.assign(new Error('AUTH_REQUIRED'), { status: 401 });
+      }
+      const fd = new FormData();
+      fd.append('action', 'upload_unc');
+      fd.append('orderCode', String(orderCode || ''));
+      fd.append('itemId', String(itemId || ''));
+      fd.append('fileName', String(fileName || 'unc'));
+      if (mimeType) fd.append('mimeType', String(mimeType));
+      fd.append('file', fileBlob, String(fileName || 'unc'));
+      const headers = attachPilotHeaders({ Authorization: `Bearer ${token}` });
+      const res = await this.transport(`${this.baseUrl}/api/ops-media`, {
+        method: 'POST',
+        headers,
+        body: fd,
+        credentials: 'omit',
+        cache: 'no-store'
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        const errCode = data?.error || data?.code || `HTTP_${res.status}`;
+        if (res.status === 403 && errCode === 'ACCOUNT_LOGIN_LOCKED') {
+          try {
+            if (globalThis.window && typeof globalThis.window.dispatchEvent === 'function' && typeof globalThis.window.CustomEvent === 'function') {
+              globalThis.window.dispatchEvent(new globalThis.window.CustomEvent('times-account-locked', {
+                detail: { error: 'ACCOUNT_LOGIN_LOCKED', message: data?.message || 'Tài khoản đã bị khóa đăng nhập.' }
+              }));
+            }
+          } catch (_) {}
+        }
+        throw Object.assign(new Error(data?.message || data?.error || `HTTP_${res.status}`), {
+          status: res.status,
+          code: errCode,
+          payload: data
+        });
+      }
+      return data;
+    }
     return this._request('/api/ops-media', { method: 'POST', body: { action: 'upload_unc', orderCode, itemId, fileName, mimeType, dataBase64 } });
   }
   async fetchUncBlobUrl({ orderCode, fileId }) {

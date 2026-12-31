@@ -72,6 +72,12 @@ export function hasCheckboxPermission78(adminDoc, permKey) {
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 const DEFAULT_IMAGE_MIMES = new Set(['image/webp', 'image/jpeg', 'image/png', 'image/gif']);
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const MEDIA_ADMIN_CACHE_TTL_MS = 10_000;
+const MEDIA_ADMIN_CACHE = new Map();
+
+export function clearMediaAdminCacheForTest() {
+  MEDIA_ADMIN_CACHE.clear();
+}
 
 function resolveProjectId(env = {}) {
   return String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv').trim() || 'timestravelctv';
@@ -175,12 +181,17 @@ export async function assertMediaWriteAuthorized(request, env = {}, optsOrFetche
   const loadAdminFn = typeof opts.loadAdminFn === 'function' ? opts.loadAdminFn : null;
   const verifyFn = typeof opts.verifyFn === 'function' ? opts.verifyFn : null;
   const allowTestBypass = opts.allowTestBypass === true || env?.TT_ALLOW_MEDIA_NO_SA_TEST === '1';
+  const useFastCache = opts.useFastCache === true;
   const requiredPermissions = Array.isArray(opts.requiredPermissions) && opts.requiredPermissions.length
     ? opts.requiredPermissions
     : ['design_media', 'edit_hotel_sync'];
 
   // Step 1: Strict RS256 Firebase Bearer verification
-  const auth = await verifyStrictFirebaseBearer(request, env, { verifyFn, fetcher });
+  const auth = await verifyStrictFirebaseBearer(request, env, {
+    verifyFn,
+    fetcher,
+    bypassLockCache: !useFastCache
+  });
   if (!auth.ok) return auth;
 
   // Step 2: Block Pilot Persona preview headers (ctv, sales, or any active preview persona -> 403)
@@ -250,45 +261,58 @@ export async function assertMediaWriteAuthorized(request, env = {}, optsOrFetche
     }
   } else if (hasSa) {
     const projectId = resolveProjectId(env);
-    let saToken;
-    try {
-      saToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
-    } catch {
-      return {
-        ok: false,
-        status: 503,
-        error: 'UPSTREAM_READ_FAILED',
-        message: 'Không thể kết nối dịch vụ xác thực quyền quản trị.'
-      };
-    }
-    let adminRes;
-    try {
-      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/portal_admins/${encodeURIComponent(email)}`;
-      adminRes = await fetcher(url, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${saToken}` }
-      });
-    } catch {
-      return {
-        ok: false,
-        status: 503,
-        error: 'UPSTREAM_READ_FAILED',
-        message: 'Không thể kiểm tra quyền quản trị lúc này.'
-      };
-    }
-    if (adminRes.status === 404) {
-      adminDoc = null;
-    } else if (!adminRes.ok) {
-      return {
-        ok: false,
-        status: 503,
-        error: 'UPSTREAM_READ_FAILED',
-        upstreamStatus: adminRes.status,
-        message: 'Không thể kiểm tra quyền quản trị lúc này.'
-      };
+    const cacheKey = `${projectId}|${email}`;
+    const cachedAdmin = useFastCache ? MEDIA_ADMIN_CACHE.get(cacheKey) : null;
+    if (cachedAdmin && cachedAdmin.expMs > Date.now()) {
+      adminDoc = cachedAdmin.doc;
     } else {
-      const raw = await adminRes.json().catch(() => null);
-      adminDoc = raw && raw.fields ? parseFirestoreDoc(raw) : raw;
+      let saToken;
+      try {
+        saToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+      } catch {
+        return {
+          ok: false,
+          status: 503,
+          error: 'UPSTREAM_READ_FAILED',
+          message: 'Không thể kết nối dịch vụ xác thực quyền quản trị.'
+        };
+      }
+      let adminRes;
+      try {
+        const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/portal_admins/${encodeURIComponent(email)}`;
+        adminRes = await fetcher(url, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${saToken}` }
+        });
+      } catch {
+        return {
+          ok: false,
+          status: 503,
+          error: 'UPSTREAM_READ_FAILED',
+          message: 'Không thể kiểm tra quyền quản trị lúc này.'
+        };
+      }
+      if (adminRes.status === 404) {
+        adminDoc = null;
+      } else if (!adminRes.ok) {
+        return {
+          ok: false,
+          status: 503,
+          error: 'UPSTREAM_READ_FAILED',
+          upstreamStatus: adminRes.status,
+          message: 'Không thể kiểm tra quyền quản trị lúc này.'
+        };
+      } else {
+        const raw = await adminRes.json().catch(() => null);
+        adminDoc = raw && raw.fields ? parseFirestoreDoc(raw) : raw;
+        if (useFastCache && adminDoc && typeof adminDoc === 'object') {
+          if (MEDIA_ADMIN_CACHE.size > 500) MEDIA_ADMIN_CACHE.clear();
+          MEDIA_ADMIN_CACHE.set(cacheKey, {
+            doc: adminDoc,
+            expMs: Date.now() + MEDIA_ADMIN_CACHE_TTL_MS
+          });
+        }
+      }
     }
   }
 

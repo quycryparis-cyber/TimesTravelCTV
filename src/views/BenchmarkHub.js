@@ -23,6 +23,7 @@ import {
 import { computeSafeMinRoomPrice, computeActiveMinRoomPrice, resolveEffectiveFromPriceForCard as resolveEffectiveFromPriceForCardEngine, normalizeRoomKey, resolveRoomRatesForStay } from '../PricingEngine.js';
 import { compressImageFile, packImageBatches } from '../utils/ImageCompressor.js';
 import { compressAndUploadMedia, importDriveImageToMedia, deleteUploadedR2Media, localizeMediaError } from '../utils/MediaUploader.js';
+import { runWithConcurrency } from '../utils/MediaUploader.js';
 import { enhanceDomTableAutoFit } from '../utils/tableAutoFit.js';
 import {
   normalizeSheetMirrorPayload,
@@ -7519,28 +7520,33 @@ export function createBenchmarkHub(host, opts) {
           let uploadedTotal = 0;
 
           if (typeof opts.getAdminToken === 'function') {
-            // v6.8.33 Primary path: Upload compressed WebP directly to Cloudflare R2 (/api/media-upload) into stagedUploads first
+            // v6.11.76 Primary path: Parallel (concurrency=3) binary WebP upload to Cloudflare R2 (/api/media-upload) into stagedUploads first
             const folder = `hotels_${String(hotelObj.id || '').slice(0, 12) || 'misc'}`;
-            for (let fi = 0; fi < files.length; fi++) {
-              const f = files[fi];
+            let doneCount = 0;
+            stat.textContent = `Đang tải 0/${files.length} ảnh lên Cloudflare R2…`;
+            const uploadedEntries = await runWithConcurrency(files, 3, async (f) => {
               const sig = getFileSignature(f);
               let up = stagedUploads.get(sig);
               if (!up) {
-                stat.textContent = `Đang nén & tải ảnh ${fi + 1}/${files.length} lên Cloudflare R2…`;
                 up = await compressAndUploadMedia(f, {
                   preset: 'hotel',
                   folder,
                   getAdminToken: opts.getAdminToken,
                   webhookUrl: opts.webhookUrl || '',
                   firestore: opts.firestore || null,
-                  allowTinyInlineFallback: false,
-                  onProgress: (m) => { stat.textContent = `[${fi + 1}/${files.length}] ${m}`; }
+                  allowTinyInlineFallback: false
                 });
                 if (!up?.url || /^data:/i.test(String(up.url))) {
                   throw new Error('Máy chủ không trả về đường dẫn ảnh hợp lệ.');
                 }
                 stagedUploads.set(sig, up);
               }
+              doneCount++;
+              stat.textContent = `Đang tải ${doneCount}/${files.length} ảnh lên Cloudflare R2…`;
+              return { f, up };
+            }, { stopOnError: true });
+
+            for (const { f, up } of uploadedEntries) {
               const aKey = canonicalPhotoDedupeKey(up.url);
               if (!aKey || !existingKeys.has(aKey)) {
                 if (aKey) existingKeys.add(aKey);

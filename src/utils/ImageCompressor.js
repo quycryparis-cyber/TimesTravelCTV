@@ -1,12 +1,45 @@
 /* TimesTravelCTV v6.2 | Client-Side WebP Image Compressor (<=1600px, adaptive maxBytes <=280KB, Canvas 4-ratio Crop, JPEG fallback) + Batch Packer. */
 
-function blobToDataUrl(blob) {
+export function blobToDataUrl(blob) {
   return new Promise((resolve, reject) => {
     const fr = new FileReader();
     fr.onerror = () => reject(Error('BLOB_READ_FAILED'));
     fr.onload = () => resolve(String(fr.result || ''));
     fr.readAsDataURL(blob);
   });
+}
+
+let _webpEncodeSupported = null;
+let _webpDetectPromise = null;
+
+export function resetWebpSupportCacheForTest() {
+  _webpEncodeSupported = null;
+  _webpDetectPromise = null;
+}
+
+export async function detectWebpEncodeSupport() {
+  if (_webpEncodeSupported !== null) return _webpEncodeSupported;
+  if (_webpDetectPromise) return _webpDetectPromise;
+  _webpDetectPromise = (async () => {
+    try {
+      if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+        _webpEncodeSupported = false;
+        return false;
+      }
+      const probe = document.createElement('canvas');
+      probe.width = 2;
+      probe.height = 2;
+      const blob = await canvasToBlob(probe, 'image/webp', 0.8);
+      _webpEncodeSupported = Boolean(blob && blob.type === 'image/webp');
+      return _webpEncodeSupported;
+    } catch (_) {
+      _webpEncodeSupported = false;
+      return false;
+    } finally {
+      _webpDetectPromise = null;
+    }
+  })();
+  return _webpDetectPromise;
 }
 
 function loadBitmapOrImage(file) {
@@ -21,7 +54,7 @@ function loadBitmapOrImage(file) {
   return loadViaImageElement(file);
 }
 
-function loadViaImageElement(file) {
+function loadViaFileReader(file) {
   return new Promise((resolve, reject) => {
     const fr = new FileReader();
     fr.onerror = () => reject(Error('FILE_READ_FAILED'));
@@ -38,6 +71,39 @@ function loadViaImageElement(file) {
     };
     fr.readAsDataURL(file);
   });
+}
+
+function loadViaImageElement(file) {
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    return new Promise((resolve, reject) => {
+      let objectUrl = '';
+      try {
+        objectUrl = URL.createObjectURL(file);
+      } catch (_) {
+        loadViaFileReader(file).then(resolve, reject);
+        return;
+      }
+      const revoke = () => {
+        if (objectUrl) {
+          try { URL.revokeObjectURL?.(objectUrl); } catch (_) {}
+          objectUrl = '';
+        }
+      };
+      const img = new Image();
+      img.onload = () => resolve({
+        width: img.naturalWidth || img.width || 1,
+        height: img.naturalHeight || img.height || 1,
+        draw: (ctx, sx, sy, sw, sh, dx, dy, dw, dh) => ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh),
+        release: revoke
+      });
+      img.onerror = () => {
+        revoke();
+        reject(Error('IMAGE_DECODE_FAILED'));
+      };
+      img.src = objectUrl;
+    });
+  }
+  return loadViaFileReader(file);
 }
 
 function canvasToBlob(canvas, mime, quality) {
@@ -81,17 +147,23 @@ export function computeCropRect(srcW, srcH, { aspectRatio = 0, cropRect = null }
   return { sx: 0, sy: 0, sw: sw0, sh: sh0 };
 }
 
-async function encodeCanvasBest(canvas, quality) {
-  let blob = await canvasToBlob(canvas, 'image/webp', quality);
-  if (!blob || blob.type !== 'image/webp') {
+async function encodeCanvasBest(canvas, quality, { skipDataUrl = false } = {}) {
+  const supportsWebp = await detectWebpEncodeSupport();
+  let blob = null;
+  if (supportsWebp) {
+    blob = await canvasToBlob(canvas, 'image/webp', quality);
+    if (!blob || blob.type !== 'image/webp') {
+      blob = await canvasToBlob(canvas, 'image/jpeg', quality);
+    }
+  } else {
     blob = await canvasToBlob(canvas, 'image/jpeg', quality);
   }
   if (blob) {
-    const dataUrl = await blobToDataUrl(blob);
-    return { dataUrl, byteSize: blob.size, mime: blob.type || 'image/jpeg' };
+    const dataUrl = skipDataUrl ? '' : await blobToDataUrl(blob);
+    return { blob, dataUrl, byteSize: blob.size, mime: blob.type || 'image/jpeg' };
   }
   const dataUrl = canvas.toDataURL('image/jpeg', quality);
-  return { dataUrl, byteSize: Math.round((dataUrl.length * 3) / 4), mime: 'image/jpeg' };
+  return { blob: null, dataUrl, byteSize: Math.round((dataUrl.length * 3) / 4), mime: 'image/jpeg' };
 }
 
 function toUint8Array(buf) {
@@ -164,30 +236,52 @@ export function isAnimatedImageBuffer(buf) {
 }
 
 export async function compressImageFile(file, opts = {}) {
-  const { maxDim = 1600, quality = 0.82, maxBytes = 0, aspectRatio = 0, cropRect = null } = opts || {};
+  const {
+    maxDim = 1600,
+    quality = 0.82,
+    maxBytes = 0,
+    aspectRatio = 0,
+    cropRect = null,
+    skipDataUrl = false
+  } = opts || {};
   if (!file || !String(file.type || '').startsWith('image/')) {
     throw Error('NOT_AN_IMAGE');
   }
 
+  const fileMime = String(file.type || '').toLowerCase();
+  const shouldInspectHeader = fileMime === 'image/gif' || fileMime === 'image/webp' || fileMime === '';
   let buf = null;
-  let hasArrayBuffer = false;
-  if (typeof file.arrayBuffer === 'function') {
-    hasArrayBuffer = true;
-    try {
-      buf = await file.arrayBuffer();
-    } catch (_) {
-      buf = null;
+  let hasHeaderReader = false;
+  if (shouldInspectHeader) {
+    if (typeof file.slice === 'function') {
+      const headSlice = file.slice(0, 65536);
+      if (headSlice && typeof headSlice.arrayBuffer === 'function') {
+        hasHeaderReader = true;
+        try {
+          buf = await headSlice.arrayBuffer();
+        } catch (_) {
+          buf = null;
+        }
+      }
+    }
+    if (!hasHeaderReader && typeof file.arrayBuffer === 'function') {
+      hasHeaderReader = true;
+      try {
+        buf = await file.arrayBuffer();
+      } catch (_) {
+        buf = null;
+      }
     }
   }
-  const fileMime = String(file.type || '').toLowerCase();
-  const isAnimated = buf ? isAnimatedImageBuffer(buf) : (!hasArrayBuffer && fileMime === 'image/gif');
+  const isAnimated = buf ? isAnimatedImageBuffer(buf) : (!hasHeaderReader && fileMime === 'image/gif');
   if (isAnimated) {
     const maxAnimBytes = Number(opts?.maxAnimBytes) || 1_500_000;
     const rawSize = Number(file.size || 0);
     if (rawSize > maxAnimBytes) {
       throw Error('Ảnh động GIF/WebP vượt quá 1.5 MB. Vui lòng chọn tệp nhẹ hơn hoặc dán link trực tiếp.');
     }
-    const dataUrl = await blobToDataUrl(file);
+    const animBlob = (typeof Blob === 'function' && file instanceof Blob) ? file : null;
+    const dataUrl = (skipDataUrl && animBlob) ? '' : await blobToDataUrl(file);
     const u8 = toUint8Array(buf);
     const isGif = (u8 && isGifHeader(u8)) || fileMime === 'image/gif';
     const mime = isGif ? 'image/gif' : 'image/webp';
@@ -195,6 +289,7 @@ export async function compressImageFile(file, opts = {}) {
     const baseName = String(file.name || 'media').replace(/\.[^.]+$/, '');
     return {
       fileName: `${baseName}.${ext}`,
+      blob: animBlob,
       dataUrl,
       mime,
       width: 0,
@@ -213,8 +308,8 @@ export async function compressImageFile(file, opts = {}) {
     let finalW = crop.sw;
     let finalH = crop.sh;
 
-    // Up to 5 adaptive passes when maxBytes budget (e.g. 280 KB for banners/editor) is requested
-    const maxAttempts = maxBytes > 0 ? 5 : 1;
+    // Smart adaptive compression loop (max 3 passes): steps down both quality & maxDim on large first-pass overshoot
+    const maxAttempts = maxBytes > 0 ? 3 : 1;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       const scale = Math.min(1, curMaxDim / Math.max(crop.sw || 1, crop.sh || 1));
       finalW = Math.max(1, Math.round(crop.sw * scale));
@@ -228,19 +323,27 @@ export async function compressImageFile(file, opts = {}) {
       ctx.fillRect(0, 0, finalW, finalH);
       src.draw(ctx, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, finalW, finalH);
 
-      out = await encodeCanvasBest(canvas, curQuality);
+      out = await encodeCanvasBest(canvas, curQuality, { skipDataUrl: true });
       if (!maxBytes || out.byteSize <= maxBytes) break;
-      if (curQuality > 0.56) {
-        curQuality = Math.max(0.54, Number((curQuality - 0.1).toFixed(2)));
+      if (attempt === 0 && out.byteSize > maxBytes * 1.6) {
+        curQuality = Math.max(0.56, Number((curQuality - 0.14).toFixed(2)));
+        curMaxDim = Math.max(480, Math.round(curMaxDim * 0.78));
+      } else if (curQuality > 0.56) {
+        curQuality = Math.max(0.54, Number((curQuality - 0.12).toFixed(2)));
       } else {
         curMaxDim = Math.max(480, Math.round(curMaxDim * 0.78));
       }
+    }
+
+    if (!skipDataUrl && out.blob && !out.dataUrl) {
+      out.dataUrl = await blobToDataUrl(out.blob);
     }
 
     const baseName = String(file.name || 'media').replace(/\.[^.]+$/, '');
     const ext = out.mime === 'image/webp' ? 'webp' : 'jpg';
     return {
       fileName: `${baseName}.${ext}`,
+      blob: out.blob || null,
       dataUrl: out.dataUrl,
       mime: out.mime,
       width: finalW,
