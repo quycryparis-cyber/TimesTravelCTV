@@ -62,10 +62,12 @@ import {
   sanitizeSupplierBookingToAndCc
 } from '../_lib/opsSchema.js';
 import {
+  BUSINESS_CATEGORIES,
   RECONCILE_2027_ROW_COLORS,
   RECONCILE_2027_V23_1_MAPPING,
   buildCanonicalTxFingerprints,
   computeFundLedgerDelta,
+  isOfficeIncomeCategory,
   mergeKpiRowsPreservingValid,
   normalizeKpiTargetRow,
   normalizeReconcile2027Category,
@@ -1717,6 +1719,12 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
     || foldVi(rawCategory30) === 'linh huy';
   const normalizedCategory = rawCategory30 ? normalizeReconcile2027Category(rawCategory30) : null;
   const categoryValidation = rawCategory30 ? validateReconcile2027CategoryDirection(rawCategory30, direction) : null;
+  const isOfficeIncome = isOfficeIncomeCategory(normalizedCategory);
+  const businessCategory = isOfficeIncome
+    ? BUSINESS_CATEGORIES.OFFICE_INCOME
+    : (normalizedCategory?.businessCategory || normalizedCategory?.legacyBusinessCategory || '');
+  const officeBranchCode = isOfficeIncome ? String(normalizedCategory?.officeBranchCode || '') : '';
+  const branchCode = officeBranchCode || '';
   const isSupplierFundOffset = Boolean(normalizedCategory?.isOffset)
     || foldVi(r.effectiveSourceGroup || r.sourceGroup || '').includes('supplier_fund_offset');
   const effectiveSourceGroup = isSupplierFundOffset ? 'SUPPLIER_FUND_OFFSET' : tabMeta.id;
@@ -1780,6 +1788,10 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
     legacyDirectorLabelNormalized: legacyDirectorMatch,
     category30Id: normalizedCategory ? normalizedCategory.id : '',
     category30Label: normalizedCategory ? normalizedCategory.label : '',
+    businessCategory,
+    isOfficeIncome,
+    officeBranchCode,
+    branchCode,
     categoryDirectionValid: categoryValidation ? categoryValidation.ok : true,
     categoryErrorCode: categoryValidation && !categoryValidation.ok ? categoryValidation.errorCode : '',
     note,
@@ -1815,6 +1827,7 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
     OTHER_SOURCE: 0
   };
   let offsetRowsCount = 0;
+  let officeIncomeCount = 0;
   let normalizedLegacyDirectorCategoryCount = 0;
   let suggestionOnlySkippedAutoIssueCount = 0;
 
@@ -1827,6 +1840,7 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
 
     if (parsed.legacyDirectorLabelNormalized) normalizedLegacyDirectorCategoryCount += 1;
     if (parsed.suggestionOnlyNoConfirm) suggestionOnlySkippedAutoIssueCount += 1;
+    if (parsed.isOfficeIncome) officeIncomeCount += 1;
 
     if (parsed.isSupplierFundOffset) {
       offsetRowsCount += 1;
@@ -1889,6 +1903,11 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       candidateOrderCodes: parsed.parsedOrderCodes,
       category30Id: parsed.category30Id,
       category30Label: parsed.category30Label,
+      businessCategory: parsed.businessCategory,
+      isOfficeIncome: parsed.isOfficeIncome,
+      officeBranchCode: parsed.officeBranchCode,
+      branchCode: parsed.branchCode,
+      ...(parsed.branchCode ? { branch: parsed.branchCode } : {}),
       lastSyncedSheetCategory: parsed.category30Label || parsed.rawCategory30 || '',
       categorySyncStatus: 'synced',
       categoryDirectionValid: parsed.categoryDirectionValid,
@@ -1945,6 +1964,7 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       rejectedCount: rejectedRows.length,
       tabRowCounts,
       offsetRowsCount,
+      officeIncomeCount,
       normalizedLegacyDirectorCategoryCount,
       suggestionOnlySkippedAutoIssueCount,
       autoIssuedVouchersCount: 0
@@ -1965,6 +1985,7 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       rejectedRows: rejectedRows.slice(0, 100),
       tabRowCounts,
       offsetRowsCount,
+      officeIncomeCount,
       normalizedLegacyDirectorCategoryCount,
       suggestionOnlySkippedAutoIssueCount,
       autoIssuedVouchersCount: 0,

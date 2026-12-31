@@ -3192,3 +3192,730 @@
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
+
+/* ==================== v6.11.65 COMPACT VOUCHERS HEADER & DESKTOP TABLE (C01..C03) ==================== */
+#tt-ops-root .ops-vch-compact-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+#tt-ops-root .ops-vch-row1 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 40px;
+}
+
+#tt-ops-root .ops-vch-row1-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-vch-row1-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+#tt-ops-root .ops-vch-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 800;
+  color: #143B2E;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-vch-tab-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+#tt-ops-root .ops-vch-tab-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 6px 14px;
+  border-radius: 10px;
+  border: 1px solid #D6DFDC;
+  background: #FFFFFF;
+  color: #182420;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+#tt-ops-root .ops-vch-tab-pill:hover {
+  border-color: #134E3A;
+  background: #F4FAF7;
+}
+
+#tt-ops-root .ops-vch-tab-pill.is-active {
+  background: #134E3A;
+  border-color: #134E3A;
+  color: #FFFFFF;
+}
+
+#tt-ops-root .ops-vch-tab-cnt {
+  font-size: 13px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+#tt-ops-root .ops-vch-tab-pill.is-active .ops-vch-tab-cnt {
+  opacity: 0.95;
+}
+
+#tt-ops-root .ops-vch-vat-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 6px 14px;
+  border-radius: 10px;
+  border: 1px solid #D6DFDC;
+  background: #FFFFFF;
+  color: #182420;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-vch-vat-btn:hover {
+  border-color: #134E3A;
+  background: #F4FAF7;
+  color: #134E3A;
+}
+
+#tt-ops-root .ops-vch-btn-create {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 6px 13px;
+  border-radius: 10px;
+  border: 1px solid #9A3E1C;
+  background: #FDF0E8;
+  color: #9A3E1C;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-vch-btn-create:hover {
+  background: #FCE4D6;
+}
+
+#tt-ops-root .ops-vch-btn-statement {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 6px 15px;
+  border-radius: 10px;
+  border: 1px solid #E4C8CE;
+  background: #FFFFFF;
+  color: #B91C3C;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-vch-btn-statement:hover,
+#tt-ops-root .ops-vch-btn-statement.is-active {
+  background: #FEF2F4;
+  border-color: #B91C3C;
+}
+
+#tt-ops-root .ops-vch-btn-excel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 6px 16px;
+  border-radius: 10px;
+  border: 1px solid #134E3A;
+  background: #134E3A;
+  color: #FFFFFF;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-vch-btn-excel:hover:not(:disabled) {
+  background: #0F3E2E;
+}
+
+#tt-ops-root .ops-vch-btn-excel:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+#tt-ops-root .ops-vch-readonly-compact {
+  padding: 6px 12px;
+  font-size: 13px;
+}
+
+/* Row 2: Thin Reconcile 2027 & Clickable KPI Strip */
+#tt-ops-root .ops-vch-row2-wrap {
+  background: #FFFFFF;
+  border: 1px solid #DCE5E2;
+  border-radius: 12px;
+  padding: 7px 14px;
+}
+
+#tt-ops-root .ops-vch-row2-wrap.is-warn {
+  background: #FFFBEB;
+  border-color: #F3D19C;
+}
+
+#tt-ops-root .ops-vch-row2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  min-height: 30px;
+}
+
+#tt-ops-root .ops-vch-row2-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+}
+
+#tt-ops-root .ops-vch-row2-brand {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #143B2E;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-vch-row2-counter {
+  font-size: 13px;
+  font-weight: 600;
+  color: #5C6B66;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-vch-prog-track {
+  width: 74px;
+  height: 8px;
+  border-radius: 999px;
+  background: #E8F0ED;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+#tt-ops-root .ops-vch-prog-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #134E3A;
+}
+
+#tt-ops-root .ops-vch-prog-fill.is-warn {
+  background: #D97706;
+}
+
+#tt-ops-root .ops-vch-prog-fill.is-over {
+  background: #DC2626;
+}
+
+#tt-ops-root .ops-vch-guide-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 11px;
+  border-radius: 8px;
+  border: 1px solid #D6DFDC;
+  background: #FFFFFF;
+  color: #182420;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-vch-guide-btn:hover,
+#tt-ops-root .ops-vch-guide-btn.is-active {
+  border-color: #134E3A;
+  background: #EBF7F2;
+  color: #134E3A;
+}
+
+#tt-ops-root .ops-vch-vdiv {
+  width: 1px;
+  height: 22px;
+  background: #E2EAE7;
+  flex-shrink: 0;
+}
+
+#tt-ops-root .ops-vch-kpi-inline {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  border: 0;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-vch-kpi-inline:hover {
+  background: #F4F7F6;
+}
+
+#tt-ops-root .ops-vch-kpi-lbl {
+  font-size: 13px;
+  font-weight: 600;
+  color: #5C6B66;
+}
+
+#tt-ops-root .ops-vch-kpi-val {
+  font-size: 14px;
+  font-weight: 800;
+  color: #B45309;
+  font-variant-numeric: tabular-nums;
+}
+
+#tt-ops-root .ops-vch-row2-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-vch-row2-hint {
+  font-size: 13px;
+  color: #6B7280;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-vch-qr-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#tt-ops-root .ops-vch-qr-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 8px;
+  border: 1px solid #D6DFDC;
+  background: #FFFFFF;
+  color: #182420;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-vch-qr-btn.is-active {
+  background: #E8F5EF;
+  border-color: #B7DEC9;
+  color: #134E3A;
+}
+
+#tt-ops-root .ops-vch-row2-wrap .ops-reconcile-2027-tools-panel,
+#tt-ops-root .ops-vch-row2-wrap .ops-reconcile-2027-guide-panel {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #E2EAE7;
+}
+
+/* Row 3: Single Compact Horizontal Filter Strip */
+#tt-ops-root .ops-vch-row3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  background: #FFFFFF;
+  border: 1px solid #DCE5E2;
+  border-radius: 12px;
+  padding: 7px 10px;
+}
+
+#tt-ops-root .ops-vch-search-wrap {
+  flex: 1 1 200px;
+  min-width: 170px;
+  border-radius: 9px;
+  border: 1px solid #D6DFDC;
+  padding: 0 10px;
+}
+
+#tt-ops-root .ops-vch-search-wrap .ops-fin-search-input {
+  padding: 7px 0;
+  font-size: 13px;
+}
+
+#tt-ops-root .ops-vch-bar-select {
+  min-height: 34px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  border: 1px solid #D6DFDC;
+  background: #FFFFFF;
+  color: #182420;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  max-width: 175px;
+}
+
+#tt-ops-root .ops-vch-bar-select-sm {
+  max-width: 108px;
+}
+
+#tt-ops-root .ops-vch-more-filter-btn {
+  min-height: 34px;
+  padding: 5px 11px;
+  border-radius: 9px;
+  border: 1px solid #D6DFDC;
+  font-size: 13px;
+}
+
+#tt-ops-root .ops-vch-active-chips {
+  margin-top: 0;
+}
+
+#tt-ops-root .ops-vch-filter-popover {
+  padding: 12px 14px;
+}
+
+/* Desktop Full-Width 8-Column Table (C01..C03) */
+#tt-ops-root .ops-vch-table-card {
+  width: 100%;
+  background: #FFFFFF;
+  border: 1px solid #DCE5E2;
+  border-radius: 14px;
+  overflow-x: auto;
+}
+
+#tt-ops-root .ops-vch-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  color: #182420;
+  font-variant-numeric: tabular-nums;
+}
+
+#tt-ops-root .ops-vch-table thead th {
+  background: #E7F3EE;
+  color: #143B2E;
+  font-size: 13px;
+  font-weight: 800;
+  text-align: left;
+  padding: 11px 14px;
+  border-bottom: 1px solid #D5E5DE;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-vch-table thead th.is-num,
+#tt-ops-root .ops-vch-table tbody td.is-num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-vch-table tbody td {
+  padding: 11px 14px;
+  border-bottom: 1px solid #EDF2F0;
+  vertical-align: middle;
+}
+
+#tt-ops-root .ops-vch-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+#tt-ops-root .ops-vch-table tbody tr:hover td {
+  background: #F8FBFA;
+}
+
+/* Reconcile 3-Color Row States Preserved (#FFFFFF / #FCE8E6 / #E6F4EA) */
+#tt-ops-root .ops-vch-table tbody tr.is-row-white td {
+  background: #FFFFFF;
+}
+
+#tt-ops-root .ops-vch-table tbody tr.is-row-red td {
+  background: #FCE8E6;
+}
+
+#tt-ops-root .ops-vch-table tbody tr.is-row-green td {
+  background: #E6F4EA;
+}
+
+#tt-ops-root .ops-vch-code-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: #143B2E;
+  font-size: 13.5px;
+  font-weight: 800;
+  cursor: pointer;
+  text-align: left;
+}
+
+#tt-ops-root .ops-vch-code-link:hover {
+  text-decoration: underline;
+  color: #0F513D;
+}
+
+#tt-ops-root .ops-vch-cell-bold {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #182420;
+}
+
+#tt-ops-root .ops-vch-cell-sub {
+  font-size: 13px;
+  color: #6B7280;
+  margin-top: 2px;
+}
+
+#tt-ops-root .ops-vch-cell-note {
+  font-size: 13.5px;
+  color: #374151;
+  max-width: 260px;
+}
+
+#tt-ops-root .ops-vch-cell-amt {
+  font-size: 14px;
+  font-weight: 800;
+  color: #143B2E;
+}
+
+#tt-ops-root .ops-vch-status-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-vch-status-pill.is-mint {
+  background: #E6F4EA;
+  color: #134E3A;
+}
+
+#tt-ops-root .ops-vch-status-pill.is-amber {
+  background: #FDF1D6;
+  color: #9A5B13;
+}
+
+#tt-ops-root .ops-vch-status-pill.is-rose {
+  background: #FCE8E6;
+  color: #B42318;
+}
+
+#tt-ops-root .ops-vch-cell-actions {
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-vch-act-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#tt-ops-root .ops-vch-row-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 78px;
+  min-height: 32px;
+  padding: 4px 12px;
+  border-radius: 8px;
+  border: 1px solid #D6DFDC;
+  background: #FFFFFF;
+  color: #182420;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-vch-row-btn:hover:not(:disabled) {
+  border-color: #134E3A;
+  background: #F4FAF7;
+  color: #134E3A;
+}
+
+#tt-ops-root .ops-vch-dots-btn {
+  border: 0;
+  background: transparent;
+  color: #5C6B66;
+  font-size: 15px;
+  font-weight: 800;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  line-height: 1;
+}
+
+#tt-ops-root .ops-vch-dots-btn:hover {
+  background: #EDF2F0;
+  color: #143B2E;
+}
+
+#tt-ops-root .ops-vch-row-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 30;
+  min-width: 175px;
+  background: #FFFFFF;
+  border: 1px solid #D6DFDC;
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+}
+
+#tt-ops-root .ops-vch-row-menu-item {
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #182420;
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-vch-row-menu-item:hover {
+  background: #F4FAF7;
+  color: #134E3A;
+}
+
+#tt-ops-root .ops-vch-empty-cell {
+  text-align: center;
+  padding: 28px 16px;
+  color: #6B7280;
+  font-size: 13.5px;
+}
+
+/* Footer Total Bar (C01..C03) */
+#tt-ops-root .ops-vch-table-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #FFFFFF;
+  border: 1px solid #DCE5E2;
+  border-radius: 12px;
+  padding: 11px 16px;
+  font-size: 13.5px;
+}
+
+#tt-ops-root .ops-vch-footer-left {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 24px;
+}
+
+#tt-ops-root .ops-vch-footer-lbl {
+  color: #143B2E;
+  font-weight: 800;
+}
+
+#tt-ops-root .ops-vch-footer-amt {
+  color: #143B2E;
+  font-size: 14.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+#tt-ops-root .ops-vch-footer-range {
+  font-size: 13px;
+  color: #6B7280;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Responsive Desktop (>= 1024px) vs Mobile (< 1024px) */
+#tt-ops-root .ops-vch-desktop-only {
+  display: none;
+}
+
+#tt-ops-root .ops-vch-mobile-only {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+@media (min-width: 1024px) {
+  #tt-ops-root .ops-rec-page {
+    width: 100%;
+    max-width: 1360px;
+    margin-left: auto;
+    margin-right: auto;
+    gap: 10px;
+  }
+
+  #tt-ops-root .ops-vch-desktop-only {
+    display: block;
+  }
+
+  #tt-ops-root .ops-vch-mobile-only {
+    display: none;
+  }
+
+  #tt-ops-root .ops-vch-row1 {
+    flex-wrap: nowrap;
+  }
+
+  #tt-ops-root .ops-vch-row2 {
+    flex-wrap: nowrap;
+  }
+
+  #tt-ops-root .ops-vch-row3 {
+    flex-wrap: nowrap;
+    gap: 7px;
+  }
+
+  #tt-ops-root .ops-vch-search-wrap {
+    flex: 1 1 220px;
+    min-width: 180px;
+  }
+}
+
+@media (max-width: 1023.98px) {
+  #tt-ops-root .ops-vch-vdiv {
+    display: none;
+  }
+
+  #tt-ops-root .ops-vch-row2-right {
+    margin-left: 0;
+  }
+
+  #tt-ops-root .ops-vch-bar-select {
+    flex: 1 1 140px;
+    max-width: none;
+  }
+}
