@@ -93,6 +93,18 @@ const OPS_LIVE_PILL_CSS = `
   padding: 3px 9px; margin-bottom: 8px;
 }
 .ops-live-pill-pop-desc { margin: 0; color: #334155; font-size: 12.5px; }
+.ops-noti-tag.is-disbursement {
+  background: #E8F5EE;
+  color: #14533C;
+  border: 1px solid #C2E5D3;
+}
+.ops-noti-action-cue {
+  margin-left: auto;
+  color: #9E2A3B;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
 `;
 
 function ensureOpsLivePillStyles(doc) {
@@ -1591,10 +1603,17 @@ function normalizeNotificationList(raw) {
     orderCode: String(n.orderCode || ''),
     requestId: String(n.requestId || ''),
     commentId: String(n.commentId || ''),
+    proposalId: String(n.proposalId || n.proposalNo || ''),
+    proposalNo: String(n.proposalNo || n.proposalId || ''),
+    voucherId: String(n.voucherId || n.voucherNo || ''),
+    voucherNo: String(n.voucherNo || n.voucherId || ''),
+    amountVnd: Math.max(0, Math.round(Number(n.amountVnd ?? n.amount ?? 0) || 0)),
+    transferCopyText: String(n.transferCopyText || ''),
     channel: String(n.channel || ''),
     audience: String(n.audience || 'internal'),
     branchCode: String(n.branchCode || ''),
     linkUrl: String(n.linkUrl || ''),
+    type: String(n.type || n.kind || 'comment'),
     kind: String(n.kind || n.type || 'comment'),
     title: String(n.title || ''),
     message: String(n.message || n.body || n.preview || n.summary || ''),
@@ -1610,6 +1629,15 @@ function normalizeNotificationList(raw) {
 
 function getOpsNotificationTagMeta(kind) {
   const k = String(kind || 'comment').trim().toLowerCase();
+  if (
+    k === 'disbursement_proposal_submitted'
+    || k === 'disbursement_proposal_approved'
+    || k === 'disbursement_proposal_returned'
+    || k === 'disbursement_pc_issued'
+    || k.startsWith('disbursement_')
+  ) {
+    return { label: 'Duyệt chi', cls: ' is-disbursement' };
+  }
   if (k === 'edit_request_open' || k === 'needs_edit') return { label: 'Cần sửa', cls: ' is-edit' };
   if (k === 'edit_request_recheck' || k.includes('recheck')) return { label: 'Chờ kiểm lại', cls: ' is-recheck' };
   if (k === 'edit_request_resolved' || k.includes('resolved')) return { label: 'Đã xử lý', cls: '' };
@@ -2487,6 +2515,82 @@ export async function openOpsWorkspace({
 
   function routeNotificationDeepLink(item) {
     if (!item || typeof item !== 'object') return;
+    const kindLower = String(item.kind || item.type || '').trim().toLowerCase();
+    const proposalNo = String(item.proposalNo || item.proposalId || '').trim().toUpperCase();
+    const voucherNo = String(item.voucherNo || item.voucherId || '').trim().toUpperCase();
+
+    // v6.11.65 (Hạng mục 11 & 12): Catch disbursement_* BEFORE orderCode — open modal directly on current screen (0 navigation!)
+    if (
+      kindLower === 'disbursement_proposal_submitted'
+      || kindLower === 'disbursement_proposal_approved'
+      || kindLower === 'disbursement_proposal_returned'
+      || kindLower === 'disbursement_pc_issued'
+      || kindLower.startsWith('disbursement_')
+    ) {
+      const modalCtx = {
+        doc,
+        actor: effectiveActor,
+        client,
+        onToast: showToast,
+        onNavigate: navigate,
+        onRefreshNotifications: () => refreshOpsNotifications()
+      };
+      if (kindLower === 'disbursement_proposal_submitted') {
+        import('./OpsOutsideVoucherModal.js').then((mod) => {
+          if (typeof mod?.openDisbursementApprovalModal === 'function') {
+            mod.openDisbursementApprovalModal(modalCtx, {
+              proposalNo,
+              dncNo: proposalNo,
+              orderCode: item.orderCode || '',
+              amountVnd: item.amountVnd || 0,
+              createdByName: item.authorName || '',
+              createdAt: item.createdAt || ''
+            }, {
+              fromNotification: true,
+              onResolved: () => {
+                refreshOpsNotifications();
+                if (typeof win?.dispatchEvent === 'function') {
+                  win.dispatchEvent(new win.CustomEvent('tt-ops-disbursement-updated', { detail: { proposalNo } }));
+                }
+              }
+            });
+          }
+        }).catch(() => {});
+        return;
+      }
+      if (kindLower === 'disbursement_pc_issued' || kindLower === 'disbursement_proposal_approved') {
+        import('./OpsOutsideVoucherModal.js').then((mod) => {
+          if (typeof mod?.openPaymentVoucherDetailModal === 'function') {
+            mod.openPaymentVoucherDetailModal(modalCtx, {
+              voucherNo,
+              linkedPcVoucherNo: voucherNo,
+              proposalNo,
+              dncNo: proposalNo,
+              orderCode: item.orderCode || '',
+              amountVnd: item.amountVnd || 0,
+              transferCopyText: item.transferCopyText || '',
+              approvedByName: item.authorName || 'Founder',
+              status: 'approved_pending_transfer'
+            }, {
+              fromNotification: true,
+              onUpdated: () => {
+                if (typeof win?.dispatchEvent === 'function') {
+                  win.dispatchEvent(new win.CustomEvent('tt-ops-disbursement-updated', { detail: { proposalNo, voucherNo } }));
+                }
+              }
+            });
+          }
+        }).catch(() => {});
+        return;
+      }
+      navigate('finance', {
+        section: 'payment',
+        subTab: 'my_proposals',
+        dncNo: proposalNo
+      });
+      return;
+    }
+
     let orderCode = String(item.orderCode || '').trim();
     let commentId = String(item.commentId || '').trim();
     let requestId = String(item.requestId || '').trim();
@@ -2556,9 +2660,18 @@ export async function openOpsWorkspace({
       tag.className = `ops-noti-tag${tagMeta.cls}`;
       tag.textContent = tagMeta.label;
 
+      const isDisbItem = String(item.kind || item.type || '').trim().toLowerCase().startsWith('disbursement_');
       const codeEl = doc.createElement('strong');
       codeEl.className = 'ops-noti-code';
-      codeEl.textContent = item.orderCode || item.requestId || item.title || 'Thông báo';
+      if (isDisbItem) {
+        const dnc = item.proposalNo || item.proposalId || '';
+        const pc = item.voucherNo || item.voucherId || '';
+        codeEl.textContent = (pc && dnc)
+          ? `${dnc} đã duyệt \u00b7 ${pc}`
+          : (item.title || dnc || pc || 'Duyệt chi');
+      } else {
+        codeEl.textContent = item.orderCode || item.requestId || item.title || 'Thông báo';
+      }
       topRow.append(tag, codeEl);
 
       if (item.channel) {
@@ -2584,11 +2697,28 @@ export async function openOpsWorkspace({
 
       const msgEl = doc.createElement('div');
       msgEl.className = 'ops-noti-msg';
-      msgEl.textContent = item.message || item.title || 'Có cập nhật mới.';
+      if (isDisbItem && item.amountVnd > 0 && (item.voucherNo || item.voucherId)) {
+        const amtStr = `${String(Math.round(item.amountVnd)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}đ`;
+        msgEl.textContent = `${amtStr} \u00b7 Chờ chuyển`;
+      } else {
+        msgEl.textContent = item.message || item.title || 'Có cập nhật mới.';
+      }
 
       const metaEl = doc.createElement('div');
       metaEl.className = 'ops-noti-meta';
-      metaEl.textContent = [item.authorName, formatShortTime(item.createdAt)].filter(Boolean).join(' \u00b7 ');
+      metaEl.style.display = 'flex';
+      metaEl.style.alignItems = 'center';
+      metaEl.style.gap = '6px';
+      const metaLeft = doc.createElement('span');
+      metaLeft.textContent = [item.authorName, formatShortTime(item.createdAt)].filter(Boolean).join(' \u00b7 ');
+      metaEl.appendChild(metaLeft);
+      if (isDisbItem) {
+        const cue = doc.createElement('span');
+        cue.className = 'ops-noti-action-cue';
+        const kl = String(item.kind || item.type || '').trim().toLowerCase();
+        cue.textContent = kl === 'disbursement_proposal_submitted' ? 'Duyệt \u203a' : 'Mở phiếu \u203a';
+        metaEl.appendChild(cue);
+      }
 
       const openItem = () => {
         closeTopPopovers();

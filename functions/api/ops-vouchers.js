@@ -227,7 +227,8 @@ const TAX_ACCOUNTANT_BLOCKED_ACTIONS = new Set([
   'save_reserve_fund_budget',
   'split_reserve_fund_tx',
   'qr_staff_points_summary',
-  'finance_hub_summary'
+  'finance_hub_summary',
+  'toggle_pc_unc_sent'
 ]);
 
 const PAYMENT_ACCOUNTANT_BLOCKED_ACTIONS = new Set([
@@ -761,6 +762,9 @@ function sanitizeCounterPrefix(raw, fallback) {
 
 function normalizeBusinessCategory(raw, fallback = '') {
   const u = String(raw || '').trim().toUpperCase();
+  if (u === 'OFFICE_INCOME' || u === BUSINESS_CATEGORIES.OFFICE_INCOME) {
+    return BUSINESS_CATEGORIES.OFFICE_INCOME;
+  }
   if (VALID_BUSINESS_CATEGORIES.has(u)) return u;
   return fallback;
 }
@@ -1447,6 +1451,18 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
     rawCategory === BUSINESS_CATEGORIES.CUSTOMER_REFUND || category30 === 'HOAN_TIEN_KHACH'
   );
 
+  const isOfficeIncomeCat = Boolean(
+    category30Meta
+    && (
+      category30Meta.isOfficeIncome === true
+      || category30Meta.businessCategory === BUSINESS_CATEGORIES.OFFICE_INCOME
+      || Boolean(category30Meta.officeBranchCode)
+    )
+  );
+  const officeBranchCode = isOfficeIncomeCat
+    ? String(category30Meta?.officeBranchCode || raw.officeBranchCode || body?.officeBranchCode || '').trim().toUpperCase()
+    : String(raw.officeBranchCode || body?.officeBranchCode || '').trim().toUpperCase();
+
   let voucherScope = VOUCHER_SCOPES.ORDER_PAYMENT;
   let opexGroup = '';
   let businessCategory = '';
@@ -1501,10 +1517,14 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
     }
   } else {
     voucherScope = orderCode ? VOUCHER_SCOPES.ORDER_PAYMENT : 'general_receipt';
-    businessCategory = normalizeBusinessCategory(
-      rawCategory || (category30Meta?.legacyBusinessCategory || ''),
-      orderCode ? BUSINESS_CATEGORIES.ORDER_RECEIPT : BUSINESS_CATEGORIES.OTHER_INCOME
-    );
+    if (isOfficeIncomeCat || rawCategory === BUSINESS_CATEGORIES.OFFICE_INCOME) {
+      businessCategory = BUSINESS_CATEGORIES.OFFICE_INCOME;
+    } else {
+      businessCategory = normalizeBusinessCategory(
+        rawCategory || (category30Meta?.businessCategory || category30Meta?.legacyBusinessCategory || ''),
+        orderCode ? BUSINESS_CATEGORIES.ORDER_RECEIPT : BUSINESS_CATEGORIES.OTHER_INCOME
+      );
+    }
   }
 
   const nowIso = new Date().toISOString();
@@ -1849,7 +1869,11 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
     }
 
     const finalPartyName = partyName || (order ? sanitizeOpsText(order.guestRepName || order.ctvName || '', 160) : '');
-    const finalBranchOffice = explicitBranchOffice || normalizeBranchOffice2027(order ? String(order.branch || '') : String(actor.branch || ''));
+    const resolvedBranchCode = officeBranchCode
+      || (order ? String(order.branch || '') : String(explicitBranchOffice || actor.branch || ''));
+    const finalBranchOffice = officeBranchCode
+      ? normalizeBranchOffice2027(officeBranchCode)
+      : (explicitBranchOffice || normalizeBranchOffice2027(order ? String(order.branch || '') : String(actor.branch || '')));
     const serverStatementDate = isOutsidePaymentVoucher
       ? ''
       : (linkedBankTx?.txDate ? normalizeIsoDate(linkedBankTx.txDate, '') : '');
@@ -1879,7 +1903,9 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       isOutsideOrderVoucher: Boolean(isOutsidePaymentVoucher || isOutsideReceiptVoucher),
       orderGuestRepName: order ? String(order.guestRepName || '') : '',
       salesEmail: order ? String(order.salesEmail || '') : '',
-      branch: order ? String(order.branch || '') : String(actor.branch || ''),
+      branch: resolvedBranchCode,
+      branchCode: officeBranchCode || resolvedBranchCode,
+      ...(officeBranchCode ? { officeBranchCode } : {}),
       branchOffice: finalBranchOffice,
       supplierCode,
       fundLabel,
@@ -7795,10 +7821,12 @@ function buildDisbursementNotificationDoc({
     type,
     kind: type,
     group: 'disbursement',
-    groupLabel: 'Đề nghị chi',
+    groupLabel: 'Duyệt chi',
     audience: 'internal',
     internalOnly: true,
+    proposalId: cleanDnc,
     proposalNo: cleanDnc,
+    voucherId: cleanPc,
     voucherNo: cleanPc,
     orderCode: String(orderCode || '').trim().toUpperCase(),
     amountVnd: Math.max(0, Math.round(Number(amountVnd) || 0)),
@@ -7978,6 +8006,10 @@ async function handleListDisbursementProposals(env, saToken, actor, config, body
       amountVnd,
       linkedPcVoucherNo,
       transferCopyText: d.transferCopyText || (linkedPcVoucherNo ? formatDisbursementTransferCopyText(linkedPcVoucherNo, d.orderCode || '') : ''),
+      uncSent: Boolean(d.uncSent === true),
+      uncSentAt: String(d.uncSentAt || ''),
+      uncSentBy: String(d.uncSentBy || ''),
+      uncSentByName: String(d.uncSentByName || ''),
       isMine
     };
 
@@ -8259,8 +8291,15 @@ async function handleSaveDisbursementProposal(env, saToken, actor, config, body,
       ? cleanOpsDocId(`dnc_save_${targetEnv}_${clientRequestId}`, 120)
       : '';
     const idem = idemKey ? await checkAndClaimIdempotencyInTx(tx, env, idemKey) : null;
-    if (idem?.alreadyExists && idem.record?.proposal) {
-      return { idempotentReplay: true, proposal: idem.record.proposal };
+    if (idem?.alreadyExists) {
+      let parsedSnap = null;
+      try {
+        parsedSnap = idem.record?.responseSnapshotJson ? JSON.parse(idem.record.responseSnapshotJson) : null;
+      } catch (_) {}
+      const replayProposal = parsedSnap?.proposal || idem.record?.proposal || null;
+      if (replayProposal) {
+        return { idempotentReplay: true, proposal: replayProposal };
+      }
     }
 
     let prev = null;
@@ -8526,8 +8565,19 @@ async function handleSubmitDisbursementProposal(env, saToken, actor, config, bod
       ? cleanOpsDocId(`dnc_submit_${targetEnv}_${clientRequestId}`, 120)
       : '';
     const idem = idemKey ? await checkAndClaimIdempotencyInTx(tx, env, idemKey) : null;
-    if (idem?.alreadyExists && idem.record?.proposal) {
-      return { idempotentReplay: true, proposal: idem.record.proposal, notification: idem.record.notification || null };
+    if (idem?.alreadyExists) {
+      let parsedSnap = null;
+      try {
+        parsedSnap = idem.record?.responseSnapshotJson ? JSON.parse(idem.record.responseSnapshotJson) : null;
+      } catch (_) {}
+      const replayProposal = parsedSnap?.proposal || idem.record?.proposal || null;
+      if (replayProposal) {
+        return {
+          idempotentReplay: true,
+          proposal: replayProposal,
+          notification: parsedSnap?.notification || idem.record?.notification || null
+        };
+      }
     }
 
     let prev = null;
@@ -8667,6 +8717,23 @@ async function handleSubmitDisbursementProposal(env, saToken, actor, config, bod
     return { idempotentReplay: false, proposal: proposalDoc, notification: notifDoc };
   }, { fetcher });
 
+  if (!txResult.idempotentReplay) {
+    await bumpNotifStamp(
+      env,
+      saToken,
+      {
+        dataEnv: targetEnv,
+        recipientIdentities: [
+          { email: DISBURSEMENT_FOUNDER_DEFAULT_EMAIL, staffId: DISBURSEMENT_FOUNDER_DEFAULT_STAFF_ID, includeFounderRole: true },
+          { email: 'book.timestravel@gmail.com', includeFounderRole: true }
+        ],
+        includeFounderRole: true,
+        eventType: 'disbursement_proposal_submitted'
+      },
+      fetcher
+    ).catch(() => {});
+  }
+
   return jsonResponse(deepStripForAccountingSubrole({
     ok: true,
     idempotentReplay: Boolean(txResult.idempotentReplay),
@@ -8790,6 +8857,21 @@ async function handleReturnDisbursementProposal(env, saToken, actor, config, bod
     });
     return { proposal: nextDoc, notification: notifDoc };
   }, { fetcher });
+
+  await bumpNotifStamp(
+    env,
+    saToken,
+    {
+      dataEnv: targetEnv,
+      recipientIdentities: [
+        { email: txResult.proposal.createdBy || '', staffId: txResult.proposal.createdByStaffId || DISBURSEMENT_PAYMENT_DEFAULT_STAFF_ID },
+        { email: 'agm.timestravel@gmail.com', staffId: DISBURSEMENT_PAYMENT_DEFAULT_STAFF_ID }
+      ],
+      includeFounderRole: true,
+      eventType: 'disbursement_proposal_returned'
+    },
+    fetcher
+  ).catch(() => {});
 
   return jsonResponse({
     ok: true,
@@ -9092,6 +9174,23 @@ async function executeDoubleLockedIssuePcForDnc({
     };
   }, { fetcher });
 
+  if (!txResult.idempotentReplay) {
+    await bumpNotifStamp(
+      env,
+      saToken,
+      {
+        dataEnv: targetEnv,
+        recipientIdentities: [
+          { email: txResult.proposal?.createdBy || '', staffId: txResult.proposal?.createdByStaffId || DISBURSEMENT_PAYMENT_DEFAULT_STAFF_ID },
+          { email: 'agm.timestravel@gmail.com', staffId: DISBURSEMENT_PAYMENT_DEFAULT_STAFF_ID }
+        ],
+        includeFounderRole: true,
+        eventType: isFounderApprove ? 'disbursement_proposal_approved' : 'disbursement_pc_issued'
+      },
+      fetcher
+    ).catch(() => {});
+  }
+
   return jsonResponse({
     ok: true,
     idempotentReplay: Boolean(txResult.idempotentReplay),
@@ -9108,6 +9207,217 @@ async function executeDoubleLockedIssuePcForDnc({
     voucher: txResult.voucher,
     notificationId: txResult.notificationId || ''
   }, 200, corsHeaders);
+}
+
+/**
+ * v6.11.65 (Hạng mục 12): Tracking-only checkbox "Đã gửi ủy nhiệm chi" on an approved PC voucher.
+ * Allowed actors: KTTT (NV007 / accountant_payment), Founder, KTTH (NV005 / accountant_general).
+ * STRICT INVARIANT: ONLY writes `uncSent`, `uncSentAt`, `uncSentBy`, `uncSentByName`.
+ * NEVER changes `status` to 'paid'/'confirmed', NEVER mutates `actualPaid`, NEVER writes ledger!
+ */
+function canActorTogglePcUncSent(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  const subrole = resolveAccountingSubrole(actor);
+  if (subrole === ACCOUNTING_SUBROLES.TAX && actor.isSuperAdmin !== true && actor.isFounderViewer !== true) {
+    return false;
+  }
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.isFounder === true
+    || role === 'founder'
+    || subrole === ACCOUNTING_SUBROLES.PAYMENT
+    || subrole === ACCOUNTING_SUBROLES.GENERAL
+    || actor.isPaymentAccountant === true
+    || actor.isGeneralAccountant === true
+    || actor.isAccountant === true
+    || actor.canApproveDisbursement === true
+    || actor.canCreateDisbursementProposal === true
+    || actor.canManagePaymentUnc === true
+    || actor.canExecutePayment === true
+    || perms.col_BL === true
+    || perms.col_BY === true
+    || perms.col_BT === true
+    || perms.col_AO === true
+  );
+}
+
+async function handleTogglePcUncSent(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const roDeny = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roDeny) return roDeny;
+  if (!canActorTogglePcUncSent(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'PC_UNC_TOGGLE_FORBIDDEN',
+        message: 'Chỉ Kế toán thanh toán, Kế toán tổng hợp hoặc Founder mới được cập nhật trạng thái theo dõi Đã gửi ủy nhiệm chi.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const voucherNoInput = cleanOpsDocId(
+    body?.voucherNo || body?.pcVoucherNo || body?.voucherId || body?.id || '',
+    64
+  ).toUpperCase();
+  const proposalNoInput = cleanOpsDocId(
+    body?.proposalNo || body?.dncNo || body?.proposalId || '',
+    64
+  ).toUpperCase();
+  if (!voucherNoInput && !proposalNoInput) {
+    return jsonResponse(
+      { ok: false, error: 'VOUCHER_OR_PROPOSAL_REQUIRED', message: 'Thiếu mã phiếu chi (voucherNo) hoặc mã đề nghị (proposalNo).' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const explicitUncSent = typeof body?.uncSent === 'boolean' ? body.uncSent : null;
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const nowIso = new Date().toISOString();
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    let resolvedVoucherNo = voucherNoInput;
+    let resolvedProposalNo = proposalNoInput;
+
+    const initialReads = [];
+    if (resolvedVoucherNo) initialReads.push(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, resolvedVoucherNo));
+    if (resolvedProposalNo) initialReads.push(fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, resolvedProposalNo));
+    const snapMap = await tx.batchGet(initialReads);
+
+    let vSnap = resolvedVoucherNo ? snapMap.get(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, resolvedVoucherNo)) : null;
+    let pSnap = resolvedProposalNo ? snapMap.get(fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, resolvedProposalNo)) : null;
+
+    // Auto-resolve linked counterpart if only one side was passed
+    const extraReads = [];
+    if (vSnap?.exists && vSnap.data && !resolvedProposalNo) {
+      const linkedDnc = cleanOpsDocId(vSnap.data.linkedDncNo || vSnap.data.proposalNo || '', 64).toUpperCase();
+      if (linkedDnc) {
+        resolvedProposalNo = linkedDnc;
+        extraReads.push(fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, linkedDnc));
+      }
+    }
+    if (pSnap?.exists && pSnap.data && !resolvedVoucherNo) {
+      const linkedPc = cleanOpsDocId(pSnap.data.linkedPcVoucherNo || pSnap.data.voucherNo || '', 64).toUpperCase();
+      if (linkedPc) {
+        resolvedVoucherNo = linkedPc;
+        extraReads.push(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, linkedPc));
+      }
+    }
+    if (extraReads.length > 0) {
+      const extraMap = await tx.batchGet(extraReads);
+      if (resolvedVoucherNo && !vSnap) {
+        vSnap = extraMap.get(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, resolvedVoucherNo));
+      }
+      if (resolvedProposalNo && !pSnap) {
+        pSnap = extraMap.get(fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, resolvedProposalNo));
+      }
+    }
+
+    const vPrev = vSnap?.exists && vSnap.data ? vSnap.data : null;
+    const pPrev = pSnap?.exists && pSnap.data ? pSnap.data : null;
+    if (!vPrev && !pPrev) {
+      throw Object.assign(
+        new Error(`Không tìm thấy phiếu chi ${resolvedVoucherNo || resolvedProposalNo}.`),
+        { status: 404, code: 'VOUCHER_NOT_FOUND' }
+      );
+    }
+
+    const envCheckDoc = vPrev || pPrev;
+    if ((envCheckDoc.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) {
+      throw Object.assign(
+        new Error('Phiếu chi không thuộc môi trường dữ liệu hiện tại.'),
+        { status: 404, code: 'VOUCHER_NOT_FOUND' }
+      );
+    }
+    if (vPrev && normalizeVoucherType(vPrev.voucherType) !== VOUCHER_TYPES.PAYMENT) {
+      throw Object.assign(
+        new Error(`Chứng từ ${resolvedVoucherNo} không phải Phiếu chi (PC).`),
+        { status: 400, code: 'NOT_PAYMENT_VOUCHER' }
+      );
+    }
+    const vStatus = String(vPrev?.status || '').trim().toLowerCase();
+    const pStatus = String(pPrev?.status || '').trim().toLowerCase();
+    const vDisb = String(vPrev?.disbursementStatus || '').trim().toLowerCase();
+    if (vStatus === 'voided' || pStatus === 'voided' || pStatus === 'cancelled') {
+      throw Object.assign(
+        new Error(`Phiếu chi ${resolvedVoucherNo || resolvedProposalNo} đã bị hủy.`),
+        { status: 409, code: 'VOUCHER_VOIDED' }
+      );
+    }
+    if (vStatus === 'paid' || pStatus === 'paid' || vDisb === OUTSIDE_PC_DISBURSEMENT_STATUSES.MATCHED_PAID) {
+      throw Object.assign(
+        new Error(`Phiếu chi ${resolvedVoucherNo || resolvedProposalNo} đã khớp sao kê Đã chi.`),
+        { status: 409, code: 'PC_ALREADY_PAID' }
+      );
+    }
+
+    const currentUncSent = Boolean(vPrev?.uncSent === true || pPrev?.uncSent === true);
+    const nextUncSent = explicitUncSent !== null ? explicitUncSent : !currentUncSent;
+    const trackingPatch = {
+      uncSent: nextUncSent,
+      uncSentAt: nextUncSent ? nowIso : '',
+      uncSentBy: nextUncSent ? String(actor.email || '') : '',
+      uncSentByName: nextUncSent ? sanitizeOpsText(actor.name || actor.email || '', 120) : '',
+      updatedAt: nowIso
+    };
+
+    // STRICT INVARIANT: Do NOT touch status, disbursementStatus, waitingReconcile,
+    // transferredWaitingStatement, actualPaid, actualPaidVnd, appliedToOrderCash, orders, or ledger!
+    let nextVoucher = null;
+    if (vPrev && resolvedVoucherNo) {
+      nextVoucher = { ...vPrev, ...trackingPatch };
+      tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, resolvedVoucherNo, nextVoucher);
+    }
+    let nextProposal = null;
+    if (pPrev && resolvedProposalNo) {
+      nextProposal = { ...pPrev, ...trackingPatch };
+      tx.set(OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, resolvedProposalNo, nextProposal);
+    }
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'toggle_pc_unc_sent',
+      entityType: resolvedVoucherNo ? 'voucher' : 'disbursement_proposal',
+      entityId: resolvedVoucherNo || resolvedProposalNo,
+      dataEnv: targetEnv,
+      detail: {
+        voucherNo: resolvedVoucherNo,
+        proposalNo: resolvedProposalNo,
+        uncSent: nextUncSent,
+        uncSentAt: trackingPatch.uncSentAt,
+        trackingOnly: true,
+        statusUnchanged: String((nextVoucher || nextProposal)?.status || ''),
+        actualPaidUpdated: false,
+        ledgerWritten: false
+      }
+    });
+
+    return {
+      voucherNo: resolvedVoucherNo,
+      proposalNo: resolvedProposalNo,
+      uncSent: nextUncSent,
+      uncSentAt: trackingPatch.uncSentAt,
+      uncSentBy: trackingPatch.uncSentBy,
+      uncSentByName: trackingPatch.uncSentByName,
+      status: String((nextVoucher || nextProposal)?.status || ''),
+      voucher: nextVoucher,
+      proposal: nextProposal
+    };
+  }, { fetcher });
+
+  return jsonResponse(deepStripForAccountingSubrole({
+    ok: true,
+    ...txOut,
+    trackingOnly: true,
+    actualPaidUpdated: false,
+    ledgerWritten: false
+  }, actor), 200, corsHeaders);
 }
 
 async function handleApproveDisbursementProposal(env, saToken, actor, config, body, fetcher, corsHeaders) {
@@ -9715,6 +10025,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'mark_pc_transferred') {
       return await handleMarkPcTransferred(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'toggle_pc_unc_sent') {
+      return await handleTogglePcUncSent(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
     if (action === 'list_disbursement_proposals') {
       return await handleListDisbursementProposals(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);

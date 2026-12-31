@@ -237,6 +237,11 @@ async function lazyMaterializeCskhBellReminders(env, saToken, actor, dataEnv, co
   return { skipped: false, reason: 'MATERIALIZED', materializedCount: createdIds.length, createdIds };
 }
 
+function typeStartsWithDisbursement(notif = {}) {
+  const t = String(notif?.type || notif?.kind || '').trim().toLowerCase();
+  return t.startsWith('disbursement_') || String(notif?.group || '').trim().toLowerCase() === 'disbursement';
+}
+
 export function resolveNotificationGroup(notif = {}) {
   const explicit = String(notif?.group || '').trim().toLowerCase();
   if (explicit === PUSH_NOTIFICATION_GROUP_PAYMENT || explicit === 'payment') {
@@ -457,7 +462,7 @@ export function isNotificationTargetedToActor(notif, actor, dataEnv, opts = {}) 
     if (isLanAnhInternalAccountant(actor)) return false;
     if (!canReceiveDepositReminder(actor)) return false;
     if (targetEmail && targetEmail === actorEmail) return true;
-    return targetRole === 'payment_accountant' || targetRole === 'accountant';
+    return targetRole === 'payment_accountant' || targetRole === 'accountant_payment' || targetRole === 'accountant';
   }
 
   // 3. HARD BLOCK: Lan Anh (Internal Accountant) NEVER receives qr_auto_match notifications!
@@ -525,13 +530,26 @@ export function isNotificationTargetedToActor(notif, actor, dataEnv, opts = {}) 
     return Boolean(
       actor.isSuperAdmin === true
       || actor.isFounderViewer === true
+      || actor.isFounder === true
+      || actor.canApproveDisbursement === true
       || actorRole === 'super_admin'
       || actorRole === 'founder'
       || (actorEmail && founderEmailSet.has(actorEmail))
     );
   }
-  if (targetRole === 'payment_accountant') {
-    return canReceiveDepositReminder(actor);
+  if (targetRole === 'payment_accountant' || targetRole === 'accountant_payment') {
+    const subrole = String(actor.accountingSubrole || '').trim().toLowerCase();
+    return Boolean(
+      canReceiveDepositReminder(actor)
+      || actor.isPaymentAccountant === true
+      || actorRole === 'payment_accountant'
+      || actorRole === 'accountant_payment'
+      || actorRole === 'ops_payment_only'
+      || subrole === 'accountant_payment'
+      || actor.canCreateDisbursementProposal === true
+      || actor.canManagePaymentUnc === true
+      || actor.canExecutePayment === true
+    );
   }
   if (targetRole === 'accountant') {
     return isAnyAccountantActor(actor);
@@ -1084,10 +1102,19 @@ async function handleListNotifications(env, saToken, actor, body, config, fetche
       unreadByGroup.all += 1;
       unreadByGroup[group] = (unreadByGroup[group] || 0) + 1;
     }
+    const isDisbursementNotif = typeStartsWithDisbursement(n);
     matched.push({
       ...n,
+      ...(n.proposalNo || n.proposalId ? {
+        proposalId: String(n.proposalId || n.proposalNo || ''),
+        proposalNo: String(n.proposalNo || n.proposalId || '')
+      } : {}),
+      ...(n.voucherNo || n.voucherId ? {
+        voucherId: String(n.voucherId || n.voucherNo || ''),
+        voucherNo: String(n.voucherNo || n.voucherId || '')
+      } : {}),
       group,
-      groupLabel: group === PUSH_NOTIFICATION_GROUP_PAYMENT ? 'Thanh toán' : 'Chung',
+      groupLabel: isDisbursementNotif ? 'Duyệt chi' : (group === PUSH_NOTIFICATION_GROUP_PAYMENT ? 'Thanh toán' : 'Chung'),
       linkUrl: normalizeNotificationLinkUrl(n),
       isRead: read
     });

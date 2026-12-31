@@ -69,8 +69,19 @@ export const OUTSIDE_VOUCHER_CATEGORIES_30 = Object.freeze([
   Object.freeze({ id: 'THU_KHAC', label: 'Thu khác', directions: Object.freeze(['IN']) }),
   Object.freeze({ id: 'NHAN_COC_DOI_TAC_COMMIT', label: 'Nhận cọc đối tác Commit', directions: Object.freeze(['IN']) }),
   Object.freeze({ id: 'HOAN_COC_DOI_TAC_COMMIT', label: 'Hoàn cọc đối tác Commit', directions: Object.freeze(['OUT']) }),
-  Object.freeze({ id: 'THANH_TOAN_LOI_NHUAN_DOI_TAC', label: 'Thanh toán lợi nhuận đối tác', directions: Object.freeze(['OUT']) })
+  Object.freeze({ id: 'THANH_TOAN_LOI_NHUAN_DOI_TAC', label: 'Thanh toán lợi nhuận đối tác', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'THU_VAN_PHONG_TRU_SO', label: 'Thu văn phòng - Trụ sở', directions: Object.freeze(['IN']), officeBranchCode: 'HQ', businessCategory: 'OFFICE_INCOME' }),
+  Object.freeze({ id: 'THU_VAN_PHONG_HA_NOI', label: 'Thu văn phòng - Hà Nội', directions: Object.freeze(['IN']), officeBranchCode: 'VPHN', businessCategory: 'OFFICE_INCOME' }),
+  Object.freeze({ id: 'THU_VAN_PHONG_DA_NANG', label: 'Thu văn phòng - Đà Nẵng', directions: Object.freeze(['IN']), officeBranchCode: 'VPDN', businessCategory: 'OFFICE_INCOME' }),
+  Object.freeze({ id: 'THU_VAN_PHONG_PHU_THO', label: 'Thu văn phòng - Phú Thọ', directions: Object.freeze(['IN']), officeBranchCode: 'VPPT', businessCategory: 'OFFICE_INCOME' })
 ]);
+
+export const OFFICE_BRANCH_LABELS_UI = Object.freeze({
+  HQ: 'Trụ sở (HQ)',
+  VPHN: 'Hà Nội (VPHN)',
+  VPDN: 'Đà Nẵng (VPDN)',
+  VPPT: 'Phú Thọ (VPPT)'
+});
 
 export const DEFAULT_RESERVE_FUNDS_UI = Object.freeze([
   Object.freeze({ code: 'DP-DULICH', label: 'Du lịch nhân sự' }),
@@ -325,6 +336,445 @@ const MODAL_CSS = `
   font-size: 12.5px;
   font-weight: 700;
   color: #047857;
+}
+/* v6.11.65: Shared D05/D06 Approval Modal, E02/E03 PC Detail Modal, E05 Banner & Searchable Autocomplete */
+.ops-v65-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10020;
+  background: rgba(15, 23, 42, 0.48);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+  font-family: var(--ops-font-sans, 'Be Vietnam Pro', system-ui, -apple-system, 'Segoe UI', sans-serif);
+}
+.ops-v65-modal-sheet {
+  width: 100%;
+  max-width: 560px;
+  max-height: 92vh;
+  overflow-y: auto;
+  background: #FFFFFF;
+  color: #16302B;
+  border-radius: 18px;
+  border: 1px solid #E4EAE7;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.24);
+  padding: 20px 22px 18px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.ops-v65-sheet-handle {
+  display: none;
+  width: 44px;
+  height: 4px;
+  border-radius: 999px;
+  background: #CBD5E1;
+  margin: -6px auto 2px;
+}
+@media (max-width: 767px) {
+  .ops-v65-modal-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .ops-v65-modal-sheet {
+    max-width: 100%;
+    max-height: 92vh;
+    border-radius: 22px 22px 0 0;
+    padding: 14px 18px 22px;
+    border-bottom: 0;
+  }
+  .ops-v65-sheet-handle {
+    display: block;
+  }
+}
+.ops-v65-modal-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ops-v65-modal-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.ops-v65-modal-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ops-v65-modal-title {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.25;
+  font-weight: 800;
+  color: #143D33;
+  letter-spacing: -0.015em;
+}
+.ops-v65-modal-sub {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: #64748B;
+}
+.ops-v65-close-btn {
+  border: 0;
+  background: transparent;
+  color: #556677;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ops-v65-close-btn:hover {
+  background: #F1F5F9;
+  color: #0F172A;
+}
+.ops-v65-kicker-pill {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: #E8F5EE;
+  color: #14533C;
+  font-size: 12px;
+  font-weight: 700;
+}
+.ops-v65-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.ops-v65-status-pill.is-amber {
+  background: #FEF3E2;
+  color: #9A5512;
+}
+.ops-v65-status-pill.is-mint {
+  background: #E6F6EE;
+  color: #116443;
+}
+.ops-v65-status-pill.is-danger {
+  background: #FEECEC;
+  color: #B91C1C;
+}
+.ops-v65-amount-hero {
+  background: #EBF6F0;
+  border-radius: 14px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ops-v65-amount-hero-lbl {
+  font-size: 13px;
+  font-weight: 600;
+  color: #2A5C4A;
+}
+.ops-v65-amount-hero-val {
+  font-size: 28px;
+  line-height: 1.1;
+  font-weight: 800;
+  color: #14483A;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.ops-v65-kv-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+.ops-v65-kv-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid #EEF2F0;
+  font-size: 14px;
+}
+.ops-v65-kv-row:last-child {
+  border-bottom: 0;
+}
+.ops-v65-kv-lbl {
+  color: #6B7C78;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+.ops-v65-kv-val {
+  color: #16302B;
+  font-weight: 700;
+  text-align: right;
+  word-break: break-word;
+}
+.ops-v65-grid2-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 18px;
+  padding: 2px 0;
+}
+.ops-v65-meta-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #EEF2F0;
+  min-width: 0;
+}
+.ops-v65-meta-lbl {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #6B7C78;
+}
+.ops-v65-meta-val {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #16302B;
+  word-break: break-word;
+}
+.ops-v65-meta-val.is-due {
+  color: #9A5512;
+}
+.ops-v65-transfer-box {
+  border: 1px solid #E2E9E5;
+  border-radius: 14px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ops-v65-transfer-text-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.ops-v65-transfer-code {
+  font-size: 16px;
+  font-weight: 800;
+  color: #143D33;
+  letter-spacing: 0.01em;
+}
+.ops-v65-transfer-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ops-v65-order-link-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: #16302B;
+}
+.ops-v65-unc-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 14px;
+  border-radius: 14px;
+  border: 1px solid #DCE5E0;
+  background: #FAFBF9;
+  cursor: pointer;
+  user-select: none;
+}
+.ops-v65-unc-card input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  accent-color: #14483A;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.ops-v65-unc-label {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #143D33;
+}
+.ops-v65-return-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #EAE6DD;
+  background: #F6F4EF;
+  border-radius: 12px;
+  padding: 11px 13px;
+  font-size: 13.5px;
+  color: #1E293B;
+  font-family: inherit;
+}
+.ops-v65-return-input:focus {
+  outline: none;
+  border-color: #14483A;
+  background: #FFFFFF;
+}
+.ops-v65-attach-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #16302B;
+}
+.ops-v65-attach-link {
+  border: 0;
+  background: transparent;
+  color: #9E2A3B;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.ops-v65-modal-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.ops-v65-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 12px;
+  padding: 11px 14px;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+  border: 1px solid #D4DDD8;
+  background: #FFFFFF;
+  color: #16302B;
+}
+.ops-v65-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.ops-v65-btn.is-primary {
+  background: #14483A;
+  border-color: #14483A;
+  color: #FFFFFF;
+}
+.ops-v65-btn.is-primary:hover:not(:disabled) {
+  background: #0F3A2E;
+}
+.ops-v65-btn.is-sm {
+  padding: 7px 12px;
+  font-size: 12.5px;
+  border-radius: 9px;
+}
+.ops-v65-copy-icon-btn {
+  border: 0;
+  background: transparent;
+  color: #47605A;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+.ops-v65-copy-icon-btn:hover {
+  background: #EDF5F1;
+  color: #14483A;
+}
+.ops-v65-footer-caption {
+  text-align: center;
+  font-size: 12px;
+  color: #6B7C78;
+  margin: -2px 0 0;
+}
+.ops-v65-success-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: #E7F5EE;
+  border: 1px solid #B7DEC8;
+  color: #14483A;
+  margin-bottom: 10px;
+}
+.ops-v65-success-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.ops-v65-success-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: #14483A;
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.ops-v65-ac-wrap {
+  position: relative;
+}
+.ops-v65-ac-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  background: #FFFFFF;
+  border: 1px solid #CBD5E1;
+  border-radius: 10px;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.14);
+  max-height: 200px;
+  overflow-y: auto;
+  padding: 4px;
+}
+.ops-v65-ac-item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: inherit;
+  color: #0F172A;
+}
+.ops-v65-ac-item:hover {
+  background: #EDF6F1;
+}
+.ops-v65-ac-item strong {
+  font-size: 13px;
+  color: #143D33;
+}
+.ops-v65-ac-item span {
+  font-size: 11.5px;
+  color: #64748B;
 }
 `;
 
@@ -640,6 +1090,7 @@ export function buildOutsideVoucherFormHtml({
     `<select class="ops-ov-select" name="category30" data-field="category30">${catOptsHtml}</select></label>`,
     '</div>',
     `<div class="ops-ov-note is-amber" data-offset-source-note="true"${isOffset ? '' : ' hidden'}>${escapeHtml(OFFSET_SOURCE_NOTE)}</div>`,
+    '<div class="ops-ov-note is-info" data-office-income-branch-note="true" hidden></div>',
     `<label class="ops-ov-field" data-reserve-fund-field-wrap="true"${isReserveCategory ? '' : ' hidden'}>`,
     '<span class="ops-ov-label">Quỹ dự phòng (nạp động) *</span>',
     `<select class="ops-ov-select" name="reserveFundCode" data-field="reserveFundCode">${rfOptsHtml}</select>`,
@@ -874,6 +1325,7 @@ export function openOutsideVoucherModal({
   const dateInp = formEl.querySelector('[data-field="voucherDate"]');
   const reasonInp = formEl.querySelector('[data-field="reason"]');
   const offsetNoteEl = formEl.querySelector('[data-offset-source-note="true"]');
+  const officeBranchNoteEl = formEl.querySelector('[data-office-income-branch-note="true"]');
   const errBox = formEl.querySelector('[data-form-error="true"]');
   const cancelBtn = formEl.querySelector('[data-action="cancel-outside-voucher"]');
   const submitBtn = formEl.querySelector('[data-action="submit-outside-voucher"]');
@@ -943,11 +1395,32 @@ export function openOutsideVoucherModal({
     const list = await fetchDynamicReserveFunds(client, {});
     if (!closed) repopulateReserveFundOptions(list);
   }
+  function findSelectedCategoryMeta() {
+    const val = String(catSel?.value || '').trim().toUpperCase();
+    if (!val) return null;
+    return categoriesList.find((c) => String(c.id || '').toUpperCase() === val) || null;
+  }
+
   function syncReserveFundField() {
-    if (!rfWrap) return;
-    const isRf = String(catSel?.value || '').trim().toUpperCase() === 'QUY_DU_PHONG';
-    rfWrap.hidden = !isRf;
-    if (isRf) ensureDynamicReserveFundsLoaded();
+    if (rfWrap) {
+      const isRf = String(catSel?.value || '').trim().toUpperCase() === 'QUY_DU_PHONG';
+      rfWrap.hidden = !isRf;
+      if (isRf) ensureDynamicReserveFundsLoaded();
+    }
+    if (officeBranchNoteEl) {
+      const catMeta = findSelectedCategoryMeta();
+      const officeCode = String(catMeta?.officeBranchCode || '').trim().toUpperCase();
+      if (officeCode) {
+        const officeLbl = OFFICE_BRANCH_LABELS_UI[officeCode] || officeCode;
+        officeBranchNoteEl.textContent = `Tự động gán Thu văn phòng (OFFICE_INCOME) · Văn phòng: ${officeLbl}`;
+        officeBranchNoteEl.setAttribute('data-office-branch-code', officeCode);
+        officeBranchNoteEl.hidden = false;
+      } else {
+        officeBranchNoteEl.textContent = '';
+        officeBranchNoteEl.removeAttribute('data-office-branch-code');
+        officeBranchNoteEl.hidden = true;
+      }
+    }
   }
 
   function syncOffsetNote() {
@@ -1040,6 +1513,9 @@ export function openOutsideVoucherModal({
 
     const isOffset = accountGroup === 'SUPPLIER_FUND_OFFSET';
     const groupObj = groupsList.find((g) => g.value === accountGroup);
+    const chosenCatMeta = findSelectedCategoryMeta();
+    const officeBranchCode = String(chosenCatMeta?.officeBranchCode || '').trim().toUpperCase();
+    const isOfficeIncome = Boolean(officeBranchCode || chosenCatMeta?.businessCategory === 'OFFICE_INCOME');
     const payload = {
       voucherType: currentType,
       voucherScope: currentType === 'PC' ? 'operating_expense' : 'general_receipt',
@@ -1052,6 +1528,13 @@ export function openOutsideVoucherModal({
       isCostAllocationOnly: isOffset,
       createsBankCashflow: !isOffset,
       category30,
+      ...(isOfficeIncome ? {
+        businessCategory: 'OFFICE_INCOME',
+        officeBranchCode,
+        branchCode: officeBranchCode,
+        branchOffice: officeBranchCode,
+        branch: officeBranchCode
+      } : {}),
       ...(reserveFundCode ? { reserveFundCode, dpCode: reserveFundCode } : {}),
       partyName,
       payerName: currentType === 'PT' ? partyName : '',
@@ -1555,7 +2038,7 @@ function normalizeProposalRecord(raw = {}) {
     kind,
     orderCode,
     supplierCode: String(p.supplierCode || '').trim().toUpperCase(),
-    supplierName: String(p.supplierName || p.supplierShortName || (kind === 'outside_order' ? 'Chi ngoài đơn' : 'Nhà cung cấp')).trim(),
+    supplierName: String(p.supplierName || p.supplierShortName || (kind === 'outside_order' ? 'Chi nội bộ' : 'Nhà cung cấp')).trim(),
     supplierShortName: String(p.supplierShortName || p.supplierName || '').trim(),
     amountVnd,
     paidBeforeVnd,
@@ -1575,6 +2058,9 @@ function normalizeProposalRecord(raw = {}) {
     approvedByName: String(p.approvedByName || p.issuedByName || 'Founder').trim(),
     linkedPcVoucherNo: pcVoucherNo,
     transferCopyText: String(p.transferCopyText || formatM07TransferCopyText(pcVoucherNo, orderCode)).trim(),
+    uncSent: Boolean(p.uncSent === true),
+    uncSentAt: String(p.uncSentAt || '').trim(),
+    uncSentBy: String(p.uncSentBy || '').trim(),
     statementDate: String(p.statementDate || p.reconciledStatementDate || '').trim(),
     reconciledBankTxId: String(p.reconciledBankTxId || p.linkedBankTxId || '').trim(),
     customerPaidVnd,
@@ -1652,6 +2138,7 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
   let loadError = '';
   let proposals = [];
   let orderOptions = normalizeOrderOptions(ctx.orderOptions || ctx.orders || []);
+  let supplierDirectory = Array.isArray(ctx.suppliers) ? ctx.suppliers : [];
   let selectedDncNo = '';
   let selectedTransferPcNo = '';
   let returnBoxOpen = false;
@@ -1659,12 +2146,21 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
   let returnError = '';
   let actionBusy = false;
   let copiedPcKey = '';
+  let lastSubmitBanner = null;
+  let liveFormInputs = {};
+
+  ensureModalStyles(doc);
+
+  function makeDraftClientRequestId() {
+    return `dncform_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  }
 
   let formState = {
+    draftClientRequestId: makeDraftClientRequestId(),
     editingDncNo: '',
     editingReturnReason: '',
     editingStatus: '',
-    kind: 'order',
+    kind: 'outside_order',
     orderCode: '',
     supplierCode: '',
     supplierName: '',
@@ -1704,10 +2200,11 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
 
   function resetForm() {
     formState = {
+      draftClientRequestId: makeDraftClientRequestId(),
       editingDncNo: '',
       editingReturnReason: '',
       editingStatus: '',
-      kind: 'order',
+      kind: 'outside_order',
       orderCode: '',
       supplierCode: '',
       supplierName: '',
@@ -1723,6 +2220,7 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
 
   function populateFormForEdit(item) {
     formState = {
+      draftClientRequestId: makeDraftClientRequestId(),
       editingDncNo: item.dncNo,
       editingReturnReason: item.returnReason || '',
       editingStatus: item.status,
@@ -1782,8 +2280,11 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
       const reqOrders = (!orderOptions.length && client && typeof client.listOrders === 'function')
         ? client.listOrders({ limit: 80 }).catch(() => ({ orders: [] }))
         : Promise.resolve(null);
+      const reqSuppliers = (!supplierDirectory.length && client && typeof client.listSuppliers === 'function')
+        ? client.listSuppliers({ limit: 120 }).catch(() => ({ suppliers: [] }))
+        : Promise.resolve(null);
 
-      const [res, ordRes] = await Promise.all([reqList, reqOrders]);
+      const [res, ordRes, supRes] = await Promise.all([reqList, reqOrders, reqSuppliers]);
       if (destroyed) return;
 
       const rawList = Array.isArray(res?.proposals)
@@ -1798,6 +2299,9 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
       } else if (ordRes && Array.isArray(ordRes.orders) && ordRes.orders.length) {
         orderOptions = normalizeOrderOptions(ordRes.orders);
       }
+      if (supRes && Array.isArray(supRes.suppliers) && supRes.suppliers.length) {
+        supplierDirectory = supRes.suppliers;
+      }
     } catch (err) {
       if (destroyed) return;
       loadError = err?.message || 'Chưa tải được danh sách đề nghị chi.';
@@ -1807,7 +2311,19 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
     }
   }
 
+  function syncLiveDomInputsIntoFormState() {
+    if (liveFormInputs.amtInp) formState.amountRaw = String(liveFormInputs.amtInp.value || '');
+    if (liveFormInputs.supInp) formState.supplierName = String(liveFormInputs.supInp.value || '');
+    if (liveFormInputs.contentInp) formState.content = String(liveFormInputs.contentInp.value || '');
+    if (liveFormInputs.dueInp) formState.dueAt = String(liveFormInputs.dueInp.value || '');
+    if (liveFormInputs.ordInp && formState.kind === 'order') {
+      formState.orderCode = String(liveFormInputs.ordInp.value || '').trim().toUpperCase();
+    }
+    if (liveFormInputs.srcSel) formState.fundAccountGroup = String(liveFormInputs.srcSel.value || 'COMPANY_BANK');
+  }
+
   function validateFormInputs() {
+    syncLiveDomInputsIntoFormState();
     const parsedAmt = parseStrictVndInput(formState.amountRaw, { allowEmpty: false });
     if (!parsedAmt.ok || !Number.isFinite(parsedAmt.value) || parsedAmt.value <= 0) {
       return { ok: false, message: parsedAmt.message || 'Vui lòng nhập Số tiền đề nghị dương hợp lệ.' };
@@ -1816,7 +2332,7 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
       return { ok: false, message: 'Vui lòng chọn hoặc nhập Mã đơn hàng.' };
     }
     if (!String(formState.supplierName || '').trim()) {
-      return { ok: false, message: 'Vui lòng nhập Nhà cung cấp / đơn vị thụ hưởng.' };
+      return { ok: false, message: 'Vui lòng nhập Nhà cung cấp / Người nhận.' };
     }
     if (!String(formState.content || '').trim()) {
       return { ok: false, message: 'Vui lòng nhập Nội dung chi.' };
@@ -1831,6 +2347,7 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
       ok: true,
       payload: {
         ...(formState.editingDncNo ? { proposalNo: formState.editingDncNo, dncNo: formState.editingDncNo } : {}),
+        clientRequestId: formState.draftClientRequestId,
         kind: formState.kind,
         disbursementKind: formState.kind,
         orderCode: formState.kind === 'order' ? String(formState.orderCode || '').trim().toUpperCase() : '',
@@ -1877,20 +2394,22 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
         mySubFilter = 'draft';
         await loadData();
       } else {
-        let dncNo = formState.editingDncNo || '';
-        if (client && typeof client.saveDisbursementProposal === 'function') {
-          const saved = await client.saveDisbursementProposal({ ...v.payload, status: 'draft' });
-          dncNo = String(saved?.proposalNo || saved?.dncNo || saved?.proposal?.proposalNo || saved?.proposal?.dncNo || dncNo || '').trim().toUpperCase();
-        }
         if (!client || typeof client.submitDisbursementProposal !== 'function') {
           throw new Error('Chưa kết nối API Gửi duyệt đề nghị chi.');
         }
         const subRes = await client.submitDisbursementProposal({
           ...v.payload,
-          ...(dncNo ? { proposalNo: dncNo, dncNo } : {})
+          clientRequestId: formState.draftClientRequestId
         });
-        const finalCode = subRes?.proposalNo || subRes?.dncNo || subRes?.proposal?.proposalNo || subRes?.proposal?.dncNo || dncNo || '';
-        toast(`Đã gửi duyệt đề nghị chi${finalCode ? ` ${finalCode}` : ''} tới Founder.`, 'success');
+        const finalCode = String(
+          subRes?.proposalNo || subRes?.dncNo || subRes?.proposal?.proposalNo || subRes?.proposal?.dncNo || formState.editingDncNo || ''
+        ).trim().toUpperCase();
+        lastSubmitBanner = {
+          dncNo: finalCode,
+          title: `Đã gửi duyệt ${finalCode || 'đề nghị chi'}`,
+          sub: 'Đề nghị đã lưu thành công'
+        };
+        toast(`Đã gửi duyệt ${finalCode || 'đề nghị chi'}`, 'success');
         resetForm();
         mySubFilter = 'pending_approval';
         founderCreateDrawerOpen = false;
@@ -2038,17 +2557,18 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
     }
 
     const form = m07El(doc, 'div', 'ops-m07-form');
+    liveFormInputs = {};
 
-    // Row 1: Loại chi | Mã đơn
-    const row1 = m07El(doc, 'div', 'ops-m07-grid2');
+    // Row 1: Loại chi (Chi nội bộ mặc định) | Mã đơn (CHỈ hiện khi chọn Chi đơn hàng, ô gõ tìm kiếm)
+    const row1 = m07El(doc, 'div', formState.kind === 'order' ? 'ops-m07-grid2' : 'ops-m07-form');
     const fKind = m07El(doc, 'label', 'ops-m07-field');
     fKind.appendChild(m07El(doc, 'span', 'ops-m07-label', 'Loại chi'));
     const kindSel = doc.createElement('select');
     kindSel.className = 'ops-m07-select';
     kindSel.setAttribute('data-dnc-field', 'kind');
     [
-      { value: 'order', label: 'Chi đơn hàng' },
-      { value: 'outside_order', label: 'Chi ngoài đơn' }
+      { value: 'outside_order', label: 'Chi nội bộ' },
+      { value: 'order', label: 'Chi đơn hàng' }
     ].forEach((opt) => {
       const o = doc.createElement('option');
       o.value = opt.value;
@@ -2057,7 +2577,7 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
       kindSel.appendChild(o);
     });
     kindSel.addEventListener('change', () => {
-      formState.kind = kindSel.value === 'outside_order' ? 'outside_order' : 'order';
+      formState.kind = kindSel.value === 'order' ? 'order' : 'outside_order';
       if (formState.kind === 'outside_order') {
         formState.orderCode = '';
         formState.supplierCode = '';
@@ -2067,66 +2587,100 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
     fKind.appendChild(kindSel);
     row1.appendChild(fKind);
 
-    const fOrder = m07El(doc, 'label', 'ops-m07-field');
-    fOrder.appendChild(m07El(doc, 'span', 'ops-m07-label', 'Mã đơn'));
     if (formState.kind === 'order') {
-      if (orderOptions.length > 0) {
-        const ordSel = doc.createElement('select');
-        ordSel.className = 'ops-m07-select';
-        ordSel.setAttribute('data-dnc-field', 'orderCode');
-        const blank = doc.createElement('option');
-        blank.value = '';
-        blank.textContent = '-- Chọn mã đơn --';
-        ordSel.appendChild(blank);
-        for (const o of orderOptions) {
-          const opt = doc.createElement('option');
-          opt.value = o.orderCode;
-          opt.textContent = o.orderCode;
-          if (formState.orderCode === o.orderCode) opt.selected = true;
-          ordSel.appendChild(opt);
+      const fOrder = m07El(doc, 'div', 'ops-m07-field ops-v65-ac-wrap');
+      fOrder.setAttribute('data-dnc-order-field-wrap', 'true');
+      fOrder.appendChild(m07El(doc, 'span', 'ops-m07-label', 'Mã đơn'));
+      const ordInp = doc.createElement('input');
+      ordInp.type = 'text';
+      ordInp.className = 'ops-m07-input';
+      ordInp.placeholder = 'Gõ tìm mã đơn (VD: TIMESBK2626)...';
+      ordInp.value = formState.orderCode;
+      ordInp.autocomplete = 'off';
+      ordInp.setAttribute('data-dnc-field', 'orderCode');
+      ordInp.setAttribute('data-dnc-order-search', 'true');
+      liveFormInputs.ordInp = ordInp;
+
+      const ordMenu = m07El(doc, 'div', 'ops-v65-ac-menu');
+      ordMenu.setAttribute('data-dnc-order-suggestions', 'true');
+      ordMenu.hidden = true;
+
+      const pickOrder = (o) => {
+        formState.orderCode = o.orderCode;
+        ordInp.value = o.orderCode;
+        ordMenu.hidden = true;
+        if (o.suppliers && o.suppliers.length > 0) {
+          formState.supplierCode = o.suppliers[0].supplierCode;
+          formState.supplierName = o.suppliers[0].supplierName;
         }
-        if (formState.orderCode && !orderOptions.some((o) => o.orderCode === formState.orderCode)) {
-          const customOpt = doc.createElement('option');
-          customOpt.value = formState.orderCode;
-          customOpt.textContent = formState.orderCode;
-          customOpt.selected = true;
-          ordSel.appendChild(customOpt);
+        render();
+        refreshOrderDisbursementInfo(o.orderCode);
+      };
+
+      const populateOrderMenu = (qStr) => {
+        const q = String(qStr || '').trim().toLowerCase();
+        const matches = orderOptions.filter((o) => {
+          if (!q) return true;
+          const supTxt = (o.suppliers || []).map((s) => `${s.supplierCode} ${s.supplierName}`).join(' ');
+          return `${o.orderCode} ${supTxt}`.toLowerCase().includes(q);
+        }).slice(0, 12);
+        ordMenu.innerHTML = '';
+        if (!matches.length) {
+          ordMenu.hidden = true;
+          return;
         }
-        ordSel.addEventListener('change', () => {
-          formState.orderCode = String(ordSel.value || '').trim().toUpperCase();
-          const found = orderOptions.find((x) => x.orderCode === formState.orderCode);
-          if (found && found.suppliers.length > 0) {
-            formState.supplierCode = found.suppliers[0].supplierCode;
-            formState.supplierName = found.suppliers[0].supplierName;
+        for (const o of matches) {
+          const btn = m07El(doc, 'button', 'ops-v65-ac-item');
+          btn.type = 'button';
+          btn.setAttribute('data-dnc-order-option', o.orderCode);
+          const firstSup = o.suppliers && o.suppliers[0] ? o.suppliers[0].supplierName : '';
+          btn.append(
+            m07El(doc, 'strong', '', o.orderCode),
+            ...(firstSup ? [m07El(doc, 'span', '', firstSup)] : [])
+          );
+          btn.addEventListener('mousedown', (ev) => {
+            ev.preventDefault();
+            pickOrder(o);
+          });
+          btn.addEventListener('click', () => pickOrder(o));
+          ordMenu.appendChild(btn);
+        }
+        ordMenu.hidden = false;
+      };
+
+      ordInp.addEventListener('focus', () => populateOrderMenu(ordInp.value));
+      ordInp.addEventListener('input', () => {
+        formState.orderCode = String(ordInp.value || '').trim().toUpperCase();
+        populateOrderMenu(ordInp.value);
+      });
+      ordInp.addEventListener('change', () => {
+        const code = String(ordInp.value || '').trim().toUpperCase();
+        formState.orderCode = code;
+        const exact = orderOptions.find((x) => x.orderCode === code);
+        if (exact) {
+          if (exact.suppliers && exact.suppliers.length > 0) {
+            formState.supplierCode = exact.suppliers[0].supplierCode;
+            formState.supplierName = exact.suppliers[0].supplierName;
           }
           render();
-          if (formState.orderCode) refreshOrderDisbursementInfo(formState.orderCode);
-        });
-        fOrder.appendChild(ordSel);
-      } else {
-        const ordInp = doc.createElement('input');
-        ordInp.type = 'text';
-        ordInp.className = 'ops-m07-input';
-        ordInp.placeholder = 'VD: TIMESBK2626';
-        ordInp.value = formState.orderCode;
-        ordInp.setAttribute('data-dnc-field', 'orderCode');
-        ordInp.addEventListener('input', () => {
-          formState.orderCode = String(ordInp.value || '').trim().toUpperCase();
-        });
-        fOrder.appendChild(ordInp);
-      }
-    } else {
-      const outsideHint = m07El(doc, 'div', 'ops-m07-static-val', 'Không gắn mã đơn');
-      outsideHint.setAttribute('data-dnc-outside-order-hint', 'true');
-      fOrder.appendChild(outsideHint);
+          refreshOrderDisbursementInfo(code);
+        } else if (code) {
+          refreshOrderDisbursementInfo(code);
+        }
+      });
+      ordInp.addEventListener('blur', () => {
+        setTimeout(() => { ordMenu.hidden = true; }, 120);
+      });
+
+      fOrder.append(ordInp, ordMenu);
+      row1.appendChild(fOrder);
     }
-    row1.appendChild(fOrder);
     form.appendChild(row1);
 
-    // Row 2: Nhà cung cấp (+ dynamic supplier picker & Còn phải chi line for Chi đơn hàng)
+    // Row 2: Nhà cung cấp / Người nhận (searchable autocomplete từ danh sách NCC, cho phép nhập tự do)
     const selectedOrderObj = getSelectedOrderObj();
-    const fSup = m07El(doc, 'div', 'ops-m07-field');
-    fSup.appendChild(m07El(doc, 'span', 'ops-m07-label', 'Nhà cung cấp'));
+    const fSup = m07El(doc, 'div', 'ops-m07-field ops-v65-ac-wrap');
+    fSup.appendChild(m07El(doc, 'span', 'ops-m07-label', 'Nhà cung cấp / Người nhận'));
     if (formState.kind === 'order' && selectedOrderObj && selectedOrderObj.suppliers.length > 1) {
       const supSel = doc.createElement('select');
       supSel.className = 'ops-m07-select';
@@ -2157,14 +2711,82 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
     supInp.type = 'text';
     supInp.className = 'ops-m07-input';
     supInp.setAttribute('data-dnc-field', 'supplierName');
+    supInp.autocomplete = 'off';
     supInp.value = formState.supplierName;
     supInp.placeholder = formState.kind === 'outside_order'
-      ? 'Nhập tên đơn vị / người nhận (không tự tạo hồ sơ NCC)'
+      ? 'Gõ tìm NCC hoặc nhập tự do tên đơn vị / người nhận'
       : 'Chọn hoặc nhập tên nhà cung cấp';
+    liveFormInputs.supInp = supInp;
+
+    const supMenu = m07El(doc, 'div', 'ops-v65-ac-menu');
+    supMenu.setAttribute('data-dnc-supplier-suggestions', 'true');
+    supMenu.hidden = true;
+
+    const buildSupplierCandidates = () => {
+      const seen = new Set();
+      const out = [];
+      const add = (code, name) => {
+        const cleanName = String(name || '').trim();
+        const cleanCode = String(code || '').trim().toUpperCase();
+        if (!cleanName) return;
+        const k = `${cleanCode}|${cleanName.toLowerCase()}`;
+        if (seen.has(k)) return;
+        seen.add(k);
+        out.push({ supplierCode: cleanCode, supplierName: cleanName });
+      };
+      if (selectedOrderObj && Array.isArray(selectedOrderObj.suppliers)) {
+        for (const s of selectedOrderObj.suppliers) add(s.supplierCode, s.supplierName);
+      }
+      for (const s of supplierDirectory) {
+        add(s?.supplierCode || s?.code, s?.name || s?.supplierName || s?.shortName);
+      }
+      for (const o of orderOptions) {
+        for (const s of (o.suppliers || [])) add(s.supplierCode, s.supplierName);
+      }
+      return out;
+    };
+
+    const populateSupplierMenu = (qStr) => {
+      const q = String(qStr || '').trim().toLowerCase();
+      const matches = buildSupplierCandidates().filter((s) => {
+        if (!q) return true;
+        return `${s.supplierCode} ${s.supplierName}`.toLowerCase().includes(q);
+      }).slice(0, 10);
+      supMenu.innerHTML = '';
+      if (!matches.length) {
+        supMenu.hidden = true;
+        return;
+      }
+      for (const s of matches) {
+        const btn = m07El(doc, 'button', 'ops-v65-ac-item');
+        btn.type = 'button';
+        btn.setAttribute('data-dnc-supplier-option', s.supplierName);
+        btn.append(
+          m07El(doc, 'strong', '', s.supplierName),
+          ...(s.supplierCode ? [m07El(doc, 'span', '', s.supplierCode)] : [])
+        );
+        const pick = () => {
+          formState.supplierName = s.supplierName;
+          if (formState.kind === 'order') formState.supplierCode = s.supplierCode;
+          supInp.value = s.supplierName;
+          supMenu.hidden = true;
+        };
+        btn.addEventListener('mousedown', (ev) => { ev.preventDefault(); pick(); });
+        btn.addEventListener('click', pick);
+        supMenu.appendChild(btn);
+      }
+      supMenu.hidden = false;
+    };
+
+    supInp.addEventListener('focus', () => populateSupplierMenu(supInp.value));
     supInp.addEventListener('input', () => {
       formState.supplierName = supInp.value;
+      populateSupplierMenu(supInp.value);
     });
-    fSup.appendChild(supInp);
+    supInp.addEventListener('blur', () => {
+      setTimeout(() => { supMenu.hidden = true; }, 120);
+    });
+    fSup.append(supInp, supMenu);
 
     const activeSupMeta = getSelectedSupplierMeta();
     if (formState.kind === 'order' && activeSupMeta) {
@@ -2204,10 +2826,13 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
     amtInp.placeholder = 'VD: 3.200.000';
     amtInp.value = formState.amountRaw;
     amtInp.setAttribute('data-dnc-field', 'amount');
+    liveFormInputs.amtInp = amtInp;
     const amtErrEl = m07El(doc, 'div', 'ops-fin-vnd-err');
     amtErrEl.hidden = true;
     bindVndMoneyInput(amtInp, { allowEmpty: true, errorEl: amtErrEl });
     amtInp.addEventListener('input', () => { formState.amountRaw = amtInp.value; });
+    amtInp.addEventListener('change', () => { formState.amountRaw = amtInp.value; });
+    amtInp.addEventListener('blur', () => { formState.amountRaw = amtInp.value; });
     fAmt.append(amtInp, amtErrEl);
 
     const fDue = m07El(doc, 'label', 'ops-m07-field');
@@ -2217,6 +2842,7 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
     dueInp.className = 'ops-m07-input';
     dueInp.value = formState.dueAt;
     dueInp.setAttribute('data-dnc-field', 'dueAt');
+    liveFormInputs.dueInp = dueInp;
     dueInp.addEventListener('input', () => { formState.dueAt = dueInp.value; });
     dueInp.addEventListener('change', () => { formState.dueAt = dueInp.value; });
     fDue.appendChild(dueInp);
@@ -2230,6 +2856,7 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
     const srcSel = doc.createElement('select');
     srcSel.className = 'ops-m07-select';
     srcSel.setAttribute('data-dnc-field', 'fundAccountGroup');
+    liveFormInputs.srcSel = srcSel;
     for (const src of M07_FUND_SOURCES_4) {
       const o = doc.createElement('option');
       o.value = src.value;
@@ -2245,10 +2872,12 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
     const contentInp = doc.createElement('input');
     contentInp.type = 'text';
     contentInp.className = 'ops-m07-input';
-    contentInp.placeholder = 'VD: Tiền phòng, Phí dịch vụ...';
+    contentInp.placeholder = 'VD: Tiền phòng, Chi phí văn phòng...';
     contentInp.value = formState.content;
     contentInp.setAttribute('data-dnc-field', 'content');
+    liveFormInputs.contentInp = contentInp;
     contentInp.addEventListener('input', () => { formState.content = contentInp.value; });
+    contentInp.addEventListener('change', () => { formState.content = contentInp.value; });
     fContent.appendChild(contentInp);
     row4.append(fSrc, fContent);
     form.appendChild(row4);
@@ -2932,6 +3561,26 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
       root.appendChild(m07El(doc, 'div', 'ops-m07-alert is-danger', loadError));
     }
 
+    if (lastSubmitBanner) {
+      const okBanner = m07El(doc, 'div', 'ops-v65-success-banner');
+      okBanner.setAttribute('data-dnc-submit-success-banner', 'true');
+      const left = m07El(doc, 'div', 'ops-v65-success-left');
+      const iconWrap = m07El(doc, 'span', 'ops-v65-success-icon');
+      iconWrap.appendChild(createM07IconSvg(doc, 'check'));
+      const txtWrap = m07El(doc, 'div', '');
+      txtWrap.append(
+        m07El(doc, 'div', '', lastSubmitBanner.title),
+        m07El(doc, 'div', 'ops-m07-muted', lastSubmitBanner.sub)
+      );
+      left.append(iconWrap, txtWrap);
+      const dismissBtn = m07El(doc, 'button', 'ops-v65-close-btn', '\u00d7');
+      dismissBtn.type = 'button';
+      dismissBtn.setAttribute('aria-label', 'Đóng thông báo');
+      dismissBtn.addEventListener('click', () => { lastSubmitBanner = null; render(); });
+      okBanner.append(left, dismissBtn);
+      root.appendChild(okBanner);
+    }
+
     const body = m07El(doc, 'div', 'ops-m07-body');
     if (loading && !proposals.length) {
       body.appendChild(m07El(doc, 'div', 'ops-m07-card ops-m07-empty', 'Đang tải danh sách đề nghị chi...'));
@@ -3509,4 +4158,1028 @@ export async function mountOpsCashflowClassifySection(hostEl, ctx = {}) {
     destroyed = true;
     hostEl.innerHTML = '';
   };
+}
+
+/* ============================================================================
+ * v6.11.65 Shared Modals (D05/D06 Founder Approval Modal, E02/E03 PC Detail Modal,
+ * & Hạng mục 8 Create Disbursement Modal) — z-index 10020, 0 page navigation
+ * ============================================================================ */
+
+function formatVndComma(amount) {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return '0đ';
+  const rounded = Math.round(n);
+  const sign = rounded < 0 ? '-' : '';
+  const digits = String(Math.abs(rounded)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${sign}${digits}đ`;
+}
+
+function formatDateTimeShortVi(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const isoDt = /^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})/.exec(s);
+  if (isoDt) return `${isoDt[3]}/${isoDt[2]}/${isoDt[1]} ${isoDt[4]}:${isoDt[5]}`;
+  const isoD = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (isoD) return `${isoD[3]}/${isoD[2]}/${isoD[1]}`;
+  return s;
+}
+
+/**
+ * Shared D05 (Desktop centered) / D06 (Mobile sheet) Founder Disbursement Approval Modal.
+ * Opens directly on the current screen (0 page navigation!).
+ * After approve or return, invokes `opts.onResolved` and `ctx.onRefreshNotifications`.
+ */
+export function openDisbursementApprovalModal(ctx = {}, proposalOrId = null, opts = {}) {
+  const doc = ctx.doc || opts.doc || globalThis.document;
+  const actor = ctx.actor || {};
+  const client = ctx.client || ctx.opsClient || null;
+  const toast = typeof ctx.onToast === 'function' ? ctx.onToast : (typeof opts.onToast === 'function' ? opts.onToast : () => {});
+  const hostEl = opts.hostEl || doc.getElementById('tt-ops-root') || doc.body;
+  ensureModalStyles(doc);
+
+  const prev = doc.querySelector('[data-disbursement-approval-modal="true"]');
+  if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
+
+  const isObj = proposalOrId && typeof proposalOrId === 'object';
+  const initialId = isObj
+    ? String(proposalOrId.proposalNo || proposalOrId.dncNo || proposalOrId.proposalId || proposalOrId.id || '').trim().toUpperCase()
+    : String(proposalOrId || '').trim().toUpperCase();
+
+  let item = isObj ? normalizeProposalRecord(proposalOrId) : null;
+  let closed = false;
+  let busy = false;
+  let loading = Boolean(!item || (!item.amountVnd && !item.content && initialId));
+  let errorMsg = '';
+  let showAttachments = false;
+  let returnNote = '';
+
+  const isReadOnly = isM07ReadOnlyPilotUi(actor);
+  const canApprove = canActorApproveDisbursementUi(actor) && !isReadOnly;
+
+  const backdrop = m07El(doc, 'div', 'ops-v65-modal-backdrop');
+  backdrop.setAttribute('data-disbursement-approval-modal', 'true');
+  backdrop.setAttribute('data-dnc-modal-id', initialId);
+
+  const sheet = m07El(doc, 'div', 'ops-v65-modal-sheet');
+  sheet.setAttribute('role', 'dialog');
+  sheet.setAttribute('aria-modal', 'true');
+  sheet.setAttribute('aria-label', `Duyệt đề nghị chi ${initialId}`);
+  backdrop.appendChild(sheet);
+  hostEl.appendChild(backdrop);
+
+  function close() {
+    if (closed) return;
+    closed = true;
+    doc.removeEventListener('keydown', onKey);
+    if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+    if (typeof opts.onClose === 'function') {
+      try { opts.onClose(); } catch (_) {}
+    }
+  }
+  function onKey(ev) {
+    if (ev.key === 'Escape' && !busy) close();
+  }
+  doc.addEventListener('keydown', onKey);
+  backdrop.addEventListener('click', (ev) => {
+    if (ev.target === backdrop && !busy) close();
+  });
+
+  function renderModal() {
+    if (closed) return;
+    sheet.innerHTML = '';
+    sheet.appendChild(m07El(doc, 'div', 'ops-v65-sheet-handle'));
+
+    if (loading && !item) {
+      const top = m07El(doc, 'div', 'ops-v65-modal-top');
+      top.appendChild(m07El(doc, 'h3', 'ops-v65-modal-title', `${initialId || 'Đề nghị chi'} \u00b7 Đề nghị chi`));
+      const xBtn = m07El(doc, 'button', 'ops-v65-close-btn', '\u00d7');
+      xBtn.type = 'button';
+      xBtn.addEventListener('click', close);
+      top.appendChild(xBtn);
+      sheet.append(top, m07El(doc, 'div', 'ops-m07-empty', 'Đang tải chi tiết đề nghị chi...'));
+      return;
+    }
+
+    if (!item) {
+      const top = m07El(doc, 'div', 'ops-v65-modal-top');
+      top.appendChild(m07El(doc, 'h3', 'ops-v65-modal-title', 'Không tìm thấy đề nghị chi'));
+      const xBtn = m07El(doc, 'button', 'ops-v65-close-btn', '\u00d7');
+      xBtn.type = 'button';
+      xBtn.addEventListener('click', close);
+      top.appendChild(xBtn);
+      sheet.append(top, m07El(doc, 'div', 'ops-ov-note is-error', errorMsg || `Không tìm thấy đề nghị ${initialId}.`));
+      return;
+    }
+
+    const dncNo = item.dncNo || initialId;
+    const top = m07El(doc, 'div', 'ops-v65-modal-top');
+    const titleWrap = m07El(doc, 'div', 'ops-v65-modal-title-wrap');
+    titleWrap.appendChild(m07El(doc, 'h3', 'ops-v65-modal-title', `${dncNo} \u00b7 Đề nghị chi`));
+    const createdMeta = [item.createdByName || 'Phương Linh', formatDateTimeShortVi(item.createdAt)].filter(Boolean).join(' \u00b7 ');
+    titleWrap.appendChild(m07El(doc, 'p', 'ops-v65-modal-sub', createdMeta));
+    const xBtn = m07El(doc, 'button', 'ops-v65-close-btn', '\u00d7');
+    xBtn.type = 'button';
+    xBtn.setAttribute('aria-label', 'Đóng');
+    xBtn.addEventListener('click', close);
+    top.append(titleWrap, xBtn);
+    sheet.appendChild(top);
+
+    const hero = m07El(doc, 'div', 'ops-v65-amount-hero');
+    hero.append(
+      m07El(doc, 'div', 'ops-v65-amount-hero-lbl', 'Số tiền đề nghị'),
+      m07El(doc, 'div', 'ops-v65-amount-hero-val', formatVndComma(item.amountVnd))
+    );
+    sheet.appendChild(hero);
+
+    if (item.insufficientCustomerReceipt) {
+      const warn = m07El(doc, 'div', 'ops-ov-note is-error');
+      warn.setAttribute('data-approval-insufficient-warn', 'true');
+      warn.textContent = `Cảnh báo: Đơn ${item.orderCode} chưa thu đủ tiền khách (Đã thu ${formatVndComma(item.customerPaidVnd)} · Còn thiếu ${formatVndComma(item.customerShortfallVnd)}).`;
+      sheet.appendChild(warn);
+    }
+
+    const kv = m07El(doc, 'dl', 'ops-v65-kv-list');
+    const rows = [
+      ['Loại chi', item.kind === 'order' ? 'Chi đơn hàng' : 'Chi nội bộ'],
+      ...(item.orderCode ? [['Mã đơn', item.orderCode]] : []),
+      ['Người nhận', item.supplierName || '—'],
+      ['Nguồn chi', formatM07FundLabel(item.fundAccountGroup)],
+      ['Hạn thanh toán', item.dueAt ? formatDateVi(item.dueAt.slice(0, 10)) : 'Chưa đặt hạn'],
+      ['Nội dung chi', item.content || '—']
+    ];
+    for (const [l, v] of rows) {
+      const r = m07El(doc, 'div', 'ops-v65-kv-row');
+      r.append(m07El(doc, 'dt', 'ops-v65-kv-lbl', l), m07El(doc, 'dd', 'ops-v65-kv-val', v));
+      kv.appendChild(r);
+    }
+    sheet.appendChild(kv);
+
+    const attRow = m07El(doc, 'div', 'ops-v65-attach-row');
+    attRow.appendChild(m07El(doc, 'span', '', 'Chứng từ đính kèm'));
+    if (item.attachments && item.attachments.length > 0) {
+      const viewBtn = m07El(doc, 'button', 'ops-v65-attach-link', showAttachments ? 'Ẩn chứng từ' : `Xem (${item.attachments.length}) \u203a`);
+      viewBtn.type = 'button';
+      viewBtn.setAttribute('data-action', 'modal-dnc-view-attachments');
+      viewBtn.addEventListener('click', () => {
+        showAttachments = !showAttachments;
+        renderModal();
+      });
+      attRow.appendChild(viewBtn);
+    } else {
+      attRow.appendChild(m07El(doc, 'span', 'ops-v65-modal-sub', 'Không có'));
+    }
+    sheet.appendChild(attRow);
+
+    if (showAttachments && item.attachments.length > 0) {
+      const attList = m07El(doc, 'div', 'ops-ov-note is-info');
+      attList.setAttribute('data-approval-attachments-preview', 'true');
+      for (const att of item.attachments) {
+        const line = m07El(doc, 'div', '');
+        if (att.url) {
+          const a = doc.createElement('a');
+          a.href = att.url;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = att.fileName || att.url;
+          line.appendChild(a);
+        } else {
+          line.textContent = att.fileName || 'Chứng từ đính kèm';
+        }
+        attList.appendChild(line);
+      }
+      sheet.appendChild(attList);
+    }
+
+    const retInp = doc.createElement('input');
+    retInp.type = 'text';
+    retInp.className = 'ops-v65-return-input';
+    retInp.placeholder = 'Ghi chú nếu trả lại';
+    retInp.value = returnNote;
+    retInp.disabled = busy || !canApprove;
+    retInp.setAttribute('data-approval-field', 'returnReason');
+    retInp.addEventListener('input', () => { returnNote = retInp.value; });
+    sheet.appendChild(retInp);
+
+    if (errorMsg) {
+      const errEl = m07El(doc, 'div', 'ops-ov-note is-error', errorMsg);
+      errEl.setAttribute('data-approval-modal-error', 'true');
+      sheet.appendChild(errEl);
+    }
+
+    const isPending = item.status === 'pending_approval';
+    const actRow = m07El(doc, 'div', 'ops-v65-modal-actions');
+    const returnBtn = m07El(doc, 'button', 'ops-v65-btn', busy ? 'Đang xử lý...' : 'Trả lại');
+    returnBtn.type = 'button';
+    returnBtn.disabled = busy || !canApprove || !isPending;
+    returnBtn.setAttribute('data-action', 'modal-dnc-return');
+    returnBtn.addEventListener('click', async () => {
+      const reason = String(retInp.value || returnNote || '').trim();
+      if (!reason) {
+        errorMsg = 'Vui lòng nhập ghi chú lý do khi trả lại đề nghị chi.';
+        renderModal();
+        return;
+      }
+      if (!client || typeof client.returnDisbursementProposal !== 'function') {
+        errorMsg = 'Chưa kết nối API Trả lại đề nghị chi.';
+        renderModal();
+        return;
+      }
+      busy = true;
+      errorMsg = '';
+      renderModal();
+      try {
+        const res = await client.returnDisbursementProposal({
+          proposalNo: dncNo,
+          dncNo,
+          proposalId: item.id || dncNo,
+          returnReason: reason
+        });
+        toast(`Đã trả lại đề nghị ${dncNo}.`, 'success');
+        close();
+        if (typeof opts.onResolved === 'function') {
+          await opts.onResolved({ action: 'returned', proposalNo: dncNo, response: res });
+        }
+        if (typeof ctx.onRefreshNotifications === 'function') {
+          ctx.onRefreshNotifications();
+        }
+      } catch (err) {
+        busy = false;
+        errorMsg = err?.message || 'Không thể trả lại đề nghị chi.';
+        renderModal();
+      }
+    });
+
+    const approveBtn = m07El(doc, 'button', 'ops-v65-btn is-primary', busy ? 'Đang duyệt...' : 'Duyệt chi');
+    approveBtn.type = 'button';
+    approveBtn.disabled = busy || !canApprove || !isPending;
+    approveBtn.setAttribute('data-action', 'modal-dnc-approve');
+    approveBtn.addEventListener('click', async () => {
+      if (!client || typeof client.approveDisbursementProposal !== 'function') {
+        errorMsg = 'Chưa kết nối API Duyệt đề nghị chi.';
+        renderModal();
+        return;
+      }
+      busy = true;
+      errorMsg = '';
+      renderModal();
+      try {
+        const res = await client.approveDisbursementProposal({
+          proposalNo: dncNo,
+          dncNo,
+          proposalId: item.id || dncNo,
+          approvalNote: String(retInp.value || returnNote || '').trim()
+        });
+        const pcNo = String(res?.voucherNo || res?.pcVoucherNo || res?.linkedPcVoucherNo || res?.proposal?.linkedPcVoucherNo || '').trim().toUpperCase();
+        toast(`Đã duyệt ${dncNo}${pcNo ? ` \u00b7 Cấp mã ${pcNo}` : ''}. Chuyển sang Chờ chuyển.`, 'success');
+        close();
+        if (typeof opts.onResolved === 'function') {
+          await opts.onResolved({ action: 'approved', proposalNo: dncNo, voucherNo: pcNo, response: res });
+        }
+        if (typeof ctx.onRefreshNotifications === 'function') {
+          ctx.onRefreshNotifications();
+        }
+      } catch (err) {
+        busy = false;
+        errorMsg = err?.message || 'Không thể duyệt đề nghị chi.';
+        renderModal();
+      }
+    });
+
+    actRow.append(returnBtn, approveBtn);
+    sheet.appendChild(actRow);
+    sheet.appendChild(m07El(
+      doc,
+      'p',
+      'ops-v65-footer-caption',
+      isPending ? 'Duyệt xong: cấp mã PC, chuyển sang Chờ chuyển' : `Trạng thái hiện tại: ${proposalStatusLabel(item.status)}`
+    ));
+  }
+
+  renderModal();
+
+  if (loading && initialId && client && typeof client.listDisbursementProposals === 'function') {
+    client.listDisbursementProposals({ status: 'all' }).then((res) => {
+      if (closed) return;
+      const list = Array.isArray(res?.proposals) ? res.proposals : (Array.isArray(res?.items) ? res.items : []);
+      const found = list.find((p) => {
+        const pNo = String(p?.proposalNo || p?.dncNo || p?.id || '').trim().toUpperCase();
+        return pNo === initialId;
+      });
+      if (found) {
+        item = normalizeProposalRecord(found);
+      } else if (!item) {
+        errorMsg = `Không tìm thấy đề nghị chi ${initialId}.`;
+      }
+      loading = false;
+      renderModal();
+    }).catch((err) => {
+      if (closed) return;
+      loading = false;
+      errorMsg = err?.message || 'Không thể tải chi tiết đề nghị chi.';
+      renderModal();
+    });
+  }
+
+  return { close, backdrop, sheet };
+}
+
+/**
+ * Shared E02 (Desktop centered) / E03 (Mobile sheet) Payment Voucher PC Detail Modal.
+ * Includes Copy PC, Copy Transfer Content, View Order (if linked), and tracking-only
+ * checkbox "Đã gửi ủy nhiệm chi" calling `togglePcUncSent` (NEVER marks Paid!).
+ */
+export function openPaymentVoucherDetailModal(ctx = {}, voucherOrProposalOrNo = null, opts = {}) {
+  const doc = ctx.doc || opts.doc || globalThis.document;
+  const actor = ctx.actor || {};
+  const client = ctx.client || ctx.opsClient || null;
+  const toast = typeof ctx.onToast === 'function' ? ctx.onToast : (typeof opts.onToast === 'function' ? opts.onToast : () => {});
+  const hostEl = opts.hostEl || doc.getElementById('tt-ops-root') || doc.body;
+  ensureModalStyles(doc);
+
+  const prev = doc.querySelector('[data-pc-detail-modal="true"]');
+  if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
+
+  const isObj = voucherOrProposalOrNo && typeof voucherOrProposalOrNo === 'object';
+  const targetPcNo = isObj
+    ? String(voucherOrProposalOrNo.linkedPcVoucherNo || voucherOrProposalOrNo.pcVoucherNo || voucherOrProposalOrNo.voucherNo || voucherOrProposalOrNo.voucherId || '').trim().toUpperCase()
+    : (/^PC/i.test(String(voucherOrProposalOrNo || '').trim()) ? String(voucherOrProposalOrNo).trim().toUpperCase() : '');
+  const targetDncNo = isObj
+    ? String(voucherOrProposalOrNo.proposalNo || voucherOrProposalOrNo.dncNo || voucherOrProposalOrNo.proposalId || '').trim().toUpperCase()
+    : (/^DNC/i.test(String(voucherOrProposalOrNo || '').trim()) ? String(voucherOrProposalOrNo).trim().toUpperCase() : '');
+
+  let record = isObj ? normalizeProposalRecord({
+    ...voucherOrProposalOrNo,
+    linkedPcVoucherNo: targetPcNo || voucherOrProposalOrNo.linkedPcVoucherNo || voucherOrProposalOrNo.voucherNo || '',
+    proposalNo: targetDncNo || voucherOrProposalOrNo.proposalNo || voucherOrProposalOrNo.dncNo || ''
+  }) : null;
+  let closed = false;
+  let loading = Boolean(!record || (!record.amountVnd && !record.supplierName && (targetPcNo || targetDncNo)));
+  let togglingUnc = false;
+  let uncError = '';
+  let copiedWhich = '';
+
+  const isReadOnly = isM07ReadOnlyPilotUi(actor);
+
+  const backdrop = m07El(doc, 'div', 'ops-v65-modal-backdrop');
+  backdrop.setAttribute('data-pc-detail-modal', 'true');
+  backdrop.setAttribute('data-pc-modal-code', targetPcNo || targetDncNo);
+
+  const sheet = m07El(doc, 'div', 'ops-v65-modal-sheet');
+  sheet.setAttribute('role', 'dialog');
+  sheet.setAttribute('aria-modal', 'true');
+  sheet.setAttribute('aria-label', `Phiếu chi ${targetPcNo || targetDncNo}`);
+  backdrop.appendChild(sheet);
+  hostEl.appendChild(backdrop);
+
+  function close() {
+    if (closed) return;
+    closed = true;
+    doc.removeEventListener('keydown', onKey);
+    if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+    if (typeof opts.onClose === 'function') {
+      try { opts.onClose(); } catch (_) {}
+    }
+  }
+  function onKey(ev) {
+    if (ev.key === 'Escape') close();
+  }
+  doc.addEventListener('keydown', onKey);
+  backdrop.addEventListener('click', (ev) => {
+    if (ev.target === backdrop) close();
+  });
+
+  function renderModal() {
+    if (closed) return;
+    sheet.innerHTML = '';
+    sheet.appendChild(m07El(doc, 'div', 'ops-v65-sheet-handle'));
+
+    if (loading && !record) {
+      const top = m07El(doc, 'div', 'ops-v65-modal-top');
+      top.appendChild(m07El(doc, 'h3', 'ops-v65-modal-title', `Phiếu chi ${targetPcNo || targetDncNo}`));
+      const xBtn = m07El(doc, 'button', 'ops-v65-close-btn', '\u00d7');
+      xBtn.type = 'button';
+      xBtn.addEventListener('click', close);
+      top.appendChild(xBtn);
+      sheet.append(top, m07El(doc, 'div', 'ops-m07-empty', 'Đang tải thông tin phiếu chi...'));
+      return;
+    }
+
+    if (!record) {
+      const top = m07El(doc, 'div', 'ops-v65-modal-top');
+      top.appendChild(m07El(doc, 'h3', 'ops-v65-modal-title', 'Không tìm thấy phiếu chi'));
+      const xBtn = m07El(doc, 'button', 'ops-v65-close-btn', '\u00d7');
+      xBtn.type = 'button';
+      xBtn.addEventListener('click', close);
+      top.appendChild(xBtn);
+      sheet.append(top, m07El(doc, 'div', 'ops-ov-note is-error', `Không tìm thấy phiếu chi ${targetPcNo || targetDncNo}.`));
+      return;
+    }
+
+    const pcNo = record.linkedPcVoucherNo || targetPcNo || record.dncNo;
+    const dncNo = record.dncNo && record.dncNo !== 'DNC' ? record.dncNo : targetDncNo;
+    const transferCopyText = record.transferCopyText || formatM07TransferCopyText(pcNo, record.orderCode);
+    const statusBadgeClass = record.status === 'paid' ? 'is-mint' : 'is-amber';
+    const statusBadgeText = proposalStatusLabel(record.status);
+
+    const topBar = m07El(doc, 'div', 'ops-v65-modal-top');
+    topBar.appendChild(m07El(doc, 'span', 'ops-v65-kicker-pill', 'Thông báo duyệt chi'));
+    const xBtn = m07El(doc, 'button', 'ops-v65-close-btn', '\u00d7');
+    xBtn.type = 'button';
+    xBtn.setAttribute('aria-label', 'Đóng');
+    xBtn.addEventListener('click', close);
+    topBar.appendChild(xBtn);
+    sheet.appendChild(topBar);
+
+    const headRow = m07El(doc, 'div', 'ops-v65-modal-top');
+    const titleWrap = m07El(doc, 'div', 'ops-v65-modal-title-wrap');
+    const titleLine = m07El(doc, 'div', 'ops-v65-modal-title-row');
+    titleLine.appendChild(m07El(doc, 'h3', 'ops-v65-modal-title', `Phiếu chi ${pcNo}`));
+    const copyIconBtn = m07El(doc, 'button', 'ops-v65-copy-icon-btn');
+    copyIconBtn.type = 'button';
+    copyIconBtn.setAttribute('aria-label', `Sao chép mã ${pcNo}`);
+    copyIconBtn.setAttribute('data-action', 'modal-pc-copy-code-icon');
+    copyIconBtn.appendChild(createM07IconSvg(doc, copiedWhich === 'pc' ? 'check' : 'copy'));
+    copyIconBtn.addEventListener('click', async () => {
+      await copyTextSafe(pcNo, doc);
+      copiedWhich = 'pc';
+      toast(`Đã sao chép mã ${pcNo}`, 'success');
+      renderModal();
+    });
+    titleLine.appendChild(copyIconBtn);
+    titleWrap.appendChild(titleLine);
+    const subParts = [];
+    if (dncNo) subParts.push(`Đề nghị ${dncNo}`);
+    subParts.push(`${record.approvedByName || 'Founder'} đã duyệt`);
+    titleWrap.appendChild(m07El(doc, 'p', 'ops-v65-modal-sub', subParts.join(' \u00b7 ')));
+
+    const stPill = m07El(doc, 'span', `ops-v65-status-pill ${statusBadgeClass}`, statusBadgeText);
+    stPill.setAttribute('data-pc-modal-status', record.status);
+    headRow.append(titleWrap, stPill);
+    sheet.appendChild(headRow);
+
+    const hero = m07El(doc, 'div', 'ops-v65-amount-hero');
+    hero.append(
+      m07El(doc, 'div', 'ops-v65-amount-hero-lbl', 'Số tiền được duyệt'),
+      m07El(doc, 'div', 'ops-v65-amount-hero-val', formatVndComma(record.amountVnd))
+    );
+    sheet.appendChild(hero);
+
+    const metaGrid = m07El(doc, 'div', 'ops-v65-grid2-meta');
+    const cells = [
+      ['Người nhận / Đích chi', record.supplierName || '—', false],
+      ['Nguồn chi', formatM07FundLabel(record.fundAccountGroup), false],
+      ['Hạn thanh toán', record.dueAt ? formatDateVi(record.dueAt.slice(0, 10)) : 'Chưa đặt hạn', true],
+      ['Nội dung chi', record.content || '—', false]
+    ];
+    for (const [lbl, val, isDue] of cells) {
+      const cell = m07El(doc, 'div', 'ops-v65-meta-cell');
+      cell.append(
+        m07El(doc, 'span', 'ops-v65-meta-lbl', lbl),
+        m07El(doc, 'strong', `ops-v65-meta-val${isDue ? ' is-due' : ''}`, val)
+      );
+      metaGrid.appendChild(cell);
+    }
+    sheet.appendChild(metaGrid);
+
+    const transferBox = m07El(doc, 'div', 'ops-v65-transfer-box');
+    const tfLeft = m07El(doc, 'div', 'ops-v65-transfer-text-wrap');
+    tfLeft.append(
+      m07El(doc, 'span', 'ops-v65-meta-lbl', 'Nội dung chuyển khoản'),
+      m07El(doc, 'strong', 'ops-v65-transfer-code', transferCopyText)
+    );
+    const tfBtns = m07El(doc, 'div', 'ops-v65-transfer-btns');
+    const copyTransferBtn = m07El(
+      doc,
+      'button',
+      'ops-v65-btn is-sm',
+      copiedWhich === 'transfer' ? 'Đã sao chép nội dung' : 'Sao chép nội dung chuyển khoản'
+    );
+    copyTransferBtn.type = 'button';
+    copyTransferBtn.setAttribute('data-action', 'modal-pc-copy-transfer');
+    copyTransferBtn.setAttribute('data-copy-text', transferCopyText);
+    copyTransferBtn.addEventListener('click', async () => {
+      await copyTextSafe(transferCopyText, doc);
+      copiedWhich = 'transfer';
+      toast(`Đã sao chép: ${transferCopyText}`, 'success');
+      renderModal();
+    });
+
+    const copyPcBtn = m07El(
+      doc,
+      'button',
+      'ops-v65-btn is-sm',
+      copiedWhich === 'pc' ? 'Đã sao chép mã PC' : 'Sao chép mã PC'
+    );
+    copyPcBtn.type = 'button';
+    copyPcBtn.setAttribute('data-action', 'modal-pc-copy-code');
+    copyPcBtn.setAttribute('data-copy-text', pcNo);
+    copyPcBtn.addEventListener('click', async () => {
+      await copyTextSafe(pcNo, doc);
+      copiedWhich = 'pc';
+      toast(`Đã sao chép mã ${pcNo}`, 'success');
+      renderModal();
+    });
+    tfBtns.append(copyTransferBtn, copyPcBtn);
+    transferBox.append(tfLeft, tfBtns);
+    sheet.appendChild(transferBox);
+
+    if (record.orderCode) {
+      const ordRow = m07El(doc, 'div', 'ops-v65-order-link-row');
+      ordRow.appendChild(m07El(doc, 'span', '', `Mã đơn: ${record.orderCode}`));
+      const viewOrdBtn = m07El(doc, 'button', 'ops-v65-btn is-sm', 'Xem đơn');
+      viewOrdBtn.type = 'button';
+      viewOrdBtn.setAttribute('data-action', 'modal-pc-view-order');
+      viewOrdBtn.addEventListener('click', () => {
+        close();
+        if (typeof ctx.onNavigate === 'function') {
+          ctx.onNavigate('order-detail', { orderCode: record.orderCode });
+        }
+      });
+      ordRow.appendChild(viewOrdBtn);
+      sheet.appendChild(ordRow);
+    }
+
+    // Tracking-only checkbox "Đã gửi ủy nhiệm chi" (NEVER marks Paid!)
+    const uncWrap = m07El(doc, 'label', 'ops-v65-unc-card');
+    uncWrap.setAttribute('data-pc-unc-checkbox-wrap', 'true');
+    const uncChk = doc.createElement('input');
+    uncChk.type = 'checkbox';
+    uncChk.checked = Boolean(record.uncSent === true);
+    uncChk.disabled = isReadOnly || togglingUnc || record.status === 'paid';
+    uncChk.setAttribute('data-action', 'modal-pc-toggle-unc');
+    uncChk.setAttribute('data-pc-voucher-no', pcNo);
+    uncChk.addEventListener('change', async () => {
+      const desired = Boolean(uncChk.checked);
+      if (!client || typeof client.togglePcUncSent !== 'function') {
+        uncChk.checked = !desired;
+        uncError = 'Chưa kết nối API lưu trạng thái Đã gửi ủy nhiệm chi.';
+        renderModal();
+        return;
+      }
+      togglingUnc = true;
+      uncError = '';
+      renderModal();
+      try {
+        const res = await client.togglePcUncSent({
+          voucherNo: pcNo,
+          proposalNo: dncNo,
+          uncSent: desired
+        });
+        record.uncSent = Boolean(res?.uncSent ?? desired);
+        record.uncSentAt = String(res?.uncSentAt || '');
+        record.uncSentBy = String(res?.uncSentBy || '');
+        togglingUnc = false;
+        toast(
+          record.uncSent
+            ? `Đã đánh dấu theo dõi Đã gửi ủy nhiệm chi cho ${pcNo} (vẫn Chờ chuyển cho tới khi sao kê khớp).`
+            : `Đã bỏ đánh dấu Đã gửi ủy nhiệm chi cho ${pcNo}.`,
+          'success'
+        );
+        renderModal();
+        if (typeof opts.onUpdated === 'function') {
+          await opts.onUpdated({ voucherNo: pcNo, proposalNo: dncNo, uncSent: record.uncSent, response: res });
+        }
+      } catch (err) {
+        togglingUnc = false;
+        uncError = err?.message || 'Không thể cập nhật trạng thái theo dõi UNC.';
+        renderModal();
+      }
+    });
+    uncWrap.append(uncChk, m07El(doc, 'span', 'ops-v65-unc-label', 'Đã gửi ủy nhiệm chi'));
+    sheet.appendChild(uncWrap);
+
+    if (uncError) {
+      sheet.appendChild(m07El(doc, 'div', 'ops-ov-note is-error', uncError));
+    }
+
+    sheet.appendChild(m07El(
+      doc,
+      'p',
+      'ops-v65-footer-caption',
+      'Chỉ dùng để theo dõi; hệ thống chỉ ghi nhận Đã chi sau khi sao kê ngân hàng đối soát khớp'
+    ));
+  }
+
+  renderModal();
+
+  if (loading && (targetPcNo || targetDncNo) && client && typeof client.listDisbursementProposals === 'function') {
+    client.listDisbursementProposals({ status: 'all' }).then((res) => {
+      if (closed) return;
+      const list = Array.isArray(res?.proposals) ? res.proposals : (Array.isArray(res?.items) ? res.items : []);
+      const found = list.find((p) => {
+        const pc = String(p?.linkedPcVoucherNo || p?.pcVoucherNo || p?.voucherNo || '').trim().toUpperCase();
+        const dnc = String(p?.proposalNo || p?.dncNo || p?.id || '').trim().toUpperCase();
+        return (targetPcNo && pc === targetPcNo) || (targetDncNo && dnc === targetDncNo);
+      });
+      if (found) {
+        record = normalizeProposalRecord(found);
+      }
+      loading = false;
+      renderModal();
+    }).catch(() => {
+      if (closed) return;
+      loading = false;
+      renderModal();
+    });
+  }
+
+  return { close, backdrop, sheet };
+}
+
+/**
+ * Shared Hạng mục 8 Create Disbursement Proposal Modal (`+ Đề nghị chi` from Payment Hub).
+ */
+export function openCreateDisbursementModal(ctx = {}, opts = {}) {
+  const doc = ctx.doc || opts.doc || globalThis.document;
+  const client = ctx.client || ctx.opsClient || null;
+  const toast = typeof ctx.onToast === 'function' ? ctx.onToast : (typeof opts.onToast === 'function' ? opts.onToast : () => {});
+  const hostEl = opts.hostEl || doc.getElementById('tt-ops-root') || doc.body;
+  ensureModalStyles(doc);
+
+  const prev = doc.querySelector('[data-create-disbursement-modal="true"]');
+  if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
+
+  const draftClientRequestId = `dncmdl_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  let orderOptions = normalizeOrderOptions(opts.orderOptions || ctx.orderOptions || []);
+  let supplierDirectory = Array.isArray(opts.suppliers) ? opts.suppliers : (Array.isArray(ctx.suppliers) ? ctx.suppliers : []);
+  let closed = false;
+  let saving = false;
+  let formError = '';
+  let formState = {
+    kind: opts.initialKind === 'order' ? 'order' : 'outside_order',
+    orderCode: String(opts.orderCode || '').trim().toUpperCase(),
+    supplierCode: String(opts.supplierCode || '').trim().toUpperCase(),
+    supplierName: String(opts.supplierName || '').trim(),
+    amountRaw: opts.amountVnd ? formatVndNumberDots(opts.amountVnd) : '',
+    dueAt: String(opts.dueAt || '').trim(),
+    fundAccountGroup: normalizeM07FundValue(opts.fundAccountGroup || 'COMPANY_BANK'),
+    content: String(opts.content || '').trim(),
+    attachments: []
+  };
+  let liveRefs = {};
+
+  const backdrop = m07El(doc, 'div', 'ops-v65-modal-backdrop');
+  backdrop.setAttribute('data-create-disbursement-modal', 'true');
+  const sheet = m07El(doc, 'div', 'ops-v65-modal-sheet');
+  sheet.setAttribute('role', 'dialog');
+  sheet.setAttribute('aria-modal', 'true');
+  sheet.setAttribute('aria-label', 'Tạo đề nghị chi');
+  backdrop.appendChild(sheet);
+  hostEl.appendChild(backdrop);
+
+  function close() {
+    if (closed) return;
+    closed = true;
+    doc.removeEventListener('keydown', onKey);
+    if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+    if (typeof opts.onClose === 'function') {
+      try { opts.onClose(); } catch (_) {}
+    }
+  }
+  function onKey(ev) {
+    if (ev.key === 'Escape' && !saving) close();
+  }
+  doc.addEventListener('keydown', onKey);
+  backdrop.addEventListener('click', (ev) => {
+    if (ev.target === backdrop && !saving) close();
+  });
+
+  if (!orderOptions.length && client && typeof client.listOrders === 'function') {
+    client.listOrders({ limit: 80 }).then((r) => {
+      if (!closed && Array.isArray(r?.orders)) orderOptions = normalizeOrderOptions(r.orders);
+    }).catch(() => {});
+  }
+  if (!supplierDirectory.length && client && typeof client.listSuppliers === 'function') {
+    client.listSuppliers({ limit: 120 }).then((r) => {
+      if (!closed && Array.isArray(r?.suppliers)) supplierDirectory = r.suppliers;
+    }).catch(() => {});
+  }
+
+  function renderForm() {
+    if (closed) return;
+    sheet.innerHTML = '';
+    liveRefs = {};
+    sheet.appendChild(m07El(doc, 'div', 'ops-v65-sheet-handle'));
+
+    const top = m07El(doc, 'div', 'ops-v65-modal-top');
+    const titleWrap = m07El(doc, 'div', 'ops-v65-modal-title-wrap');
+    titleWrap.append(
+      m07El(doc, 'h3', 'ops-v65-modal-title', 'Tạo đề nghị chi'),
+      m07El(doc, 'p', 'ops-v65-modal-sub', 'Đề nghị chưa phải phiếu chi. Founder duyệt mới cấp mã PC.')
+    );
+    const xBtn = m07El(doc, 'button', 'ops-v65-close-btn', '\u00d7');
+    xBtn.type = 'button';
+    xBtn.addEventListener('click', () => { if (!saving) close(); });
+    top.append(titleWrap, xBtn);
+    sheet.appendChild(top);
+
+    const form = m07El(doc, 'div', 'ops-ov-form');
+
+    // Row 1: Loại chi (Chi nội bộ default) + Mã đơn (ONLY when Chi đơn hàng)
+    const row1 = m07El(doc, 'div', formState.kind === 'order' ? 'ops-ov-grid2' : 'ops-ov-form');
+    const fKind = m07El(doc, 'label', 'ops-ov-field');
+    fKind.appendChild(m07El(doc, 'span', 'ops-ov-label', 'Loại chi *'));
+    const kindSel = doc.createElement('select');
+    kindSel.className = 'ops-ov-select';
+    kindSel.setAttribute('data-dnc-field', 'kind');
+    [
+      { value: 'outside_order', label: 'Chi nội bộ' },
+      { value: 'order', label: 'Chi đơn hàng' }
+    ].forEach((opt) => {
+      const o = doc.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      if (formState.kind === opt.value) o.selected = true;
+      kindSel.appendChild(o);
+    });
+    kindSel.addEventListener('change', () => {
+      formState.kind = kindSel.value === 'order' ? 'order' : 'outside_order';
+      if (formState.kind === 'outside_order') {
+        formState.orderCode = '';
+        formState.supplierCode = '';
+      }
+      renderForm();
+    });
+    fKind.appendChild(kindSel);
+    row1.appendChild(fKind);
+
+    if (formState.kind === 'order') {
+      const fOrd = m07El(doc, 'div', 'ops-ov-field ops-v65-ac-wrap');
+      fOrd.setAttribute('data-dnc-order-field-wrap', 'true');
+      fOrd.appendChild(m07El(doc, 'span', 'ops-ov-label', 'Mã đơn *'));
+      const ordInp = doc.createElement('input');
+      ordInp.type = 'text';
+      ordInp.className = 'ops-ov-input';
+      ordInp.autocomplete = 'off';
+      ordInp.placeholder = 'Gõ tìm mã đơn...';
+      ordInp.value = formState.orderCode;
+      ordInp.setAttribute('data-dnc-field', 'orderCode');
+      ordInp.setAttribute('data-dnc-order-search', 'true');
+      liveRefs.ordInp = ordInp;
+
+      const ordMenu = m07El(doc, 'div', 'ops-v65-ac-menu');
+      ordMenu.setAttribute('data-dnc-order-suggestions', 'true');
+      ordMenu.hidden = true;
+      const populateOrders = (qStr) => {
+        const q = String(qStr || '').trim().toLowerCase();
+        const matches = orderOptions.filter((o) => !q || o.orderCode.toLowerCase().includes(q)).slice(0, 10);
+        ordMenu.innerHTML = '';
+        if (!matches.length) { ordMenu.hidden = true; return; }
+        for (const o of matches) {
+          const btn = m07El(doc, 'button', 'ops-v65-ac-item');
+          btn.type = 'button';
+          btn.setAttribute('data-dnc-order-option', o.orderCode);
+          btn.appendChild(m07El(doc, 'strong', '', o.orderCode));
+          const pick = () => {
+            formState.orderCode = o.orderCode;
+            ordInp.value = o.orderCode;
+            if (o.suppliers && o.suppliers[0]) {
+              formState.supplierCode = o.suppliers[0].supplierCode;
+              formState.supplierName = o.suppliers[0].supplierName;
+            }
+            ordMenu.hidden = true;
+            renderForm();
+          };
+          btn.addEventListener('mousedown', (ev) => { ev.preventDefault(); pick(); });
+          btn.addEventListener('click', pick);
+          ordMenu.appendChild(btn);
+        }
+        ordMenu.hidden = false;
+      };
+      ordInp.addEventListener('focus', () => populateOrders(ordInp.value));
+      ordInp.addEventListener('input', () => {
+        formState.orderCode = String(ordInp.value || '').trim().toUpperCase();
+        populateOrders(ordInp.value);
+      });
+      ordInp.addEventListener('blur', () => { setTimeout(() => { ordMenu.hidden = true; }, 120); });
+      fOrd.append(ordInp, ordMenu);
+      row1.appendChild(fOrd);
+    }
+    form.appendChild(row1);
+
+    // Row 2: Nhà cung cấp / Người nhận (searchable + free-text)
+    const fSup = m07El(doc, 'div', 'ops-ov-field ops-v65-ac-wrap');
+    fSup.appendChild(m07El(doc, 'span', 'ops-ov-label', 'Nhà cung cấp / Người nhận *'));
+    const supInp = doc.createElement('input');
+    supInp.type = 'text';
+    supInp.className = 'ops-ov-input';
+    supInp.autocomplete = 'off';
+    supInp.placeholder = 'Gõ tên NCC để gợi ý hoặc nhập tự do';
+    supInp.value = formState.supplierName;
+    supInp.setAttribute('data-dnc-field', 'supplierName');
+    liveRefs.supInp = supInp;
+    const supMenu = m07El(doc, 'div', 'ops-v65-ac-menu');
+    supMenu.setAttribute('data-dnc-supplier-suggestions', 'true');
+    supMenu.hidden = true;
+    const populateSups = (qStr) => {
+      const q = String(qStr || '').trim().toLowerCase();
+      const cands = supplierDirectory
+        .map((s) => ({ code: String(s?.supplierCode || s?.code || '').trim().toUpperCase(), name: String(s?.name || s?.supplierName || '').trim() }))
+        .filter((s) => s.name && (!q || `${s.code} ${s.name}`.toLowerCase().includes(q)))
+        .slice(0, 10);
+      supMenu.innerHTML = '';
+      if (!cands.length) { supMenu.hidden = true; return; }
+      for (const s of cands) {
+        const btn = m07El(doc, 'button', 'ops-v65-ac-item');
+        btn.type = 'button';
+        btn.setAttribute('data-dnc-supplier-option', s.name);
+        btn.append(m07El(doc, 'strong', '', s.name), ...(s.code ? [m07El(doc, 'span', '', s.code)] : []));
+        const pick = () => {
+          formState.supplierName = s.name;
+          if (formState.kind === 'order') formState.supplierCode = s.code;
+          supInp.value = s.name;
+          supMenu.hidden = true;
+        };
+        btn.addEventListener('mousedown', (ev) => { ev.preventDefault(); pick(); });
+        btn.addEventListener('click', pick);
+        supMenu.appendChild(btn);
+      }
+      supMenu.hidden = false;
+    };
+    supInp.addEventListener('focus', () => populateSups(supInp.value));
+    supInp.addEventListener('input', () => {
+      formState.supplierName = supInp.value;
+      populateSups(supInp.value);
+    });
+    supInp.addEventListener('blur', () => { setTimeout(() => { supMenu.hidden = true; }, 120); });
+    fSup.append(supInp, supMenu);
+    form.appendChild(fSup);
+
+    // Row 3: Số tiền | Hạn thanh toán
+    const row3 = m07El(doc, 'div', 'ops-ov-grid2');
+    const fAmt = m07El(doc, 'label', 'ops-ov-field');
+    fAmt.appendChild(m07El(doc, 'span', 'ops-ov-label', 'Số tiền đề nghị (VND) *'));
+    const amtInp = doc.createElement('input');
+    amtInp.type = 'text';
+    amtInp.inputMode = 'numeric';
+    amtInp.className = 'ops-ov-input';
+    amtInp.placeholder = 'VD: 2.000.000';
+    amtInp.value = formState.amountRaw;
+    amtInp.setAttribute('data-dnc-field', 'amount');
+    liveRefs.amtInp = amtInp;
+    const amtErrEl = m07El(doc, 'div', 'ops-fin-vnd-err');
+    amtErrEl.hidden = true;
+    bindVndMoneyInput(amtInp, { allowEmpty: true, errorEl: amtErrEl });
+    amtInp.addEventListener('input', () => { formState.amountRaw = amtInp.value; });
+    amtInp.addEventListener('change', () => { formState.amountRaw = amtInp.value; });
+    fAmt.append(amtInp, amtErrEl);
+
+    const fDue = m07El(doc, 'label', 'ops-ov-field');
+    fDue.appendChild(m07El(doc, 'span', 'ops-ov-label', 'Hạn thanh toán'));
+    const dueInp = doc.createElement('input');
+    dueInp.type = 'datetime-local';
+    dueInp.className = 'ops-ov-input';
+    dueInp.value = formState.dueAt;
+    dueInp.setAttribute('data-dnc-field', 'dueAt');
+    liveRefs.dueInp = dueInp;
+    dueInp.addEventListener('input', () => { formState.dueAt = dueInp.value; });
+    dueInp.addEventListener('change', () => { formState.dueAt = dueInp.value; });
+    fDue.appendChild(dueInp);
+    row3.append(fAmt, fDue);
+    form.appendChild(row3);
+
+    // Row 4: Nguồn chi | Nội dung chi
+    const row4 = m07El(doc, 'div', 'ops-ov-grid2');
+    const fSrc = m07El(doc, 'label', 'ops-ov-field');
+    fSrc.appendChild(m07El(doc, 'span', 'ops-ov-label', 'Nguồn chi'));
+    const srcSel = doc.createElement('select');
+    srcSel.className = 'ops-ov-select';
+    srcSel.setAttribute('data-dnc-field', 'fundAccountGroup');
+    liveRefs.srcSel = srcSel;
+    for (const s of M07_FUND_SOURCES_4) {
+      const o = doc.createElement('option');
+      o.value = s.value;
+      o.textContent = s.label;
+      if (formState.fundAccountGroup === s.value) o.selected = true;
+      srcSel.appendChild(o);
+    }
+    srcSel.addEventListener('change', () => { formState.fundAccountGroup = srcSel.value; });
+    fSrc.appendChild(srcSel);
+
+    const fContent = m07El(doc, 'label', 'ops-ov-field');
+    fContent.appendChild(m07El(doc, 'span', 'ops-ov-label', 'Nội dung chi *'));
+    const contentInp = doc.createElement('input');
+    contentInp.type = 'text';
+    contentInp.className = 'ops-ov-input';
+    contentInp.placeholder = 'VD: Chi phí văn phòng, Tiền phòng...';
+    contentInp.value = formState.content;
+    contentInp.setAttribute('data-dnc-field', 'content');
+    liveRefs.contentInp = contentInp;
+    contentInp.addEventListener('input', () => { formState.content = contentInp.value; });
+    contentInp.addEventListener('change', () => { formState.content = contentInp.value; });
+    fContent.appendChild(contentInp);
+    row4.append(fSrc, fContent);
+    form.appendChild(row4);
+
+    if (formError) {
+      const errEl = m07El(doc, 'div', 'ops-ov-note is-error', formError);
+      errEl.setAttribute('data-dnc-form-error', 'true');
+      form.appendChild(errEl);
+    }
+
+    const acts = m07El(doc, 'div', 'ops-v65-modal-actions');
+    const draftBtn = m07El(doc, 'button', 'ops-v65-btn', saving ? 'Đang lưu...' : 'Lưu nháp');
+    draftBtn.type = 'button';
+    draftBtn.disabled = saving;
+    draftBtn.setAttribute('data-action', 'dnc-modal-save-draft');
+
+    const submitBtn = m07El(doc, 'button', 'ops-v65-btn is-primary', saving ? 'Đang gửi...' : 'Gửi duyệt');
+    submitBtn.type = 'button';
+    submitBtn.disabled = saving;
+    submitBtn.setAttribute('data-action', 'dnc-modal-submit');
+
+    const runAction = async (mode) => {
+      if (saving) return;
+      if (liveRefs.amtInp) formState.amountRaw = String(liveRefs.amtInp.value || '');
+      if (liveRefs.supInp) formState.supplierName = String(liveRefs.supInp.value || '');
+      if (liveRefs.contentInp) formState.content = String(liveRefs.contentInp.value || '');
+      if (liveRefs.dueInp) formState.dueAt = String(liveRefs.dueInp.value || '');
+      if (liveRefs.srcSel) formState.fundAccountGroup = String(liveRefs.srcSel.value || 'COMPANY_BANK');
+      if (liveRefs.ordInp && formState.kind === 'order') {
+        formState.orderCode = String(liveRefs.ordInp.value || '').trim().toUpperCase();
+      }
+
+      const parsedAmt = parseStrictVndInput(formState.amountRaw, { allowEmpty: false });
+      if (!parsedAmt.ok || !Number.isFinite(parsedAmt.value) || parsedAmt.value <= 0) {
+        formError = parsedAmt.message || 'Vui lòng nhập Số tiền đề nghị dương hợp lệ.';
+        renderForm();
+        return;
+      }
+      if (formState.kind === 'order' && !formState.orderCode) {
+        formError = 'Vui lòng chọn hoặc nhập Mã đơn hàng.';
+        renderForm();
+        return;
+      }
+      if (!String(formState.supplierName || '').trim()) {
+        formError = 'Vui lòng nhập Nhà cung cấp / Người nhận.';
+        renderForm();
+        return;
+      }
+      if (!String(formState.content || '').trim()) {
+        formError = 'Vui lòng nhập Nội dung chi.';
+        renderForm();
+        return;
+      }
+
+      const dueMatch = String(formState.dueAt || '').match(/^(\d{4}-\d{2}-\d{2})(?:[T\s](\d{2}:\d{2}))?/);
+      const payload = {
+        clientRequestId: draftClientRequestId,
+        kind: formState.kind,
+        disbursementKind: formState.kind,
+        orderCode: formState.kind === 'order' ? formState.orderCode : '',
+        supplierCode: formState.kind === 'order' ? formState.supplierCode : '',
+        supplierName: String(formState.supplierName || '').trim(),
+        amountVnd: parsedAmt.value,
+        amount: parsedAmt.value,
+        dueAt: formState.dueAt,
+        ...(dueMatch ? { dueDate: dueMatch[1] } : {}),
+        ...(dueMatch && dueMatch[2] ? { dueTime: dueMatch[2] } : {}),
+        fundAccountGroup: normalizeM07FundValue(formState.fundAccountGroup),
+        content: String(formState.content || '').trim(),
+        attachments: formState.attachments
+      };
+
+      saving = true;
+      formError = '';
+      renderForm();
+      try {
+        if (mode === 'draft') {
+          if (!client || typeof client.saveDisbursementProposal !== 'function') {
+            throw new Error('Chưa kết nối API Lưu nháp đề nghị chi.');
+          }
+          const res = await client.saveDisbursementProposal({ ...payload, status: 'draft' });
+          const dncNo = String(res?.proposalNo || res?.dncNo || res?.proposal?.proposalNo || '').trim().toUpperCase();
+          toast(`Đã lưu nháp ${dncNo}`, 'success');
+          close();
+          if (typeof opts.onSubmitted === 'function') {
+            await opts.onSubmitted({ mode: 'draft', proposalNo: dncNo, dncNo, proposal: res?.proposal || null, response: res });
+          }
+        } else {
+          if (!client || typeof client.submitDisbursementProposal !== 'function') {
+            throw new Error('Chưa kết nối API Gửi duyệt đề nghị chi.');
+          }
+          const res = await client.submitDisbursementProposal(payload);
+          const dncNo = String(res?.proposalNo || res?.dncNo || res?.proposal?.proposalNo || '').trim().toUpperCase();
+          toast(`Đã gửi duyệt ${dncNo}`, 'success');
+          close();
+          if (typeof opts.onSubmitted === 'function') {
+            await opts.onSubmitted({ mode: 'submit', proposalNo: dncNo, dncNo, proposal: res?.proposal || null, response: res });
+          }
+        }
+      } catch (err) {
+        saving = false;
+        formError = err?.message || 'Không thể xử lý đề nghị chi.';
+        renderForm();
+      }
+    };
+
+    draftBtn.addEventListener('click', () => runAction('draft'));
+    submitBtn.addEventListener('click', () => runAction('submit'));
+    acts.append(draftBtn, submitBtn);
+    form.appendChild(acts);
+    sheet.appendChild(form);
+  }
+
+  renderForm();
+  return { close, backdrop, sheet, draftClientRequestId };
 }
