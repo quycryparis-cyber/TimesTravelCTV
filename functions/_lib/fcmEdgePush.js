@@ -151,10 +151,90 @@ export function buildCtvRequestPushCopy(eventKindOrInput = 'created', meta = {})
   });
 }
 
+const COMPANY_SALES_EMAIL_DOMAIN = '@timestravel.vn';
+
+function normalizeValidSalesEmailCandidate(raw) {
+  const s = sanitizeOpsText(raw || '', 160).toLowerCase();
+  if (!s || !s.includes('@') || /\s|,|;/.test(s)) return '';
+  return s;
+}
+
 /**
- * Resolve Sales owner identity for push/bell dispatch.
- * Fast-path: 0 Firestore reads when ownerUid is already known!
- * Fallback: lookup STAFF_PROFILES/{staffId} or bounded email scan when only staffId/email is available.
+ * Prefer verified company email (@timestravel.vn) from workEmail / companyEmail / verifiedWorkEmail
+ * or linkedEmails before falling back to klvEmail || loginEmail || email.
+ */
+export function pickPreferredCompanySalesEmail(record = null, fallbackEmail = '') {
+  const rec = (record && typeof record === 'object') ? record : {};
+  const companyPriorityFields = [
+    rec.verifiedWorkEmail,
+    rec.workEmail,
+    rec.companyEmail,
+    rec.klvEmail,
+    rec.loginEmail,
+    rec.email,
+    rec.supportEmail,
+    rec.googleEmail
+  ];
+  for (const raw of companyPriorityFields) {
+    const em = normalizeValidSalesEmailCandidate(raw);
+    if (em && em.endsWith(COMPANY_SALES_EMAIL_DOMAIN)) return em;
+  }
+  const arrayCandidates = [
+    ...(Array.isArray(rec.linkedEmails) ? rec.linkedEmails : []),
+    ...(Array.isArray(rec.allEmails) ? rec.allEmails : []),
+    ...(Array.isArray(rec.emails) ? rec.emails : [])
+  ];
+  for (const raw of arrayCandidates) {
+    const em = normalizeValidSalesEmailCandidate(raw);
+    if (em && em.endsWith(COMPANY_SALES_EMAIL_DOMAIN)) return em;
+  }
+  const fb = normalizeValidSalesEmailCandidate(fallbackEmail);
+  if (fb && fb.endsWith(COMPANY_SALES_EMAIL_DOMAIN)) return fb;
+
+  const fallbackFields = [
+    rec.klvEmail,
+    rec.loginEmail,
+    rec.email,
+    rec.workEmail,
+    rec.companyEmail,
+    rec.verifiedWorkEmail,
+    ...arrayCandidates,
+    fb
+  ];
+  for (const raw of fallbackFields) {
+    const em = normalizeValidSalesEmailCandidate(raw);
+    if (em) return em;
+  }
+  return '';
+}
+
+export async function lookupCompanyEmailFromIdentityMapping(env, saToken, staffId, fetcher = fetch) {
+  const cleanStaffId = normalizeCanonicalStaffId(staffId || '');
+  if (!env || !saToken || !cleanStaffId) return '';
+  try {
+    const mapSnap = await fsGetDoc(
+      env,
+      saToken,
+      OPS_COLLECTIONS.STAFF_IDENTITY_MAPPING,
+      cleanStaffId,
+      fetcher
+    ).catch(() => null);
+    const md = mapSnap?.data || null;
+    if (!md || typeof md !== 'object') return '';
+    if (md.readOnlyHistory === true || md.emailVerified === false) return '';
+    const st = String(md.status || '').trim().toUpperCase();
+    if (st && st.startsWith('LOCKED_HISTORICAL')) return '';
+    const preferred = pickPreferredCompanySalesEmail(md);
+    return preferred && preferred.endsWith(COMPANY_SALES_EMAIL_DOMAIN) ? preferred : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+/**
+ * Resolve Sales owner identity for push/bell/email dispatch.
+ * Fast-path: 0 Firestore reads when ownerUid is already known AND email is already @timestravel.vn (or no lookup keys exist).
+ * Fallback: lookup STAFF_PROFILES/{staffId}, STAFF_IDENTITY_MAPPING/{staffId}, or bounded email scan to hydrate uid & verified @timestravel.vn company email.
  */
 export async function resolveSalesOwnerIdentity(
   env,
@@ -178,13 +258,13 @@ export async function resolveSalesOwnerIdentity(
     || (Array.isArray(matchedStaff?.linkedUids) ? matchedStaff.linkedUids[0] : '')
     || ''
   ).trim();
-  let email = String(
+  const rawInputEmail = normalizeValidSalesEmailCandidate(
     ownerEmail
     || order?.salesEmail
     || order?.ownerEmail
-    || matchedStaff?.email
     || ''
-  ).trim().toLowerCase();
+  );
+  let email = pickPreferredCompanySalesEmail(matchedStaff, rawInputEmail);
   let staffId = normalizeCanonicalStaffId(
     ownerStaffId
     || order?.salesStaffId
@@ -210,8 +290,8 @@ export async function resolveSalesOwnerIdentity(
     24
   );
 
-  // Fast-path 0-read when ownerUid is already present!
-  if (uid) {
+  // Fast-path 0-read when ownerUid is already present AND email is already @timestravel.vn (or no DB context)
+  if (uid && (email.endsWith(COMPANY_SALES_EMAIL_DOMAIN) || !env || !saToken || (!staffId && !email))) {
     return {
       ownerUid: uid,
       ownerEmail: email,
@@ -223,7 +303,7 @@ export async function resolveSalesOwnerIdentity(
 
   if (!env || !saToken || (!staffId && !email)) {
     return {
-      ownerUid: '',
+      ownerUid: uid,
       ownerEmail: email,
       ownerStaffId: staffId,
       ownerName: name,
@@ -237,23 +317,28 @@ export async function resolveSalesOwnerIdentity(
       const sd = staffSnap?.data || null;
       if (sd && typeof sd === 'object') {
         const linkedUid = Array.isArray(sd.linkedUids) ? String(sd.linkedUids[0] || '').trim() : '';
-        uid = String(sd.uid || linkedUid || '').trim();
-        if (!email) email = String(sd.email || (Array.isArray(sd.linkedEmails) ? sd.linkedEmails[0] : '') || '').trim().toLowerCase();
+        if (!uid) uid = String(sd.uid || linkedUid || '').trim();
+        email = pickPreferredCompanySalesEmail(sd, email);
         if (!name) name = sanitizeOpsText(sd.fullName || sd.name || '', 80);
         if (!branch) branch = sanitizeOpsText(sd.branchCode || sd.branch || '', 24);
-        if (uid) {
-          return {
-            ownerUid: uid,
-            ownerEmail: email,
-            ownerStaffId: staffId,
-            ownerName: name,
-            branchCode: branch
-          };
-        }
+      }
+      if (!email.endsWith(COMPANY_SALES_EMAIL_DOMAIN)) {
+        const mappedCompanyEmail = await lookupCompanyEmailFromIdentityMapping(env, saToken, staffId, fetcher);
+        if (mappedCompanyEmail) email = mappedCompanyEmail;
+      }
+      if (uid && (email.endsWith(COMPANY_SALES_EMAIL_DOMAIN) || !rawInputEmail)) {
+        return {
+          ownerUid: uid,
+          ownerEmail: email,
+          ownerStaffId: staffId,
+          ownerName: name,
+          branchCode: branch
+        };
       }
     }
 
-    if (email) {
+    const lookupEmail = rawInputEmail || email;
+    if (lookupEmail && (!uid || !email.endsWith(COMPANY_SALES_EMAIL_DOMAIN))) {
       const allStaff = await listCollectionBounded(
         env,
         saToken,
@@ -263,18 +348,28 @@ export async function resolveSalesOwnerIdentity(
       ).catch(() => []);
       for (const row of allStaff) {
         const sd = row?.data || {};
-        const primaryEmail = String(sd.email || '').trim().toLowerCase();
-        const linkedEmails = Array.isArray(sd.linkedEmails)
-          ? sd.linkedEmails.map((x) => String(x || '').trim().toLowerCase())
-          : [];
-        if (primaryEmail === email || linkedEmails.includes(email)) {
+        const candidateEmails = new Set([
+          normalizeValidSalesEmailCandidate(sd.email),
+          normalizeValidSalesEmailCandidate(sd.klvEmail),
+          normalizeValidSalesEmailCandidate(sd.loginEmail),
+          normalizeValidSalesEmailCandidate(sd.workEmail),
+          normalizeValidSalesEmailCandidate(sd.companyEmail),
+          normalizeValidSalesEmailCandidate(sd.verifiedWorkEmail),
+          ...(Array.isArray(sd.linkedEmails) ? sd.linkedEmails.map(normalizeValidSalesEmailCandidate) : [])
+        ].filter(Boolean));
+        if (candidateEmails.has(lookupEmail)) {
           const linkedUid = Array.isArray(sd.linkedUids) ? String(sd.linkedUids[0] || '').trim() : '';
-          uid = String(sd.uid || linkedUid || '').trim();
+          if (!uid) uid = String(sd.uid || linkedUid || '').trim();
           if (!staffId) staffId = normalizeCanonicalStaffId(sd.staffId || row.id || '');
+          email = pickPreferredCompanySalesEmail(sd, email);
           if (!name) name = sanitizeOpsText(sd.fullName || sd.name || '', 80);
           if (!branch) branch = sanitizeOpsText(sd.branchCode || sd.branch || '', 24);
           break;
         }
+      }
+      if (staffId && !email.endsWith(COMPANY_SALES_EMAIL_DOMAIN)) {
+        const mappedCompanyEmail = await lookupCompanyEmailFromIdentityMapping(env, saToken, staffId, fetcher);
+        if (mappedCompanyEmail) email = mappedCompanyEmail;
       }
     }
   } catch (_) {
