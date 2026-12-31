@@ -864,64 +864,120 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       }
       if (destroyed) return;
 
+      const fallbackOrderStatusRows = [...requests, ...unrequestedCompanyQueue].map((r) => {
+        const stNorm = normalizeStatus(r.status);
+        const isUnrequested = String(r.status || '').trim().toLowerCase() === 'unrequested';
+        const isCancelledOrd = Boolean(r.isOrderCancelled === true || r.orderCancelled === true || stNorm === 'cancelled_order');
+        const hasActiveReq = !isUnrequested
+          && r.requestedBySales !== false
+          && stNorm !== 'rejected'
+          && stNorm !== 'withdrawn'
+          && !(isCancelledOrd && stNorm !== 'issued');
+        const reqAmtRaw = hasActiveReq ? Number(r.requestedInvoiceAmount ?? r.requestedAmount ?? r.totalAmount) : NaN;
+        const vatStatusLabel = isCancelledOrd && stNorm !== 'issued'
+          ? 'Chưa yêu cầu\nDừng xuất'
+          : (r.needsVatWarning ? 'Chưa yêu cầu\nCần xuất VAT' : (isUnrequested ? 'Chưa yêu cầu' : (STATUS_META[stNorm]?.label || 'Chưa yêu cầu')));
+        return {
+          orderCode: r.orderCode || '',
+          supplierCodeDisplay: r.supplierCodeDisplay || 'Chờ CODE',
+          createdByName: r.salesName || r.createdByName || '',
+          checkIn: r.checkIn || '',
+          checkOut: r.checkOut || '',
+          serviceSummary: r.serviceSummary || '',
+          roomSummary: r.roomSummary || '',
+          roomCountDisplay: (r.roomCountDisplay !== '' && r.roomCountDisplay !== null && r.roomCountDisplay !== undefined && Number(r.roomCountDisplay) > 0)
+            ? Math.floor(Number(r.roomCountDisplay))
+            : '',
+          totalReceivable: Number.isFinite(Number(r.totalReceivable)) ? Math.max(0, Math.round(Number(r.totalReceivable))) : 0,
+          actualReceived: Number.isFinite(Number(r.actualReceived)) ? Math.max(0, Math.round(Number(r.actualReceived))) : 0,
+          paymentSourcesLabel: r.paymentSourcesLabel || (r.hasCompanyBankReceipt ? 'TK công ty' : ''),
+          customerOrCompanyName: r.companyName || r.buyerName || r.guestRepName || '',
+          payerEntityDisplay: r.payerEntityDisplay || (Number(r.actualReceived) > 0 ? 'Chưa xác minh\nngười chuyển' : 'Chưa thu'),
+          vatStatus: stNorm,
+          vatStatusLabel,
+          requestedInvoiceAmount: Number.isFinite(reqAmtRaw) && reqAmtRaw >= 0 ? Math.round(reqAmtRaw) : null,
+          invoiceNumber: r.invoiceNumber || '',
+          effectiveNote: r.note || r.cancelWarning || '',
+          orderDisplayName: r.orderDisplayName || r.serviceSummary || r.orderCode || '',
+          isInternational: r.isInternational === true,
+          orderStatus: isCancelledOrd ? 'cancelled' : (r.orderStatus || 'confirmed'),
+          orderStatusLabelVi: r.orderStatusLabelVi || (isCancelledOrd ? 'Đã hủy' : 'Đã xác nhận'),
+          isOrderCancelled: isCancelledOrd
+        };
+      });
+
+      const fallbackDetailRows = requests.filter((r) => (
+        r.requestedBySales !== false
+        && normalizeStatus(r.status) !== 'rejected'
+        && normalizeStatus(r.status) !== 'withdrawn'
+        && normalizeStatus(r.status) !== 'cancelled_order'
+        && !(r.isOrderCancelled === true && normalizeStatus(r.status) !== 'issued')
+      )).map((r, idx) => {
+        const rawAmt = Number(r.requestedInvoiceAmount ?? r.totalAmount ?? r.totalReceivable);
+        const totalAmt = Number.isFinite(rawAmt) ? Math.round(rawAmt) : 0;
+        const rate = Number.isFinite(Number(r.vatRateApplied)) ? Number(r.vatRateApplied) : 8;
+        const preTax = rate > 0 ? Math.round(totalAmt / (1 + rate / 100)) : totalAmt;
+        const stNorm = normalizeStatus(r.status);
+        return {
+          stt: idx + 1,
+          orderCode: r.orderCode || '',
+          companyName: r.companyName || r.buyerName || '',
+          taxCode: r.taxCode || '',
+          companyAddress: r.companyAddress || '',
+          receiverEmail: r.buyerEmail || '',
+          invoiceContent: r.invoiceContent || r.note || 'Dịch vụ du lịch',
+          amountPreTax: preTax,
+          vatRatePct: rate,
+          vatAmount: totalAmt - preTax,
+          totalAmount: totalAmt,
+          invoiceSymbol: r.invoiceSymbol || '',
+          invoiceNumber: r.invoiceNumber || '',
+          status: stNorm,
+          missingInvoiceNumber: stNorm === 'issued' && !String(r.invoiceNumber || '').trim()
+        };
+      });
+
+      const orderStatusRows = Array.isArray(payload?.orderStatusRows)
+        ? payload.orderStatusRows
+        : (Array.isArray(payload?.tab1?.rows)
+          ? payload.tab1.rows
+          : (Array.isArray(payload?.sheets?.[0]?.rows) ? payload.sheets[0].rows : fallbackOrderStatusRows));
+      const detailRows = Array.isArray(payload?.detailRows)
+        ? payload.detailRows
+        : (Array.isArray(payload?.tab2?.rows)
+          ? payload.tab2.rows
+          : (Array.isArray(payload?.sheets?.[1]?.rows) ? payload.sheets[1].rows : fallbackDetailRows));
+      const periodLabel = String(payload?.periodLabel || '').trim();
+
       const sheets = Array.isArray(payload?.sheets) && payload.sheets.length === 2
         ? payload.sheets
         : [
-          payload?.tab1 || {
-            name: 'DANH SÁCH BOOKING',
+          {
+            name: 'Tình trạng đơn',
             columns: [
-              { key: 'stt', header: 'STT', type: 'number', width: 6 },
-              { key: 'orderCode', header: 'Mã booking', type: 'string', width: 18 },
-              { key: 'bookedDate', header: 'Ngày tạo', type: 'date', width: 14 },
-              { key: 'checkIn', header: 'Check-in', type: 'date', width: 14 },
-              { key: 'checkOut', header: 'Check-out', type: 'date', width: 14 },
-              { key: 'serviceSummary', header: 'Dịch vụ / NCC', type: 'string', width: 30 },
+              { key: 'orderCode', header: 'Mã đơn', type: 'string', width: 16 },
+              { key: 'supplierCodeDisplay', header: 'CODE NCC', type: 'string', width: 14 },
+              { key: 'createdByName', header: 'Nhân viên phụ trách', type: 'string', width: 18 },
+              { key: 'checkIn', header: 'Check-in', type: 'date', width: 13 },
+              { key: 'checkOut', header: 'Check-out', type: 'date', width: 13 },
+              { key: 'serviceSummary', header: 'Dịch vụ / NCC', type: 'string', width: 24 },
               { key: 'roomSummary', header: 'Hạng phòng', type: 'string', width: 20 },
               { key: 'roomCountDisplay', header: 'Số phòng', type: 'number', width: 10 },
-              { key: 'guestRepName', header: 'Khách đại diện', type: 'string', width: 22 },
-              { key: 'buyerName', header: 'Đơn vị mua hàng', type: 'string', width: 26 },
-              { key: 'taxCode', header: 'MST', type: 'string', width: 16 },
-              { key: 'totalReceivable', header: 'Tổng thu', type: 'number', width: 16 },
+              { key: 'totalReceivable', header: 'Tổng thu khách', type: 'number', width: 16 },
               { key: 'actualReceived', header: 'Đã thu', type: 'number', width: 16 },
-              { key: 'requestedInvoiceAmount', header: 'Số tiền yêu cầu VAT', type: 'number', width: 18 },
+              { key: 'paymentSourcesLabel', header: 'Nguồn thu', type: 'string', width: 14 },
+              { key: 'customerOrCompanyName', header: 'Tên khách / đơn vị', type: 'string', width: 22 },
+              { key: 'payerEntityDisplay', header: 'Tên người / đơn vị chuyển tiền', type: 'string', width: 26 },
               { key: 'vatStatusLabel', header: 'Trạng thái VAT', type: 'string', width: 18 },
-              { key: 'invoiceNumber', header: 'Số hóa đơn', type: 'string', width: 16 },
-              { key: 'payerAlert', header: 'Cảnh báo người CK', type: 'string', width: 24 },
-              { key: 'salesName', header: 'Nhân viên phụ trách', type: 'string', width: 20 }
+              { key: 'requestedInvoiceAmount', header: 'Tiền yêu cầu VAT', type: 'number', width: 16 },
+              { key: 'invoiceNumber', header: 'Số hóa đơn', type: 'string', width: 15 },
+              { key: 'effectiveNote', header: 'Ghi chú', type: 'string', width: 22 },
+              { key: 'orderDisplayName', header: 'Tên đơn hàng', type: 'string', width: 24 },
+              { key: 'orderStatusLabelVi', header: 'Trạng thái đơn', type: 'string', width: 16 }
             ],
-            rows: [...requests, ...unrequestedCompanyQueue].map((r, idx) => {
-              const stNorm = normalizeStatus(r.status);
-              const isUnrequested = String(r.status || '').trim().toLowerCase() === 'unrequested';
-              const hasActiveReq = !isUnrequested
-                && r.requestedBySales !== false
-                && stNorm !== 'rejected'
-                && stNorm !== 'withdrawn';
-              const reqAmtRaw = hasActiveReq ? Number(r.requestedInvoiceAmount ?? r.requestedAmount ?? r.totalAmount) : NaN;
-              return {
-                stt: idx + 1,
-                orderCode: r.orderCode || '',
-                bookedDate: r.bookedDate || '',
-                checkIn: r.checkIn || '',
-                checkOut: r.checkOut || '',
-                serviceSummary: r.serviceSummary || '',
-                roomSummary: r.roomSummary || '',
-                roomCountDisplay: (r.roomCountDisplay !== '' && r.roomCountDisplay !== null && r.roomCountDisplay !== undefined && Number(r.roomCountDisplay) > 0)
-                  ? Math.floor(Number(r.roomCountDisplay))
-                  : '',
-                guestRepName: r.guestRepName || '',
-                buyerName: r.companyName || r.buyerName || r.guestRepName || '',
-                taxCode: r.taxCode || '',
-                totalReceivable: Number.isFinite(Number(r.totalReceivable)) ? Math.max(0, Math.round(Number(r.totalReceivable))) : 0,
-                actualReceived: Number.isFinite(Number(r.actualReceived)) ? Math.max(0, Math.round(Number(r.actualReceived))) : 0,
-                requestedInvoiceAmount: Number.isFinite(reqAmtRaw) && reqAmtRaw >= 0 ? Math.round(reqAmtRaw) : null,
-                vatStatusLabel: isUnrequested ? 'TK Công ty chưa yêu cầu VAT' : (STATUS_META[stNorm]?.label || 'Chưa yêu cầu VAT'),
-                invoiceNumber: r.invoiceNumber || '',
-                payerAlert: r.payerMismatchWarning ? (r.payerMismatchReason || 'Cảnh báo lệch người CK') : '',
-                salesName: r.salesName || ''
-              };
-            })
+            rows: orderStatusRows
           },
-          payload?.tab2 || {
+          {
             name: 'CHI TIẾT XUẤT HÓA ĐƠN',
             columns: [
               { key: 'stt', header: 'STT', type: 'number', width: 6 },
@@ -938,41 +994,17 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
               { key: 'invoiceSymbol', header: 'Ký hiệu HĐ', type: 'string', width: 14 },
               { key: 'invoiceNumber', header: 'Số hóa đơn', type: 'string', width: 16 }
             ],
-            rows: requests.filter((r) => (
-              r.requestedBySales !== false
-              && normalizeStatus(r.status) !== 'rejected'
-              && normalizeStatus(r.status) !== 'withdrawn'
-              && normalizeStatus(r.status) !== 'cancelled_order'
-              && !(r.isOrderCancelled === true && normalizeStatus(r.status) !== 'issued')
-            )).map((r, idx) => {
-              const rawAmt = Number(r.requestedInvoiceAmount ?? r.totalAmount ?? r.totalReceivable);
-              const totalAmt = Number.isFinite(rawAmt) ? Math.round(rawAmt) : 0;
-              const rate = Number.isFinite(Number(r.vatRateApplied)) ? Number(r.vatRateApplied) : 8;
-              const preTax = rate > 0 ? Math.round(totalAmt / (1 + rate / 100)) : totalAmt;
-              return {
-                stt: idx + 1,
-                orderCode: r.orderCode || '',
-                companyName: r.companyName || r.buyerName || '',
-                taxCode: r.taxCode || '',
-                companyAddress: r.companyAddress || '',
-                receiverEmail: r.buyerEmail || '',
-                invoiceContent: r.invoiceContent || r.note || 'Dịch vụ du lịch',
-                amountPreTax: preTax,
-                vatRatePct: rate,
-                vatAmount: totalAmt - preTax,
-                totalAmount: totalAmt,
-                invoiceSymbol: r.invoiceSymbol || '',
-                invoiceNumber: r.invoiceNumber || ''
-              };
-            })
+            rows: detailRows
           }
         ];
 
       const fileName = payload?.fileName || `TimesTravel_VAT_2Tabs_${todayIso()}.xlsx`;
       let downloaded = false;
       try {
-        const { buildOpsWorkbookXlsx, triggerXlsxDownload } = await import('../../utils/OpsXlsxBuilder.js');
-        const bytes = buildOpsWorkbookXlsx({ sheets });
+        const { buildVatExcel2TabsXlsx, buildOpsWorkbookXlsx, triggerXlsxDownload } = await import('../../utils/OpsXlsxBuilder.js');
+        const bytes = typeof buildVatExcel2TabsXlsx === 'function'
+          ? buildVatExcel2TabsXlsx({ periodLabel, orderStatusRows, detailRows })
+          : buildOpsWorkbookXlsx({ sheets });
         downloaded = triggerXlsxDownload(bytes, fileName);
       } catch {
         downloaded = triggerCsvFallbackDownload(sheets, fileName);

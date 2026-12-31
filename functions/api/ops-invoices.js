@@ -64,6 +64,7 @@ import {
   validateVietnamTaxCodeStrict
 } from '../_lib/opsFinanceSchema.js';
 import {
+  TAX_ORDER_STATUS_19_HEADERS,
   buildTaxOrderStatus1TabPayload,
   buildTaxReport4TabsPayload,
   isConfirmedReceiptForTax,
@@ -858,53 +859,75 @@ async function buildVatQueuesData(env, saToken, actor, body, config, fetcher, no
     ordersByCode.set(code, attachItemsToOrder({ ...d, orderCode: code, dataEnv: recEnv }, itemsByOrderCode));
   }
 
-  // Index receipt vouchers by orderCode (track confirmed actualReceived, COMPANY_ACCOUNT inflows & payer names)
+  // Index receipt vouchers by orderCode (track confirmed actualReceived, COMPANY_ACCOUNT inflows & payer names, supporting split order allocations)
   const receiptInfoByOrder = new Map();
   const confirmedVouchersByOrder = new Map();
+  const allConfirmedVouchers = [];
   const anyReceiptOrderSet = new Set();
   for (const row of voucherRows) {
     const v = row?.data || {};
     const recEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
     if (recEnv !== targetEnv) continue;
-    const orderCode = cleanOpsDocId(v.orderCode || '', 40).toUpperCase();
-    if (!orderCode) continue;
-    if (isReceiptVoucherCandidate(v)) {
-      anyReceiptOrderSet.add(orderCode);
-    }
-    if (!isConfirmedReceiptForTax(v)) continue;
-    const vt = normalizeVoucherType(v.voucherType);
-    if (vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT) continue;
-    const amt = Math.max(0, Math.round(Number(v.amount ?? v.allocatedAmount ?? v.amountVnd) || 0));
-    const grp = normalizeAccountGroup(v.accountGroup);
-    const payer = sanitizeOpsText(
-      v.bankPayerName
-        || (String(v.payerVerificationStatus || '').toLowerCase() === 'unverified_qr'
-          ? ''
-          : (v.payerName || v.senderName || v.remitterName || v.counterpartyName || '')),
-      160
-    );
+    const allocList = Array.isArray(v.allocations)
+      ? v.allocations
+      : (Array.isArray(v.orderAllocations) ? v.orderAllocations : null);
+    const { allocations: _a, orderAllocations: _oa, matchedOrders: _mo, ...baseV } = v;
+    const expandedVouchers = allocList && allocList.length > 0
+      ? allocList
+        .filter((a) => a && typeof a === 'object' && !['void', 'voided', 'cancelled', 'canceled', 'deleted', 'reversed', 'rejected'].includes(String(a.status || '').trim().toLowerCase()))
+        .map((a) => ({
+          ...baseV,
+          orderCode: cleanOpsDocId(a.orderCode || '', 40).toUpperCase(),
+          amount: a.amount ?? a.allocatedAmount ?? a.amountVnd ?? baseV.amount,
+          bankPayerName: a.bankPayerName || baseV.bankPayerName || baseV.bankCounterpartyName || '',
+          payerVerificationStatus: a.payerVerificationStatus || baseV.payerVerificationStatus || ''
+        }))
+        .filter((ev) => Boolean(ev.orderCode))
+      : [{ ...baseV, orderCode: cleanOpsDocId(baseV.orderCode || '', 40).toUpperCase() }].filter((ev) => Boolean(ev.orderCode));
 
-    if (!confirmedVouchersByOrder.has(orderCode)) confirmedVouchersByOrder.set(orderCode, []);
-    confirmedVouchersByOrder.get(orderCode).push(v);
+    for (const ev of expandedVouchers) {
+      const orderCode = ev.orderCode;
+      if (isReceiptVoucherCandidate(ev)) {
+        anyReceiptOrderSet.add(orderCode);
+      }
+      if (!isConfirmedReceiptForTax(ev)) continue;
+      const vt = normalizeVoucherType(ev.voucherType);
+      if (vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT) continue;
+      const amt = Math.max(0, Math.round(Number(ev.amount ?? ev.allocatedAmount ?? ev.amountVnd) || 0));
+      const grp = normalizeAccountGroup(ev.accountGroup);
+      const verSt = String(ev.payerVerificationStatus || '').toLowerCase();
+      const payer = sanitizeOpsText(
+        ev.bankPayerName
+          || ev.bankCounterpartyName
+          || (verSt === 'unverified_qr' || verSt === 'unverified_statement'
+            ? ''
+            : (ev.payerName || ev.senderName || ev.remitterName || ev.counterpartyName || ev.partnerName || '')),
+        160
+      );
 
-    if (!receiptInfoByOrder.has(orderCode)) {
-      receiptInfoByOrder.set(orderCode, {
-        actualReceived: 0,
-        companyBankReceivedAmount: 0,
-        hasCompanyBankReceipt: false,
-        payerNames: []
-      });
-    }
-    const info = receiptInfoByOrder.get(orderCode);
-    if (amt > 0) {
-      info.actualReceived += amt;
-    }
-    if (grp === ACCOUNT_GROUPS.COMPANY && amt > 0) {
-      info.companyBankReceivedAmount += amt;
-      info.hasCompanyBankReceipt = true;
-    }
-    if (payer && !info.payerNames.includes(payer)) {
-      info.payerNames.push(payer);
+      if (!confirmedVouchersByOrder.has(orderCode)) confirmedVouchersByOrder.set(orderCode, []);
+      confirmedVouchersByOrder.get(orderCode).push(ev);
+      allConfirmedVouchers.push(ev);
+
+      if (!receiptInfoByOrder.has(orderCode)) {
+        receiptInfoByOrder.set(orderCode, {
+          actualReceived: 0,
+          companyBankReceivedAmount: 0,
+          hasCompanyBankReceipt: false,
+          payerNames: []
+        });
+      }
+      const info = receiptInfoByOrder.get(orderCode);
+      if (amt > 0) {
+        info.actualReceived += amt;
+      }
+      if (grp === ACCOUNT_GROUPS.COMPANY && amt > 0) {
+        info.companyBankReceivedAmount += amt;
+        info.hasCompanyBankReceipt = true;
+      }
+      if (payer && !info.payerNames.includes(payer)) {
+        info.payerNames.push(payer);
+      }
     }
   }
 
@@ -1182,11 +1205,41 @@ async function buildVatQueuesData(env, saToken, actor, body, config, fetcher, no
     dueSoonCount: [...requestedQueue, ...companyBankUnrequestedQueue].filter((r) => !r.isOrderCancelled && r.dueSoon).length
   };
 
+  const scopedOrdersForTaxExport = [];
+  for (const [, order] of ordersByCode.entries()) {
+    if (!canActorViewOrderOrRequest(actor, order, { staffBranchByEmail })) continue;
+    scopedOrdersForTaxExport.push(order);
+  }
+  const scopedInvoiceRequestsForTaxExport = [];
+  for (const row of invRows) {
+    const d = row?.data || {};
+    const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    const st = String(d.status || INVOICE_STATUSES.REQUESTED).trim().toLowerCase();
+    if (st === 'voided' && body?.includeVoided !== true) continue;
+    const orderCode = cleanOpsDocId(d.orderCode || '', 40).toUpperCase();
+    const order = orderCode ? ordersByCode.get(orderCode) : null;
+    const scopeCheckObj = {
+      ...d,
+      branchCode: d.branchCode || order?.branchCode || '',
+      branch: d.branch || order?.branch || '',
+      salesEmail: d.salesEmail || order?.salesEmail || ''
+    };
+    if (!canActorViewOrderOrRequest(actor, scopeCheckObj, { staffBranchByEmail })) continue;
+    scopedInvoiceRequestsForTaxExport.push({ requestId: d.requestId || row.id, ...d, orderCode });
+  }
+
   return {
     targetEnv,
     requestedQueue: requestedQueue.slice(0, limit),
     companyBankUnrequestedQueue: companyBankUnrequestedQueue.slice(0, limit),
-    counts
+    counts,
+    _taxExportContext: {
+      orders: scopedOrdersForTaxExport,
+      ordersByCode,
+      invoiceRequests: scopedInvoiceRequestsForTaxExport,
+      confirmedVouchers: allConfirmedVouchers
+    }
   };
 }
 
@@ -1660,106 +1713,129 @@ async function handleExportVatExcel2Tabs(env, saToken, actor, body, config, fetc
     : 8;
 
   const queueMode = String(body?.queue || 'all').trim().toLowerCase();
-  const combinedBookings = [];
-  if (queueMode !== 'company_unrequested') {
-    for (const r of queues.requestedQueue) {
-      const hasActiveVatReq = r.requestedBySales !== false
-        && r.status !== INVOICE_STATUSES.REJECTED
-        && r.status !== 'withdrawn'
-        && r.status !== 'cancelled'
-        && r.status !== 'voided';
-      combinedBookings.push({
-        orderCode: r.orderCode || '',
-        bookedDate: r.bookedDate || '',
-        checkIn: r.checkIn || '',
-        checkOut: r.checkOut || '',
-        serviceSummary: r.serviceSummary || '',
-        roomSummary: r.roomSummary || '',
-        roomCountDisplay: r.roomCountDisplay ?? '',
-        guestRepName: r.guestRepName || '',
-        buyerName: r.companyName || r.buyerName || r.guestRepName || '',
-        taxCode: r.taxCode || '',
-        totalReceivable: Math.max(0, Math.round(Number(r.totalReceivable) || 0)),
-        actualReceived: Math.max(0, Math.round(Number(r.actualReceived) || 0)),
-        requestedInvoiceAmount: hasActiveVatReq && Number.isFinite(Number(r.requestedInvoiceAmount))
-          ? Math.max(0, Math.round(Number(r.requestedInvoiceAmount)))
-          : null,
-        vatStatusLabel: VAT_STATUS_LABELS_VI[r.status] || r.status || 'Chờ xác minh',
-        invoiceNumber: r.invoiceNumber || '',
-        payerAlert: r.payerMismatchWarning ? (r.payerMismatchReason || 'Cảnh báo lệch người CK') : '',
-        salesName: r.salesName || ''
-      });
-    }
-  }
-  if (queueMode !== 'requested') {
-    for (const u of queues.companyBankUnrequestedQueue) {
-      combinedBookings.push({
-        orderCode: u.orderCode || '',
-        bookedDate: u.bookedDate || '',
-        checkIn: u.checkIn || '',
-        checkOut: u.checkOut || '',
-        serviceSummary: u.serviceSummary || '',
-        roomSummary: u.roomSummary || '',
-        roomCountDisplay: u.roomCountDisplay ?? '',
-        guestRepName: u.guestRepName || '',
-        buyerName: u.guestRepName || u.ctvName || '',
-        taxCode: '',
-        totalReceivable: Math.max(0, Math.round(Number(u.totalReceivable) || 0)),
-        actualReceived: Math.max(0, Math.round(Number(u.actualReceived) || 0)),
-        requestedInvoiceAmount: null,
-        vatStatusLabel: VAT_STATUS_LABELS_VI.unrequested,
-        invoiceNumber: '',
-        payerAlert: u.payerMismatchWarning ? (u.payerMismatchReason || 'Cảnh báo lệch người CK') : '',
-        salesName: u.salesName || ''
-      });
-    }
+  const vnTodayIso = getVnDateParts(Date.now()).isoDate;
+  const periodLabel = sanitizeOpsText(body?.periodLabel || body?.ym || '', 80);
+  const taxCtx = queues._taxExportContext || {
+    orders: [],
+    ordersByCode: new Map(),
+    invoiceRequests: [],
+    confirmedVouchers: []
+  };
+
+  // Ensure any VAT request whose order doc is absent still projects cleanly onto Tab 1
+  const ordersForProjection = [...(taxCtx.orders || [])];
+  const presentOrderCodes = new Set(
+    ordersForProjection.map((o) => cleanOpsDocId(o.orderCode || o.id || '', 40).toUpperCase()).filter(Boolean)
+  );
+  for (const r of queues.requestedQueue) {
+    const oc = cleanOpsDocId(r.orderCode || '', 40).toUpperCase();
+    if (!oc || presentOrderCodes.has(oc)) continue;
+    presentOrderCodes.add(oc);
+    ordersForProjection.push({
+      orderCode: oc,
+      status: r.isOrderCancelled ? 'cancelled' : (r.orderStatus || 'confirmed'),
+      salesName: r.salesName || '',
+      createdByName: r.salesName || '',
+      bookedDate: r.bookedDate || '',
+      checkIn: r.checkIn || '',
+      checkOut: r.checkOut || '',
+      serviceSummary: r.serviceSummary || '',
+      roomSummary: r.roomSummary || '',
+      totalRooms: Number(r.roomCountDisplay) > 0 ? Math.floor(Number(r.roomCountDisplay)) : undefined,
+      guestRepName: r.guestRepName || '',
+      totalReceivable: Math.max(0, Math.round(Number(r.totalReceivable) || 0)),
+      invoiceNumber: r.invoiceNumber || ''
+    });
   }
 
-  // Tab 1: DANH SÁCH BOOKING — includes Dịch vụ/NCC, Hạng phòng, Số phòng, Tổng thu, Đã thu (reconciled only), Số tiền yêu cầu VAT (strictly separate), ZERO NET/Profit/Commission/ActualPaid
+  const taxPayload = buildTaxOrderStatus1TabPayload({
+    orders: ordersForProjection,
+    invoiceRequests: taxCtx.invoiceRequests || [],
+    confirmedVouchers: taxCtx.confirmedVouchers || [],
+    filters: {
+      ...(body?.filters && typeof body.filters === 'object' ? body.filters : {}),
+      ...(body?.ym ? { ym: body.ym } : {}),
+      ...(body?.q ? { q: body.q } : {}),
+      includeTestData: body?.includeTestData === true || queues.targetEnv === 'pilot'
+    },
+    periodLabel,
+    onlyVatRequested: false,
+    vnTodayIso
+  });
+
+  const requestedCodeSet = new Set(queues.requestedQueue.map((r) => cleanOpsDocId(r.orderCode || '', 40).toUpperCase()));
+  const unreqCodeSet = new Set(queues.companyBankUnrequestedQueue.map((u) => cleanOpsDocId(u.orderCode || '', 40).toUpperCase()));
+  const filteredProjectedRows = (taxPayload.rows || []).filter((row) => {
+    const oc = cleanOpsDocId(row.orderCode || '', 40).toUpperCase();
+    if (queueMode === 'requested') return requestedCodeSet.has(oc);
+    if (queueMode === 'company_unrequested') return unreqCodeSet.has(oc);
+    return true;
+  });
+
+  // Tab 1: Exact 19-Column A:S `Tình trạng đơn` matching 02-Excel-Tinh-trang-don-19-cot-CHOT.png
+  // (NO Chi nhánh, NO Ngày đặt; Col M = verified bank remitter ONLY; ZERO NET/Profit/Commission/ActualPaid)
   const tab1Columns = [
-    { key: 'stt', header: 'STT', type: 'number', width: 6 },
-    { key: 'orderCode', header: 'Mã booking', type: 'string', width: 18 },
-    { key: 'bookedDate', header: 'Ngày tạo', type: 'date', width: 14 },
-    { key: 'checkIn', header: 'Check-in', type: 'date', width: 14 },
-    { key: 'checkOut', header: 'Check-out', type: 'date', width: 14 },
-    { key: 'serviceSummary', header: 'Dịch vụ / NCC', type: 'string', width: 30 },
+    { key: 'orderCode', header: 'Mã đơn', type: 'string', width: 16 },
+    { key: 'supplierCodeDisplay', header: 'CODE NCC', type: 'string', width: 14 },
+    { key: 'createdByName', header: 'Nhân viên phụ trách', type: 'string', width: 18 },
+    { key: 'checkIn', header: 'Check-in', type: 'date', width: 13 },
+    { key: 'checkOut', header: 'Check-out', type: 'date', width: 13 },
+    { key: 'serviceSummary', header: 'Dịch vụ / NCC', type: 'string', width: 24 },
     { key: 'roomSummary', header: 'Hạng phòng', type: 'string', width: 20 },
     { key: 'roomCountDisplay', header: 'Số phòng', type: 'number', width: 10 },
-    { key: 'guestRepName', header: 'Khách đại diện', type: 'string', width: 22 },
-    { key: 'buyerName', header: 'Đơn vị mua hàng', type: 'string', width: 26 },
-    { key: 'taxCode', header: 'MST', type: 'string', width: 16 },
-    { key: 'totalReceivable', header: 'Tổng thu', type: 'number', width: 16 },
+    { key: 'totalReceivable', header: 'Tổng thu khách', type: 'number', width: 16 },
     { key: 'actualReceived', header: 'Đã thu', type: 'number', width: 16 },
-    { key: 'requestedInvoiceAmount', header: 'Số tiền yêu cầu VAT', type: 'number', width: 18 },
+    { key: 'paymentSourcesLabel', header: 'Nguồn thu', type: 'string', width: 14 },
+    { key: 'customerOrCompanyName', header: 'Tên khách / đơn vị', type: 'string', width: 22 },
+    { key: 'payerEntityDisplay', header: 'Tên người / đơn vị chuyển tiền', type: 'string', width: 26 },
     { key: 'vatStatusLabel', header: 'Trạng thái VAT', type: 'string', width: 18 },
-    { key: 'invoiceNumber', header: 'Số hóa đơn', type: 'string', width: 16 },
-    { key: 'payerAlert', header: 'Cảnh báo người CK', type: 'string', width: 24 },
-    { key: 'salesName', header: 'Nhân viên phụ trách', type: 'string', width: 20 }
+    { key: 'requestedInvoiceAmount', header: 'Tiền yêu cầu VAT', type: 'number', width: 16 },
+    { key: 'invoiceNumber', header: 'Số hóa đơn', type: 'string', width: 15 },
+    { key: 'effectiveNote', header: 'Ghi chú', type: 'string', width: 22 },
+    { key: 'orderDisplayName', header: 'Tên đơn hàng', type: 'string', width: 24 },
+    { key: 'orderStatusLabelVi', header: 'Trạng thái đơn', type: 'string', width: 16 }
   ];
 
-  const tab1Rows = combinedBookings.map((b, idx) => ({
-    stt: idx + 1,
-    orderCode: sanitizeExcelCellValue(b.orderCode, 48),
-    bookedDate: sanitizeExcelCellValue(b.bookedDate, 20),
-    checkIn: sanitizeExcelCellValue(b.checkIn, 20),
-    checkOut: sanitizeExcelCellValue(b.checkOut, 20),
-    serviceSummary: sanitizeExcelCellValue(b.serviceSummary, 240),
-    roomSummary: sanitizeExcelCellValue(b.roomSummary, 200),
-    roomCountDisplay: (b.roomCountDisplay !== '' && b.roomCountDisplay !== null && b.roomCountDisplay !== undefined && Number(b.roomCountDisplay) > 0)
-      ? Math.floor(Number(b.roomCountDisplay))
+  const tab1Rows = filteredProjectedRows.map((row) => ({
+    orderCode: sanitizeExcelCellValue(row.orderCode || '', 48),
+    supplierCodeDisplay: sanitizeExcelCellValue(row.supplierCodeDisplay || 'Chờ CODE', 160),
+    createdByName: sanitizeExcelCellValue(row.createdByName || '', 120),
+    salesName: sanitizeExcelCellValue(row.createdByName || '', 120),
+    checkIn: sanitizeExcelCellValue(row.checkIn || '', 20),
+    checkOut: sanitizeExcelCellValue(row.checkOut || '', 20),
+    serviceSummary: sanitizeExcelCellValue(row.serviceSummary || '', 240),
+    serviceSummaryMultiline: sanitizeExcelCellValue(row.serviceSummaryMultiline || row.serviceSummary || '', 320),
+    roomSummary: sanitizeExcelCellValue(row.roomSummary || '', 200),
+    roomSummaryMultiline: sanitizeExcelCellValue(row.roomSummaryMultiline || row.roomSummary || '', 320),
+    roomCountDisplay: (row.roomCountDisplay !== '' && row.roomCountDisplay !== null && row.roomCountDisplay !== undefined && Number(row.roomCountDisplay) > 0)
+      ? Math.floor(Number(row.roomCountDisplay))
       : '',
-    guestRepName: sanitizeExcelCellValue(b.guestRepName, 160),
-    buyerName: sanitizeExcelCellValue(b.buyerName, 200),
-    taxCode: sanitizeExcelCellValue(b.taxCode, 32),
-    totalReceivable: Math.max(0, Math.round(Number(b.totalReceivable) || 0)),
-    actualReceived: Math.max(0, Math.round(Number(b.actualReceived) || 0)),
-    requestedInvoiceAmount: (b.requestedInvoiceAmount !== null && b.requestedInvoiceAmount !== undefined && Number.isFinite(Number(b.requestedInvoiceAmount)))
-      ? Math.max(0, Math.round(Number(b.requestedInvoiceAmount)))
+    totalReceivable: Math.max(0, Math.round(Number(row.totalReceivable) || 0)),
+    actualReceived: Math.max(0, Math.round(Number(row.actualReceived) || 0)),
+    paymentSources: Array.isArray(row.paymentSources) ? row.paymentSources : [],
+    paymentSourcesLabel: sanitizeExcelCellValue(row.paymentSourcesLabel || '', 120),
+    customerOrCompanyName: sanitizeExcelCellValue(row.customerOrCompanyName || '', 200),
+    payerNames: Array.isArray(row.payerNames) ? row.payerNames : [],
+    payerNamesLabel: sanitizeExcelCellValue(row.payerNamesLabel || '', 240),
+    payerEntity: row.payerEntity || null,
+    payerEntityDisplay: sanitizeExcelCellValue(row.payerEntityDisplay || '', 320),
+    needsVatWarning: row.needsVatWarning === true,
+    vatBucket: row.vatBucket || null,
+    vatStatus: row.vatStatus || 'none',
+    vatStatusLabel: sanitizeExcelCellValue(row.vatStatusLabel || 'Chưa yêu cầu', 80),
+    requestedInvoiceAmount: (row.requestedInvoiceAmount !== null && row.requestedInvoiceAmount !== undefined && Number.isFinite(Number(row.requestedInvoiceAmount)))
+      ? Math.max(0, Math.round(Number(row.requestedInvoiceAmount)))
       : null,
-    vatStatusLabel: sanitizeExcelCellValue(b.vatStatusLabel, 64),
-    invoiceNumber: sanitizeExcelCellValue(b.invoiceNumber, 80),
-    payerAlert: sanitizeExcelCellValue(b.payerAlert, 240),
-    salesName: sanitizeExcelCellValue(b.salesName, 120)
+    invoiceNumber: sanitizeExcelCellValue(row.invoiceNumber || '', 80),
+    invoiceNumberDisplay: sanitizeExcelCellValue(row.invoiceNumberDisplay || '', 80),
+    missingInvoiceNumber: row.missingInvoiceNumber === true,
+    effectiveNote: sanitizeExcelCellValue(row.effectiveNote || '', 320),
+    isInternational: row.isInternational === true,
+    orderDisplayName: sanitizeExcelCellValue(row.orderDisplayName || '', 240),
+    orderStatus: row.orderStatus || 'confirmed',
+    orderStatusLabelVi: sanitizeExcelCellValue(row.orderStatusLabelVi || 'Đã xác nhận', 40),
+    isOrderCancelled: row.isOrderCancelled === true,
+    orderCancelledAfterIssue: row.orderCancelledAfterIssue === true
   }));
 
   // Tab 2: CHI TIẾT XUẤT HÓA ĐƠN — ONLY active VAT requests (requestedBySales !== false, not rejected/withdrawn, EXCLUDING unissued cancelled orders!)
@@ -1788,6 +1864,8 @@ async function handleExportVatExcel2Tabs(env, saToken, actor, body, config, fetc
     const invoiceContent = r.orderCancelledAfterIssue
       ? (baseContent.includes('Đơn đã hủy sau khi xuất HĐ') ? baseContent : `${baseContent} (Đơn đã hủy sau khi xuất HĐ)`)
       : baseContent;
+    const cleanInvNo = sanitizeExcelCellValue(r.invoiceNumber || '', 80);
+    const isIssuedBlank = r.status === INVOICE_STATUSES.ISSUED && !cleanInvNo;
 
     return {
       stt: idx + 1,
@@ -1802,13 +1880,16 @@ async function handleExportVatExcel2Tabs(env, saToken, actor, body, config, fetc
       vatAmount,
       totalAmount,
       invoiceSymbol: sanitizeExcelCellValue(r.invoiceSymbol || '', 40),
-      invoiceNumber: sanitizeExcelCellValue(r.invoiceNumber || '', 80)
+      invoiceNumber: cleanInvNo,
+      status: r.status || '',
+      missingInvoiceNumber: isIssuedBlank
     };
   });
 
   const vnDate = getVnDateParts(Date.now()).isoDate;
   const tab1 = {
-    name: VAT_EXCEL_2TABS_SCHEMA.tab1.name,
+    name: 'Tình trạng đơn',
+    headers: TAX_ORDER_STATUS_19_HEADERS,
     columns: tab1Columns,
     rows: tab1Rows
   };
@@ -1821,8 +1902,14 @@ async function handleExportVatExcel2Tabs(env, saToken, actor, body, config, fetc
   const payload = deepStripRestrictedFieldsForTaxAccountant({
     ok: true,
     dataEnv: queues.targetEnv,
+    periodLabel,
     fileName: `TimesTravel_VAT_2Tabs_${vnDate}.xlsx`,
-    schema: VAT_EXCEL_2TABS_SCHEMA,
+    schema: {
+      tab1: { name: 'Tình trạng đơn', columns: tab1Columns },
+      tab2: VAT_EXCEL_2TABS_SCHEMA.tab2
+    },
+    orderStatusRows: tab1Rows,
+    detailRows: tab2Rows,
     sheets: [tab1, tab2],
     tab1,
     tab2,
