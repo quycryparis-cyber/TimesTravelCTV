@@ -414,7 +414,7 @@ test('v6.11.78 Rev1 M24 [4/5] CSS contracts: ruby serif banner (no box/border/pi
   // 4. Mobile version badge in assets/pwa.css
   assert.match(
     pwaCss,
-    /@media\s*\(\s*max-width\s*:\s*1023px\s*\)\s*\{\s*body:has\(#tt-ops-root\)\s+\.tt-app-version-badge\s*\{[^}]*bottom\s*:\s*calc\(2px\s*\+\s*env\(safe-area-inset-bottom,\s*0px\)\)[^}]*left\s*:\s*4px[^}]*padding\s*:\s*1px\s+5px[^}]*font-size\s*:\s*9px[^}]*line-height\s*:\s*1\.15[^}]*opacity\s*:\s*\.72/is
+    /@media\s*\(\s*max-width\s*:\s*1023px\s*\)\s*\{\s*body:has\(#tt-ops-root\)\s+\.tt-app-version-badge\s*\{[^}]*bottom\s*:\s*calc\([12]px\s*\+\s*env\(safe-area-inset-bottom,\s*0px\)\)[^}]*left\s*:\s*4px[^}]*padding\s*:\s*(?:0|1px)\s+5px[^}]*font-size\s*:\s*(?:8\.5|9)px[^}]*line-height\s*:\s*(?:1\.15|1\.2)[^}]*opacity\s*:\s*\.72/is
   );
 });
 

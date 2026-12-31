@@ -1614,8 +1614,9 @@ function ensureDetailedDesktopT30Styles(doc) {
   st.textContent = [
     '[data-existing-feedback="true"][hidden],[data-quote-lookup-box="true"][hidden],[data-saved-success="true"][hidden],.ops-do-svc-metric-bridge[hidden],[data-customer-picker][hidden]{display:none!important}',
     '.ops-do-topbar{display:flex;flex-direction:column;align-items:stretch;gap:6px;margin-bottom:6px}',
-    '.ops-do-header-top{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%}',
-    '.ops-do-header-left{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}',
+    '.ops-do-header-top{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;width:100%}',
+    '.ops-do-header-left{display:flex;flex-direction:row;align-items:center;flex-wrap:nowrap;gap:8px;min-width:0}',
+    '.ops-do-topbar .ops-do-title{white-space:nowrap;font-size:19px;line-height:1.2;margin:0}',
     '.ops-do-controls-bar{display:flex;flex-direction:column;gap:6px;margin-bottom:6px;width:100%}',
     '.ops-do-topbar .ops-do-internal-code-card{background:transparent;border:0;box-shadow:none;padding:0;margin:0;width:100%}',
     '.ops-do-topbar .ops-do-internal-code-card>[data-existing-order-box="true"]{background:transparent;border:0;padding:0;gap:6px}',

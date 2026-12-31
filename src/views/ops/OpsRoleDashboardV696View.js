@@ -2534,6 +2534,13 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
     left.append(title, sub);
 
     const right = el(doc, 'div', 'ops-r696-header-right');
+    const liveSlot = el(doc, 'span', 'ops-r696-live-slot');
+    liveSlot.setAttribute('data-ops-live-pill-slot', '1');
+    if (typeof ctx.renderLiveStatusPill === 'function') {
+      const initialPill = ctx.renderLiveStatusPill({ alignRight: false });
+      if (initialPill) liveSlot.appendChild(initialPill);
+    }
+    right.appendChild(liveSlot);
     const upd = el(doc, 'span', 'ops-r696-updated', `Cập nhật ${formatVnTime(lastUpdatedMs)}`);
     upd.setAttribute('data-dash-updated-at', 'true');
     right.appendChild(upd);
@@ -4532,6 +4539,9 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
       renderSalesView();
     } else {
       renderFounderManagerView();
+    }
+    if (typeof ctx.syncLiveStatusPill === 'function') {
+      ctx.syncLiveStatusPill();
     }
   }
 
