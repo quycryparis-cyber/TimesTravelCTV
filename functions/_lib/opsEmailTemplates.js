@@ -251,13 +251,191 @@ function buildEntitlementsSummary(item = {}) {
   return scrubCustomerEmailForbiddenContent(String(raw || ''));
 }
 
-function buildCheckInOutTimeSummary(item = {}) {
-  const ciTime = scrubCustomerEmailForbiddenContent(item.checkInTime || '');
-  const coTime = scrubCustomerEmailForbiddenContent(item.checkOutTime || '');
-  if (ciTime && coTime) return `Nhận ${ciTime} · Trả ${coTime}`;
-  if (ciTime) return `Nhận ${ciTime}`;
-  if (coTime) return `Trả ${coTime}`;
-  return '';
+export const DEFAULT_SPECIAL_REQUEST_DISCLAIMER = 'Các yêu cầu đặc biệt được ghi nhận và sẽ đáp ứng tuỳ tình trạng phòng.';
+
+const INTERNAL_PHONE_LABEL_HINT_RE = /\b(?:sales|ctv|zalo|n[oộ]i\s*b[oộ]|kh[aá]ch\s*h[aà]ng|net|unc|commission|hoa\s*h[oồ]ng)\b/iu;
+
+function normalizePhoneDigits(raw) {
+  const digits = String(raw || '').replace(/[^\d]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('84') && digits.length >= 10 && digits.length <= 12) {
+    return `0${digits.slice(2)}`;
+  }
+  return digits;
+}
+
+function collectPhoneDigitsFromText(raw) {
+  const out = [];
+  const text = String(raw || '');
+  if (!text) return out;
+  const matches = text.match(/(?:\+?\d[\d\s.\-()]{6,18}\d)/g) || [];
+  for (const m of matches) {
+    const d = normalizePhoneDigits(m);
+    if (d.length >= 8 && d.length <= 15) out.push(d);
+  }
+  return out;
+}
+
+/**
+ * v6.11.77 (M21): Sanitize customer-facing display overrides with Allowlist + Anti-Leak Blocklist.
+ * Ensures verified public hotel hotlines survive phone scrubbing while Sales/guest/CTV/internal
+ * phones, NET prices, UNC, and accounting notes are NEVER leaked!
+ */
+export function sanitizeCustomerDisplayOverrides(rawOverrides = {}, guardCtx = {}) {
+  const src = rawOverrides && typeof rawOverrides === 'object' ? rawOverrides : {};
+  const ctx = guardCtx && typeof guardCtx === 'object' ? guardCtx : {};
+  const order = ctx.order && typeof ctx.order === 'object' ? ctx.order : {};
+  const item = ctx.item && typeof ctx.item === 'object' ? ctx.item : {};
+  const supplier = ctx.supplier && typeof ctx.supplier === 'object' ? ctx.supplier : {};
+  const vaultHotel = ctx.vaultHotel && typeof ctx.vaultHotel === 'object' ? ctx.vaultHotel : {};
+  const scrubOpts = { accountingNote: String(ctx.accountingNote || order.accountingNote || '') };
+
+  // 1) Collect verified public hotel phone Allowlist digits
+  const allowedDigits = new Set();
+  const addAllowed = (val) => {
+    if (!val) return;
+    if (Array.isArray(val)) {
+      for (const v of val) addAllowed(v);
+      return;
+    }
+    for (const d of collectPhoneDigitsFromText(val)) allowedDigits.add(d);
+  };
+  addAllowed(ctx.allowedPublicPhones);
+  addAllowed(vaultHotel.hotline);
+  addAllowed(vaultHotel.publicHotelPhone);
+  addAllowed(supplier.publicHotelPhone);
+  addAllowed(supplier.hotelPublicPhone);
+  addAllowed(item.hotelPublicPhone);
+  addAllowed(item.publicHotelPhone);
+  addAllowed(item.hotelHotline);
+  addAllowed(order.hotelPublicPhone);
+
+  // 2) Collect Anti-Leak Blocklist digits (Sales, Staff Directory, Guest, CTV, internal booking rep phone)
+  const blockedDigits = new Set();
+  const addBlocked = (val) => {
+    if (!val) return;
+    if (Array.isArray(val)) {
+      for (const v of val) {
+        if (v && typeof v === 'object') {
+          addBlocked(v.phone);
+          addBlocked(v.hotline);
+          addBlocked(v.zalo);
+          addBlocked(v.mobile);
+          addBlocked(v.phoneNumber);
+        } else {
+          addBlocked(v);
+        }
+      }
+      return;
+    }
+    for (const d of collectPhoneDigitsFromText(val)) {
+      blockedDigits.add(d);
+    }
+  };
+  addBlocked(ctx.blockedPhones);
+  addBlocked(ctx.staffPhones);
+  addBlocked(ctx.staffDirectory);
+  addBlocked(order.guestPhone);
+  addBlocked(order.phone);
+  addBlocked(order.ctvPhone);
+  addBlocked(order.salesPhone);
+  addBlocked(order.operatorPhone);
+  addBlocked(item.guestPhone);
+  addBlocked(item.salesPhone);
+  // ops_suppliers.phone / phoneRawText often holds internal booking-rep mobile:
+  // block unless explicitly verified as the hotel's public hotline in allowedDigits!
+  for (const supInternal of [supplier.phone, supplier.phoneRawText]) {
+    for (const d of collectPhoneDigitsFromText(supInternal)) {
+      if (!allowedDigits.has(d)) blockedDigits.add(d);
+    }
+  }
+
+  const sanitizePublicHotelPhone = (rawPhone) => {
+    const rawStr = String(rawPhone ?? '').replace(/[\r\n]+/g, ' ').trim();
+    if (!rawStr) return '';
+    if (FORBIDDEN_LINE_RE.test(rawStr) || FORBIDDEN_INLINE_LINE_RE.test(rawStr)) return '';
+    if (INTERNAL_PHONE_LABEL_HINT_RE.test(rawStr)) return '';
+    if (INTERNAL_VOUCHER_TOKEN_RE.test(rawStr)) return '';
+    const cleaned = rawStr
+      .replace(/[^0-9+\-.\s()]/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    const digits = normalizePhoneDigits(cleaned);
+    if (!digits || digits.length < 8 || digits.length > 15) return '';
+    // Anti-Leak Blocklist ALWAYS wins!
+    if (blockedDigits.has(digits)) return '';
+    if (ctx.strictAllowlist === true && allowedDigits.size > 0 && !allowedDigits.has(digits)) {
+      return '';
+    }
+    return cleaned;
+  };
+
+  const out = {};
+  const singleLineTextKeys = [
+    'guestRepName',
+    'supplierName',
+    'hotelAddress',
+    'code',
+    'stayDatesText',
+    'roomInfoText',
+    'guestCountText',
+    'entitlementsText',
+    'greeting',
+    'transferContent',
+    'checkInTime',
+    'checkOutTime',
+    'closingWish',
+    'destination',
+    'region'
+  ];
+  for (const key of singleLineTextKeys) {
+    if (src[key] !== undefined && src[key] !== null) {
+      const cleaned = key === 'guestRepName'
+        ? scrubGuestNameForCustomerEmail(src[key])
+        : scrubCustomerEmailForbiddenContent(String(src[key]), scrubOpts).replace(/[\r\n]+/g, ' ').trim();
+      out[key] = cleaned;
+    }
+  }
+
+  const multiLineTextKeys = ['specialRequestText', 'editableIntro', 'customIntro', 'footerNote'];
+  for (const key of multiLineTextKeys) {
+    if (src[key] !== undefined && src[key] !== null) {
+      out[key] = scrubCustomerEmailForbiddenContent(String(src[key]), scrubOpts);
+    }
+  }
+
+  if (src.hotelPublicPhone !== undefined || src.publicHotelPhone !== undefined) {
+    const rawPh = src.hotelPublicPhone !== undefined ? src.hotelPublicPhone : src.publicHotelPhone;
+    out.hotelPublicPhone = sanitizePublicHotelPhone(rawPh);
+  }
+
+  if (src.paymentAmountVnd !== undefined && src.paymentAmountVnd !== null && String(src.paymentAmountVnd).trim() !== '') {
+    const n = Number(String(src.paymentAmountVnd).replace(/[^\d.-]/g, ''));
+    if (Number.isFinite(n) && n >= 0) {
+      out.paymentAmountVnd = Math.round(n);
+    }
+  }
+
+  return out;
+}
+
+function formatCheckInTimeInline(rawTime) {
+  const s = String(rawTime || '').replace(/[\r\n]+/g, ' ').trim();
+  if (!s) return '';
+  if (/^(?:t[ừu]|sau|nh[ậa]n)/iu.test(s)) return s;
+  return `Từ ${s}`;
+}
+
+function formatCheckOutTimeInline(rawTime) {
+  const s = String(rawTime || '').replace(/[\r\n]+/g, ' ').trim();
+  if (!s) return '';
+  if (/^(?:tr[ưu][ớo]c|tr[ảa])/iu.test(s)) return s;
+  return `Trước ${s}`;
+}
+
+function buildDateSubline(weekdayVi, inlineTimeText) {
+  const parts = [String(weekdayVi || '').trim(), String(inlineTimeText || '').trim()].filter(Boolean);
+  return parts.join(' · ');
 }
 
 function buildSpecialRequestText(item = {}, order = {}) {
@@ -267,7 +445,54 @@ function buildSpecialRequestText(item = {}, order = {}) {
     ?? order.verifiedSpecialRequest
     ?? order.specialRequest
     ?? '';
-  return scrubCustomerEmailForbiddenContent(String(raw || ''), { accountingNote: order?.accountingNote || '' });
+  const cleaned = scrubCustomerEmailForbiddenContent(String(raw || ''), { accountingNote: order?.accountingNote || '' });
+  if (!cleaned) return DEFAULT_SPECIAL_REQUEST_DISCLAIMER;
+  if (/t[uùỳy]\s*t[ìi]nh\s*tr[ạa]ng\s*ph[òo]ng/iu.test(cleaned)) return cleaned;
+  return `${cleaned}\n${DEFAULT_SPECIAL_REQUEST_DISCLAIMER}`;
+}
+
+const PIN_ICON_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#6B7280" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-2px;margin-right:5px;" aria-hidden="true"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>';
+const PHONE_ICON_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#6B7280" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-2px;margin-right:5px;" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>';
+
+function resolveDynamicClosingWish({
+  explicitWish = '',
+  explicitDestination = '',
+  renderedItems = [],
+  order = {},
+  supplier = null,
+  vaultHotel = null,
+  scrubOpts = {}
+} = {}) {
+  const customWish = scrubCustomerEmailForbiddenContent(String(explicitWish || ''), scrubOpts).replace(/[\r\n]+/g, ' ').trim();
+  if (customWish) return customWish;
+
+  const regionMap = new Map();
+  const addRegion = (raw) => {
+    const clean = scrubCustomerEmailForbiddenContent(String(raw || ''), scrubOpts).replace(/[\r\n]+/g, ' ').trim();
+    if (!clean) return;
+    const normKey = clean.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    if (!regionMap.has(normKey)) regionMap.set(normKey, clean);
+  };
+
+  if (renderedItems.length > 0) {
+    for (const it of renderedItems) {
+      const itRegion = it?.hotelRegion
+        || it?.supplierRegion
+        || it?.region
+        || it?.province
+        || it?.destination
+        || (renderedItems.length === 1 ? (supplier?.region || supplier?.area || vaultHotel?.province) : '');
+      addRegion(itRegion);
+    }
+  }
+  if (regionMap.size === 0) {
+    addRegion(explicitDestination || supplier?.region || supplier?.area || vaultHotel?.province || order?.destination || order?.region);
+  }
+  if (regionMap.size === 1) {
+    const [onlyRegion] = Array.from(regionMap.values());
+    return `Chúc anh/chị có một kỳ nghỉ trọn vẹn tại ${onlyRegion}!`;
+  }
+  return 'Chúc anh/chị có một kỳ nghỉ trọn vẹn!';
 }
 
 function renderDetailRowHtml(label, value, { valueColor = '#111827', valueWeight = '600', isLast = false } = {}) {
@@ -325,68 +550,67 @@ export function buildCustomerConfirmationEmail({
   editableIntro = '',
   customNote = '',
   destination = '',
-  displayOverrides = null
+  displayOverrides = null,
+  supplier = null,
+  vaultHotel = null,
+  guardCtx = null,
+  showAllItems = false
 } = {}) {
+  const activeItemsList = Array.isArray(items)
+    ? items.filter((it) => it && typeof it === 'object' && String(it.itemStatus || it.status || '').toLowerCase() !== 'cancelled')
+    : [];
   const activeItem = targetItem
-    || (Array.isArray(items) && items.find((it) => it && it.itemStatus !== 'cancelled'))
+    || activeItemsList[0]
     || (Array.isArray(items) && items[0])
     || {};
+  const renderedItems = (!targetItem || showAllItems === true) && activeItemsList.length > 1
+    ? activeItemsList
+    : [activeItem];
 
-  const ov = displayOverrides && typeof displayOverrides === 'object' ? displayOverrides : {};
+  const effectiveGuardCtx = {
+    ...(guardCtx && typeof guardCtx === 'object' ? guardCtx : {}),
+    order,
+    item: activeItem,
+    items: renderedItems,
+    supplier: supplier || guardCtx?.supplier || null,
+    vaultHotel: vaultHotel || guardCtx?.vaultHotel || null,
+    accountingNote: order?.accountingNote || ''
+  };
+  const ov = sanitizeCustomerDisplayOverrides(displayOverrides || {}, effectiveGuardCtx);
+  const rawOv = displayOverrides && typeof displayOverrides === 'object' ? displayOverrides : {};
   const scrubOpts = { accountingNote: order?.accountingNote || '' };
 
   const orderCode = String(order.orderCode || activeItem.orderCode || '').trim().toUpperCase();
-  const rawOverrideCode = ov.code !== undefined ? String(ov.code ?? '').trim() : null;
-  const resolvedRawCode = rawOverrideCode !== null
-    ? scrubCustomerEmailForbiddenContent(rawOverrideCode, scrubOpts).replace(/[\r\n]+/g, ' ').trim()
+  const hasExplicitCodeOverride = rawOv.code !== undefined;
+  const resolvedRawCode = hasExplicitCodeOverride
+    ? String(ov.code || '').trim()
     : resolveTemplateSupplierCode(activeItem, order);
   const supplierCodeRef = String(resolvedRawCode || '').trim().toUpperCase();
-  const hasConfirmedCode = Boolean(supplierCodeRef);
+  const hasConfirmedCode = renderedItems.length > 1
+    ? renderedItems.some((it) => Boolean(resolveTemplateSupplierCode(it, order)))
+    : Boolean(supplierCodeRef);
 
-  const rawGuestSource = ov.guestRepName !== undefined && String(ov.guestRepName).trim() !== ''
+  const rawGuestSource = rawOv.guestRepName !== undefined && String(ov.guestRepName || '').trim() !== ''
     ? ov.guestRepName
     : (order.guestRepName || activeItem.guestRepName || '');
   const guestName = scrubGuestNameForCustomerEmail(rawGuestSource);
 
-  const rawSupplierSource = ov.supplierName !== undefined && String(ov.supplierName).trim() !== ''
+  const rawSupplierSource = rawOv.supplierName !== undefined && String(ov.supplierName || '').trim() !== ''
     ? ov.supplierName
     : (activeItem.supplierName || activeItem.title || order.primaryServiceName || 'Dịch vụ Times Travel');
   const supplierName = scrubCustomerEmailForbiddenContent(rawSupplierSource, scrubOpts) || 'Dịch vụ Times Travel';
 
   const checkInInfo = parseIsoDateInfo(activeItem.checkIn || order.checkIn || '');
   const checkOutInfo = parseIsoDateInfo(activeItem.checkOut || order.checkOut || '');
-  const nights = computeNightsCount(checkInInfo, checkOutInfo, activeItem);
 
-  const customStayDatesText = ov.stayDatesText !== undefined && String(ov.stayDatesText).trim() !== ''
-    ? scrubCustomerEmailForbiddenContent(String(ov.stayDatesText), scrubOpts).replace(/[\r\n]+/g, ' ').trim()
-    : '';
-  const customRoomInfoText = ov.roomInfoText !== undefined && String(ov.roomInfoText).trim() !== ''
-    ? scrubCustomerEmailForbiddenContent(String(ov.roomInfoText), scrubOpts).replace(/[\r\n]+/g, ' ').trim()
-    : '';
-
-  const roomSummary = customRoomInfoText || buildRoomSummary(activeItem);
-  const bedSummary = customRoomInfoText ? '' : buildBedSummary(activeItem);
-  const guestCountSummary = ov.guestCountText !== undefined && String(ov.guestCountText).trim() !== ''
-    ? scrubCustomerEmailForbiddenContent(String(ov.guestCountText), scrubOpts).replace(/[\r\n]+/g, ' ').trim()
-    : buildGuestCountSummary(activeItem);
-  const entitlementsSummary = ov.entitlementsText !== undefined
-    ? scrubCustomerEmailForbiddenContent(String(ov.entitlementsText), scrubOpts).replace(/[\r\n]+/g, ' ').trim()
-    : buildEntitlementsSummary(activeItem);
-  const checkInOutTime = buildCheckInOutTimeSummary(activeItem);
-  const specialRequest = ov.specialRequestText !== undefined
-    ? scrubCustomerEmailForbiddenContent(String(ov.specialRequestText), scrubOpts)
-    : buildSpecialRequestText(activeItem, order);
-
-  const rawPaymentAmount = ov.paymentAmountVnd !== undefined && ov.paymentAmountVnd !== null && String(ov.paymentAmountVnd).trim() !== ''
+  const rawPaymentAmount = ov.paymentAmountVnd !== undefined
     ? Number(ov.paymentAmountVnd)
     : Number(requestedAmount);
   const paymentAmount = Math.max(0, Math.round(rawPaymentAmount || 0));
   const showPaymentBlock = Boolean(includePayment && paymentAmount > 0);
   const showInlineQr = Boolean(showPaymentBlock && includeQr === true && qrVerified === true && String(qrCid || '').trim());
 
-  const cleanTransferContent = ov.transferContent !== undefined && String(ov.transferContent).trim() !== ''
-    ? scrubCustomerEmailForbiddenContent(String(ov.transferContent), scrubOpts).replace(/[\r\n]+/g, ' ').trim()
-    : '';
+  const cleanTransferContent = ov.transferContent ? String(ov.transferContent).trim() : '';
   const transferContent = cleanTransferContent || orderCode;
 
   const cleanIntro = scrubCustomerEmailForbiddenContent(
@@ -394,7 +618,7 @@ export function buildCustomerConfirmationEmail({
     scrubOpts
   );
   const cleanCustomNote = scrubCustomerEmailForbiddenContent(
-    ov.footerNote !== undefined ? ov.footerNote : (customNote || ''),
+    rawOv.footerNote !== undefined ? (ov.footerNote || '') : (customNote || ''),
     scrubOpts
   );
 
@@ -407,108 +631,213 @@ export function buildCustomerConfirmationEmail({
     ? 'Xác nhận đặt phòng'
     : 'Thông tin đặt phòng';
 
-  const cleanCustomGreeting = ov.greeting !== undefined && String(ov.greeting).trim() !== ''
-    ? scrubCustomerEmailForbiddenContent(String(ov.greeting), scrubOpts).replace(/[\r\n]+/g, ' ').trim()
-    : '';
-  const greetingLine = cleanCustomGreeting || (guestName
+  const greetingLine = ov.greeting || (guestName
     ? `Kính gửi anh/chị ${guestName},`
     : 'Kính gửi anh/chị,');
 
-  const cleanDestination = scrubCustomerEmailForbiddenContent(destination || activeItem.destination || order.destination || '');
-  const closingWish = cleanDestination
-    ? `Chúc anh/chị có một kỳ nghỉ trọn vẹn tại ${cleanDestination}!`
-    : 'Chúc anh/chị có một kỳ nghỉ trọn vẹn!';
+  const closingWish = resolveDynamicClosingWish({
+    explicitWish: ov.closingWish || '',
+    explicitDestination: ov.destination || ov.region || destination || '',
+    renderedItems,
+    order,
+    supplier: supplier || effectiveGuardCtx.supplier,
+    vaultHotel: vaultHotel || effectiveGuardCtx.vaultHotel,
+    scrubOpts
+  });
 
   const bankDisplayName = 'MB Bank · Chi nhánh Việt Trì';
   const accountNo = OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNo || OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNumber || '9991995119999';
   const accountName = OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountName || 'CTY TNHH TIMES TRAVEL VIET NAM';
 
-  // Detail rows
-  const detailRows = [];
-  if (guestName) detailRows.push({ label: 'Khách nhận phòng', value: guestName });
-  if (roomSummary) detailRows.push({ label: 'Hạng phòng', value: roomSummary });
-  if (bedSummary) detailRows.push({ label: 'Loại giường', value: bedSummary });
-  if (guestCountSummary) detailRows.push({ label: 'Số khách', value: guestCountSummary });
-  if (entitlementsSummary) detailRows.push({ label: 'Đã bao gồm', value: entitlementsSummary });
-  if (checkInOutTime) detailRows.push({ label: 'Giờ nhận / trả phòng', value: checkInOutTime });
+  const specialRequest = rawOv.specialRequestText !== undefined
+    ? String(ov.specialRequestText || '')
+    : buildSpecialRequestText(activeItem, order);
 
-  const detailRowsHtml = detailRows.length > 0
-    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;margin-top:10px;">${detailRows
-      .map((r, idx) => renderDetailRowHtml(r.label, r.value, { isLast: idx === detailRows.length - 1 }))
-      .join('')}</table>`
-    : '';
+  const buildHotelBlock = (it, idx) => {
+    const isPrimary = idx === 0;
+    const itSup = isPrimary ? (supplier || effectiveGuardCtx.supplier) : (it?.supplier || null);
+    const itVault = isPrimary ? (vaultHotel || effectiveGuardCtx.vaultHotel) : (it?.vaultHotel || null);
 
-  // Confirmation card (Top dark banner + Bottom #EEF6F2 3-col date strip)
-  const cardTopBg = hasConfirmedCode ? '#174A3B' : '#475569';
-  const cardTopLabel = hasConfirmedCode ? 'Mã xác nhận phòng' : 'Mã đơn tham chiếu';
-  const cardTopCode = hasConfirmedCode ? supplierCodeRef : (orderCode || 'Đang chờ xác nhận');
-  const cardTopBadge = hasConfirmedCode ? '✓ Đã xác nhận' : 'Đang chờ xác nhận';
-  const cardTopBadgeColor = hasConfirmedCode ? '#D1FAE5' : '#E2E8F0';
-  const cardTopSubColor = hasConfirmedCode ? '#B7DCD0' : '#CBD5E1';
+    const blockSupplierName = (isPrimary && rawOv.supplierName !== undefined && String(ov.supplierName || '').trim() !== '')
+      ? ov.supplierName
+      : (scrubCustomerEmailForbiddenContent(it?.supplierName || it?.title || (isPrimary ? order.primaryServiceName : '') || 'Dịch vụ Times Travel', scrubOpts) || 'Dịch vụ Times Travel');
 
-  const hasDateStrip = Boolean(customStayDatesText || checkInInfo.ddmmyyyy || checkOutInfo.ddmmyyyy);
-  const dateStripHtml = customStayDatesText
-    ? [
-      '<tr>',
-      '<td style="background:#EEF6F2;padding:13px 18px;border-radius:0 0 10px 10px;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;">',
-      '<div style="font-size:11px;line-height:1.4;color:#6B7280;">Nhận phòng / Trả phòng</div>',
-      `<div style="font-size:14px;line-height:1.4;font-weight:700;color:#134E3A;margin-top:3px;">${escapeHtml(customStayDatesText)}</div>`,
-      '</td>',
-      '</tr>'
-    ].join('')
-    : (hasDateStrip
+    const rawAddr = (isPrimary && rawOv.hotelAddress !== undefined)
+      ? ov.hotelAddress
+      : (it?.hotelAddress || it?.supplierAddress || it?.address || itSup?.address || itVault?.address || (isPrimary ? order.hotelAddress : '') || '');
+    const hotelAddress = scrubCustomerEmailForbiddenContent(String(rawAddr || ''), scrubOpts).replace(/[\r\n]+/g, ' ').trim();
+
+    const rawPublicPhone = (isPrimary && (rawOv.hotelPublicPhone !== undefined || rawOv.publicHotelPhone !== undefined))
+      ? ov.hotelPublicPhone
+      : (it?.hotelPublicPhone || it?.publicHotelPhone || it?.hotelHotline || itSup?.publicHotelPhone || itSup?.hotelPublicPhone || itVault?.hotline || (isPrimary ? order.hotelPublicPhone : '') || '');
+    const phoneSanitized = sanitizeCustomerDisplayOverrides(
+      { hotelPublicPhone: rawPublicPhone },
+      { ...effectiveGuardCtx, item: it, supplier: itSup || {}, vaultHotel: itVault || {} }
+    );
+    const hotelPublicPhone = phoneSanitized.hotelPublicPhone || '';
+
+    const blockCode = (isPrimary && hasExplicitCodeOverride)
+      ? String(ov.code || '').trim().toUpperCase()
+      : resolveTemplateSupplierCode(it, renderedItems.length === 1 ? order : {}).toUpperCase();
+    const blockHasCode = Boolean(blockCode);
+
+    const itCiInfo = parseIsoDateInfo(it?.checkIn || (isPrimary ? order.checkIn : '') || '');
+    const itCoInfo = parseIsoDateInfo(it?.checkOut || (isPrimary ? order.checkOut : '') || '');
+    const itNights = computeNightsCount(itCiInfo, itCoInfo, it);
+
+    // STRICT NO-GUESS: Only render check-in / check-out time when verified or explicitly entered by Sales!
+    const verifiedCiTime = (isPrimary && rawOv.checkInTime !== undefined)
+      ? String(ov.checkInTime || '').trim()
+      : scrubCustomerEmailForbiddenContent(String(it?.checkInTime || itSup?.checkInTime || ''), scrubOpts).replace(/[\r\n]+/g, ' ').trim();
+    const verifiedCoTime = (isPrimary && rawOv.checkOutTime !== undefined)
+      ? String(ov.checkOutTime || '').trim()
+      : scrubCustomerEmailForbiddenContent(String(it?.checkOutTime || itSup?.checkOutTime || ''), scrubOpts).replace(/[\r\n]+/g, ' ').trim();
+
+    const ciSubline = buildDateSubline(itCiInfo.weekdayVi, formatCheckInTimeInline(verifiedCiTime));
+    const coSubline = buildDateSubline(itCoInfo.weekdayVi, formatCheckOutTimeInline(verifiedCoTime));
+
+    const customStayDatesText = (isPrimary && ov.stayDatesText) ? String(ov.stayDatesText).trim() : '';
+    const customRoomInfoText = (isPrimary && ov.roomInfoText) ? String(ov.roomInfoText).trim() : '';
+    const roomSummary = customRoomInfoText || buildRoomSummary(it);
+    const bedSummary = customRoomInfoText ? '' : buildBedSummary(it);
+    const guestCountSummary = (isPrimary && ov.guestCountText)
+      ? String(ov.guestCountText).trim()
+      : buildGuestCountSummary(it);
+    const entitlementsSummary = (isPrimary && rawOv.entitlementsText !== undefined)
+      ? String(ov.entitlementsText || '').trim()
+      : buildEntitlementsSummary(it);
+
+    const detailRows = [];
+    if (guestName) detailRows.push({ label: 'Khách nhận phòng', value: guestName });
+    if (roomSummary) detailRows.push({ label: 'Hạng phòng', value: roomSummary });
+    if (bedSummary) detailRows.push({ label: 'Loại giường', value: bedSummary });
+    if (guestCountSummary) detailRows.push({ label: 'Số khách', value: guestCountSummary });
+    if (entitlementsSummary) detailRows.push({ label: 'Đã bao gồm', value: entitlementsSummary });
+
+    const detailRowsHtml = detailRows.length > 0
+      ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;margin-top:10px;">${detailRows
+        .map((r, rIdx) => renderDetailRowHtml(r.label, r.value, { isLast: rIdx === detailRows.length - 1 }))
+        .join('')}</table>`
+      : '';
+
+    const cardTopBg = blockHasCode ? '#174A3B' : '#475569';
+    const cardTopLabel = blockHasCode ? 'Mã xác nhận phòng' : 'Mã đơn tham chiếu';
+    const cardTopCode = blockHasCode ? blockCode : (orderCode || 'Đang chờ xác nhận');
+    const cardTopBadge = blockHasCode ? '✓ Đã xác nhận' : 'Đang chờ xác nhận';
+    const cardTopBadgeColor = blockHasCode ? '#D1FAE5' : '#E2E8F0';
+    const cardTopSubColor = blockHasCode ? '#B7DCD0' : '#CBD5E1';
+
+    const hasDateStrip = Boolean(customStayDatesText || itCiInfo.ddmmyyyy || itCoInfo.ddmmyyyy);
+    const dateStripHtml = customStayDatesText
       ? [
         '<tr>',
-        '<td style="background:#EEF6F2;padding:14px 18px;border-radius:0 0 10px 10px;">',
-        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">',
-        '<tr>',
-        '<td valign="top" style="width:38%;text-align:left;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;">',
-        '<div style="font-size:11px;line-height:1.4;color:#6B7280;">Nhận phòng</div>',
-        `<div style="font-size:15px;line-height:1.35;font-weight:700;color:#134E3A;margin-top:2px;">${escapeHtml(checkInInfo.ddmmyyyy || '—')}</div>`,
-        `<div style="font-size:11px;line-height:1.4;color:#6B7280;margin-top:2px;">${escapeHtml(checkInInfo.weekdayVi)}</div>`,
-        '</td>',
-        '<td valign="middle" align="center" style="width:24%;text-align:center;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;">',
-        `<div style="font-size:11px;line-height:1.3;color:#4B5563;">${nights > 0 ? `${nights} đêm` : ''}</div>`,
-        '<div style="font-size:16px;line-height:1.2;color:#4B5563;margin-top:2px;">⟶</div>',
-        '</td>',
-        '<td valign="top" align="right" style="width:38%;text-align:right;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;">',
-        '<div style="font-size:11px;line-height:1.4;color:#6B7280;">Trả phòng</div>',
-        `<div style="font-size:15px;line-height:1.35;font-weight:700;color:#134E3A;margin-top:2px;">${escapeHtml(checkOutInfo.ddmmyyyy || '—')}</div>`,
-        `<div style="font-size:11px;line-height:1.4;color:#6B7280;margin-top:2px;">${escapeHtml(checkOutInfo.weekdayVi)}</div>`,
-        '</td>',
-        '</tr>',
-        '</table>',
+        '<td style="background:#EEF6F2;padding:13px 18px;border-radius:0 0 10px 10px;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;">',
+        '<div style="font-size:11px;line-height:1.4;color:#6B7280;">Nhận phòng / Trả phòng</div>',
+        `<div style="font-size:14px;line-height:1.4;font-weight:700;color:#134E3A;margin-top:3px;">${escapeHtml(customStayDatesText)}</div>`,
         '</td>',
         '</tr>'
       ].join('')
-      : '');
+      : (hasDateStrip
+        ? [
+          '<tr>',
+          '<td style="background:#EEF6F2;padding:14px 18px;border-radius:0 0 10px 10px;">',
+          '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">',
+          '<tr>',
+          '<td valign="top" style="width:38%;text-align:left;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;">',
+          '<div style="font-size:11px;line-height:1.4;color:#6B7280;">Nhận phòng</div>',
+          `<div style="font-size:15px;line-height:1.35;font-weight:700;color:#134E3A;margin-top:2px;">${escapeHtml(itCiInfo.ddmmyyyy || '—')}</div>`,
+          `<div style="font-size:11px;line-height:1.4;color:#6B7280;margin-top:2px;">${escapeHtml(ciSubline)}</div>`,
+          '</td>',
+          '<td valign="middle" align="center" style="width:24%;text-align:center;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;">',
+          `<div style="font-size:11px;line-height:1.3;color:#4B5563;">${itNights > 0 ? `${itNights} đêm` : ''}</div>`,
+          '<div style="font-size:16px;line-height:1.2;color:#4B5563;margin-top:2px;">⟶</div>',
+          '</td>',
+          '<td valign="top" align="right" style="width:38%;text-align:right;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;">',
+          '<div style="font-size:11px;line-height:1.4;color:#6B7280;">Trả phòng</div>',
+          `<div style="font-size:15px;line-height:1.35;font-weight:700;color:#134E3A;margin-top:2px;">${escapeHtml(itCoInfo.ddmmyyyy || '—')}</div>`,
+          `<div style="font-size:11px;line-height:1.4;color:#6B7280;margin-top:2px;">${escapeHtml(coSubline)}</div>`,
+          '</td>',
+          '</tr>',
+          '</table>',
+          '</td>',
+          '</tr>'
+        ].join('')
+        : '');
 
-  const confirmationCardHtml = [
-    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:separate;border-spacing:0;border-radius:10px;overflow:hidden;margin-top:12px;">',
-    '<tr>',
-    `<td style="background:${cardTopBg};padding:16px 18px;border-radius:${hasDateStrip ? '10px 10px 0 0' : '10px'};">`,
-    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">',
-    '<tr>',
-    '<td valign="middle" style="font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;">',
-    `<div style="font-size:11px;line-height:1.4;color:${cardTopSubColor};">${escapeHtml(cardTopLabel)}</div>`,
-    `<div style="font-size:22px;line-height:1.25;font-weight:700;letter-spacing:0.6px;color:#FFFFFF;margin-top:3px;word-break:break-word;">${escapeHtml(cardTopCode)}</div>`,
-    '</td>',
-    `<td valign="middle" align="right" style="text-align:right;white-space:nowrap;padding-left:10px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12px;font-weight:600;color:${cardTopBadgeColor};">${escapeHtml(cardTopBadge)}</td>`,
-    '</tr>',
-    '</table>',
-    '</td>',
-    '</tr>',
-    dateStripHtml,
-    '</table>'
-  ].join('');
+    const confirmationCardHtml = [
+      '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:separate;border-spacing:0;border-radius:10px;overflow:hidden;margin-top:10px;">',
+      '<tr>',
+      `<td style="background:${cardTopBg};padding:16px 18px;border-radius:${hasDateStrip ? '10px 10px 0 0' : '10px'};">`,
+      '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">',
+      '<tr>',
+      '<td valign="middle" style="font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;">',
+      `<div style="font-size:11px;line-height:1.4;color:${cardTopSubColor};">${escapeHtml(cardTopLabel)}</div>`,
+      `<div style="font-size:22px;line-height:1.25;font-weight:700;letter-spacing:0.6px;color:#FFFFFF;margin-top:3px;word-break:break-word;">${escapeHtml(cardTopCode)}</div>`,
+      '</td>',
+      `<td valign="middle" align="right" style="text-align:right;white-space:nowrap;padding-left:10px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12px;font-weight:600;color:${cardTopBadgeColor};">${escapeHtml(cardTopBadge)}</td>`,
+      '</tr>',
+      '</table>',
+      '</td>',
+      '</tr>',
+      dateStripHtml,
+      '</table>'
+    ].join('');
 
-  // Optional amber callout box for verified special requests
+    const hotelMetaLinesHtml = [
+      hotelAddress
+        ? `<div style="margin:3px 0 0 0;font-size:12.5px;line-height:1.45;color:#6B7280;">${PIN_ICON_SVG}<span>${escapeHtml(hotelAddress)}</span></div>`
+        : '',
+      hotelPublicPhone
+        ? `<div style="margin:2px 0 0 0;font-size:12.5px;line-height:1.45;color:#6B7280;">${PHONE_ICON_SVG}<span>${escapeHtml(hotelPublicPhone)}</span></div>`
+        : ''
+    ].filter(Boolean).join('');
+
+    const blockWrapperStyle = idx > 0 ? 'margin-top:20px;padding-top:18px;border-top:1px solid #E5E7EB;' : '';
+    const blockHtml = [
+      `<div style="${blockWrapperStyle}">`,
+      `<div style="margin:0 0 2px 0;font-size:18px;line-height:1.35;font-weight:700;color:#134E3A;">${escapeHtml(blockSupplierName)}</div>`,
+      hotelMetaLinesHtml,
+      confirmationCardHtml,
+      detailRowsHtml,
+      '</div>'
+    ].join('');
+
+    const blockPlainLines = [blockSupplierName];
+    if (hotelAddress) blockPlainLines.push(`Địa chỉ: ${hotelAddress}`);
+    if (hotelPublicPhone) blockPlainLines.push(`Điện thoại khách sạn: ${hotelPublicPhone}`);
+    if (blockHasCode) {
+      blockPlainLines.push(`- Mã xác nhận phòng: ${blockCode} (Đã xác nhận)`);
+    } else {
+      blockPlainLines.push(`- Mã đơn tham chiếu: ${orderCode || 'Đang chờ xác nhận'} (Đang chờ khách sạn xác nhận mã phòng)`);
+    }
+    if (customStayDatesText) {
+      blockPlainLines.push(`- Thời gian lưu trú: ${customStayDatesText}`);
+    } else if (itCiInfo.ddmmyyyy && itCoInfo.ddmmyyyy) {
+      blockPlainLines.push(`- Nhận phòng: ${itCiInfo.ddmmyyyy}${ciSubline ? ` (${ciSubline})` : ''} -> Trả phòng: ${itCoInfo.ddmmyyyy}${coSubline ? ` (${coSubline})` : ''}${itNights > 0 ? ` (${itNights} đêm)` : ''}`);
+    } else if (itCiInfo.ddmmyyyy) {
+      blockPlainLines.push(`- Ngày sử dụng: ${itCiInfo.ddmmyyyy}${ciSubline ? ` (${ciSubline})` : ''}`);
+    }
+    for (const r of detailRows) {
+      blockPlainLines.push(`- ${r.label}: ${r.value}`);
+    }
+
+    return {
+      blockHtml,
+      blockPlainLines,
+      hotelPublicPhone
+    };
+  };
+
+  const renderedBlocks = renderedItems.map((it, idx) => buildHotelBlock(it, idx));
+  const allHotelBlocksHtml = renderedBlocks.map((b) => b.blockHtml).join('');
+
+  // Amber callout box for special requests disclaimer
   const specialRequestHtml = specialRequest
     ? [
       '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;margin-top:14px;">',
       '<tr>',
       '<td style="background:#FEF9EC;border-left:3px solid #D97706;border-radius:4px;padding:11px 14px;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;font-size:13px;line-height:1.5;color:#92400E;">',
-      escapeHtml(specialRequest),
+      escapeHtml(specialRequest).replace(/\n/g, '<br>'),
       '</td>',
       '</tr>',
       '</table>'
@@ -593,17 +922,13 @@ export function buildCustomerConfirmationEmail({
     // Greeting + intro
     `<p style="margin:0 0 6px 0;font-size:14px;line-height:1.55;color:#1F2937;">${escapeHtml(greetingLine)}</p>`,
     `<p style="margin:0 0 18px 0;font-size:14px;line-height:1.55;color:#1F2937;">${escapeHtml(introText).replace(/\n/g, '<br>')}</p>`,
-    // Hotel / Supplier title
-    `<div style="margin:0 0 4px 0;font-size:18px;line-height:1.35;font-weight:700;color:#134E3A;">${escapeHtml(supplierName)}</div>`,
-    // Confirmation Card
-    confirmationCardHtml,
-    // Detail rows
-    detailRowsHtml,
-    // Optional amber callout
+    // Hotel block(s)
+    allHotelBlocksHtml,
+    // Amber special request callout
     specialRequestHtml,
     // Optional custom note
     customNoteHtml,
-    // Optional payment block (17-CHOT)
+    // Optional payment block (17-CHOT / initial-payment)
     paymentSectionHtml,
     // Footer
     '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;margin-top:24px;">',
@@ -625,30 +950,16 @@ export function buildCustomerConfirmationEmail({
     '</html>'
   ].join('');
 
-  // Plain-text mirror (100% consistent & scrubbed)
+  // Plain-text mirror (preserves verified hotel public phone while every other field is already scrubbed!)
   const plainLines = [
     'TIMES TRAVEL · timestravel.vn',
     '',
     headline.toUpperCase(),
     greetingLine,
-    introText,
-    '',
-    supplierName
+    introText
   ];
-  if (hasConfirmedCode) {
-    plainLines.push(`- Mã xác nhận phòng: ${supplierCodeRef} (Đã xác nhận)`);
-  } else {
-    plainLines.push(`- Mã đơn tham chiếu: ${orderCode || 'Đang chờ xác nhận'} (Đang chờ khách sạn xác nhận mã phòng)`);
-  }
-  if (customStayDatesText) {
-    plainLines.push(`- Thời gian lưu trú: ${customStayDatesText}`);
-  } else if (checkInInfo.ddmmyyyy && checkOutInfo.ddmmyyyy) {
-    plainLines.push(`- Nhận phòng: ${checkInInfo.ddmmyyyy} (${checkInInfo.weekdayVi}) -> Trả phòng: ${checkOutInfo.ddmmyyyy} (${checkOutInfo.weekdayVi})${nights > 0 ? ` (${nights} đêm)` : ''}`);
-  } else if (checkInInfo.ddmmyyyy) {
-    plainLines.push(`- Ngày sử dụng: ${checkInInfo.ddmmyyyy} (${checkInInfo.weekdayVi})`);
-  }
-  for (const r of detailRows) {
-    plainLines.push(`- ${r.label}: ${r.value}`);
+  for (const blk of renderedBlocks) {
+    plainLines.push('', ...blk.blockPlainLines);
   }
   if (specialRequest) {
     plainLines.push('', `Lưu ý yêu cầu: ${specialRequest}`);
@@ -690,7 +1001,7 @@ export function buildCustomerConfirmationEmail({
   return {
     subject,
     bodyHtml,
-    bodyText: scrubCustomerEmailForbiddenContent(plainLines.join('\n'), { accountingNote: order.accountingNote }),
+    bodyText: plainLines.join('\n').replace(/\n{3,}/g, '\n\n').trim(),
     templateType: hasConfirmedCode
       ? (showPaymentBlock ? '17-CHOT' : '16-CHOT')
       : (showPaymentBlock ? 'initial-payment' : 'initial-unconfirmed'),
@@ -699,6 +1010,8 @@ export function buildCustomerConfirmationEmail({
     transferContent,
     paymentIncluded: showPaymentBlock,
     paymentAmount: showPaymentBlock ? paymentAmount : 0,
-    qrIncluded: showInlineQr
+    qrIncluded: showInlineQr,
+    closingWish,
+    sanitizedOverrides: ov
   };
 }

@@ -80,7 +80,9 @@ import {
   buildSupplierVoucherEmailLine,
   CRM_CUSTOMER_SOURCE_LABELS,
   getStrictOrderCustomerSourceKey,
-  normalizeOrderCustomerSourcePreserveEmpty
+  normalizeOrderCustomerSourcePreserveEmpty,
+  validateMandatoryCustomerSource,
+  appendSupplierCodeHistory
 } from '../_lib/opsSchema.js';
 import {
   attachSupplierVouchersInTx,
@@ -224,54 +226,51 @@ function enforceOrderCustomerFieldsM02(orderObj = {}) {
 }
 
 /**
- * M35.15 / M35.17: Resolve & validate customerSource on order creation.
- * - From CTV/Web request -> auto 'online_web'
- * - Explicit input -> must be one of the 6 canonical sources (else 400 INVALID_CUSTOMER_SOURCE)
- * - Empty + strictCustomerSource: true -> 400 CUSTOMER_SOURCE_REQUIRED
- * - Empty + legacy compat (no strict flag) -> '' (NEVER fake-assigns 'personal'!)
+ * M18 (v6.11.77): Unconditionally resolve & validate mandatory customerSource on order creation.
+ * - From CTV/Web request (when no explicit customerSource provided) -> auto 'online_web'
+ * - ALL roles (Sales/ADOS/Founder): blank/missing -> 400 CUSTOMER_SOURCE_REQUIRED;
+ *   invalid/legacy ('all', 'outside_web', unknown) -> 400 INVALID_CUSTOMER_SOURCE.
  */
 function resolveOrderCustomerSourceOnCreate(rawBody = {}, headerObj = {}, sourceCtvRequestId = '') {
-  const hasHeaderField = headerObj && Object.prototype.hasOwnProperty.call(headerObj, 'customerSource');
-  const rawInput = hasHeaderField ? headerObj.customerSource : rawBody?.customerSource;
-  const hasExplicitInput = rawInput !== undefined && rawInput !== null && String(rawInput).trim() !== '';
-  const strictFlag = Boolean(
-    rawBody?.strictCustomerSource === true
-    || headerObj?.strictCustomerSource === true
-  );
-  if (hasExplicitInput) {
-    const normKey = getStrictOrderCustomerSourceKey(rawInput);
-    if (!normKey) {
-      return {
-        ok: false,
-        error: 'INVALID_CUSTOMER_SOURCE',
-        message: 'Nguồn khách hàng không hợp lệ. Vui lòng chọn 1 trong 6 nguồn chuẩn.'
-      };
-    }
-    return {
-      ok: true,
-      customerSource: normKey,
-      customerSourceLabel: CRM_CUSTOMER_SOURCE_LABELS[normKey] || ''
-    };
-  }
+  const hasHeaderSrc = headerObj && Object.prototype.hasOwnProperty.call(headerObj, 'customerSource');
+  const hasBodySrc = rawBody && Object.prototype.hasOwnProperty.call(rawBody, 'customerSource');
+  const explicitRaw = hasHeaderSrc
+    ? headerObj.customerSource
+    : (hasBodySrc ? rawBody.customerSource : undefined);
+  const explicitTrim = String(explicitRaw ?? '').trim();
   const rawChannel = String(headerObj?.sourceChannel || rawBody?.sourceChannel || '').trim().toLowerCase();
-  if (sourceCtvRequestId || rawChannel === 'web' || rawChannel === 'online_web') {
+
+  if (!explicitTrim && (sourceCtvRequestId || rawChannel === 'web' || rawChannel === 'online_web')) {
     return {
       ok: true,
       customerSource: 'online_web',
       customerSourceLabel: CRM_CUSTOMER_SOURCE_LABELS.online_web
     };
   }
-  if (strictFlag) {
+
+  const candidateRaw = explicitTrim
+    ? explicitRaw
+    : (
+      (headerObj && Object.prototype.hasOwnProperty.call(headerObj, 'sourceChannel') ? headerObj.sourceChannel : undefined)
+      ?? (rawBody && Object.prototype.hasOwnProperty.call(rawBody, 'sourceChannel') ? rawBody.sourceChannel : undefined)
+      ?? (headerObj && Object.prototype.hasOwnProperty.call(headerObj, 'sourceLabel') ? headerObj.sourceLabel : undefined)
+      ?? (rawBody && Object.prototype.hasOwnProperty.call(rawBody, 'sourceLabel') ? rawBody.sourceLabel : undefined)
+      ?? explicitRaw
+      ?? ''
+    );
+
+  const check = validateMandatoryCustomerSource(candidateRaw);
+  if (!check.ok) {
     return {
       ok: false,
-      error: 'CUSTOMER_SOURCE_REQUIRED',
-      message: 'Vui lòng chọn Nguồn khách hàng (bắt buộc).'
+      error: check.error,
+      message: check.message
     };
   }
   return {
     ok: true,
-    customerSource: '',
-    customerSourceLabel: ''
+    customerSource: check.key,
+    customerSourceLabel: check.label
   };
 }
 
@@ -3994,6 +3993,102 @@ export function computeOrderListFilterSummary(orders = [], actor = null) {
   return summary;
 }
 
+function applyAuthoritativeOrderDocFields(o, d) {
+  if (!d || typeof d !== 'object') return o;
+  const hasPosDocRec = hasValidSellPrice(d);
+  const isPendingPriceDoc = !hasPosDocRec
+    && (String(d.pricingStatus || '').trim().toUpperCase() === ORDER_PRICING_STATUSES.PENDING_PRICE
+      || d.totalReceivable === null);
+  const resolvedDocPricingStatus = hasPosDocRec
+    ? ORDER_PRICING_STATUSES.COMPLETE
+    : (d.pricingStatus || (isPendingPriceDoc ? ORDER_PRICING_STATUSES.PENDING_PRICE : ''));
+  const firstSummarySupplier = Array.isArray(d.serviceCodeSummaries) && d.serviceCodeSummaries.length > 0
+    ? sanitizeOpsText(d.serviceCodeSummaries[0]?.supplierName || d.serviceCodeSummaries[0]?.title || '', 160)
+    : '';
+  const fullPrimaryServiceName = sanitizeOpsText(
+    d.primaryServiceName || firstSummarySupplier || d.serviceSummary || o.primaryServiceName || '',
+    160
+  );
+  const ordSrcKey = getStrictOrderCustomerSourceKey(d.customerSource || '');
+  return {
+    ...o,
+    ...(fullPrimaryServiceName ? { primaryServiceName: fullPrimaryServiceName } : {}),
+    ...(d.orderName !== undefined ? { orderName: sanitizeOpsText(d.orderName, 160) } : {}),
+    ...(d.orderNameLocked !== undefined ? { orderNameLocked: d.orderNameLocked === true } : {}),
+    ...(d.guestRepName ? { guestRepName: sanitizeOpsText(d.guestRepName, 120) } : {}),
+    ...(d.guestPhone !== undefined ? { guestPhone: sanitizeOpsText(d.guestPhone, 32) } : {}),
+    ...(d.ctvName !== undefined ? { ctvName: sanitizeOpsText(d.ctvName, 120) } : {}),
+    ...(d.agencyName !== undefined ? { agencyName: sanitizeOpsText(d.agencyName, 120) } : {}),
+    ...(d.ctvProfileCode !== undefined ? { ctvProfileCode: sanitizeOpsText(d.ctvProfileCode, 32) } : {}),
+    ...(d.customerMode ? { customerMode: sanitizeOpsText(d.customerMode, 32) } : {}),
+    ...(d.primarySupplierCode ? { primarySupplierCode: sanitizeOpsText(d.primarySupplierCode, 24).toUpperCase() } : {}),
+    ...(Array.isArray(d.itemIds) && d.itemIds.length > 0 ? { itemIds: d.itemIds } : {}),
+    ...(d.serviceType ? { serviceType: String(d.serviceType).trim().toLowerCase() } : {}),
+    ...(d.serviceSummary ? { serviceSummary: sanitizeOpsText(d.serviceSummary, 240) } : {}),
+    ...(d.roomSummary ? { roomSummary: sanitizeOpsText(d.roomSummary, 240) } : {}),
+    ...(d.roomsCount !== undefined ? { roomsCount: Math.max(0, Math.floor(Number(d.roomsCount) || 0)) } : {}),
+    ...(d.customerType ? { customerType: normalizeCustomerTypeV6812(d.customerType) } : {}),
+    customerSource: ordSrcKey,
+    customerSourceLabel: ordSrcKey ? (CRM_CUSTOMER_SOURCE_LABELS[ordSrcKey] || '') : '',
+    ...(d.invoiceBuyerType ? { invoiceBuyerType: sanitizeOpsText(d.invoiceBuyerType, 32) } : {}),
+    ...(d.invoiceCompanyName ? { invoiceCompanyName: sanitizeOpsText(d.invoiceCompanyName, 200) } : {}),
+    ...(d.invoiceTaxCode ? { invoiceTaxCode: sanitizeOpsText(d.invoiceTaxCode, 32) } : {}),
+    ...(d.taxCode ? { taxCode: sanitizeOpsText(d.taxCode, 32) } : {}),
+    ...(d.companyName ? { companyName: sanitizeOpsText(d.companyName, 200) } : {}),
+    ...(d.vatConfirmedAt ? { vatConfirmedAt: String(d.vatConfirmedAt) } : {}),
+    ...(d.vatConfirmedByName ? { vatConfirmedByName: sanitizeOpsText(d.vatConfirmedByName, 120) } : {}),
+    ...(d.note !== undefined ? { note: sanitizeOpsText(d.note, 400) } : {}),
+    ...(d.bookedDate || d.bookingDate ? { bookedDate: normalizeIsoDate(d.bookedDate || d.bookingDate) || o.bookedDate } : {}),
+    ...(d.salesStaffId ? { salesStaffId: sanitizeOpsText(d.salesStaffId, 16).toUpperCase() } : {}),
+    ...(d.cancelRequestStatus ? { cancelRequestStatus: d.cancelRequestStatus } : {}),
+    ...(d.hasPendingCancelRequest !== undefined ? { hasPendingCancelRequest: Boolean(d.hasPendingCancelRequest) } : {}),
+    ...(d.pendingCancelRequest ? { pendingCancelRequest: d.pendingCancelRequest } : {}),
+    ...(resolvedDocPricingStatus ? { pricingStatus: resolvedDocPricingStatus } : {}),
+    ...(isPendingPriceDoc
+      ? { totalReceivable: null }
+      : (d.totalReceivable !== undefined ? { totalReceivable: Math.max(0, Math.round(Number(d.totalReceivable) || 0)) } : {})),
+    ...(d.voucherDiscountVnd !== undefined ? { voucherDiscountVnd: Math.max(0, Math.round(Number(d.voucherDiscountVnd) || 0)) } : {}),
+    ...(d.actualReceived !== undefined ? { actualReceived: Math.max(0, Math.round(Number(d.actualReceived) || 0)) } : {}),
+    ...(d.customerRefundPaid !== undefined ? { customerRefundPaid: Math.max(0, Math.round(Number(d.customerRefundPaid) || 0)) } : {}),
+    ...(d.netCustomerReceived !== undefined ? { netCustomerReceived: Math.max(0, Math.round(Number(d.netCustomerReceived) || 0)) } : {}),
+    ...(d.totalNet !== undefined ? { totalNet: d.totalNet === null ? null : Math.max(0, Math.round(Number(d.totalNet) || 0)) } : {}),
+    ...(d.totalPayable !== undefined ? { totalPayable: d.totalPayable === null ? null : Math.max(0, Math.round(Number(d.totalPayable) || 0)) } : {}),
+    ...(d.actualPaid !== undefined ? { actualPaid: Math.max(0, Math.round(Number(d.actualPaid) || 0)) } : {}),
+    ...(d.orderProfit !== undefined ? { orderProfit: d.orderProfit } : {}),
+    ...(d.hasCompleteNet !== undefined ? { hasCompleteNet: Boolean(d.hasCompleteNet) } : {}),
+    ...(d.hasAccountingNote !== undefined
+      ? { hasAccountingNote: Boolean(d.hasAccountingNote) }
+      : (String(d.accountingNote || '').trim() ? { hasAccountingNote: true } : {})),
+    ...(d.netMissingCount !== undefined ? { netMissingCount: Number(d.netMissingCount) || 0 } : {}),
+    ...(d.commissionStatus ? { commissionStatus: String(d.commissionStatus).trim().toLowerCase() } : {}),
+    ...(d.needsInvoice !== undefined ? { needsInvoice: d.needsInvoice === true } : {}),
+    ...(d.vatRequired !== undefined ? { vatRequired: d.vatRequired === true } : {}),
+    ...(d.vatStatus !== undefined ? { vatStatus: String(d.vatStatus || '').trim().toLowerCase() } : {}),
+    ...(d.invoiceStatus !== undefined ? { invoiceStatus: String(d.invoiceStatus || '').trim().toLowerCase() } : {}),
+    ...(d.invoiceNumber !== undefined ? { invoiceNumber: String(d.invoiceNumber || '') } : {}),
+    ...(d.invoiceRequestId !== undefined ? { invoiceRequestId: String(d.invoiceRequestId || '') } : {}),
+    ...(d.dynamicQrReceivedTotal !== undefined ? { dynamicQrReceivedTotal: Math.max(0, Math.round(Number(d.dynamicQrReceivedTotal) || 0)) } : {}),
+    ...(d.qrPointAwarded !== undefined ? { qrPointAwarded: d.qrPointAwarded === true } : {}),
+    ...(d.paidViaQr !== undefined ? { paidViaQr: d.paidViaQr === true } : {}),
+    ...(d.qrPointBlockedByReversal !== undefined ? { qrPointBlockedByReversal: d.qrPointBlockedByReversal === true } : {}),
+    ...(Array.isArray(d.activeHotelCheckIns) && d.activeHotelCheckIns.length > 0 ? { activeHotelCheckIns: d.activeHotelCheckIns } : {}),
+    ...(Array.isArray(d.cancelledHotelCheckIns) && d.cancelledHotelCheckIns.length > 0 ? { cancelledHotelCheckIns: d.cancelledHotelCheckIns } : {}),
+    ...(Array.isArray(d.activeHotelCheckOuts) && d.activeHotelCheckOuts.length > 0 ? { activeHotelCheckOuts: d.activeHotelCheckOuts } : {}),
+    ...(Array.isArray(d.cancelledHotelCheckOuts) && d.cancelledHotelCheckOuts.length > 0 ? { cancelledHotelCheckOuts: d.cancelledHotelCheckOuts } : {}),
+    ...(d.primarySupplierCodeRef !== undefined ? { primarySupplierCodeRef: String(d.primarySupplierCodeRef || '') } : {}),
+    ...(Array.isArray(d.supplierCodes) ? { supplierCodes: d.supplierCodes } : {}),
+    ...(d.supplierCodeStatus ? { supplierCodeStatus: d.supplierCodeStatus } : {}),
+    ...(d.missingCodeCount !== undefined ? { missingCodeCount: Number(d.missingCodeCount) || 0 } : {}),
+    ...(Array.isArray(d.serviceCodeSummaries) ? { serviceCodeSummaries: d.serviceCodeSummaries } : {}),
+    ...(d.codeReturnedToCustomer !== undefined ? { codeReturnedToCustomer: d.codeReturnedToCustomer === true } : {}),
+    ...(d.unreturnedCodeItemsCount !== undefined ? { unreturnedCodeItemsCount: Math.max(0, Number(d.unreturnedCodeItemsCount) || 0) } : {}),
+    ...(Array.isArray(d.paymentSchedules) ? { paymentSchedules: d.paymentSchedules } : {}),
+    ...(d.nextPaymentDueDate !== undefined ? { nextPaymentDueDate: String(d.nextPaymentDueDate || '') } : {}),
+    ...(d.supplierPaymentDueDate !== undefined ? { supplierPaymentDueDate: String(d.supplierPaymentDueDate || '') } : {}),
+    ...(d.supplierCreditOffsetApprovedVnd !== undefined ? { supplierCreditOffsetApprovedVnd: Math.max(0, Math.round(Number(d.supplierCreditOffsetApprovedVnd) || 0)) } : {})
+  };
+}
+
 async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHeaders, staffDirectory = null, hydrateCtx = null) {
   const byCode = new Map();
   let indexDocsRead = 0;
@@ -4019,10 +4114,10 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
   const staffBranchByEmail = buildStaffBranchByEmailMap(staffDirectory);
 
   let candidateOrders = Array.from(byCode.values()).map((o) => hydrateOrderStaffFields(o, staffDirectory));
+  const hydratedOrderCodes = new Set();
 
-  // Optional batch hydrate of live order metadata (preserves null totalReceivable / Chờ giá bán & Chờ NET,
-  // VAT status, commissionStatus, payment schedules, multi-hotel CI/CO dates).
-  // Gracefully skipped for any orderCode not present in ops_orders (e.g. index-only unit tests).
+  // Optional pre-filter batch hydrate of live order metadata when <= 600 candidates.
+  // (Always backed by mandatory Post-Pagination Hydration below even when total > 600!)
   if (hydrateCtx?.env && hydrateCtx?.saToken && candidateOrders.length > 0 && candidateOrders.length <= 600) {
     try {
       const fullMap = new Map();
@@ -4036,85 +4131,8 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
       candidateOrders = candidateOrders.map((o) => {
         const snap = fullMap.get(fsDocName(hydrateCtx.env, OPS_COLLECTIONS.ORDERS, o.orderCode));
         if (!snap?.exists || !snap.data) return o;
-        const d = snap.data;
-        const hasPosDocRec = hasValidSellPrice(d);
-        const isPendingPriceDoc = !hasPosDocRec
-          && (String(d.pricingStatus || '').trim().toUpperCase() === ORDER_PRICING_STATUSES.PENDING_PRICE
-            || d.totalReceivable === null);
-        const resolvedDocPricingStatus = hasPosDocRec
-          ? ORDER_PRICING_STATUSES.COMPLETE
-          : (d.pricingStatus || (isPendingPriceDoc ? ORDER_PRICING_STATUSES.PENDING_PRICE : ''));
-        return {
-          ...o,
-          ...(d.serviceType ? { serviceType: String(d.serviceType).trim().toLowerCase() } : {}),
-          ...(d.serviceSummary ? { serviceSummary: sanitizeOpsText(d.serviceSummary, 240) } : {}),
-          ...(d.roomSummary ? { roomSummary: sanitizeOpsText(d.roomSummary, 240) } : {}),
-          ...(d.roomsCount !== undefined ? { roomsCount: Math.max(0, Math.floor(Number(d.roomsCount) || 0)) } : {}),
-          ...(d.customerType ? { customerType: normalizeCustomerTypeV6812(d.customerType) } : {}),
-          ...(() => {
-            const ordSrcKey = getStrictOrderCustomerSourceKey(d.customerSource || '');
-            return {
-              customerSource: ordSrcKey,
-              customerSourceLabel: ordSrcKey ? (CRM_CUSTOMER_SOURCE_LABELS[ordSrcKey] || '') : ''
-            };
-          })(),
-          ...(d.invoiceBuyerType ? { invoiceBuyerType: sanitizeOpsText(d.invoiceBuyerType, 32) } : {}),
-          ...(d.invoiceCompanyName ? { invoiceCompanyName: sanitizeOpsText(d.invoiceCompanyName, 200) } : {}),
-          ...(d.invoiceTaxCode ? { invoiceTaxCode: sanitizeOpsText(d.invoiceTaxCode, 32) } : {}),
-          ...(d.taxCode ? { taxCode: sanitizeOpsText(d.taxCode, 32) } : {}),
-          ...(d.companyName ? { companyName: sanitizeOpsText(d.companyName, 200) } : {}),
-          ...(d.vatConfirmedAt ? { vatConfirmedAt: String(d.vatConfirmedAt) } : {}),
-          ...(d.vatConfirmedByName ? { vatConfirmedByName: sanitizeOpsText(d.vatConfirmedByName, 120) } : {}),
-          ...(d.note !== undefined ? { note: sanitizeOpsText(d.note, 400) } : {}),
-          ...(d.bookedDate || d.bookingDate ? { bookedDate: normalizeIsoDate(d.bookedDate || d.bookingDate) || o.bookedDate } : {}),
-          ...(d.salesStaffId ? { salesStaffId: sanitizeOpsText(d.salesStaffId, 16).toUpperCase() } : {}),
-          ...(d.cancelRequestStatus ? { cancelRequestStatus: d.cancelRequestStatus } : {}),
-          ...(d.hasPendingCancelRequest !== undefined ? { hasPendingCancelRequest: Boolean(d.hasPendingCancelRequest) } : {}),
-          ...(d.pendingCancelRequest ? { pendingCancelRequest: d.pendingCancelRequest } : {}),
-          ...(resolvedDocPricingStatus ? { pricingStatus: resolvedDocPricingStatus } : {}),
-          ...(isPendingPriceDoc
-            ? { totalReceivable: null }
-            : (d.totalReceivable !== undefined ? { totalReceivable: Math.max(0, Math.round(Number(d.totalReceivable) || 0)) } : {})),
-          ...(d.voucherDiscountVnd !== undefined ? { voucherDiscountVnd: Math.max(0, Math.round(Number(d.voucherDiscountVnd) || 0)) } : {}),
-          ...(d.actualReceived !== undefined ? { actualReceived: Math.max(0, Math.round(Number(d.actualReceived) || 0)) } : {}),
-          ...(d.customerRefundPaid !== undefined ? { customerRefundPaid: Math.max(0, Math.round(Number(d.customerRefundPaid) || 0)) } : {}),
-          ...(d.netCustomerReceived !== undefined ? { netCustomerReceived: Math.max(0, Math.round(Number(d.netCustomerReceived) || 0)) } : {}),
-          ...(d.totalNet !== undefined ? { totalNet: d.totalNet === null ? null : Math.max(0, Math.round(Number(d.totalNet) || 0)) } : {}),
-          ...(d.totalPayable !== undefined ? { totalPayable: d.totalPayable === null ? null : Math.max(0, Math.round(Number(d.totalPayable) || 0)) } : {}),
-          ...(d.actualPaid !== undefined ? { actualPaid: Math.max(0, Math.round(Number(d.actualPaid) || 0)) } : {}),
-          ...(d.orderProfit !== undefined ? { orderProfit: d.orderProfit } : {}),
-          ...(d.hasCompleteNet !== undefined ? { hasCompleteNet: Boolean(d.hasCompleteNet) } : {}),
-          ...(d.hasAccountingNote !== undefined
-            ? { hasAccountingNote: Boolean(d.hasAccountingNote) }
-            : (String(d.accountingNote || '').trim() ? { hasAccountingNote: true } : {})),
-          ...(d.netMissingCount !== undefined ? { netMissingCount: Number(d.netMissingCount) || 0 } : {}),
-          ...(d.commissionStatus ? { commissionStatus: String(d.commissionStatus).trim().toLowerCase() } : {}),
-          ...(d.needsInvoice !== undefined ? { needsInvoice: d.needsInvoice === true } : {}),
-          ...(d.vatRequired !== undefined ? { vatRequired: d.vatRequired === true } : {}),
-          ...(d.vatStatus !== undefined ? { vatStatus: String(d.vatStatus || '').trim().toLowerCase() } : {}),
-          ...(d.invoiceStatus !== undefined ? { invoiceStatus: String(d.invoiceStatus || '').trim().toLowerCase() } : {}),
-          ...(d.invoiceNumber !== undefined ? { invoiceNumber: String(d.invoiceNumber || '') } : {}),
-          ...(d.invoiceRequestId !== undefined ? { invoiceRequestId: String(d.invoiceRequestId || '') } : {}),
-          ...(d.dynamicQrReceivedTotal !== undefined ? { dynamicQrReceivedTotal: Math.max(0, Math.round(Number(d.dynamicQrReceivedTotal) || 0)) } : {}),
-          ...(d.qrPointAwarded !== undefined ? { qrPointAwarded: d.qrPointAwarded === true } : {}),
-          ...(d.paidViaQr !== undefined ? { paidViaQr: d.paidViaQr === true } : {}),
-          ...(d.qrPointBlockedByReversal !== undefined ? { qrPointBlockedByReversal: d.qrPointBlockedByReversal === true } : {}),
-          ...(Array.isArray(d.activeHotelCheckIns) && d.activeHotelCheckIns.length > 0 ? { activeHotelCheckIns: d.activeHotelCheckIns } : {}),
-          ...(Array.isArray(d.cancelledHotelCheckIns) && d.cancelledHotelCheckIns.length > 0 ? { cancelledHotelCheckIns: d.cancelledHotelCheckIns } : {}),
-          ...(Array.isArray(d.activeHotelCheckOuts) && d.activeHotelCheckOuts.length > 0 ? { activeHotelCheckOuts: d.activeHotelCheckOuts } : {}),
-          ...(Array.isArray(d.cancelledHotelCheckOuts) && d.cancelledHotelCheckOuts.length > 0 ? { cancelledHotelCheckOuts: d.cancelledHotelCheckOuts } : {}),
-          ...(d.primarySupplierCodeRef !== undefined ? { primarySupplierCodeRef: String(d.primarySupplierCodeRef || '') } : {}),
-          ...(Array.isArray(d.supplierCodes) ? { supplierCodes: d.supplierCodes } : {}),
-          ...(d.supplierCodeStatus ? { supplierCodeStatus: d.supplierCodeStatus } : {}),
-          ...(d.missingCodeCount !== undefined ? { missingCodeCount: Number(d.missingCodeCount) || 0 } : {}),
-          ...(Array.isArray(d.serviceCodeSummaries) ? { serviceCodeSummaries: d.serviceCodeSummaries } : {}),
-          ...(d.codeReturnedToCustomer !== undefined ? { codeReturnedToCustomer: d.codeReturnedToCustomer === true } : {}),
-          ...(d.unreturnedCodeItemsCount !== undefined ? { unreturnedCodeItemsCount: Math.max(0, Number(d.unreturnedCodeItemsCount) || 0) } : {}),
-          ...(Array.isArray(d.paymentSchedules) ? { paymentSchedules: d.paymentSchedules } : {}),
-          ...(d.nextPaymentDueDate !== undefined ? { nextPaymentDueDate: String(d.nextPaymentDueDate || '') } : {}),
-          ...(d.supplierPaymentDueDate !== undefined ? { supplierPaymentDueDate: String(d.supplierPaymentDueDate || '') } : {}),
-          ...(d.supplierCreditOffsetApprovedVnd !== undefined ? { supplierCreditOffsetApprovedVnd: Math.max(0, Math.round(Number(d.supplierCreditOffsetApprovedVnd) || 0)) } : {})
-        };
+        hydratedOrderCodes.add(o.orderCode);
+        return applyAuthoritativeOrderDocFields(o, snap.data);
       });
     } catch {
       // Non-fatal: continue with index data
@@ -4362,6 +4380,74 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
   const page = Math.min(totalPages, Math.floor(offset / limit) + 1);
   const pageSize = limit;
   orders = orders.slice(offset, offset + limit);
+
+  // M23 (v6.11.77): ALWAYS run Post-Pagination Hydration from authoritative ops_orders (and ops_order_items
+  // fallback if primaryServiceName is still empty/truncated), EVEN when total candidateOrders > 600!
+  // Guarantees zero truncated names ("KOI RE" / "Ngọc B") and exact customerType/ctvName/agencyName on every page.
+  if (hydrateCtx?.env && hydrateCtx?.saToken && orders.length > 0) {
+    const missingHydration = orders.filter((o) => o?.orderCode && !hydratedOrderCodes.has(o.orderCode));
+    if (missingHydration.length > 0) {
+      try {
+        const pageDocMap = new Map();
+        for (let i = 0; i < missingHydration.length; i += 200) {
+          const chunkNames = missingHydration
+            .slice(i, i + 200)
+            .map((o) => fsDocName(hydrateCtx.env, OPS_COLLECTIONS.ORDERS, o.orderCode));
+          const chunkRes = await fsBatchGetDocs(hydrateCtx.env, hydrateCtx.saToken, chunkNames, null, hydrateCtx.fetcher);
+          for (const [k, v] of chunkRes.entries()) pageDocMap.set(k, v);
+        }
+        orders = orders.map((o) => {
+          if (!o?.orderCode || hydratedOrderCodes.has(o.orderCode)) return o;
+          const snap = pageDocMap.get(fsDocName(hydrateCtx.env, OPS_COLLECTIONS.ORDERS, o.orderCode));
+          if (!snap?.exists || !snap.data) return o;
+          hydratedOrderCodes.add(o.orderCode);
+          return applyAuthoritativeOrderDocFields(o, snap.data);
+        });
+      } catch {
+        // Non-fatal: continue with available data
+      }
+    }
+
+    // Secondary item fallback ONLY for sliced-page orders whose primaryServiceName is still missing/truncated (<= 8 chars)
+    const needItemFallback = orders.filter((o) => {
+      if (!o?.orderCode || String(o.orderName || '').trim()) return false;
+      const svc = String(o.primaryServiceName || '').trim();
+      const hasItems = (Array.isArray(o.itemIds) && o.itemIds.length > 0) || Number(o.itemCount || 0) > 0;
+      return hasItems && svc.length <= 8;
+    });
+    if (needItemFallback.length > 0) {
+      try {
+        const itemIdByOrder = new Map();
+        const itemDocNames = [];
+        for (const o of needItemFallback) {
+          const firstId = Array.isArray(o.itemIds) && o.itemIds.length > 0
+            ? cleanOpsDocId(o.itemIds[0], 96)
+            : `${o.orderCode}_i1`;
+          if (!firstId) continue;
+          itemIdByOrder.set(o.orderCode, firstId);
+          itemDocNames.push(fsDocName(hydrateCtx.env, OPS_COLLECTIONS.ORDER_ITEMS, firstId));
+        }
+        if (itemDocNames.length > 0) {
+          const itemMap = new Map();
+          for (let i = 0; i < itemDocNames.length; i += 200) {
+            const chunkRes = await fsBatchGetDocs(hydrateCtx.env, hydrateCtx.saToken, itemDocNames.slice(i, i + 200), null, hydrateCtx.fetcher);
+            for (const [k, v] of chunkRes.entries()) itemMap.set(k, v);
+          }
+          orders = orders.map((o) => {
+            const fid = itemIdByOrder.get(o.orderCode);
+            if (!fid) return o;
+            const iSnap = itemMap.get(fsDocName(hydrateCtx.env, OPS_COLLECTIONS.ORDER_ITEMS, fid));
+            if (!iSnap?.exists || !iSnap.data) return o;
+            const fullSvc = sanitizeOpsText(iSnap.data.supplierName || iSnap.data.title || '', 160);
+            if (!fullSvc || fullSvc.length <= String(o.primaryServiceName || '').trim().length) return o;
+            return { ...o, primaryServiceName: fullSvc };
+          });
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+  }
 
   if (!needsReceiptLookupBeforeSlice && orders.length > 0) {
     await loadReceiptsIntoMap(orders);
@@ -5810,28 +5896,24 @@ async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeader
     if (patch.customerType !== undefined) {
       nextBase = enforceOrderCustomerFieldsM02(nextBase);
     }
-    if (Object.prototype.hasOwnProperty.call(patch, 'customerSource')) {
-      const rawPatchSrc = patch.customerSource;
-      if (rawPatchSrc === '' || rawPatchSrc === null || rawPatchSrc === undefined) {
-        if (body?.strictCustomerSource === true || patch.strictCustomerSource === true) {
-          throw Object.assign(
-            new Error('Vui lòng chọn Nguồn khách hàng (bắt buộc).'),
-            { status: 400, code: 'CUSTOMER_SOURCE_REQUIRED' }
-          );
-        }
-        nextBase.customerSource = '';
-        nextBase.customerSourceLabel = '';
-      } else {
-        const normSrcKey = getStrictOrderCustomerSourceKey(rawPatchSrc);
-        if (!normSrcKey) {
-          throw Object.assign(
-            new Error('Nguồn khách hàng không hợp lệ. Vui lòng chọn 1 trong 6 nguồn chuẩn.'),
-            { status: 400, code: 'INVALID_CUSTOMER_SOURCE' }
-          );
-        }
-        nextBase.customerSource = normSrcKey;
-        nextBase.customerSourceLabel = CRM_CUSTOMER_SOURCE_LABELS[normSrcKey] || '';
+    const touchesCustomerSource = Boolean(
+      Object.prototype.hasOwnProperty.call(patch, 'customerSource')
+      || Object.prototype.hasOwnProperty.call(patch, 'sourceChannel')
+      || Object.prototype.hasOwnProperty.call(patch, 'sourceLabel')
+    );
+    if (touchesCustomerSource) {
+      const rawPatchSrc = Object.prototype.hasOwnProperty.call(patch, 'customerSource')
+        ? patch.customerSource
+        : (Object.prototype.hasOwnProperty.call(patch, 'sourceChannel') ? patch.sourceChannel : patch.sourceLabel);
+      const srcCheck = validateMandatoryCustomerSource(rawPatchSrc);
+      if (!srcCheck.ok) {
+        throw Object.assign(
+          new Error(srcCheck.message),
+          { status: 400, code: srcCheck.error }
+        );
       }
+      nextBase.customerSource = srcCheck.key;
+      nextBase.customerSourceLabel = srcCheck.label;
     }
     if (patch.accountingNote !== undefined) {
       const cleanedAccNote = normalizeAccountingNote(patch.accountingNote);
@@ -5994,7 +6076,7 @@ async function handleUpsertItem(env, saToken, actor, body, fetcher, corsHeaders)
       supplierLookup,
       nowIso
     });
-    const [normalized] = await applySupplierVouchersToItemsInTx(tx, env, {
+    const [normalizedRaw] = await applySupplierVouchersToItemsInTx(tx, env, {
       orderCode,
       rawItemsInput: [rawItem],
       normalizedItems: [baseNormalized],
@@ -6004,6 +6086,23 @@ async function handleUpsertItem(env, saToken, actor, body, fetcher, corsHeaders)
       nowMs: Date.now(),
       nowIso
     });
+    const normalized = { ...normalizedRaw };
+    if (prevItem) {
+      const prevCodeRef = String(prevItem.supplierCodeRef || '').trim();
+      const nextCodeRef = String(normalized.supplierCodeRef || '').trim();
+      if (nextCodeRef !== prevCodeRef && nextCodeRef) {
+        normalized.supplierCodeHistory = appendSupplierCodeHistory(prevItem.supplierCodeHistory || [], {
+          code: nextCodeRef,
+          previousCode: prevCodeRef,
+          source: 'manual',
+          actorEmail: actor.email,
+          recordedAt: nowIso
+        });
+        normalized.codeConflictAlert = null;
+      } else if (Array.isArray(prevItem.supplierCodeHistory) && !Array.isArray(normalized.supplierCodeHistory)) {
+        normalized.supplierCodeHistory = prevItem.supplierCodeHistory;
+      }
+    }
 
     const nextItems = items.slice();
     if (existingIdx >= 0) {
@@ -6225,6 +6324,7 @@ async function handleQuickSaveSupplierCode(env, saToken, actor, body, fetcher, c
       target.supplierCodeUpdatedBy = actor.email;
       target.supplierCodeUpdatedByName = actor.name || actor.email;
       target.supplierCodeUpdatedAt = nowIso;
+      target.codeConflictAlert = null;
       appliedSource = normalizedSource;
 
       if (normalizedSource === 'ai_accepted') {
@@ -6251,6 +6351,8 @@ async function handleQuickSaveSupplierCode(env, saToken, actor, body, fetcher, c
 
     const historyEntry = {
       historyId: `cdh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      code: formatSupplierCodesDisplay(nextCodes),
+      previousCode: formatSupplierCodesDisplay(previousCodes),
       previousCodes,
       nextCodes,
       previousCodeRef: formatSupplierCodesDisplay(previousCodes),
@@ -6258,6 +6360,7 @@ async function handleQuickSaveSupplierCode(env, saToken, actor, body, fetcher, c
       actorEmail: actor.email,
       actorName: actor.name || actor.email,
       timestamp: nowIso,
+      recordedAt: nowIso,
       source: isDismissOnly ? 'ai_dismissed' : appliedSource,
       ...(effectiveDismissId ? { dismissedAiSuggestionId: effectiveDismissId } : {})
     };
@@ -6413,12 +6516,37 @@ async function handleSetSupplierCode(env, saToken, actor, body, fetcher, corsHea
       if (!cleanCode) {
         throw Object.assign(new Error('SUPPLIER_CODE_REQUIRED'), { status: 400, code: 'SUPPLIER_CODE_REQUIRED' });
       }
+      const prevSetCodes = normalizeSupplierCodesList(
+        Array.isArray(target.supplierCodes) && target.supplierCodes.length > 0
+          ? target.supplierCodes
+          : target.supplierCodeRef
+      );
+      const prevSetCodeRef = formatSupplierCodesDisplay(prevSetCodes);
       target.supplierCodes = codesList.length > 0 ? codesList : [cleanCode];
       target.supplierCodeRef = cleanCode;
       target.supplierCodeSource = mode === 'accept_suggestion' ? 'ai_accepted' : 'manual';
       target.supplierCodeUpdatedBy = actor.email;
       target.supplierCodeUpdatedByName = actor.name;
       target.supplierCodeUpdatedAt = nowIso;
+      target.codeConflictAlert = null;
+      const setHistoryEntry = {
+        historyId: `cdh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        code: cleanCode,
+        previousCode: prevSetCodeRef,
+        previousCodes: prevSetCodes,
+        nextCodes: target.supplierCodes,
+        previousCodeRef: prevSetCodeRef,
+        nextCodeRef: cleanCode,
+        actorEmail: actor.email,
+        actorName: actor.name || actor.email,
+        timestamp: nowIso,
+        recordedAt: nowIso,
+        source: target.supplierCodeSource
+      };
+      target.supplierCodeHistory = [
+        ...(Array.isArray(target.supplierCodeHistory) ? target.supplierCodeHistory : []),
+        setHistoryEntry
+      ];
       if (mode === 'accept_suggestion') {
         target.supplierCodeSuggestionStatus = 'accepted';
         if (target.emailCodeSuggestion && typeof target.emailCodeSuggestion === 'object') {

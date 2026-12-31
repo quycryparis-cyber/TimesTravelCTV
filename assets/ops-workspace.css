@@ -12494,3 +12494,533 @@ body.tt-ops-modal-open,
     grid-template-columns: 1fr 1.6fr;
   }
 }
+
+/* ============================================================================
+ * v6.11.77 (Thẻ 36 — M24): GIAO DIỆN TẾT ĐINH MÙI 2027 KHU LÀM VIỆC SALES
+ * Strictly isolated inside #tt-ops-root.tt-tet-2027 (ZERO CTV Portal impact,
+ * pure GPU SVG + CSS @keyframes, pointer-events: none, z-index: 0, 0 Emoji)
+ * ============================================================================ */
+
+@keyframes ttTetFireworkPulse {
+  0% {
+    opacity: 0.08;
+    transform: scale(0.72);
+  }
+  38% {
+    opacity: 0.56;
+    transform: scale(1.04);
+  }
+  68% {
+    opacity: 0.34;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 0.08;
+    transform: scale(0.72);
+  }
+}
+
+/* Default hidden state when Tết theme is toggled off */
+#tt-ops-root .tt-tet-topbar-decor,
+#tt-ops-root .tt-tet-utility-bar {
+  display: none;
+}
+
+/* Quản lý -> Cài đặt cá nhân: Giao diện Tết 2027 toggle box (always styled even when theme is off) */
+#tt-ops-root .ops-manage-tet-box {
+  margin: 6px 2px 2px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid #EFE2C8;
+  background: #FFFBF2;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+#tt-ops-root .ops-manage-tet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-manage-tet-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #5C1D2E;
+}
+
+#tt-ops-root .ops-manage-tet-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-manage-tet-status.is-on {
+  background: #FDF2F4;
+  color: #8C1D35;
+  border: 1px solid #F3C6D0;
+}
+
+#tt-ops-root .ops-manage-tet-status.is-paused {
+  background: #FEF3C7;
+  color: #92400E;
+  border: 1px solid #FDE68A;
+}
+
+#tt-ops-root .ops-manage-tet-status.is-off {
+  background: #F3F4F6;
+  color: #4B5563;
+  border: 1px solid #E5E7EB;
+}
+
+#tt-ops-root .ops-manage-tet-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#tt-ops-root .ops-manage-tet-btn {
+  flex: 1 1 auto;
+  border: 1px solid #DFC48C;
+  background: #FDF4DD;
+  color: #7C5214;
+  border-radius: 8px;
+  padding: 6px 9px;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-align: center;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+#tt-ops-root .ops-manage-tet-btn:hover:not(:disabled) {
+  background: #F9E8BE;
+  border-color: #CCA862;
+}
+
+#tt-ops-root .ops-manage-tet-btn.is-secondary {
+  background: #FFFFFF;
+  border-color: #E2D5C0;
+  color: #4B5563;
+}
+
+#tt-ops-root .ops-manage-tet-btn.is-secondary:hover:not(:disabled) {
+  background: #FAF5EC;
+  border-color: #C7B28E;
+  color: #1F2937;
+}
+
+/* ==================== ACTIVE TẾT ĐINH MÙI 2027 THEME (#tt-ops-root.tt-tet-2027) ==================== */
+#tt-ops-root.tt-tet-2027 {
+  --ops-bg: #FBF4E4;
+  background: #FBF4E4;
+}
+
+/* Pure GPU SVG Fireworks Backdrop (pointer-events: none; z-index: 0) */
+#tt-ops-root.tt-tet-2027 .tt-tet-fireworks-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+
+#tt-ops-root.tt-tet-2027 .tt-tet-fireworks-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  opacity: 0.36;
+  pointer-events: none;
+}
+
+#tt-ops-root.tt-tet-2027 .tt-tet-fw-burst {
+  will-change: transform, opacity;
+  animation-name: ttTetFireworkPulse;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  animation-fill-mode: both;
+}
+
+#tt-ops-root.tt-tet-2027 .tt-tet-fw-burst--1 {
+  animation-duration: 5.8s;
+  animation-delay: 0s;
+}
+
+#tt-ops-root.tt-tet-2027 .tt-tet-fw-burst--2 {
+  animation-duration: 6.6s;
+  animation-delay: 1.6s;
+}
+
+#tt-ops-root.tt-tet-2027 .tt-tet-fw-burst--3 {
+  animation-duration: 7.2s;
+  animation-delay: 3.1s;
+}
+
+#tt-ops-root.tt-tet-2027 .tt-tet-fw-burst--4 {
+  animation-duration: 6.2s;
+  animation-delay: 4.4s;
+}
+
+#tt-ops-root.tt-tet-2027.tt-tet-paused .tt-tet-fw-burst {
+  animation-play-state: paused !important;
+  opacity: 0.14;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #tt-ops-root.tt-tet-2027 .tt-tet-fw-burst {
+    animation: none !important;
+    opacity: 0.14;
+  }
+}
+
+/* Layering: keep interactive content cleanly above z-index: 0 fireworks */
+#tt-ops-root.tt-tet-2027 .ops-pilot-banner,
+#tt-ops-root.tt-tet-2027 .ops-persona-bar,
+#tt-ops-root.tt-tet-2027 .ops-live-pill-fallback-bar {
+  position: relative;
+  z-index: 10;
+}
+
+#tt-ops-root.tt-tet-2027 .ops-main {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+}
+
+/* Ruby Red Header (#7d142c -> #9b1c36) + Gold Border + Corner Apricot Blossoms */
+#tt-ops-root.tt-tet-2027 .ops-topbar {
+  position: relative;
+  z-index: 30;
+  overflow: visible;
+  background: linear-gradient(90deg, #7D142C 0%, #9B1C36 52%, #7D142C 100%);
+  border-bottom: 1px solid rgba(232, 194, 106, 0.5);
+  box-shadow: 0 2px 10px rgba(125, 20, 44, 0.18);
+}
+
+#tt-ops-root.tt-tet-2027 .tt-tet-topbar-decor {
+  display: block;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+#tt-ops-root.tt-tet-2027 .tt-tet-corner-blossom {
+  position: absolute;
+  top: -5px;
+  width: 92px;
+  height: 50px;
+  opacity: 0.66;
+  pointer-events: none;
+}
+
+#tt-ops-root.tt-tet-2027 .tt-tet-corner-blossom--left {
+  left: -12px;
+}
+
+#tt-ops-root.tt-tet-2027 .tt-tet-corner-blossom--right {
+  right: -12px;
+}
+
+#tt-ops-root.tt-tet-2027 .ops-topbar-left,
+#tt-ops-root.tt-tet-2027 .ops-desktop-nav,
+#tt-ops-root.tt-tet-2027 .ops-topbar-right {
+  position: relative;
+  z-index: 2;
+}
+
+#tt-ops-root.tt-tet-2027 .ops-brand-mark {
+  color: #FFFFFF;
+}
+
+#tt-ops-root.tt-tet-2027 .ops-brand-sub {
+  color: rgba(255, 244, 214, 0.86);
+}
+
+#tt-ops-root.tt-tet-2027 .ops-desktop-nav .ops-nav-btn,
+#tt-ops-root.tt-tet-2027 .ops-ctv-req-nav-btn {
+  color: rgba(255, 248, 238, 0.94);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 224, 150, 0.22);
+}
+
+#tt-ops-root.tt-tet-2027 .ops-desktop-nav .ops-nav-btn:hover,
+#tt-ops-root.tt-tet-2027 .ops-ctv-req-nav-btn:hover {
+  background: rgba(255, 255, 255, 0.17);
+  border-color: rgba(255, 224, 150, 0.45);
+  color: #FFFFFF;
+}
+
+#tt-ops-root.tt-tet-2027 .ops-desktop-nav .ops-nav-btn.is-active {
+  background: #FFF8E7;
+  border-color: #E8C26A;
+  color: #7D142C;
+  font-weight: 800;
+}
+
+#tt-ops-root.tt-tet-2027 .ops-noti-btn,
+#tt-ops-root.tt-tet-2027 .ops-topbar-back-btn {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 224, 150, 0.32);
+  color: #FFF8E7;
+}
+
+#tt-ops-root.tt-tet-2027 .ops-noti-btn:hover,
+#tt-ops-root.tt-tet-2027 .ops-noti-btn[aria-expanded="true"],
+#tt-ops-root.tt-tet-2027 .ops-topbar-back-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: #E8C26A;
+  color: #FFFFFF;
+}
+
+#tt-ops-root.tt-tet-2027 .ops-noti-badge {
+  border-color: #881630;
+}
+
+#tt-ops-root.tt-tet-2027 .ops-manage-btn {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 224, 150, 0.34);
+  color: #FFF8E7;
+}
+
+#tt-ops-root.tt-tet-2027 .ops-manage-btn:hover,
+#tt-ops-root.tt-tet-2027 .ops-manage-btn.is-active,
+#tt-ops-root.tt-tet-2027 .ops-manage-btn[aria-expanded="true"] {
+  background: #FFF8E7;
+  border-color: #E8C26A;
+  color: #7D142C;
+}
+
+#tt-ops-root.tt-tet-2027 .ops-actor-chip {
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 224, 150, 0.26);
+  color: #FFF8E7;
+}
+
+#tt-ops-root.tt-tet-2027 .ops-actor-role {
+  color: #FFE082;
+}
+
+#tt-ops-root.tt-tet-2027 .ops-exit-btn {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 224, 150, 0.36);
+  color: #FFF8E7;
+}
+
+#tt-ops-root.tt-tet-2027 .ops-exit-btn:hover {
+  background: #FFF8E7;
+  border-color: #E8C26A;
+  color: #7D142C;
+}
+
+/* Keep topbar popovers crisp white & legible */
+#tt-ops-root.tt-tet-2027 .ops-noti-pop,
+#tt-ops-root.tt-tet-2027 .ops-manage-pop {
+  background: #FFFFFF;
+  color: #111827;
+}
+
+/* Preserve PURE WHITE surfaces for all cards, order tables & shells (0 badge color mutations) */
+#tt-ops-root.tt-tet-2027 .ops-card,
+#tt-ops-root.tt-tet-2027 .tt-ol-table-wrap,
+#tt-ops-root.tt-tet-2027 .tt-ol-card,
+#tt-ops-root.tt-tet-2027 .tt-ol-top-shell,
+#tt-ops-root.tt-tet-2027 .tt-ol-tabs.tt-ol-tabs-grid-2x3,
+#tt-ops-root.tt-tet-2027 .ops-fin-subtabs {
+  background: #FFFFFF;
+}
+
+/* Mobile bottom nav subtle warm accent matching approved mockup */
+#tt-ops-root.tt-tet-2027 .ops-bottom-nav {
+  background: #FFFFFF;
+  border-top-color: #EBDCC3;
+}
+
+#tt-ops-root.tt-tet-2027 .ops-bnav-btn.is-active {
+  background: #FBF0EE;
+  color: #8C1D35;
+}
+
+/* Inline Greeting "Chào Xuân Đinh Mùi 2027" inside [data-tet-greeting-slot] on Order List header row */
+#tt-ops-root.tt-tet-2027 [data-tet-greeting-slot] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+#tt-ops-root.tt-tet-2027 [data-tet-greeting-slot]:empty {
+  display: none;
+}
+
+#tt-ops-root.tt-tet-2027 .tt-tet-greeting-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+#tt-ops-root.tt-tet-2027 .tt-tet-greeting-text {
+  color: #8B5E1A;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Subtle bottom utility bar with "Tạm dừng hiệu ứng" / "Bật hiệu ứng" button */
+#tt-ops-root.tt-tet-2027 .tt-tet-utility-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+  max-width: 1360px;
+  margin: 10px auto 0;
+  padding: 2px 12px 4px;
+  position: relative;
+  z-index: 2;
+}
+
+#tt-ops-root.tt-tet-2027 .tt-tet-pause-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 12px;
+  border-radius: 8px;
+  border: 1px solid #DFC48C;
+  background: #FDF4DD;
+  color: #7C5214;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+#tt-ops-root.tt-tet-2027 .tt-tet-pause-btn:hover {
+  background: #F9E7BC;
+  border-color: #C9A65E;
+  color: #66420E;
+}
+
+#tt-ops-root.tt-tet-2027.tt-tet-paused .tt-tet-pause-btn {
+  background: #FFFFFF;
+  border-color: #E2D5C0;
+  color: #6B5229;
+}
+
+/* Desktop 1024px-1439px (incl. 1366x768): keep blossoms neatly framed at outer corners, greeting centered on Order List row */
+@media (min-width: 1024px) {
+  #tt-ops-root.tt-tet-2027 .tt-tet-corner-blossom {
+    width: 82px;
+    height: 44px;
+    top: -6px;
+    opacity: 0.62;
+  }
+
+  #tt-ops-root.tt-tet-2027 .tt-ol-head > [data-tet-greeting-slot] {
+    margin: 0 auto;
+    padding: 0 8px;
+  }
+
+  #tt-ops-root.tt-tet-2027 .tt-ol-title-row [data-tet-greeting-slot] {
+    margin-left: 4px;
+    padding: 0 6px;
+  }
+
+  #tt-ops-root.tt-tet-2027 .tt-tet-greeting-text {
+    font-size: 13px;
+    font-weight: 800;
+  }
+}
+
+@media (min-width: 1440px) {
+  #tt-ops-root.tt-tet-2027 .tt-tet-corner-blossom {
+    width: 102px;
+    height: 54px;
+    top: -4px;
+    opacity: 0.7;
+  }
+
+  #tt-ops-root.tt-tet-2027 .tt-tet-greeting-text {
+    font-size: 13.5px;
+  }
+}
+
+/* Mobile <= 767px (incl. 390x844): compact blossoms, greeting next to order count on 1 row, subtle link above bottom nav */
+@media (max-width: 767px) {
+  #tt-ops-root.tt-tet-2027 .tt-tet-corner-blossom {
+    width: 58px;
+    height: 34px;
+    top: -5px;
+    opacity: 0.56;
+  }
+
+  #tt-ops-root.tt-tet-2027 .tt-tet-corner-blossom--left {
+    left: -14px;
+  }
+
+  #tt-ops-root.tt-tet-2027 .tt-tet-corner-blossom--right {
+    right: -14px;
+  }
+
+  #tt-ops-root.tt-tet-2027 .ops-brand-mark {
+    color: #FFFFFF;
+  }
+
+  #tt-ops-root.tt-tet-2027 .ops-manage-btn {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 224, 150, 0.34);
+    color: #FFF8E7;
+  }
+
+  #tt-ops-root.tt-tet-2027 .tt-tet-greeting-text {
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  #tt-ops-root.tt-tet-2027 .tt-tet-utility-bar {
+    margin-top: 8px;
+    padding: 2px 2px 4px;
+  }
+
+  #tt-ops-root.tt-tet-2027 .tt-tet-pause-btn {
+    background: transparent;
+    border-color: transparent;
+    color: #8B5E1A;
+    padding: 4px 6px;
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 390px) {
+  #tt-ops-root.tt-tet-2027 .tt-tet-greeting-text {
+    font-size: 11px;
+  }
+}
+
+@media print {
+  #tt-ops-root.tt-tet-2027 {
+    background: #FFFFFF !important;
+  }
+
+  #tt-ops-root.tt-tet-2027 .tt-tet-fireworks-layer,
+  #tt-ops-root.tt-tet-2027 .tt-tet-topbar-decor,
+  #tt-ops-root.tt-tet-2027 .tt-tet-utility-bar {
+    display: none !important;
+  }
+}

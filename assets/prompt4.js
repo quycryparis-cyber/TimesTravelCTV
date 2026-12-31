@@ -2783,18 +2783,54 @@ function openAiPhotoHelperForHotel(hotel, currentCount = 0, existingAlbumUrl = '
     const prevGallery=Array.isArray(prevHm.gallery)?prevHm.gallery:[];
     const currentPhotoUrls=normalizedCurrent.map(x=>typeof x==='string'?x:(x?.url||x?.thumb||'')).map(u=>normalizeMediaUrl(u)||u).filter(Boolean);
     const nextOrdered=dedupePhotoUrls([...proposedUrls,...prevOrdered,...currentPhotoUrls,...prevGallery]);
-    const nextGallery=dedupePhotoUrls([...prevGallery,...proposedUrls]);
+    const nextGallery=dedupePhotoUrls([...proposedUrls,...prevGallery]);
     const nextThumb=nextOrdered[0]||prevHm.thumbnail||nextGallery[0]||'';
+    const prevPhotoMeta=(prevHm.photoMeta&&typeof prevHm.photoMeta==='object')?{...prevHm.photoMeta}:{};
+    const prevCoverUrl=prevOrdered[0]||prevHm.thumbnail||'';
+    const coverChanged=Boolean(prevCoverUrl&&nextThumb&&prevCoverUrl!==nextThumb);
+    if(coverChanged&&(prevHm.coverFit||prevHm.coverPosition)){
+     const existingPrevMeta=prevPhotoMeta[prevCoverUrl]||{};
+     if(!existingPrevMeta.fit&&!existingPrevMeta.position){
+      prevPhotoMeta[prevCoverUrl]={
+       ...existingPrevMeta,
+       fit:prevHm.coverFit||'cover',
+       position:prevHm.coverPosition||'50% 50%'
+      };
+     }
+    }
+    const nextCoverMeta=prevPhotoMeta[nextThumb]||{};
     const entryPatch={
      orderedUrls:nextOrdered,
      gallery:nextGallery,
      thumbnail:nextThumb,
+     coverFit:nextCoverMeta.fit||'cover',
+     coverPosition:nextCoverMeta.position||'50% 50%',
+     photoMeta:prevPhotoMeta,
      photoOrderUpdatedAt:new Date().toISOString()
     };
     try{
-     const patched=await fsClient.patchHotelMediaEntry(h.id,entryPatch,tok);
-     if(patched?.design)siteContent={...siteContent,design:patched.design};
-     else siteContent.design.hotelMedia[h.id]={...prevHm,...entryPatch};
+     let res=null;
+     if(typeof fsClient.saveHotelMediaOrder==='function'){
+      try{
+       res=await fsClient.saveHotelMediaOrder(h.id,entryPatch,tok);
+      }catch(edgeErr){
+       if(edgeErr?.status===404){
+        res=await fsClient.patchHotelMediaEntry(h.id,entryPatch,tok);
+       }else{
+        throw edgeErr;
+       }
+      }
+     }else{
+      res=await fsClient.patchHotelMediaEntry(h.id,entryPatch,tok);
+     }
+     if(res?.design)siteContent={...siteContent,design:res.design};
+     const mergedEntry={
+      ...prevHm,
+      ...(res?.entry||entryPatch),
+      ...(res?.mediaRev?{mediaRev:String(res.mediaRev)}:{})
+     };
+     siteContent.design.hotelMedia[h.id]=mergedEntry;
+     if(source?.mediaCache)source.mediaCache.delete(h.id);
     }catch(err){
      if(err?.status===403)throw Object.assign(Error('Tài khoản Sales chỉ được đề xuất ảnh; vui lòng liên hệ Phòng Sản phẩm hoặc Quản trị viên để lưu ảnh lên Web.'),{status:403});
      throw err;

@@ -121,7 +121,7 @@ export const SALES_EXPORT_14_COLUMNS = Object.freeze([
   Object.freeze({ key: 'totalReceivableVnd', header: 'Tổng thu', align: 'right', width: 14, type: 'number' }),
   Object.freeze({ key: 'totalPayableVnd', header: 'Tổng chi', align: 'right', width: 14, type: 'number' }),
   Object.freeze({ key: 'profitVnd', header: 'Lợi nhuận', align: 'right', width: 14, type: 'number' }),
-  Object.freeze({ key: 'estimatedCommissionDisplay', header: 'Hoa hồng dự kiến', align: 'right', width: 16 }),
+  Object.freeze({ key: 'estimatedCommissionDisplay', header: 'Hoa hồng dự kiến', align: 'right', width: 16, type: 'number' }),
   Object.freeze({ key: 'remainingReceivableVnd', header: 'Còn nợ', align: 'right', width: 14, type: 'number' }),
   Object.freeze({ key: 'buyerDisplayName', header: 'CTV/Đại lý/Khách lẻ', align: 'left', width: 22 }),
   Object.freeze({ key: 'customerSource', header: 'Nguồn khách', align: 'left', width: 15 }),
@@ -660,6 +660,8 @@ function ensureV6104HeaderStyles(doc) {
     '.tt-ops-ls-wrap .tt-ol-count-pill{display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;background:#E6F4EC;border:1px solid #B8DFCA;color:#134E3A;font-size:12px;font-weight:700;white-space:nowrap;flex-shrink:0;}',
     '.tt-ops-ls-wrap .tt-ol-live-pill-slot{display:inline-flex;align-items:center;flex-shrink:0;}',
     '.tt-ops-ls-wrap .tt-ol-live-pill-slot:empty{display:none;}',
+    '.tt-ops-ls-wrap .tt-ol-tet-greeting-slot{display:inline-flex;align-items:center;min-width:0;}',
+    '.tt-ops-ls-wrap .tt-ol-tet-greeting-slot:empty{display:none;}',
     '.tt-ops-ls-wrap .tt-ol-head-actions{display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:nowrap;}',
     '.tt-ops-ls-wrap .tt-ol-btn-reload{width:36px;min-width:36px;height:36px;min-height:36px;padding:0;border-radius:10px;border:1px solid #D1D5DB;background:#FFFFFF;color:#111827;}',
     '.tt-ops-ls-wrap .tt-ol-btn-reload:hover:not(:disabled){background:#F9FAFB;border-color:#9CA3AF;}',
@@ -1849,11 +1851,20 @@ function formatOfficeSalesDisplay(order) {
 }
 
 function resolveCustomerLineText(order) {
+  const cType = String(order?.customerType || '').trim().toUpperCase();
   const ctv = String(order?.ctvName || '').trim();
-  if (ctv) return `CTV \u00b7 ${ctv}`;
   const agency = String(order?.agencyName || '').trim();
-  if (agency) return `Đại lý \u00b7 ${agency}`;
   const guest = String(order?.guestRepName || '').trim();
+  if (cType === 'AGENCY' || cType === 'DAI_LY' || cType === 'ĐẠI LÝ') {
+    const labelName = agency || ctv || guest || 'Chưa cập nhật';
+    return `Đại lý \u00b7 ${labelName}`;
+  }
+  if (cType === 'CTV' || cType === 'COLLABORATOR' || cType === 'CTV_AGENCY') {
+    const labelName = ctv || agency || guest || 'Chưa cập nhật';
+    return `CTV \u00b7 ${labelName}`;
+  }
+  if (ctv) return `CTV \u00b7 ${ctv}`;
+  if (agency) return `Đại lý \u00b7 ${agency}`;
   if (guest) return `Khách lẻ \u00b7 ${guest}`;
   return 'Khách lẻ \u00b7 Chưa cập nhật';
 }
@@ -4328,6 +4339,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     headCountPillEl.setAttribute('data-ktth-order-count', '0');
   }
   titleRow.appendChild(headCountPillEl);
+  const tetGreetingSlot = el(doc, 'span', 'tt-ol-tet-greeting-slot');
+  tetGreetingSlot.setAttribute('data-tet-greeting-slot', '');
+  titleRow.appendChild(tetGreetingSlot);
   const livePillSlot = el(doc, 'span', 'tt-ol-live-pill-slot');
   livePillSlot.setAttribute('data-ops-live-pill-slot', '1');
   if (typeof ctx.renderLiveStatusPill === 'function') {
@@ -8201,7 +8215,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     card.appendChild(top);
 
     // Row 2: Hotel / Service name
-    const titleText = order.orderName || order.primaryServiceName || 'Dịch vụ chưa cập nhật';
+    const svcBase = order.orderName || order.primaryServiceName || 'Dịch vụ chưa cập nhật';
+    const titleText = order.itemCount > 1 && !order.orderName ? `${svcBase} (+${order.itemCount - 1})` : svcBase;
     card.appendChild(el(doc, 'h2', 'tt-ol-service-name tt-ol-ktth-service-name', titleText));
 
     // Row 3: Customer/CTV (left) + Office · Sales (right)
@@ -8367,7 +8382,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     card.appendChild(top);
 
     // Row 2: Order / primary service title
-    const titleText = order.orderName || order.primaryServiceName || 'Dịch vụ chưa cập nhật';
+    const svcBaseMob = order.orderName || order.primaryServiceName || 'Dịch vụ chưa cập nhật';
+    const titleText = order.itemCount > 1 && !order.orderName ? `${svcBaseMob} (+${order.itemCount - 1})` : svcBaseMob;
     card.appendChild(el(doc, 'h2', 'tt-ol-service-name', titleText));
 
     // Row 3: Customer/CTV (left) + Office - Sales (right, hidden for Sales; NO "NVPT")

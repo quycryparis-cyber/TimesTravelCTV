@@ -684,6 +684,7 @@ export function buildCustomerHeaderPatchM02(draft = {}) {
   if (draft.customerSourceTouched === true || normSource) {
     patch.customerSource = normSource;
     patch.customerSourceLabel = normSource ? (OPS_CUSTOMER_SOURCE_LABELS[normSource] || '') : '';
+    patch.strictCustomerSource = true;
   }
   if (draft.orderName !== undefined) {
     patch.orderName = sanitizeCustomerDisplayTextM02(draft.orderName, '');

@@ -1088,17 +1088,45 @@ export function mergeHotelPhotoMeta(hmObj = null, mediaDocObj = null) {
       const roomLabelVerified = rawVal.roomLabelVerified !== undefined
         ? rawVal.roomLabelVerified === true
         : prev.roomLabelVerified === true;
+      const fit = rawVal.fit !== undefined
+        ? (String(rawVal.fit || '').trim().toLowerCase() === 'contain' ? 'contain' : 'cover')
+        : prev.fit;
+      const position = rawVal.position !== undefined
+        ? String(rawVal.position || '').trim()
+        : prev.position;
       merged[cleanKey] = {
         ...prev,
         ...rawVal,
         roomLabel,
-        roomLabelVerified
+        roomLabelVerified,
+        ...(fit ? { fit } : {}),
+        ...(position ? { position } : {})
       };
     }
   };
   applySource(hmObj?.photoMeta);
   applySource(mediaDocObj?.photoMeta);
   return merged;
+}
+
+/**
+ * v6.11.77 (M22): Resolve per-photo crop (fit/position) strictly bound to photoKey in photoMeta.
+ * Prevents an old cover's focal/crop from leaking onto a newly prepended or reordered cover #1.
+ */
+export function resolvePerPhotoFocal(photoUrl, photoMeta = {}, legacyHm = null, legacyCoverUrl = '') {
+  const meta = photoUrl ? findPhotoMetaEntry(photoMeta, photoUrl) : null;
+  if (meta && (meta.fit || meta.position)) {
+    return normalizeCoverFocal({ coverFit: meta.fit, coverPosition: meta.position });
+  }
+  const hasLegacy = Boolean(legacyHm && (legacyHm.coverFit || legacyHm.coverPosition));
+  if (hasLegacy) {
+    const pKey = canonicalPhotoDedupeKey(photoUrl);
+    const legKey = canonicalPhotoDedupeKey(legacyCoverUrl);
+    if (!legKey || !pKey || pKey === legKey) {
+      return normalizeCoverFocal({ coverFit: legacyHm.coverFit, coverPosition: legacyHm.coverPosition });
+    }
+  }
+  return normalizeCoverFocal({});
 }
 
 const TRI_AN_SLIDE_RX = /tri\s*ân\s*cuối\s*năm/iu;
@@ -3370,7 +3398,9 @@ export function createBenchmarkHub(host, opts) {
       const buildThumbNode = (fh, clsName) => {
         const wrap = el('div', undefined, clsName);
         const { candidates, hm } = resolveFavHotelThumbCandidates(fh);
-        const focal = normalizeCoverFocal(hm);
+        const favMediaDoc = state.mediaCache.get(fh.id) || null;
+        const favMeta = mergeHotelPhotoMeta(hm, favMediaDoc);
+        const focal = resolvePerPhotoFocal(candidates[0] || '', favMeta, hm, hm?.orderedUrls?.[0] || hm?.thumbnail || '');
         if (candidates.length) {
           let idx = 0;
           const img = el('img', undefined, 'tt-home-fav-img');
@@ -6746,7 +6776,7 @@ export function createBenchmarkHub(host, opts) {
       let initialFirstKey = canonicalPhotoDedupeKey(initialFirstUrl);
       let draftCardThumbUrl = normalizeMediaUrl(hmInit.cardThumbUrl || mediaDocInit?.cardThumbUrl || hotelObj.cardThumbUrl || '') || '';
       let cardThumbExplicitlyEdited = false;
-      let focal = normalizeCoverFocal({
+      const legacyCoverFocal = normalizeCoverFocal({
         coverFit: hmInit.coverFit || mediaDocInit?.coverFit,
         coverPosition: hmInit.coverPosition || mediaDocInit?.coverPosition
       });
@@ -6756,32 +6786,90 @@ export function createBenchmarkHub(host, opts) {
         if (v && typeof v === 'object') {
           const cleanLabel = String(v.roomLabel || '').trim();
           const isVerified = v.roomLabelVerified === true;
-          if (cleanLabel || isVerified) {
+          const cleanFit = v.fit ? (String(v.fit).toLowerCase() === 'contain' ? 'contain' : 'cover') : '';
+          const cleanPos = String(v.position || '').trim();
+          const hasCustomCrop = Boolean((cleanFit && cleanFit !== 'cover') || (cleanPos && cleanPos !== '50% 50%'));
+          if (cleanLabel || isVerified || hasCustomCrop) {
             draftPhotoMeta[k] = {
-              roomLabel: cleanLabel,
-              roomLabelVerified: isVerified
+              ...(cleanLabel ? { roomLabel: cleanLabel } : {}),
+              ...(isVerified ? { roomLabelVerified: true } : {}),
+              ...(hasCustomCrop ? { fit: cleanFit || 'cover', position: cleanPos || '50% 50%' } : {})
             };
           }
+        }
+      }
+      // Bind any legacy hotel-level non-default crop strictly to the initial cover photo's key (never to index 0!)
+      if (initialFirstUrl && initialFirstKey && (legacyCoverFocal.coverFit !== 'cover' || legacyCoverFocal.coverPosition !== '50% 50%')) {
+        const initCoverMeta = findPhotoMetaEntry(draftPhotoMeta, initialFirstUrl);
+        if (!initCoverMeta.fit && !initCoverMeta.position) {
+          const mk = normalizePhotoMetaKey(initialFirstUrl);
+          draftPhotoMeta[mk] = {
+            ...(draftPhotoMeta[mk] || {}),
+            fit: legacyCoverFocal.coverFit,
+            position: legacyCoverFocal.coverPosition
+          };
         }
       }
 
       const readDraftMeta = (url) => findPhotoMetaEntry(draftPhotoMeta, url);
       const writeDraftMeta = (url, nextMeta) => {
         const key = normalizePhotoMetaKey(url);
+        if (!key) return;
+        const prev = findPhotoMetaEntry(draftPhotoMeta, url) || {};
         // Remove any legacy duplicate key pointing to the same photo
         for (const existingKey of Object.keys(draftPhotoMeta)) {
           if (existingKey !== key && normalizePhotoMetaKey(existingKey) === key) {
             delete draftPhotoMeta[existingKey];
           }
         }
-        const label = String(nextMeta?.roomLabel || '').trim();
-        const verified = nextMeta?.roomLabelVerified === true;
-        if (!label && !verified) {
+        const label = nextMeta?.roomLabel !== undefined
+          ? String(nextMeta.roomLabel || '').trim()
+          : String(prev.roomLabel || '').trim();
+        const verified = nextMeta?.roomLabelVerified !== undefined
+          ? nextMeta.roomLabelVerified === true
+          : prev.roomLabelVerified === true;
+        const fit = nextMeta?.fit !== undefined
+          ? (String(nextMeta.fit || '').toLowerCase() === 'contain' ? 'contain' : 'cover')
+          : (prev.fit || '');
+        const position = nextMeta?.position !== undefined
+          ? String(nextMeta.position || '').trim()
+          : String(prev.position || '').trim();
+        const hasCustomCrop = Boolean((fit && fit !== 'cover') || (position && position !== '50% 50%'));
+        if (!label && !verified && !hasCustomCrop) {
           delete draftPhotoMeta[key];
         } else {
-          draftPhotoMeta[key] = { roomLabel: label, roomLabelVerified: verified };
+          draftPhotoMeta[key] = {
+            ...(label ? { roomLabel: label } : {}),
+            ...(verified ? { roomLabelVerified: true } : {}),
+            ...(hasCustomCrop ? { fit: fit || 'cover', position: position || '50% 50%' } : {})
+          };
         }
       };
+
+      const getActiveCoverFocal = () => {
+        const coverUrl = working[0]?.url || working[0]?.thumb || '';
+        if (!coverUrl) return normalizeCoverFocal({});
+        const m = readDraftMeta(coverUrl);
+        if (m && (m.fit || m.position)) {
+          return normalizeCoverFocal({ coverFit: m.fit, coverPosition: m.position });
+        }
+        return normalizeCoverFocal({});
+      };
+
+      const setActiveCoverFocal = (nextFocal) => {
+        const normalized = normalizeCoverFocal(nextFocal);
+        focal = normalized;
+        const coverUrl = working[0]?.url || working[0]?.thumb || '';
+        if (coverUrl) {
+          writeDraftMeta(coverUrl, {
+            fit: normalized.coverFit,
+            position: normalized.coverPosition
+          });
+        }
+      };
+
+      let focal = getActiveCoverFocal();
+      const sessionNewKeys = new Set();
 
       const resolveEffectiveCardThumbForDraft = (orderedList = []) => {
         const firstUrl = (Array.isArray(orderedList) && orderedList[0]) ? String(orderedList[0]).trim() : '';
@@ -6800,20 +6888,26 @@ export function createBenchmarkHub(host, opts) {
         for (const u of orderedUrls) {
           const entry = readDraftMeta(u);
           const cleanLabel = String(entry.roomLabel || '').trim();
-          if (cleanLabel) {
+          const cleanFit = entry.fit ? (String(entry.fit).toLowerCase() === 'contain' ? 'contain' : 'cover') : '';
+          const cleanPos = String(entry.position || '').trim();
+          const hasCustomCrop = Boolean((cleanFit && cleanFit !== 'cover') || (cleanPos && cleanPos !== '50% 50%'));
+          if (cleanLabel || hasCustomCrop) {
             cleanMeta[canonicalPhotoDedupeKey(u) || u] = {
-              roomLabel: cleanLabel,
-              ...(entry.roomLabelVerified === true ? { roomLabelVerified: true } : {})
+              ...(cleanLabel ? { roomLabel: cleanLabel } : {}),
+              ...(cleanLabel && entry.roomLabelVerified === true ? { roomLabelVerified: true } : {}),
+              ...(hasCustomCrop ? { fit: cleanFit || 'cover', position: cleanPos || '50% 50%' } : {})
             };
           }
         }
+        const activeCoverFocal = getActiveCoverFocal();
+        focal = activeCoverFocal;
         const effectiveCardThumb = resolveEffectiveCardThumbForDraft(orderedUrls);
         return {
           orderedUrls,
           thumbnail: orderedUrls[0] || '',
           cardThumbUrl: effectiveCardThumb,
-          coverFit: focal.coverFit,
-          coverPosition: focal.coverPosition,
+          coverFit: activeCoverFocal.coverFit,
+          coverPosition: activeCoverFocal.coverPosition,
           photoMeta: cleanMeta
         };
       };
@@ -6982,17 +7076,20 @@ export function createBenchmarkHub(host, opts) {
           const importedUrl = imported?.url || '';
           if (!importedUrl) throw new Error('Không nhận được đường dẫn ảnh R2 sau khi nhập.');
           const prevWorkingBeforeDrive = working.slice();
-          const existingKeys = new Set(working.map(w => canonicalPhotoDedupeKey(w.url || w.id)));
           const aKey = canonicalPhotoDedupeKey(importedUrl);
-          if (!aKey || !existingKeys.has(aKey)) {
-            working.push({
-              id: imported.key || importedUrl,
-              url: importedUrl,
-              thumb: importedUrl,
-              name: imported.driveId ? `Drive ${imported.driveId.slice(0, 8)}` : 'Ảnh nhập R2',
-              group: 'Ảnh nhập R2'
-            });
-          }
+          const newDriveItem = {
+            id: imported.key || importedUrl,
+            url: importedUrl,
+            thumb: importedUrl,
+            name: imported.driveId ? `Drive ${imported.driveId.slice(0, 8)}` : 'Ảnh nhập R2',
+            group: 'Ảnh nhập R2'
+          };
+          // M22: Prepend newly imported Drive/URL photo to TOP (#1), preserving relative order of old photos
+          working = [
+            newDriveItem,
+            ...working.filter((w) => !aKey || canonicalPhotoDedupeKey(w.url || w.id) !== aKey)
+          ];
+          if (aKey) sessionNewKeys.add(aKey);
           const entryPatch = buildEntryPatch();
           if (typeof opts.onSaveHotelPhotoOrder === 'function') {
             try {
@@ -7006,12 +7103,14 @@ export function createBenchmarkHub(host, opts) {
               commitLocalHotelMedia(mergedPatch);
             } catch (saveErr) {
               working = prevWorkingBeforeDrive;
+              if (aKey) sessionNewKeys.delete(aKey);
               throw saveErr;
             }
           }
           driveLinkIn.value = '';
-          stat.textContent = `Đã nhập ảnh từ Drive vào Cloudflare R2 (${Math.round((imported.byteSize || 0) / 1024)} KB) và lưu vào Album.`;
+          stat.textContent = `Đã nhập ảnh từ Drive vào Cloudflare R2 (${Math.round((imported.byteSize || 0) / 1024)} KB) và đưa lên vị trí đầu (#1) của Album.`;
           drawGrid();
+          scrollPhotoListToTop();
           renderHotelDetail(rightPane, hotelObj);
         } catch (err) {
           stat.textContent = 'Chưa nhập được ảnh Drive: ' + localizeMediaError(err?.message || err?.code || '', Number(err?.status || 0));
@@ -7187,9 +7286,10 @@ export function createBenchmarkHub(host, opts) {
       const fitBtns = [];
       for (const [fVal, fLbl] of [['cover', 'Lấp đầy khung (cover)'], ['contain', 'Hiện trọn ảnh (contain)']]) {
         const fb = btn(fLbl, () => {
-          focal = normalizeCoverFocal({ coverFit: fVal, coverPosition: focal.coverPosition });
+          setActiveCoverFocal({ coverFit: fVal, coverPosition: focal.coverPosition });
           syncFocalButtons();
           renderMobilePreview();
+          drawGrid();
         }, 'action soft tt-pm-fit-btn');
         fb.dataset.coverFit = fVal;
         fitBtns.push(fb);
@@ -7201,9 +7301,10 @@ export function createBenchmarkHub(host, opts) {
       const posBtns = [];
       for (const preset of COVER_POSITION_PRESETS) {
         const pb = btn(preset.label, () => {
-          focal = normalizeCoverFocal({ coverFit: focal.coverFit, coverPosition: preset.value });
+          setActiveCoverFocal({ coverFit: focal.coverFit, coverPosition: preset.value });
           syncFocalButtons();
           renderMobilePreview();
+          drawGrid();
         }, 'tt-pm-pos-btn');
         pb.dataset.coverPos = preset.value;
         pb.title = preset.label;
@@ -7285,6 +7386,18 @@ export function createBenchmarkHub(host, opts) {
       };
 
       const grid = el('div', undefined, 'tt-pm-grid');
+      const scrollPhotoListToTop = () => {
+        try {
+          if (typeof grid.scrollTo === 'function') grid.scrollTo({ top: 0, behavior: 'smooth' });
+          else grid.scrollTop = 0;
+          const firstCard = grid.querySelector('[data-pm-slot-idx="0"]');
+          if (firstCard && typeof firstCard.scrollIntoView === 'function') {
+            firstCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          } else if (typeof grid.scrollIntoView === 'function') {
+            grid.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }
+        } catch (_) {}
+      };
       let sortableInst = null;
       let modalClosed = false;
       const destroySortable = () => {
@@ -7296,6 +7409,8 @@ export function createBenchmarkHub(host, opts) {
       const drawGrid = () => {
         destroySortable();
         grid.replaceChildren();
+        // M22: Always read per-photo focal for current cover #1 (never carry over previous cover's crop!)
+        focal = getActiveCoverFocal();
         syncFocalButtons();
         renderCardThumbPreview();
         renderMobilePreview();
@@ -7305,8 +7420,11 @@ export function createBenchmarkHub(host, opts) {
         }
         working.forEach((p, idx) => {
           const slotStd = getPhotoSlotStandard(idx);
-          const item = el('div', undefined, 'tt-pm-card' + (idx === 0 ? ' cover' : ''));
+          const pKey = canonicalPhotoDedupeKey(p.url || p.id);
+          const isSessionNew = Boolean(pKey && sessionNewKeys.has(pKey));
+          const item = el('div', undefined, 'tt-pm-card' + (idx === 0 ? ' cover' : '') + (isSessionNew ? ' is-new-upload' : ''));
           item.setAttribute('data-pm-slot-idx', String(idx));
+          if (isSessionNew) item.setAttribute('data-tt-pm-new-card', '1');
           const thumb = el('img', undefined, 'tt-pm-img');
           thumb.src = p.thumb || p.url;
           thumb.alt = p.name || `Ảnh ${idx + 1}`;
@@ -7316,7 +7434,15 @@ export function createBenchmarkHub(host, opts) {
           }
           const meta = el('div', undefined, 'tt-pm-meta');
           meta.append(
-            el('span', idx < 5 ? slotStd.title : `#${idx + 1} · ${slotStd.shortLabel}`, 'tt-pm-slot-badge' + (idx === 0 ? ' is-cover' : '')),
+            el('span', idx < 5 ? slotStd.title : `#${idx + 1} · ${slotStd.shortLabel}`, 'tt-pm-slot-badge' + (idx === 0 ? ' is-cover' : ''))
+          );
+          if (isSessionNew) {
+            const newPill = el('span', 'Ảnh mới', 'tt-pm-new-badge');
+            newPill.setAttribute('data-tt-pm-new-badge', '1');
+            newPill.style.cssText = 'display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;background:#E6F4EE;color:#134E3A;border:1px solid #B7DEC9;';
+            meta.append(newPill);
+          }
+          meta.append(
             el('small', idx < 5 ? slotStd.rule : (p.group || 'Ảnh mở rộng không trùng góc'))
           );
 
@@ -7475,56 +7601,85 @@ export function createBenchmarkHub(host, opts) {
         }
       };
 
-      // v6.8.33 (#7): Staged upload queue + Retry button with inFlight lock (never mutates `working` mid-batch on failure)
+      // v6.11.77 (M22): Partial-success resilient batch upload (stopOnError: false) + per-file Retry + prepend to TOP (#1)
       const uploadRetryRow = el('div', undefined, 'p4controls tt-pm-upload-retry');
       uploadRetryRow.hidden = true;
-      let pendingUploadFiles = [];
+      let failedUploadItems = []; // Array<{ file, errorMsg }>
       let uploadInFlight = false;
       const stagedUploads = new Map();
       const getFileSignature = (f) => `${String(f?.name || 'img')}|${Number(f?.size || 0)}|${Number(f?.lastModified || 0)}`;
 
-      const syncUploadRetryUi = (hasError = false) => {
+      const syncUploadRetryUi = () => {
         uploadRetryRow.replaceChildren();
-        if (!hasError || !pendingUploadFiles.length) {
+        if (!failedUploadItems.length) {
           uploadRetryRow.hidden = true;
           return;
         }
         uploadRetryRow.hidden = false;
-        const retryBtn = btn(uploadInFlight ? 'Đang thử lại...' : 'Thử lại', () => runStagedBatchUpload(pendingUploadFiles), 'action p4primary');
-        retryBtn.setAttribute('data-tt-pm-retry-upload', '1');
-        retryBtn.disabled = uploadInFlight;
-        const cancelRetryBtn = btn('Bỏ qua lô lỗi', () => {
+        const listWrap = el('div', undefined, 'tt-pm-failed-list');
+        listWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;width:100%;';
+        failedUploadItems.forEach((entry, fIdx) => {
+          const row = el('div', undefined, 'tt-pm-failed-item');
+          row.setAttribute('data-tt-pm-failed-file', String(entry.file?.name || `file_${fIdx}`));
+          row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:8px;background:#FEF2F2;border:1px solid #FECACA;font-size:12.5px;color:#991B1B;';
+          const lbl = el('span', `${entry.file?.name || 'Ảnh'}: ${entry.errorMsg}`);
+          const singleRetryBtn = btn('Thử lại', () => {
+            if (uploadInFlight) return;
+            const targetFile = entry.file;
+            failedUploadItems = failedUploadItems.filter((_, i) => i !== fIdx);
+            runStagedBatchUpload([targetFile], { keepExistingFailed: true });
+          }, 'action soft');
+          singleRetryBtn.setAttribute('data-tt-pm-retry-single', String(entry.file?.name || fIdx));
+          singleRetryBtn.disabled = uploadInFlight;
+          row.append(lbl, singleRetryBtn);
+          listWrap.append(row);
+        });
+        const actBar = el('div', undefined, 'p4controls');
+        actBar.style.cssText = 'display:flex;gap:8px;margin-top:4px;';
+        const retryAllBtn = btn(
+          uploadInFlight ? 'Đang thử lại...' : `Thử lại ${failedUploadItems.length} ảnh lỗi`,
+          () => {
+            const retryFiles = failedUploadItems.map((x) => x.file);
+            failedUploadItems = [];
+            runStagedBatchUpload(retryFiles, { keepExistingFailed: false });
+          },
+          'action p4primary'
+        );
+        retryAllBtn.setAttribute('data-tt-pm-retry-upload', '1');
+        retryAllBtn.disabled = uploadInFlight;
+        const dismissBtn = btn('Bỏ qua ảnh lỗi', () => {
           if (uploadInFlight) return;
-          pendingUploadFiles = [];
-          stagedUploads.clear();
-          syncUploadRetryUi(false);
-          stat.textContent = 'Đã hủy lô ảnh lỗi (album hiện có vẫn được giữ nguyên).';
+          failedUploadItems = [];
+          syncUploadRetryUi();
+          stat.textContent = 'Đã bỏ qua các ảnh lỗi (các ảnh đã tải thành công vẫn được giữ nguyên).';
         }, 'action soft');
-        cancelRetryBtn.disabled = uploadInFlight;
-        uploadRetryRow.append(retryBtn, cancelRetryBtn);
+        dismissBtn.disabled = uploadInFlight;
+        actBar.append(retryAllBtn, dismissBtn);
+        uploadRetryRow.append(listWrap, actBar);
       };
 
-      const runStagedBatchUpload = async (inputFiles) => {
+      const runStagedBatchUpload = async (inputFiles, { keepExistingFailed = false } = {}) => {
         if (uploadInFlight || isMediaMutationInFlight) return;
         const files = [...(inputFiles || [])].slice(0, 12);
         if (!files.length) return;
         uploadInFlight = true;
-        pendingUploadFiles = files;
+        if (!keepExistingFailed) failedUploadItems = [];
         setMediaMutationBusy(true);
-        syncUploadRetryUi(false);
+        syncUploadRetryUi();
 
         const prevWorkingSnapshot = working.slice();
+        const batchFailures = [];
         try {
           const existingKeys = new Set(working.map(w => canonicalPhotoDedupeKey(w.url || w.id)));
           const stagedItems = [];
           let uploadedTotal = 0;
 
           if (typeof opts.getAdminToken === 'function') {
-            // v6.11.76 Primary path: Parallel (concurrency=3) binary WebP upload to Cloudflare R2 (/api/media-upload) into stagedUploads first
+            // v6.11.77 Primary path: Parallel (concurrency=3) binary WebP upload with stopOnError: false so partial successes are NEVER lost!
             const folder = `hotels_${String(hotelObj.id || '').slice(0, 12) || 'misc'}`;
             let doneCount = 0;
             stat.textContent = `Đang tải 0/${files.length} ảnh lên Cloudflare R2…`;
-            const uploadedEntries = await runWithConcurrency(files, 3, async (f) => {
+            const settledEntries = await runWithConcurrency(files, 3, async (f) => {
               const sig = getFileSignature(f);
               let up = stagedUploads.get(sig);
               if (!up) {
@@ -7543,10 +7698,18 @@ export function createBenchmarkHub(host, opts) {
               }
               doneCount++;
               stat.textContent = `Đang tải ${doneCount}/${files.length} ảnh lên Cloudflare R2…`;
-              return { f, up };
-            }, { stopOnError: true });
+              return { ok: true, f, up };
+            }, { stopOnError: false });
 
-            for (const { f, up } of uploadedEntries) {
+            // Preserve selected order within the new batch while collecting any failed files separately
+            settledEntries.forEach((entry, idx) => {
+              if (!entry || entry.ok === false || !entry.up?.url) {
+                const errObj = entry?.error;
+                const viErr = localizeMediaError(errObj?.message || errObj?.code || 'Lỗi tải ảnh', Number(errObj?.status || 0));
+                batchFailures.push({ file: files[idx], errorMsg: viErr });
+                return;
+              }
+              const { f, up } = entry;
               const aKey = canonicalPhotoDedupeKey(up.url);
               if (!aKey || !existingKeys.has(aKey)) {
                 if (aKey) existingKeys.add(aKey);
@@ -7559,7 +7722,7 @@ export function createBenchmarkHub(host, opts) {
                 });
                 uploadedTotal++;
               }
-            }
+            });
           } else {
             // Legacy/mock fallback when getAdminToken is absent (e.g. unit test mocks)
             stat.textContent = `Đang nén ${files.length} ảnh sang WebP (<=1600px)…`;
@@ -7567,75 +7730,109 @@ export function createBenchmarkHub(host, opts) {
             for (let fi = 0; fi < files.length; fi++) {
               stat.textContent = `Đang nén ảnh ${fi + 1}/${files.length}…`;
               try {
-                compressed.push(await compressImageFile(files[fi], { maxDim: 1600, quality: 0.82 }));
+                compressed.push({ file: files[fi], data: await compressImageFile(files[fi], { maxDim: 1600, quality: 0.82 }) });
               } catch (_) {
-                const fallbackUrl = await readAndCompressImage(files[fi]);
-                compressed.push({ fileName: files[fi].name || hotelObj.hotelName, dataUrl: fallbackUrl, byteSize: Math.round((fallbackUrl.length * 3) / 4) });
+                try {
+                  const fallbackUrl = await readAndCompressImage(files[fi]);
+                  compressed.push({ file: files[fi], data: { fileName: files[fi].name || hotelObj.hotelName, dataUrl: fallbackUrl, byteSize: Math.round((fallbackUrl.length * 3) / 4) } });
+                } catch (readErr) {
+                  batchFailures.push({ file: files[fi], errorMsg: localizeMediaError(readErr?.message || 'Không đọc được ảnh', 0) });
+                }
               }
             }
-            const batches = packImageBatches(compressed, { maxPerBatch: 3, maxRawBytes: 800 * 1024 });
+            const batches = packImageBatches(compressed.map((c) => c.data), { maxPerBatch: 3, maxRawBytes: 800 * 1024 });
             for (let bi = 0; bi < batches.length; bi++) {
               const batch = batches[bi];
               stat.textContent = `Đang tải lô ${bi + 1}/${batches.length} (${batch.length} ảnh) vào kho TimesTravel_Web_Media…`;
-              const out = await opts.onManageHotelPhoto?.({
-                hotelId: hotelObj.id,
-                mode: 'upload_batch',
-                files: batch.map(b => ({ dataUrl: b.dataUrl, fileName: b.fileName })),
-                albumUrl: fullObj.albumUrl || ''
-              });
-              const rawAdded = Array.isArray(out?.albumPhotos) && out.albumPhotos.length
-                ? out.albumPhotos
-                : (out?.uploadedFile?.url ? [out.uploadedFile] : []);
-              for (const added of rawAdded) {
-                if (!added || !added.url) continue;
-                const aKey = canonicalPhotoDedupeKey(added.url || added.id);
-                if (aKey && existingKeys.has(aKey)) continue;
-                if (aKey) existingKeys.add(aKey);
-                stagedItems.push(added);
-                uploadedTotal++;
-              }
-              if (Array.isArray(out?.albumPhotos)) {
-                fullObj.albumPhotos = out.albumPhotos;
+              try {
+                const out = await opts.onManageHotelPhoto?.({
+                  hotelId: hotelObj.id,
+                  mode: 'upload_batch',
+                  files: batch.map(b => ({ dataUrl: b.dataUrl, fileName: b.fileName })),
+                  albumUrl: fullObj.albumUrl || ''
+                });
+                const rawAdded = Array.isArray(out?.albumPhotos) && out.albumPhotos.length
+                  ? out.albumPhotos
+                  : (out?.uploadedFile?.url ? [out.uploadedFile] : []);
+                for (const added of rawAdded) {
+                  if (!added || !added.url) continue;
+                  const aKey = canonicalPhotoDedupeKey(added.url || added.id);
+                  if (aKey && existingKeys.has(aKey)) continue;
+                  if (aKey) existingKeys.add(aKey);
+                  stagedItems.push(added);
+                  uploadedTotal++;
+                }
+                if (Array.isArray(out?.albumPhotos)) {
+                  fullObj.albumPhotos = out.albumPhotos;
+                }
+              } catch (batchErr) {
+                const viErr = localizeMediaError(batchErr?.message || batchErr?.code || '', Number(batchErr?.status || 0));
+                for (const bItem of batch) {
+                  const matched = compressed.find((c) => c.data.fileName === bItem.fileName);
+                  if (matched) batchFailures.push({ file: matched.file, errorMsg: viErr });
+                }
               }
             }
           }
 
-          // Commit staged items into working ONLY after entire batch succeeds; rollback cleanly if Firestore save fails
-          const nextWorking = [...prevWorkingSnapshot, ...stagedItems];
-          working = nextWorking;
-          const entryPatch = buildEntryPatch();
-          if (typeof opts.onSaveHotelPhotoOrder === 'function') {
-            const savedRes = await opts.onSaveHotelPhotoOrder(hotelObj.id, entryPatch);
-            assertSaveConfirmed(savedRes);
-            const mergedPatch = savedRes && typeof savedRes === 'object'
-              ? { ...entryPatch, ...(savedRes.mediaRev ? { mediaRev: String(savedRes.mediaRev) } : {}) }
-              : entryPatch;
-            draftCardThumbUrl = mergedPatch.cardThumbUrl || '';
-            initialFirstKey = canonicalPhotoDedupeKey(mergedPatch.orderedUrls?.[0] || '');
-            commitLocalHotelMedia(mergedPatch);
+          // M22: Prepend succeeded photos to the TOP (#1) preserving selected order within new batch & relative order of old photos!
+          if (stagedItems.length > 0) {
+            const nextWorking = [...stagedItems, ...prevWorkingSnapshot];
+            working = nextWorking;
+            for (const itemAdded of stagedItems) {
+              const k = canonicalPhotoDedupeKey(itemAdded.url || itemAdded.id);
+              if (k) sessionNewKeys.add(k);
+            }
+            const entryPatch = buildEntryPatch();
+            if (typeof opts.onSaveHotelPhotoOrder === 'function') {
+              try {
+                const savedRes = await opts.onSaveHotelPhotoOrder(hotelObj.id, entryPatch);
+                assertSaveConfirmed(savedRes);
+                const mergedPatch = savedRes && typeof savedRes === 'object'
+                  ? { ...entryPatch, ...(savedRes.mediaRev ? { mediaRev: String(savedRes.mediaRev) } : {}) }
+                  : entryPatch;
+                draftCardThumbUrl = mergedPatch.cardThumbUrl || '';
+                initialFirstKey = canonicalPhotoDedupeKey(mergedPatch.orderedUrls?.[0] || '');
+                commitLocalHotelMedia(mergedPatch);
+              } catch (saveErr) {
+                // Keep newly uploaded photos at top of working so user can hit "Lưu thứ tự ảnh" without losing uploads!
+                stat.textContent = `Đã thêm ${uploadedTotal} ảnh lên đầu danh sách nhưng chưa lưu được lên Web: ${formatMediaSaveError(saveErr)} (Bấm "Lưu thứ tự ảnh" để thử lại.)`;
+              }
+            }
           }
-          pendingUploadFiles = [];
-          stagedUploads.clear();
-          syncUploadRetryUi(false);
-          stat.textContent = `Đã tải xong ${uploadedTotal || files.length} ảnh WebP lên Cloudflare R2 & lưu vào cuối Album (giữ nguyên Ảnh Bìa #1).`;
+
+          if (batchFailures.length > 0) {
+            failedUploadItems = keepExistingFailed
+              ? [...failedUploadItems, ...batchFailures]
+              : batchFailures;
+          }
+
+          if (stagedItems.length > 0 && failedUploadItems.length === 0) {
+            stagedUploads.clear();
+            stat.textContent = `Đã tải xong ${uploadedTotal} ảnh WebP lên Cloudflare R2 & đưa lên đầu Album (#1).`;
+          } else if (stagedItems.length > 0 && failedUploadItems.length > 0) {
+            stat.textContent = `Đã thêm ${uploadedTotal} ảnh lên đầu Album (#1). Có ${failedUploadItems.length} ảnh lỗi — bấm "Thử lại" để tải lại ảnh lỗi (các ảnh thành công vẫn được giữ nguyên).`;
+          } else if (failedUploadItems.length > 0) {
+            stat.textContent = `Chưa tải được ${failedUploadItems.length} ảnh lỗi (Album cũ vẫn được giữ nguyên — bấm "Thử lại" để tiếp tục.)`;
+          }
+
+          syncUploadRetryUi();
           drawGrid();
-          renderHotelDetail(rightPane, hotelObj);
+          if (stagedItems.length > 0) {
+            scrollPhotoListToTop();
+            renderHotelDetail(rightPane, hotelObj);
+          }
         } catch (err) {
           working = prevWorkingSnapshot;
           const viErr = localizeMediaError(err?.message || err?.code || '', Number(err?.status || 0));
+          failedUploadItems = files.map((f) => ({ file: f, errorMsg: viErr }));
           stat.textContent = 'Chưa tải được ảnh: ' + viErr + ' (Album cũ vẫn được giữ nguyên — bấm "Thử lại" để tiếp tục.)';
-          syncUploadRetryUi(true);
+          syncUploadRetryUi();
         } finally {
           fileIn.value = '';
           uploadInFlight = false;
           setMediaMutationBusy(false);
-          if (!uploadRetryRow.hidden) {
-            const rb = uploadRetryRow.querySelector('[data-tt-pm-retry-upload="1"]');
-            if (rb) {
-              rb.disabled = false;
-              rb.textContent = 'Thử lại';
-            }
-          }
+          syncUploadRetryUi();
         }
       };
 
@@ -7646,7 +7843,7 @@ export function createBenchmarkHub(host, opts) {
         runStagedBatchUpload(files);
       };
 
-      body.append(topBar, uploadRetryRow, stat, previewSec, grid);
+      body.append(topBar, uploadRetryRow, stat, grid, previewSec);
       dlg.append(body);
       document.body.append(dlg);
       dlg.addEventListener('close', () => { modalClosed = true; destroySortable(); dlg.remove(); });
@@ -8022,10 +8219,12 @@ export function createBenchmarkHub(host, opts) {
       if (albumPhotos.length > 0) {
         const allUrls = albumPhotos.map(p => p.url);
         const previewList = albumPhotos.slice(0, 5);
-        const coverFocal = normalizeCoverFocal({
-          coverFit: hm.coverFit || effectiveMediaDoc?.coverFit,
-          coverPosition: hm.coverPosition || effectiveMediaDoc?.coverPosition
-        });
+        const coverFocal = resolvePerPhotoFocal(
+          previewList[0]?.url || previewList[0]?.thumb || '',
+          mergedHotelPhotoMeta,
+          { coverFit: hm.coverFit || effectiveMediaDoc?.coverFit, coverPosition: hm.coverPosition || effectiveMediaDoc?.coverPosition },
+          hm.orderedUrls?.[0] || effectiveMediaDoc?.orderedUrls?.[0] || hm.thumbnail || ''
+        );
         const bento = tagSlot(el('div', undefined, `tt-bento-gallery tt-bento-n${previewList.length}`), 'bento-gallery');
         previewList.forEach((photo, idx) => {
           const tile = el('button', undefined, 'tt-bento-tile' + (idx === 0 ? ' main' : ''));
@@ -8857,7 +9056,13 @@ export function createBenchmarkHub(host, opts) {
         const hm = state.siteContent.design?.hotelMedia?.[h.id] || {};
         const mediaDoc = state.mediaCache.get(h.id) || null;
         const thumbCandidates = resolveHotelCardThumbCandidates(h, hm, mediaDoc);
-        const cardFocal = normalizeCoverFocal(hm);
+        const cardPhotoMeta = mergeHotelPhotoMeta(hm, mediaDoc);
+        const cardFocal = resolvePerPhotoFocal(
+          thumbCandidates[0] || '',
+          cardPhotoMeta,
+          { coverFit: hm.coverFit || mediaDoc?.coverFit, coverPosition: hm.coverPosition || mediaDoc?.coverPosition },
+          hm.orderedUrls?.[0] || mediaDoc?.orderedUrls?.[0] || hm.thumbnail || ''
+        );
         const hasStop = Boolean(stopAlertForHotel(h.id));
 
         const card = el('button', undefined, 'tt-left-card' + (state.selectedItemKind === 'hotel' && state.selectedId === h.id ? ' active' : ''));

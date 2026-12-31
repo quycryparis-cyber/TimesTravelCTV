@@ -31,6 +31,33 @@ export const CRM_SOURCE_OPTIONS_T31 = Object.freeze([
   Object.freeze({ value: 'zalo_oa', label: 'Zalo OA' })
 ]);
 
+export const CRM_VALID_SOURCE_KEYS_M18 = Object.freeze([
+  'company',
+  'personal',
+  'online_web',
+  'tiktok',
+  'fanpage',
+  'zalo_oa'
+]);
+
+function normalizeStrictCrmSourceKey(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  const k = normalizeCrmSourceUi(s, { returnKey: true, defaultKey: '' });
+  return CRM_VALID_SOURCE_KEYS_M18.includes(k) ? k : '';
+}
+
+function appendCrmRequiredStar(doc, labelEl) {
+  if (!doc || !labelEl) return;
+  const star = doc.createElement('span');
+  star.className = 'ops-req-star';
+  star.style.color = '#DC2626';
+  star.style.marginLeft = '2px';
+  star.setAttribute('aria-hidden', 'true');
+  star.textContent = '*';
+  labelEl.appendChild(star);
+}
+
 export const CRM_PROFIT_OPTIONS_T31 = Object.freeze([
   Object.freeze({ value: 'all', label: 'Tất cả' }),
   Object.freeze({ value: 'profit_desc', label: 'Cao đến thấp' }),
@@ -2522,14 +2549,21 @@ export async function renderOpsCustomersView(hostEl, ctx = {}, params = {}) {
       const srcLbl = doc.createElement('label');
       srcLbl.className = 'ops-crm-field-lbl';
       srcLbl.textContent = 'Nguồn khách';
+      appendCrmRequiredStar(doc, srcLbl);
       const srcSel = doc.createElement('select');
       srcSel.className = 'ops-crm-select';
       srcSel.setAttribute('data-crm-edit-source', '1');
+      srcSel.required = true;
+      const optEditEmpty = doc.createElement('option');
+      optEditEmpty.value = '';
+      optEditEmpty.textContent = '-- Chọn nguồn khách --';
+      srcSel.appendChild(optEditEmpty);
+      const validEditSrcKey = normalizeStrictCrmSourceKey(p.sourceKey);
       for (const optDef of CRM_SOURCE_OPTIONS_T31.filter((x) => x.value !== 'all')) {
         const o = doc.createElement('option');
         o.value = optDef.value;
         o.textContent = optDef.label;
-        if (p.sourceKey === optDef.value) o.selected = true;
+        if (validEditSrcKey === optDef.value) o.selected = true;
         srcSel.appendChild(o);
       }
       srcCol.append(srcLbl, srcSel);
@@ -2553,12 +2587,19 @@ export async function renderOpsCustomersView(hostEl, ctx = {}, params = {}) {
       saveProfBtn.textContent = 'Lưu thông tin';
       saveProfBtn.addEventListener('click', async () => {
         const nextDob = dobViewInp.value.trim();
-        const nextSourceKey = srcSel.value;
+        const nextSourceKey = normalizeStrictCrmSourceKey(srcSel.value);
         const nextEmail = emailInp.value.trim();
+        if (!nextSourceKey) {
+          toast('Vui lòng chọn Nguồn khách hàng (bắt buộc).', 'warn');
+          srcSel.focus();
+          return;
+        }
         try {
           if (typeof client.updateCrmCustomerProfile === 'function') {
             await client.updateCrmCustomerProfile(p.customerId, {
+              strictRequired: true,
               birthDate: nextDob,
+              customerSource: nextSourceKey,
               sourceChannel: nextSourceKey,
               sourceLabel: normalizeCrmSourceUi(nextSourceKey),
               email: nextEmail
@@ -3510,12 +3551,13 @@ export async function renderOpsCustomersView(hostEl, ctx = {}, params = {}) {
     feedback.className = 'ops-crm-warning-box';
     feedback.hidden = true;
 
-    const addField = (labelText, inputEl) => {
+    const addField = (labelText, inputEl, { required = false } = {}) => {
       const wrap = doc.createElement('div');
       wrap.style.marginBottom = '9px';
       const lbl = doc.createElement('label');
       lbl.className = 'ops-crm-field-lbl';
       lbl.textContent = labelText;
+      if (required) appendCrmRequiredStar(doc, lbl);
       wrap.append(lbl, inputEl);
       return wrap;
     };
@@ -3545,11 +3587,16 @@ export async function renderOpsCustomersView(hostEl, ctx = {}, params = {}) {
     const sourceSel = doc.createElement('select');
     sourceSel.className = 'ops-crm-select';
     sourceSel.setAttribute('data-crm-new-source', '1');
+    sourceSel.required = true;
+    const optNewEmpty = doc.createElement('option');
+    optNewEmpty.value = '';
+    optNewEmpty.textContent = '-- Chọn nguồn khách --';
+    sourceSel.appendChild(optNewEmpty);
     for (const optDef of CRM_SOURCE_OPTIONS_T31.filter((x) => x.value !== 'all')) {
       const o = doc.createElement('option');
       o.value = optDef.value;
       o.textContent = optDef.label;
-      if (optDef.value === 'personal') o.selected = true;
+      if (optDef.value === 'company') o.selected = true;
       sourceSel.appendChild(o);
     }
 
@@ -3568,21 +3615,30 @@ export async function renderOpsCustomersView(hostEl, ctx = {}, params = {}) {
       ev.preventDefault();
       const nameVal = nameInp.value.trim();
       const phoneVal = phoneInp.value.trim();
+      const cleanSrcKey = normalizeStrictCrmSourceKey(sourceSel.value);
       if (!nameVal) {
         feedback.hidden = false;
         feedback.textContent = 'Vui lòng nhập tên khách hàng.';
+        return;
+      }
+      if (!cleanSrcKey) {
+        feedback.hidden = false;
+        feedback.textContent = 'Vui lòng chọn Nguồn khách hàng (bắt buộc).';
+        sourceSel.focus();
         return;
       }
       submitBtn.disabled = true;
       try {
         const res = typeof client.createCrmCustomer === 'function'
           ? await client.createCrmCustomer({
+            strictRequired: true,
             customerType: typeSel.value,
             defaultGuestRepName: nameVal,
             aliasName: nameVal,
             phone: phoneVal,
-            sourceChannel: sourceSel.value,
-            sourceLabel: normalizeCrmSourceUi(sourceSel.value),
+            customerSource: cleanSrcKey,
+            sourceChannel: cleanSrcKey,
+            sourceLabel: normalizeCrmSourceUi(cleanSrcKey),
             birthDate: birthInp.value.trim()
           })
           : null;
@@ -3605,10 +3661,10 @@ export async function renderOpsCustomersView(hostEl, ctx = {}, params = {}) {
 
     form.append(
       feedback,
-      addField('Loại khách', typeSel),
-      addField('Tên khách hàng / Tên liên hệ', nameInp),
-      addField('Số điện thoại', phoneInp),
-      addField('Nguồn khách', sourceSel),
+      addField('Loại khách', typeSel, { required: true }),
+      addField('Tên khách hàng / Tên liên hệ', nameInp, { required: true }),
+      addField('Số điện thoại', phoneInp, { required: true }),
+      addField('Nguồn khách', sourceSel, { required: true }),
       addField('Ngày sinh', birthInp),
       submitBtn
     );

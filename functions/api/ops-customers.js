@@ -38,6 +38,7 @@ import {
   formatVndOps,
   getCrmCustomerSourceKey,
   getStrictOrderCustomerSourceKey,
+  validateMandatoryCustomerSource,
   getVnDateParts,
   normalizeCrmCustomerSource,
   normalizeCustomerTypeV6812,
@@ -888,10 +889,6 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
   const roBlock = await assertCrmWritable(actor, crmAccess, corsHeaders);
   if (roBlock) return roBlock;
   const src = (body?.customer && typeof body.customer === 'object') ? body.customer : body;
-  const explicitSourceProvided = Boolean(
-    Object.prototype.hasOwnProperty.call(src || {}, 'customerSource')
-    || Object.prototype.hasOwnProperty.call(body || {}, 'customerSource')
-  );
   const strictRequired = Boolean(
     body?.strictRequired === true
     || src?.strictRequired === true
@@ -931,37 +928,20 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
         corsHeaders
       );
     }
-    if (!String(rawSourceInput || '').trim()) {
-      return crmJson(
-        { ok: false, error: 'CUSTOMER_SOURCE_REQUIRED', message: 'Vui lòng chọn Nguồn khách hàng (bắt buộc).' },
-        400,
-        corsHeaders
-      );
-    }
-    const strictSrcKey = getStrictOrderCustomerSourceKey(rawSourceInput);
-    if (!strictSrcKey) {
-      return crmJson(
-        { ok: false, error: 'INVALID_CUSTOMER_SOURCE', message: 'Nguồn khách hàng không hợp lệ. Vui lòng chọn 1 trong 6 nguồn chuẩn.' },
-        400,
-        corsHeaders
-      );
-    }
-  } else if (explicitSourceProvided && !String(rawSourceInput || '').trim()) {
+  }
+
+  // M18 (v6.11.77): Unconditionally require valid canonical customerSource on Create for ALL roles (Sales/ADOS/Founder)
+  const createSrcValidation = validateMandatoryCustomerSource(rawSourceInput);
+  if (!createSrcValidation.ok) {
     return crmJson(
-      { ok: false, error: 'CUSTOMER_SOURCE_REQUIRED', message: 'Vui lòng chọn Nguồn khách hàng (bắt buộc).' },
+      { ok: false, error: createSrcValidation.error, message: createSrcValidation.message },
       400,
       corsHeaders
     );
   }
 
-  const normSrc = strictRequired
-    ? (() => {
-        const k = getStrictOrderCustomerSourceKey(rawSourceInput);
-        return { key: k, label: CRM_CUSTOMER_SOURCE_LABELS[k] || normalizeCrmCustomerSource(k) };
-      })()
-    : normalizeCrmSourceFields(rawSourceInput, '');
-  const sourceLabel = normSrc.label;
-  const sourceChannel = normSrc.key;
+  const sourceChannel = createSrcValidation.key;
+  const sourceLabel = createSrcValidation.label;
 
   const emailRaw = sanitizeOpsText(src?.email || '', 200).toLowerCase();
   if (emailRaw && !emailRaw.includes('@')) {
@@ -2724,15 +2704,26 @@ async function handleUpdate(env, saToken, actor, crmAccess, body, dataEnv, fetch
       next.defaultGuestRepName = cleanName;
     }
     if (patch.birthDate !== undefined) next.birthDate = sanitizeBirthDate(patch.birthDate);
-    if (patch.sourceLabel !== undefined || patch.sourceChannel !== undefined || patch.customerSource !== undefined) {
-      const normSrc = normalizeCrmSourceFields(
-        patch.customerSource || patch.sourceChannel || patch.sourceLabel || '',
-        cur.customerSource || cur.sourceChannel || ''
-      );
-      next.sourceChannel = normSrc.key;
-      next.sourceLabel = normSrc.label;
-      next.customerSource = normSrc.key;
-      next.customerSourceLabel = normSrc.label;
+    const touchesSourceField = Boolean(
+      Object.prototype.hasOwnProperty.call(patch, 'customerSource')
+      || Object.prototype.hasOwnProperty.call(patch, 'sourceChannel')
+      || Object.prototype.hasOwnProperty.call(patch, 'sourceLabel')
+    );
+    if (touchesSourceField) {
+      const rawPatchSrc = Object.prototype.hasOwnProperty.call(patch, 'customerSource')
+        ? patch.customerSource
+        : (Object.prototype.hasOwnProperty.call(patch, 'sourceChannel') ? patch.sourceChannel : patch.sourceLabel);
+      const updSrcValidation = validateMandatoryCustomerSource(rawPatchSrc);
+      if (!updSrcValidation.ok) {
+        throw Object.assign(
+          new Error(updSrcValidation.message),
+          { status: 400, code: updSrcValidation.error }
+        );
+      }
+      next.sourceChannel = updSrcValidation.key;
+      next.sourceLabel = updSrcValidation.label;
+      next.customerSource = updSrcValidation.key;
+      next.customerSourceLabel = updSrcValidation.label;
     }
     if (patch.phone !== undefined && (crmAccess.scope === 'all' || !isVerifiedCtv)) {
       const normP = normalizeVnPhone(patch.phone);

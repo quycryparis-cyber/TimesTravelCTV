@@ -779,7 +779,9 @@
   line-height: 1.3;
   font-weight: 800;
   color: var(--tt-ls-ink);
+  white-space: normal;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .tt-ol-party-row {
@@ -1111,6 +1113,9 @@
   font-weight: 700;
   color: var(--tt-ls-ink);
   line-height: 1.3;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .tt-ol-td-guest {

@@ -38,8 +38,24 @@ import {
   saveKlvPendingTargetMirror,
   sanitizeDraftData
 } from '../../utils/PwaDraftBridge.js';
+import {
+  initOpsTetTheme,
+  getOpsTetState,
+  toggleTetAnimationPaused,
+  toggleTetThemeEnabled,
+  mountTetGreetingSlot,
+  buildTetCornerBlossomSvg
+} from '../../utils/OpsTetTheme.js';
 
 export { OPS_UI_CONTRACT_VER };
+
+export function resolveTetThemeConfigEnabled(bootstrapData) {
+  const cfg = bootstrapData?.config;
+  if (cfg && typeof cfg === 'object' && cfg.tet2027ThemeEnabled === false) {
+    return false;
+  }
+  return true;
+}
 
 export const OPS_NOTIF_POLL_ACTIVE_MS = 15000;
 export const OPS_NOTIF_POLL_IDLE_MS = 60000;
@@ -2398,7 +2414,52 @@ export async function openOpsWorkspace({
   exitBtn.addEventListener('click', () => closeWorkspace());
 
   topbarRight.append(ctvReqQuickBtn, overdue30mBtn, notiWrap, manageWrap, actorChip, exitBtn);
-  topbar.append(topbarLeft, desktopNav, topbarRight);
+
+  // M24 (v6.11.77): Subtle gold apricot blossom SVG corners inside /KLV ruby header (pointer-events: none, z-index: 0)
+  const tetTopbarDecor = doc.createElement('div');
+  tetTopbarDecor.className = 'tt-tet-topbar-decor';
+  tetTopbarDecor.setAttribute('data-tet-layer', 'header-blossoms');
+  tetTopbarDecor.setAttribute('aria-hidden', 'true');
+  tetTopbarDecor.style.pointerEvents = 'none';
+  tetTopbarDecor.innerHTML = `${buildTetCornerBlossomSvg('left')}${buildTetCornerBlossomSvg('right')}`;
+
+  topbar.append(tetTopbarDecor, topbarLeft, desktopNav, topbarRight);
+
+  // M24 (v6.11.77): Tết Đinh Mùi 2027 theme & animation controls inside "Quản lý -> Cài đặt cá nhân"
+  const manageTetBox = doc.createElement('div');
+  manageTetBox.className = 'ops-manage-tet-box';
+  manageTetBox.setAttribute('data-ops-manage-tet', '1');
+
+  const manageTetHead = doc.createElement('div');
+  manageTetHead.className = 'ops-manage-tet-head';
+  const manageTetTitle = doc.createElement('span');
+  manageTetTitle.className = 'ops-manage-tet-title';
+  manageTetTitle.textContent = 'Giao diện Tết 2027';
+  const manageTetStatusBadge = doc.createElement('span');
+  manageTetStatusBadge.className = 'ops-manage-tet-status is-on';
+  manageTetStatusBadge.setAttribute('data-tet-status-badge', '1');
+  manageTetStatusBadge.textContent = 'Đang bật';
+  manageTetHead.append(manageTetTitle, manageTetStatusBadge);
+
+  const manageTetActions = doc.createElement('div');
+  manageTetActions.className = 'ops-manage-tet-actions';
+
+  const manageTetPauseBtn = doc.createElement('button');
+  manageTetPauseBtn.type = 'button';
+  manageTetPauseBtn.className = 'ops-manage-tet-btn';
+  manageTetPauseBtn.setAttribute('data-tet-action', 'toggle-pause');
+  manageTetPauseBtn.setAttribute('aria-pressed', 'false');
+  manageTetPauseBtn.textContent = 'Tạm dừng hiệu ứng';
+
+  const manageTetToggleBtn = doc.createElement('button');
+  manageTetToggleBtn.type = 'button';
+  manageTetToggleBtn.className = 'ops-manage-tet-btn is-secondary';
+  manageTetToggleBtn.setAttribute('data-tet-action', 'toggle-theme');
+  manageTetToggleBtn.setAttribute('aria-pressed', 'true');
+  manageTetToggleBtn.textContent = 'Tắt giao diện Tết';
+
+  manageTetActions.append(manageTetPauseBtn, manageTetToggleBtn);
+  manageTetBox.append(manageTetHead, manageTetActions);
 
   // 2. Pilot / Preview Banner (hidden in pre-2027 LIVE mode where compact pill replaces it)
   const pilotBanner = doc.createElement('div');
@@ -2422,7 +2483,20 @@ export async function openOpsWorkspace({
   mainEl.className = 'ops-main';
   const viewHost = doc.createElement('div');
   viewHost.className = 'ops-view-host';
-  mainEl.appendChild(viewHost);
+
+  // M24 (v6.11.77): Compact utility bar with "Tạm dừng hiệu ứng" / "Bật hiệu ứng" inside /KLV main scroll area
+  const tetUtilityBar = doc.createElement('div');
+  tetUtilityBar.className = 'tt-tet-utility-bar';
+  tetUtilityBar.setAttribute('data-tet-utility-bar', '1');
+  const tetUtilityPauseBtn = doc.createElement('button');
+  tetUtilityPauseBtn.type = 'button';
+  tetUtilityPauseBtn.className = 'tt-tet-pause-btn';
+  tetUtilityPauseBtn.setAttribute('data-tet-action', 'toggle-pause');
+  tetUtilityPauseBtn.setAttribute('aria-pressed', 'false');
+  tetUtilityPauseBtn.textContent = 'Tạm dừng hiệu ứng';
+  tetUtilityBar.appendChild(tetUtilityPauseBtn);
+
+  mainEl.append(viewHost, tetUtilityBar);
 
   // 4. Primary Mobile Bottom Navigation (5 items standard / 4 for KTTH & KTTT / 3 dedicated for Tax Accountant)
   const bottomNav = doc.createElement('nav');
@@ -2481,6 +2555,173 @@ export async function openOpsWorkspace({
 
   rootEl.append(topbar, pilotBanner, personaBar, livePillFallbackBar, mainEl, bottomNav, toastStack);
   doc.body.appendChild(rootEl);
+
+  // M24 (v6.11.77): Initialize strictly scoped #tt-ops-root.tt-tet-2027 GPU theme controller
+  let lastTetConfigEnabled = resolveTetThemeConfigEnabled(bootstrapData);
+  let tetThemeHandle = initOpsTetTheme(rootEl, { enabled: lastTetConfigEnabled });
+  const mountedTetGreetingHandles = new Map();
+  let tetGreetingSyncing = false;
+  let tetMotionMediaCleanup = null;
+
+  function destroyTetGreetingHandles() {
+    for (const h of mountedTetGreetingHandles.values()) {
+      try { h.destroy(); } catch (_) {}
+    }
+    mountedTetGreetingHandles.clear();
+  }
+
+  function syncTetGreetingSlots() {
+    if (isClosed || tetGreetingSyncing) return;
+    tetGreetingSyncing = true;
+    try {
+      for (const [slotEl, h] of mountedTetGreetingHandles.entries()) {
+        if (!viewHost.contains(slotEl)) {
+          try { h.destroy(); } catch (_) {}
+          mountedTetGreetingHandles.delete(slotEl);
+        }
+      }
+
+      const slots = Array.from(viewHost.querySelectorAll('[data-tet-greeting-slot]'));
+      if (slots.length === 0 && currentRoute === 'orders') {
+        const titleRow = viewHost.querySelector('.tt-ol-head .tt-ol-title-row');
+        if (titleRow) {
+          const autoSlot = doc.createElement('span');
+          autoSlot.className = 'tt-tet-greeting-slot';
+          autoSlot.setAttribute('data-tet-greeting-slot', '1');
+          autoSlot.setAttribute('data-tet-auto-slot', '1');
+          const liveSlot = titleRow.querySelector('[data-ops-live-pill-slot="1"]');
+          if (liveSlot && liveSlot.parentNode === titleRow) {
+            titleRow.insertBefore(autoSlot, liveSlot);
+          } else {
+            titleRow.appendChild(autoSlot);
+          }
+          slots.push(autoSlot);
+        }
+      }
+
+      for (const slotEl of slots) {
+        if (topbar.contains(slotEl)) continue;
+        const existing = mountedTetGreetingHandles.get(slotEl);
+        if (!existing || !slotEl.querySelector('[data-tet-greeting-badge]')) {
+          const h = mountTetGreetingSlot(slotEl, { includePauseButton: false });
+          mountedTetGreetingHandles.set(slotEl, h);
+        } else {
+          existing.update();
+        }
+      }
+    } finally {
+      tetGreetingSyncing = false;
+    }
+  }
+
+  function syncTetUiControls() {
+    if (isClosed) return;
+    const st = getOpsTetState();
+    tetTopbarDecor.hidden = !st.enabled;
+    tetUtilityBar.hidden = !st.enabled;
+
+    const pauseLabel = st.paused ? 'Bật hiệu ứng' : 'Tạm dừng hiệu ứng';
+    tetUtilityPauseBtn.textContent = pauseLabel;
+    tetUtilityPauseBtn.setAttribute('aria-pressed', st.paused ? 'true' : 'false');
+    tetUtilityPauseBtn.setAttribute('data-tet-paused', st.paused ? '1' : '0');
+
+    manageTetPauseBtn.textContent = pauseLabel;
+    manageTetPauseBtn.setAttribute('aria-pressed', st.paused ? 'true' : 'false');
+    manageTetPauseBtn.hidden = !st.enabled;
+
+    manageTetToggleBtn.textContent = st.enabled ? 'Tắt giao diện Tết' : 'Bật giao diện Tết';
+    manageTetToggleBtn.setAttribute('aria-pressed', st.enabled ? 'true' : 'false');
+    manageTetToggleBtn.disabled = !st.configEnabled;
+
+    if (!st.configEnabled) {
+      manageTetStatusBadge.textContent = 'Đang tắt hệ thống';
+      manageTetStatusBadge.className = 'ops-manage-tet-status is-off';
+    } else if (!st.enabled) {
+      manageTetStatusBadge.textContent = 'Đang tắt';
+      manageTetStatusBadge.className = 'ops-manage-tet-status is-off';
+    } else if (st.paused) {
+      manageTetStatusBadge.textContent = 'Tạm dừng';
+      manageTetStatusBadge.className = 'ops-manage-tet-status is-paused';
+    } else {
+      manageTetStatusBadge.textContent = 'Đang bật';
+      manageTetStatusBadge.className = 'ops-manage-tet-status is-on';
+    }
+
+    syncTetGreetingSlots();
+  }
+
+  function syncTetThemeConfig() {
+    const nextConfigEnabled = resolveTetThemeConfigEnabled(bootstrapData);
+    if (nextConfigEnabled !== lastTetConfigEnabled) {
+      lastTetConfigEnabled = nextConfigEnabled;
+      tetThemeHandle = initOpsTetTheme(rootEl, { enabled: lastTetConfigEnabled });
+    }
+    syncTetUiControls();
+  }
+
+  function handleToggleTetPaused(forceState) {
+    const st = toggleTetAnimationPaused(forceState);
+    syncTetUiControls();
+    if (st.enabled && st.reducedMotion && !st.userPaused) {
+      showToast('Thiết bị đang bật giảm chuyển động nên hiệu ứng nền tự động tạm dừng.', 'info');
+    }
+    return st;
+  }
+
+  function handleToggleTetEnabled(forceState) {
+    const st = toggleTetThemeEnabled(forceState);
+    syncTetUiControls();
+    return st;
+  }
+
+  tetUtilityPauseBtn.addEventListener('click', () => {
+    handleToggleTetPaused();
+  });
+  manageTetPauseBtn.addEventListener('click', () => {
+    handleToggleTetPaused();
+  });
+  manageTetToggleBtn.addEventListener('click', () => {
+    handleToggleTetEnabled();
+  });
+
+  try {
+    if (typeof globalThis.matchMedia === 'function') {
+      const tetMotionMq = globalThis.matchMedia('(prefers-reduced-motion: reduce)');
+      const onTetMotionChange = () => {
+        syncTetUiControls();
+      };
+      if (typeof tetMotionMq.addEventListener === 'function') {
+        tetMotionMq.addEventListener('change', onTetMotionChange);
+        tetMotionMediaCleanup = () => tetMotionMq.removeEventListener('change', onTetMotionChange);
+      } else if (typeof tetMotionMq.addListener === 'function') {
+        tetMotionMq.addListener(onTetMotionChange);
+        tetMotionMediaCleanup = () => tetMotionMq.removeListener(onTetMotionChange);
+      }
+    }
+  } catch (_) {}
+
+  let tetSlotObserver = null;
+  try {
+    if (typeof globalThis.MutationObserver === 'function') {
+      tetSlotObserver = new globalThis.MutationObserver(() => {
+        if (isClosed || tetGreetingSyncing) return;
+        const slots = viewHost.querySelectorAll('[data-tet-greeting-slot]');
+        if (slots.length > 0) {
+          for (const s of slots) {
+            if (!s.querySelector('[data-tet-greeting-badge]')) {
+              syncTetGreetingSlots();
+              return;
+            }
+          }
+        } else if (currentRoute === 'orders' && viewHost.querySelector('.tt-ol-head .tt-ol-title-row')) {
+          syncTetGreetingSlots();
+        }
+      });
+      tetSlotObserver.observe(viewHost, { childList: true, subtree: true });
+    }
+  } catch (_) {}
+
+  syncTetUiControls();
 
   function closeLivePillPopovers() {
     const pops = rootEl.querySelectorAll('.ops-live-pill-pop');
@@ -2607,8 +2848,9 @@ export async function openOpsWorkspace({
               fromNotification: true,
               onResolved: () => {
                 refreshOpsNotifications();
-                if (typeof win?.dispatchEvent === 'function') {
-                  win.dispatchEvent(new win.CustomEvent('tt-ops-disbursement-updated', { detail: { proposalNo } }));
+                const winRef = doc.defaultView || globalThis.window;
+                if (typeof winRef?.dispatchEvent === 'function' && typeof winRef?.CustomEvent === 'function') {
+                  winRef.dispatchEvent(new winRef.CustomEvent('tt-ops-disbursement-updated', { detail: { proposalNo } }));
                 }
               }
             });
@@ -2643,8 +2885,9 @@ export async function openOpsWorkspace({
               }, {
                 fromNotification: true,
                 onUpdated: () => {
-                  if (typeof win?.dispatchEvent === 'function') {
-                    win.dispatchEvent(new win.CustomEvent('tt-ops-disbursement-updated', { detail: { proposalNo, voucherNo } }));
+                  const winRef = doc.defaultView || globalThis.window;
+                  if (typeof winRef?.dispatchEvent === 'function' && typeof winRef?.CustomEvent === 'function') {
+                    winRef.dispatchEvent(new winRef.CustomEvent('tt-ops-disbursement-updated', { detail: { proposalNo, voucherNo } }));
                   }
                 }
               });
@@ -3347,6 +3590,7 @@ export async function openOpsWorkspace({
       syncNotifStampPollingSchedule();
       runNotifStampCheck({ source: 'visibility_resume' });
     }
+    syncTetUiControls();
   };
   const onUserActivity = () => {
     lastActivityAt = Date.now();
@@ -3667,6 +3911,8 @@ export async function openOpsWorkspace({
       }
       managePop.appendChild(managePushBox);
       renderPushUiState();
+      managePop.appendChild(manageTetBox);
+      syncTetUiControls();
 
       const guideGrp = doc.createElement('div');
       guideGrp.className = 'ops-manage-group-lbl';
@@ -3960,6 +4206,7 @@ export async function openOpsWorkspace({
     }
 
     syncLiveStatusPill();
+    syncTetThemeConfig();
   }
 
   function syncLiveStatusPill() {
@@ -4735,6 +4982,7 @@ export async function openOpsWorkspace({
       currentCleanup = cleanupFn;
       ensureBottomNavIntegrity();
       syncLiveStatusPill();
+      syncTetGreetingSlots();
 
       const targetScroll = navOpts?.isBack && Number.isFinite(Number(navOpts.restoreScrollTop))
         ? Math.max(0, Number(navOpts.restoreScrollTop))
@@ -4854,6 +5102,19 @@ export async function openOpsWorkspace({
       }
     } catch (_) {}
     runCleanup();
+    if (tetSlotObserver) {
+      try { tetSlotObserver.disconnect(); } catch (_) {}
+      tetSlotObserver = null;
+    }
+    if (typeof tetMotionMediaCleanup === 'function') {
+      try { tetMotionMediaCleanup(); } catch (_) {}
+      tetMotionMediaCleanup = null;
+    }
+    destroyTetGreetingHandles();
+    if (tetThemeHandle && typeof tetThemeHandle.destroy === 'function') {
+      try { tetThemeHandle.destroy(); } catch (_) {}
+      tetThemeHandle = null;
+    }
     doc.removeEventListener('keydown', onKeyDown);
     doc.removeEventListener('click', onDocClick);
     doc.removeEventListener('times-request-logout-code', onOpsForceLogoutCleanup);
@@ -4927,7 +5188,11 @@ export async function openOpsWorkspace({
     onRefreshUnifiedCtvReqBadge: () => refreshUnifiedCtvReqBadge(),
     canSeeLiveStatusPill: () => canSeeLiveStatusPill(effectiveActor),
     renderLiveStatusPill: (opts) => renderOpsLiveStatusPill({ doc, bootstrapData, actor: effectiveActor, ...(opts || {}) }),
-    syncLiveStatusPill: () => syncLiveStatusPill()
+    syncLiveStatusPill: () => syncLiveStatusPill(),
+    getTetThemeState: () => getOpsTetState(),
+    toggleTetAnimationPaused: (forceState) => handleToggleTetPaused(forceState),
+    toggleTetThemeEnabled: (forceState) => handleToggleTetEnabled(forceState),
+    syncTetGreetingSlots: () => syncTetGreetingSlots()
   };
 
   updateHeaderAndBanner();
@@ -5024,7 +5289,10 @@ export async function openOpsWorkspace({
     refreshUnifiedCtvReqBadge,
     runNotifStampCheck,
     getPushUiState: () => ({ ...pushUiState }),
-    getCurrentPollCadenceMs: () => currentPollCadenceMs
+    getCurrentPollCadenceMs: () => currentPollCadenceMs,
+    getTetThemeState: () => getOpsTetState(),
+    toggleTetAnimationPaused: (forceState) => handleToggleTetPaused(forceState),
+    toggleTetThemeEnabled: (forceState) => handleToggleTetEnabled(forceState)
   };
   activeWorkspaceHandle = handle;
 

@@ -3118,19 +3118,28 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       crPhoneInp.focus();
       return;
     }
+    const cleanSourceKey = normalizeStrictOrderCustomerSourceKey(state.customerSource);
+    if (!cleanSourceKey) {
+      ctx.onToast?.('Vui lòng chọn Nguồn khách hàng (bắt buộc) trước khi tạo khách mới.', 'warn');
+      customerSourceSelect.classList.add('is-empty');
+      customerSourceSelect.focus();
+      return;
+    }
     if (crSaveBtn.disabled) return;
     crSaveBtn.disabled = true;
     crDupSlot.hidden = true;
     crDupSlot.innerHTML = '';
     try {
       const res = await ctx.client.createCustomer({
+        strictRequired: true,
         customerType: 'RETAIL',
         name: rName,
         aliasName: rName,
         defaultGuestRepName: rName,
         phone: rPhone,
         email: rEmail,
-        customerSource: normalizeStrictOrderCustomerSourceKey(state.customerSource) || 'company'
+        customerSource: cleanSourceKey,
+        sourceChannel: cleanSourceKey
       });
       if (destroyed) return;
       const created = res?.customer || res?.data || res || {};
@@ -3279,12 +3288,20 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       cpPhoneInp.focus();
       return;
     }
+    const cleanPartnerSourceKey = normalizeStrictOrderCustomerSourceKey(state.customerSource);
+    if (!cleanPartnerSourceKey) {
+      ctx.onToast?.('Vui lòng chọn Nguồn khách hàng (bắt buộc) trước khi tạo khách mới.', 'warn');
+      customerSourceSelect.classList.add('is-empty');
+      customerSourceSelect.focus();
+      return;
+    }
     if (cpSaveBtn.disabled) return;
     cpSaveBtn.disabled = true;
     cpDupSlot.hidden = true;
     cpDupSlot.innerHTML = '';
     try {
       const res = await ctx.client.createCustomer({
+        strictRequired: true,
         customerType: pSubType,
         name: pName,
         aliasName: pName,
@@ -3292,7 +3309,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         ctvName: pName,
         phone: pPhone,
         email: pEmail,
-        customerSource: normalizeStrictOrderCustomerSourceKey(state.customerSource) || 'company'
+        customerSource: cleanPartnerSourceKey,
+        sourceChannel: cleanPartnerSourceKey
       });
       if (destroyed) return;
       const created = res?.customer || res?.data || res || {};

@@ -3424,10 +3424,19 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         ctx.onToast?.('Vui lòng nhập tên Người nhận phòng.', 'warn');
         return;
       }
-      if (customerInlineDraft.customerSourceMissing === true && !normalizeOrderCustomerSourceKey(customerInlineDraft.customerSource || '')) {
+      if (!normalizeOrderCustomerSourceKey(customerInlineDraft.customerSource || '')) {
+        customerInlineDraft.customerSourceMissing = true;
         ctx.onToast?.(MISSING_CUSTOMER_SOURCE_REMINDER, 'warn');
         const srcEl = wrap.querySelector('select[data-field="customerSource"]');
-        if (srcEl && typeof srcEl.focus === 'function') srcEl.focus();
+        if (srcEl) {
+          srcEl.classList.add('is-empty');
+          if (typeof srcEl.focus === 'function') srcEl.focus();
+        }
+        const hintEl = wrap.querySelector('[data-customer-source-hint="true"]');
+        if (hintEl) {
+          hintEl.textContent = MISSING_CUSTOMER_SOURCE_REMINDER;
+          hintEl.hidden = false;
+        }
         return;
       }
       Object.assign(patch, buildCustomerHeaderPatchM02(customerInlineDraft));
@@ -6438,7 +6447,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           const nextKey = normalizeOrderCustomerSourceKey(sourceSel.value);
           customerInlineDraft.customerSource = nextKey;
           customerInlineDraft.customerSourceTouched = true;
-          if (nextKey) customerInlineDraft.customerSourceMissing = false;
+          customerInlineDraft.customerSourceMissing = !nextKey;
           syncInlineSourceDomFromDraft({ notifyMissing: false });
           customerInlineDirty = true;
           refreshDirtySaveBar();
