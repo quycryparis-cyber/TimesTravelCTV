@@ -650,10 +650,14 @@ function ensureV6104HeaderStyles(doc) {
   const style = doc.createElement('style');
   style.id = HEADER_V6104_STYLE_ID;
   style.textContent = [
-    '.tt-ops-ls-wrap .tt-ol-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;}',
+    '.tt-ops-ls-wrap .tt-ol-top-shell{display:flex;flex-direction:column;}',
+    '.tt-ops-ls-wrap .tt-ol-top-row-1,.tt-ops-ls-wrap .tt-ol-top-row-2{display:contents;}',
+    '.tt-ops-ls-wrap .tt-ol-top-row-1[hidden],.tt-ops-ls-wrap .tt-ol-top-row-2[hidden],.tt-ops-ls-wrap .tt-ol-toolbar[hidden],.tt-ops-ls-wrap .tt-ol-meta-row[hidden]{display:none !important;}',
+    '.tt-ops-ls-wrap .tt-ol-head{order:1;display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;}',
     '.tt-ops-ls-wrap .tt-ol-head-main{display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 auto;}',
     '.tt-ops-ls-wrap .tt-ol-title-row{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:nowrap;}',
     '.tt-ops-ls-wrap .tt-ol-title{margin:0;font-size:24px;line-height:1.2;font-weight:800;color:#14362B;letter-spacing:-0.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+    '.tt-ops-ls-wrap .tt-ol-count-pill{display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;background:#E6F4EC;border:1px solid #B8DFCA;color:#134E3A;font-size:12px;font-weight:700;white-space:nowrap;flex-shrink:0;}',
     '.tt-ops-ls-wrap .tt-ol-live-pill-slot{display:inline-flex;align-items:center;flex-shrink:0;}',
     '.tt-ops-ls-wrap .tt-ol-live-pill-slot:empty{display:none;}',
     '.tt-ops-ls-wrap .tt-ol-head-actions{display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:nowrap;}',
@@ -661,15 +665,20 @@ function ensureV6104HeaderStyles(doc) {
     '.tt-ops-ls-wrap .tt-ol-btn-reload:hover:not(:disabled){background:#F9FAFB;border-color:#9CA3AF;}',
     '.tt-ops-ls-wrap .tt-ol-btn-reload .tt-ol-icon-svg{width:17px;height:17px;}',
     '.tt-ops-ls-wrap .tt-ol-btn-create{height:36px;min-height:36px;padding:0 14px;border-radius:10px;font-size:13.5px;font-weight:700;}',
-    '.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 6px;overflow-x:visible;padding:6px;border-radius:14px;background:#FFFFFF;border:1px solid #E5E7EB;margin-bottom:10px;}',
+    '.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3{order:2;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 6px;overflow-x:visible;padding:6px;border-radius:14px;background:#FFFFFF;border:1px solid #E5E7EB;margin-bottom:10px;}',
     '.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3 .tt-ol-tab{flex:none;width:100%;min-width:0;min-height:36px;padding:6px 4px;border:0;border-radius:10px;background:transparent;color:#1F2937;font-size:13px;font-weight:700;line-height:1.25;white-space:normal;overflow-wrap:break-word;word-break:normal;display:inline-flex;align-items:center;justify-content:center;text-align:center;}',
     '.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3 .tt-ol-tab:hover{background:#F9FAFB;color:#111827;}',
     '.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3 .tt-ol-tab.is-active{background:#FCE7F3;color:#A3164B;font-weight:800;}',
-    '@media (min-width:769px){.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3{grid-template-columns:repeat(6,minmax(0,1fr));}.tt-ops-ls-wrap .tt-ol-title{font-size:26px;}}',
-    '.tt-ops-ls-wrap .tt-ol-toolbar{display:flex;align-items:center;gap:8px;margin-bottom:8px;}',
+    '.tt-ops-ls-wrap .tt-ol-toolbar{order:3;display:flex;align-items:center;gap:8px;margin-bottom:8px;}',
+    '.tt-ops-ls-wrap .tt-ol-source-quick-select{height:40px;padding:0 12px;border-radius:11px;border:1px solid #B8DFCA;background:#E6F4EC;color:#134E3A;font-family:inherit;font-size:13px;font-weight:700;cursor:pointer;flex-shrink:0;max-width:190px;}',
+    '.tt-ops-ls-wrap .tt-ol-source-quick-select:focus{outline:none;border-color:#134E3A;box-shadow:0 0 0 3px rgba(19,78,58,0.14);}',
+    '.tt-ops-ls-wrap .tt-ol-active-chips-slot{order:4;}',
+    '.tt-ops-ls-wrap .tt-ol-filter-slot{order:5;}',
     '.tt-ops-ls-wrap .tt-ol-search-input{height:40px;border-radius:12px;border:1px solid #D1D5DB;font-size:13.5px;}',
     '.tt-ops-ls-wrap .tt-ol-filter-btn{height:40px;padding:0 14px;border-radius:12px;border:1px solid #D1D5DB;font-size:13.5px;font-weight:700;}',
-    '.tt-ops-ls-wrap .tt-ol-export-bar.is-v6104-compact{display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:0;margin:0 0 10px;background:transparent;border:0;border-radius:0;}',
+    '.tt-ops-ls-wrap .tt-ol-filter-btn.is-open{background:#E6F4EC;border-color:#B8DFCA;color:#134E3A;}',
+    '.tt-ops-ls-wrap .tt-ol-export-bar.is-v6104-compact{order:6;display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:0;margin:0 0 10px;background:transparent;border:0;border-radius:0;}',
+    '.tt-ops-ls-wrap .tt-ol-export-status-slot{order:6;}',
     '.tt-ops-ls-wrap .tt-ol-export-row{display:flex;align-items:center;gap:8px;width:100%;min-width:0;}',
     '.tt-ops-ls-wrap .tt-ol-month-picker-wrap{position:relative;display:inline-flex;align-items:center;justify-content:space-between;gap:6px;height:40px;padding:0 10px 0 12px;border-radius:12px;border:1px solid #D1D5DB;background:#FFFFFF;color:#1F2937;font-size:13px;font-weight:700;flex:0 0 auto;cursor:pointer;white-space:nowrap;}',
     '.tt-ops-ls-wrap .tt-ol-month-picker-wrap:focus-within{border-color:#A3164B;box-shadow:0 0 0 3px rgba(163,22,75,0.1);}',
@@ -682,21 +691,24 @@ function ensureV6104HeaderStyles(doc) {
     '.tt-ops-ls-wrap .tt-ol-export-trigger:focus-visible{outline:2px solid #A3164B;outline-offset:2px;}',
     '.tt-ops-ls-wrap .tt-ol-export-trigger-main{display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;}',
     '.tt-ops-ls-wrap .tt-ol-export-trigger-lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+    '.tt-ops-ls-wrap .tt-ol-export-trigger-lbl-desktop{display:none;}',
     '.tt-ops-ls-wrap .tt-ol-export-trigger-chev{display:inline-flex;align-items:center;color:#4B5563;flex-shrink:0;transition:transform 0.15s ease;}',
     '.tt-ops-ls-wrap .tt-ol-export-trigger[aria-expanded="true"] .tt-ol-export-trigger-chev{transform:rotate(180deg);}',
-    '.tt-ops-ls-wrap .tt-ol-export-popover{position:absolute;top:calc(100% + 6px);right:0;left:0;min-width:220px;z-index:60;padding:6px;border-radius:12px;background:#FFFFFF;border:1px solid #E5E7EB;box-shadow:0 12px 28px rgba(15,23,42,0.14);display:flex;flex-direction:column;gap:4px;}',
+    '.tt-ops-ls-wrap .tt-ol-export-popover{position:absolute;top:calc(100% + 6px);right:0;left:auto;min-width:220px;z-index:60;padding:6px;border-radius:12px;background:#FFFFFF;border:1px solid #E5E7EB;box-shadow:0 12px 28px rgba(15,23,42,0.14);display:flex;flex-direction:column;gap:4px;}',
     '.tt-ops-ls-wrap .tt-ol-export-popover[hidden]{display:none !important;}',
     '.tt-ops-ls-wrap .tt-ol-export-menu-item{display:flex;align-items:center;gap:8px;width:100%;min-height:38px;padding:8px 10px;border:0;border-radius:9px;background:transparent;color:#111827;font-family:inherit;font-size:13px;font-weight:600;text-align:left;cursor:pointer;white-space:nowrap;}',
     '.tt-ops-ls-wrap .tt-ol-export-menu-item:hover:not(:disabled){background:#FFF1F5;color:#A3164B;}',
     '.tt-ops-ls-wrap .tt-ol-export-menu-item:disabled{opacity:0.55;cursor:not-allowed;}',
-    '@media (min-width:769px){.tt-ops-ls-wrap .tt-ol-export-menu-wrap{flex:0 1 auto;min-width:255px;}}',
-    '.tt-ops-ls-wrap .tt-ol-meta-row{margin-bottom:10px;}',
+    '.tt-ops-ls-wrap .tt-ol-meta-row{order:7;margin-bottom:10px;}',
     '.tt-ops-ls-wrap .tt-ol-page-size-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 8px;margin:0;width:100%;}',
     '.tt-ops-ls-wrap .tt-ol-page-size-bar .ops-page-size-count{font-size:13.5px;font-weight:800;color:#111827;white-space:nowrap;}',
     '.tt-ops-ls-wrap .tt-ol-page-size-bar .ops-page-size-label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;}',
     '.tt-ops-ls-wrap .tt-ol-meta-right{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;margin-left:auto;max-width:100%;}',
     '.tt-ops-ls-wrap .tt-ol-branch-select,.tt-ops-ls-wrap .tt-ol-page-size-bar .ops-page-size-select{height:32px;min-height:32px;padding:0 10px;border-radius:999px;border:1px solid #D1D5DB;background:#FFFFFF;color:#374151;font-family:inherit;font-size:12.5px;font-weight:600;cursor:pointer;max-width:100%;}',
     '.tt-ops-ls-wrap .tt-ol-branch-select:focus,.tt-ops-ls-wrap .tt-ol-page-size-bar .ops-page-size-select:focus{outline:none;border-color:#A3164B;box-shadow:0 0 0 2px rgba(163,22,75,0.12);}',
+    '@media (max-width:1023.98px){.tt-ops-ls-wrap .tt-ol-toolbar{flex-wrap:wrap;}.tt-ops-ls-wrap .tt-ol-source-quick-select{order:3;flex:1 1 100%;max-width:none;height:38px;}.tt-ops-ls-wrap .tt-ol-export-popover{left:0;}}',
+    '@media (min-width:769px) and (max-width:1023.98px){.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3{grid-template-columns:repeat(6,minmax(0,1fr));}.tt-ops-ls-wrap .tt-ol-title{font-size:24px;}.tt-ops-ls-wrap .tt-ol-export-menu-wrap{flex:0 1 auto;min-width:240px;}}',
+    '@media (min-width:1024px){.tt-ops-ls-wrap .tt-ol-top-shell{background:#FFFFFF;border:1px solid #E5E7EB;border-radius:14px;padding:10px 14px;margin-bottom:10px;gap:8px;box-shadow:0 1px 3px rgba(15,23,42,0.04);}.tt-ops-ls-wrap .tt-ol-top-row-1{display:flex;align-items:center;gap:10px;flex-wrap:nowrap;min-width:0;}.tt-ops-ls-wrap .tt-ol-top-row-2{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;min-width:0;}.tt-ops-ls-wrap .tt-ol-head{display:contents;margin:0;}.tt-ops-ls-wrap .tt-ol-head-main{order:1;flex:0 0 auto;gap:8px;}.tt-ops-ls-wrap .tt-ol-title{font-size:19px;font-weight:800;color:#134E3A;}.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3{order:2;flex:1 1 auto;display:flex;align-items:center;gap:3px;padding:0;margin:0;border:0;background:transparent;border-radius:0;min-width:0;}.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3 .tt-ol-tab{flex:0 0 auto;width:auto;min-height:32px;padding:5px 10px;border-radius:9px;font-size:12.5px;font-weight:700;color:#1F2937;white-space:nowrap;}.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3 .tt-ol-tab:hover{background:#F3F4F6;color:#134E3A;}.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3 .tt-ol-tab.is-active{background:#134E3A;color:#FFFFFF;font-weight:700;}.tt-ops-ls-wrap .tt-ol-export-bar.is-v6104-compact{order:3;flex:0 0 auto;margin:0;width:auto;}.tt-ops-ls-wrap .tt-ol-export-row{width:auto;gap:6px;}.tt-ops-ls-wrap .tt-ol-month-picker-wrap{height:34px;padding:0 9px 0 11px;border-radius:9px;font-size:12.5px;}.tt-ops-ls-wrap .tt-ol-export-menu-wrap{flex:0 0 auto;min-width:0;}.tt-ops-ls-wrap .tt-ol-export-trigger{height:34px;padding:0 10px;border-radius:9px;font-size:12.5px;width:auto;gap:5px;}.tt-ops-ls-wrap .tt-ol-export-trigger-lbl-mobile{display:none;}.tt-ops-ls-wrap .tt-ol-export-trigger-lbl-desktop{display:inline;}.tt-ops-ls-wrap .tt-ol-head-actions{order:4;flex:0 0 auto;gap:6px;}.tt-ops-ls-wrap .tt-ol-btn-reload{width:34px;min-width:34px;height:34px;min-height:34px;border-radius:9px;}.tt-ops-ls-wrap .tt-ol-btn-create{height:34px;min-height:34px;padding:0 12px;border-radius:9px;font-size:12.5px;}.tt-ops-ls-wrap .tt-ol-toolbar{display:contents;margin:0;}.tt-ops-ls-wrap .tt-ol-search-wrap{order:1;flex:1 1 auto;min-width:200px;}.tt-ops-ls-wrap .tt-ol-search-input{height:36px;border-radius:10px;font-size:13px;}.tt-ops-ls-wrap .tt-ol-source-quick-select{order:2;flex:0 0 auto;height:36px;padding:0 11px;border-radius:10px;font-size:12.5px;max-width:175px;}.tt-ops-ls-wrap .tt-ol-meta-row{order:3;flex:0 0 auto;margin:0;}.tt-ops-ls-wrap .tt-ol-page-size-bar{width:auto;flex-wrap:nowrap;gap:6px;}.tt-ops-ls-wrap .tt-ol-page-size-bar .ops-page-size-count{display:none;}.tt-ops-ls-wrap .tt-ol-meta-right{margin-left:0;flex-wrap:nowrap;gap:6px;}.tt-ops-ls-wrap .tt-ol-branch-select,.tt-ops-ls-wrap .tt-ol-page-size-bar .ops-page-size-select{height:36px;min-height:36px;padding:0 11px;border-radius:10px;font-size:12.5px;font-weight:600;color:#111827;}.tt-ops-ls-wrap .tt-ol-filter-btn{order:4;flex:0 0 auto;height:36px;padding:0 13px;border-radius:10px;font-size:12.5px;font-weight:700;}.tt-ops-ls-wrap .tt-ol-active-chips-slot:empty,.tt-ops-ls-wrap .tt-ol-filter-slot:empty,.tt-ops-ls-wrap .tt-ol-export-status-slot:empty{display:none;}.tt-ops-ls-wrap .tt-ol-active-chips{margin-bottom:0;}}',
     '@media (max-width:768px){.tt-ops-ls-wrap .tt-ol-surface{background:transparent;border:0;padding:0;border-radius:0;}.tt-ops-ls-wrap .tt-ol-title{font-size:21px;}.tt-ops-ls-wrap .tt-ol-live-pill-slot .ops-live-pill-pop{left:50%;right:auto;transform:translateX(-55%);width:min(300px,calc(100vw - 24px));}}',
     '@media (max-width:390px){.tt-ops-ls-wrap .tt-ol-title{font-size:18.5px;}.tt-ops-ls-wrap .tt-ol-btn-reload{width:34px;min-width:34px;height:34px;min-height:34px;}.tt-ops-ls-wrap .tt-ol-btn-create{height:34px;min-height:34px;padding:0 10px;font-size:12.5px;}.tt-ops-ls-wrap .tt-ol-live-pill-slot .ops-live-pill-btn{height:27px;padding:0 8px;font-size:11px;gap:4px;}}',
     '@media (max-width:360px){.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3 .tt-ol-tab{font-size:11.5px;padding:5px 2px;min-height:34px;}.tt-ops-ls-wrap .tt-ol-export-row{gap:6px;}.tt-ops-ls-wrap .tt-ol-month-picker-wrap{height:38px;padding:0 7px 0 9px;font-size:12px;}.tt-ops-ls-wrap .tt-ol-export-trigger{height:38px;padding:0 8px;font-size:11.5px;}.tt-ops-ls-wrap .tt-ol-branch-select,.tt-ops-ls-wrap .tt-ol-page-size-bar .ops-page-size-select{font-size:12px;padding:0 8px;}}'
@@ -810,22 +822,37 @@ function ensureCompactOrderListStyles(doc) {
     '.tt-ol-filter-panel.is-v2 .tt-ol-filter-panel-title{font-size:17px;font-weight:800;color:#111827;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-filter-close-btn{color:#4B5563;font-size:20px;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-filter-close-btn:hover{background:#F3F4F6;color:#111827;}',
-    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-grid-v2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 12px;}',
-    '.tt-ol-filter-panel.is-v2 .tt-ol-field-sources{grid-column:1 / -1;order:11;}',
-    '.tt-ol-filter-panel.is-v2 .tt-ol-field-collection{order:10;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-grid-v2{display:flex;flex-direction:column;gap:10px;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-field-sources{grid-column:1 / -1;position:relative;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-pay-src-trigger{display:none;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-date-icon{display:none;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-source-checks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-source-check{display:inline-flex;align-items:center;gap:8px;min-height:38px;padding:0 11px;border-radius:10px;border:1px solid #D1D5DB;background:#FFFFFF;color:#111827;font-size:13px;font-weight:500;cursor:pointer;user-select:none;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-source-check.is-selected{background:#EBF3F0;border-color:#0F6B50;color:#0F5132;font-weight:600;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-source-check input[type="checkbox"]{width:15px;height:15px;margin:0;accent-color:#0F5132;flex-shrink:0;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-select{height:38px;border-radius:10px;border:1px solid #D1D5DB;font-size:13px;}',
-    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:14px;padding-top:12px;border-top:1px solid #EEF2F0;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-actions{grid-column:1 / -1;display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:6px;padding-top:12px;border-top:1px solid #EEF2F0;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-filter-actions-right{display:inline-flex;align-items:center;gap:8px;margin-left:auto;}',
-    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-clear-btn{border:0;background:transparent;color:#A3164B;font-size:13px;font-weight:700;padding:6px 8px;border-radius:8px;cursor:pointer;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-clear-btn{border:0;background:transparent;color:#A3164B;font-size:13px;font-weight:700;padding:6px 10px;border-radius:8px;cursor:pointer;white-space:nowrap;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-filter-clear-btn:hover{background:#FFF1F5;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-filter-cancel-btn{height:38px;min-height:38px;padding:0 16px;border-radius:10px;border:1px solid #D1D5DB;background:#FFFFFF;color:#374151;font-weight:600;}',
-    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-apply-btn{height:38px;min-height:38px;padding:0 18px;border-radius:10px;border:1px solid #0F5132;background:#0F5132;color:#FFFFFF;font-weight:700;}',
-    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-apply-btn:hover{background:#0B3F27;border-color:#0B3F27;}',
-    '@media (min-width:769px){.tt-ol-filter-panel.is-v2{max-width:860px;margin-left:auto;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-grid-v2{grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 16px;}.tt-ol-filter-panel.is-v2 .tt-ol-field-sources{grid-column:span 2;order:0;}.tt-ol-filter-panel.is-v2 .tt-ol-field-collection{order:0;}.tt-ol-filter-panel.is-v2 .tt-ol-source-checks{display:flex;flex-wrap:wrap;gap:8px;}.tt-ol-filter-panel.is-v2 .tt-ol-source-check{flex:1 1 auto;min-width:0;white-space:nowrap;}}'
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-apply-btn{height:38px;min-height:38px;padding:0 18px;border-radius:10px;border:1px solid #A3164B;background:#A3164B;color:#FFFFFF;font-weight:700;white-space:nowrap;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-apply-btn:hover{background:#88123E;border-color:#88123E;}',
+    '@media (min-width:769px){.tt-ol-results-slot{padding-bottom:92px;}}',
+    '@media (min-width:1024px){.tt-ol-filter-panel.is-v2{max-width:none;width:100%;margin:2px 0 0;padding:10px 0 2px;border:0;border-top:1px solid #EEF2F0;border-radius:0;box-shadow:none;background:transparent;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-panel-head{display:none;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-grid-v2{display:flex;flex-direction:column;gap:8px;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-row{display:flex;align-items:stretch;gap:8px;flex-wrap:nowrap;width:100%;}.tt-ol-filter-panel.is-v2 .tt-ol-field{position:relative;flex:1 1 0;min-width:0;height:44px;padding:4px 10px 5px;border:1px solid #D1D5DB;border-radius:10px;background:#FFFFFF;gap:1px;justify-content:center;}.tt-ol-filter-panel.is-v2 .tt-ol-field:focus-within{border-color:#134E3A;box-shadow:0 0 0 2px rgba(19,78,58,0.12);}.tt-ol-filter-panel.is-v2 .tt-ol-field.tt-ol-date-group{flex:1.08 1 0;padding-left:30px;}.tt-ol-filter-panel.is-v2 .tt-ol-date-icon{display:inline-flex;align-items:center;justify-content:center;position:absolute;left:9px;top:50%;transform:translateY(-50%);color:#6B7280;pointer-events:none;}.tt-ol-filter-panel.is-v2 .tt-ol-date-icon svg{width:15px;height:15px;}.tt-ol-filter-panel.is-v2 .tt-ol-field[data-filter-field="staffId"]{flex:1.18 1 0;}.tt-ol-filter-panel.is-v2 .tt-ol-field[data-filter-field="vatFilter"]{flex:0.86 1 0;}.tt-ol-filter-panel.is-v2 .tt-ol-field[data-filter-field="paymentSources"]{flex:1.22 1 0;}.tt-ol-filter-panel.is-v2 .tt-ol-field[data-filter-field="collectionMethod"]{flex:1.04 1 0;}.tt-ol-filter-panel.is-v2 .tt-ol-label{font-size:10.5px;font-weight:500;color:#6B7280;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.tt-ol-filter-panel.is-v2 .tt-ol-select{height:20px;min-height:20px;padding:0 16px 0 0;border:0;border-radius:0;background:transparent;font-size:12.5px;font-weight:700;color:#111827;box-shadow:none;}.tt-ol-filter-panel.is-v2 .tt-ol-select:focus{box-shadow:none;border-color:transparent;}.tt-ol-filter-panel.is-v2 .tt-ol-drp-host .tt-drp-trigger{width:100%;height:20px;min-height:20px;padding:0;border:0;border-radius:0;background:transparent;font-size:12.5px;font-weight:700;color:#111827;box-shadow:none;display:flex;align-items:center;justify-content:space-between;text-align:left;}.tt-ol-filter-panel.is-v2 .tt-ol-drp-host .tt-drp-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}.tt-ol-filter-panel.is-v2 .tt-ol-pay-src-trigger{display:flex;align-items:center;justify-content:space-between;gap:4px;width:100%;height:20px;padding:0;border:0;background:transparent;color:#111827;font-family:inherit;font-size:12.5px;font-weight:700;cursor:pointer;text-align:left;min-width:0;}.tt-ol-filter-panel.is-v2 .tt-ol-pay-src-trigger-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}.tt-ol-filter-panel.is-v2 .tt-ol-pay-src-trigger svg{width:14px;height:14px;color:#4B5563;flex-shrink:0;}.tt-ol-filter-panel.is-v2 .tt-ol-source-checks{position:absolute;top:calc(100% + 5px);left:0;z-index:90;min-width:250px;padding:8px;border-radius:12px;background:#FFFFFF;border:1px solid #D1D5DB;box-shadow:0 12px 28px rgba(15,23,42,0.16);display:flex;flex-direction:column;gap:6px;}.tt-ol-filter-panel.is-v2 .tt-ol-source-checks[hidden]{display:none !important;}.tt-ol-filter-panel.is-v2 .tt-ol-source-check{min-height:34px;padding:0 10px;font-size:12.5px;white-space:nowrap;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-actions{flex:0 0 auto;margin:0;padding:0;border:0;gap:8px;align-items:center;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-cancel-btn{display:none;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-clear-btn{height:44px;padding:0 12px;font-size:12.5px;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-apply-btn{height:44px;min-height:44px;min-width:116px;padding:0 18px;border-radius:10px;font-size:13px;}}',
+    '.tt-ol-action-menu.tt-ol-action-menu-portal{position:fixed;z-index:99940;min-width:186px;padding:6px;border-radius:12px;background:#FFFFFF;color:#111827;border:1px solid #E5E7EB;box-shadow:0 12px 32px rgba(15,23,42,0.18);display:flex;flex-direction:column;gap:2px;box-sizing:border-box;font-family:"Inter","Be Vietnam Pro",system-ui,-apple-system,sans-serif;}',
+    '.tt-ol-action-menu.tt-ol-action-menu-portal.is-ktth-t35{min-width:196px;padding:4px 0;}',
+    '.tt-ol-action-menu.tt-ol-action-menu-portal .tt-ol-action-item{width:100%;text-align:left;padding:8px 10px;border:0;border-radius:8px;background:transparent;color:#111827;font-family:inherit;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;}',
+    '.tt-ol-action-menu.tt-ol-action-menu-portal .tt-ol-action-item:hover:not(:disabled){background:#F3F4F6;}',
+    '.tt-ol-action-menu.tt-ol-action-menu-portal .tt-ol-action-item.is-danger{color:#B91C1C;}',
+    '.tt-ol-action-menu.tt-ol-action-menu-portal .tt-ol-action-item.is-danger:hover:not(:disabled){background:#FEF2F2;}',
+    '.tt-ol-action-menu.tt-ol-action-menu-portal .tt-ol-action-item:disabled{opacity:0.55;cursor:not-allowed;}',
+    '.tt-ol-action-menu.tt-ol-action-menu-portal.is-ktth-t35 .tt-ol-action-item{border-radius:0;padding:10px 14px;font-size:13.5px;font-weight:700;color:#134E3A;border-bottom:1px solid #EEF2F0;}',
+    '.tt-ol-action-menu.tt-ol-action-menu-portal.is-ktth-t35 .tt-ol-action-item:last-child{border-bottom:0;}',
+    '.tt-ol-action-menu.tt-ol-action-menu-portal.is-ktth-t35 .tt-ol-action-item:hover:not(:disabled){background:#F4F9F6;color:#134E3A;}',
+    '.tt-ol-action-menu.tt-ol-action-menu-portal.is-ktth-t35 .tt-ol-action-item.is-danger{color:#9A1B47;}',
+    '.tt-ol-action-menu.tt-ol-action-menu-portal.is-ktth-t35 .tt-ol-action-item.is-danger:hover:not(:disabled){background:#FCE8EE;color:#9A1B47;}'
   ].join('\n');
   const target = doc.head || doc.documentElement || doc.body;
   if (target) target.appendChild(style);
@@ -1048,6 +1075,60 @@ function ensureOrderListSummaryBarStyles(doc) {
   ].join('\n');
   const target = doc.head || doc.documentElement || doc.body;
   if (target) target.appendChild(style);
+}
+
+export function computeMorePopoverPosition({
+  anchorRect = { top: 0, bottom: 0, left: 0, right: 0 },
+  menuWidth = 204,
+  menuHeight = 190,
+  viewportWidth = 1366,
+  viewportHeight = 768,
+  summaryBarTop = null,
+  safePad = 8,
+  gap = 6
+} = {}) {
+  const vw = Math.max(320, Number(viewportWidth) || 1366);
+  const vh = Math.max(320, Number(viewportHeight) || 768);
+  const mw = Math.max(140, Number(menuWidth) || 204);
+  const mh = Math.max(40, Number(menuHeight) || 190);
+  const aTop = Number(anchorRect?.top) || 0;
+  const aBottom = Number(anchorRect?.bottom) || aTop;
+  const aRight = Number(anchorRect?.right) || (Number(anchorRect?.left) || 0);
+
+  const hasSummaryTop = summaryBarTop !== null && summaryBarTop !== undefined && Number.isFinite(Number(summaryBarTop)) && Number(summaryBarTop) > 0;
+  const bottomBoundary = hasSummaryTop
+    ? Math.min(vh - safePad, Number(summaryBarTop) - safePad)
+    : (vh - safePad);
+
+  const spaceBelow = bottomBoundary - aBottom - gap;
+  const spaceAbove = aTop - safePad - gap;
+
+  let placement = 'down';
+  let top = Math.max(safePad, aBottom + gap);
+  let maxHeight = Math.max(120, Math.floor(bottomBoundary - top));
+  let needsScroll = false;
+
+  if (spaceBelow < mh + 10 && spaceAbove >= Math.min(mh, Math.max(0, spaceBelow))) {
+    placement = 'up';
+    maxHeight = Math.max(120, Math.floor(aTop - safePad - gap));
+    top = Math.max(safePad, aTop - Math.min(mh, maxHeight) - gap);
+    if (mh > maxHeight) needsScroll = true;
+  } else {
+    if (mh > maxHeight) needsScroll = true;
+  }
+
+  const preferredLeft = aRight - mw;
+  const maxLeft = Math.max(safePad, vw - mw - safePad);
+  const left = Math.max(safePad, Math.min(preferredLeft, maxLeft));
+
+  return {
+    top: Math.round(top),
+    left: Math.round(left),
+    placement,
+    maxHeight: Math.round(maxHeight),
+    needsScroll,
+    zIndex: 99940
+  };
 }
 
 export function formatSummaryVndComma(val, pendingLabel = 'Chờ giá/NET') {
@@ -2030,6 +2111,11 @@ function createSvgIcon(doc, kind) {
     addPath('M4 8h12M9 8v9');
   } else if (kind === 'chevron-down') {
     addPath('M5.5 8l4.5 4.5L14.5 8');
+  } else if (kind === 'chevron-up') {
+    addPath('M5.5 12.5L10 8l4.5 4.5');
+  } else if (kind === 'calendar') {
+    addPath('M4 5.5A1.5 1.5 0 0 1 5.5 4h9A1.5 1.5 0 0 1 16 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 4 14.5v-9z');
+    addPath('M7 2.8v2.4M13 2.8v2.4M4 8h12');
   } else if (kind === 'sparkle') {
     addPath('M10 3l1.6 4.4L16 9l-4.4 1.6L10 15l-1.6-4.4L4 9l4.4-1.6L10 3z');
   } else if (kind === 'pencil') {
@@ -2968,6 +3054,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   let searchTimer = null;
   let destroyed = false;
   let openMenuEl = null;
+  let openPaymentSourcesPopEl = null;
+  let openPaymentSourcesTriggerEl = null;
   let openQuickCodeEl = null;
   let activeModalEl = null;
   let activeModalOnClose = null;
@@ -2982,6 +3070,13 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   function closeExportMenu() {
     if (exportPopoverEl) exportPopoverEl.hidden = true;
     if (exportMenuTriggerEl) exportMenuTriggerEl.setAttribute('aria-expanded', 'false');
+  }
+
+  function closePaymentSourcesPopover() {
+    if (openPaymentSourcesPopEl) openPaymentSourcesPopEl.hidden = true;
+    if (openPaymentSourcesTriggerEl) openPaymentSourcesTriggerEl.setAttribute('aria-expanded', 'false');
+    openPaymentSourcesPopEl = null;
+    openPaymentSourcesTriggerEl = null;
   }
 
   function closeActionMenu() {
@@ -3023,6 +3118,13 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     if (openMenuEl && !openMenuEl.contains(ev.target)) {
       closeActionMenu();
     }
+    if (
+      openPaymentSourcesPopEl
+      && !openPaymentSourcesPopEl.contains(ev.target)
+      && (!openPaymentSourcesTriggerEl || !openPaymentSourcesTriggerEl.contains(ev.target))
+    ) {
+      closePaymentSourcesPopover();
+    }
     if (openQuickCodeEl && !openQuickCodeEl.contains(ev.target)) {
       closeQuickCodePopover();
     }
@@ -3033,6 +3135,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   const handleGlobalKeyDown = (ev) => {
     if (ev.key === 'Escape') {
       closeActionMenu();
+      closePaymentSourcesPopover();
       closeQuickCodePopover();
       closeExportMenu();
       closeInlineModal();
@@ -3044,8 +3147,13 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   const scroller = resolveScrollContainer(hostEl);
   const handleScroll = () => {
     if (destroyed) return;
+    if (openMenuEl) closeActionMenu();
     state.scrollTop = readScrollPos(scroller);
     syncSharedState(ctx, state);
+  };
+  const handleWindowScroll = () => {
+    if (destroyed) return;
+    if (openMenuEl) closeActionMenu();
   };
   if (scroller && typeof scroller.addEventListener === 'function') {
     scroller.addEventListener('scroll', handleScroll, { passive: true });
@@ -3065,6 +3173,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   };
   const handleWindowResize = () => {
     if (destroyed) return;
+    if (openMenuEl) closeActionMenu();
     const nextBp = resolveViewportBp();
     if (nextBp === lastDesktopBp) return;
     lastDesktopBp = nextBp;
@@ -3078,6 +3187,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   if (win && typeof win.addEventListener === 'function') {
     lastDesktopBp = resolveViewportBp();
     win.addEventListener('resize', handleWindowResize, { passive: true });
+    win.addEventListener('scroll', handleWindowScroll, { passive: true });
   }
 
   const handleCommentsUpdatedEvent = (ev) => {
@@ -3134,6 +3244,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     destroyCtvRequestsViewHandle();
     destroyFilterPickers();
     closeActionMenu();
+    closePaymentSourcesPopover();
     closeQuickCodePopover();
     closeExportMenu();
     closeInlineModal();
@@ -3142,6 +3253,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     if (win && typeof win.removeEventListener === 'function') {
       win.removeEventListener(OPS_UI_EVENTS.COMMENTS_UPDATED, handleCommentsUpdatedEvent);
       win.removeEventListener('resize', handleWindowResize);
+      win.removeEventListener('scroll', handleWindowScroll);
     }
     if (resizeTimer) {
       clearTimeout(resizeTimer);
@@ -3181,7 +3293,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         ...(requestId ? { requestId } : {}),
         ...(roleFlags.isTaxAccountant
           ? { initialSubTab: 'requests', mode: 'tax_queue' }
-          : { mode: 'sales_form', forceSalesForm: true })
+          : { mode: 'sales_form', forceSalesForm: true, standalone: true })
       });
     } else if (typeof ctx.onToast === 'function') {
       ctx.onToast(`Yêu cầu xuất VAT cho đơn ${orderCode}`, 'info');
@@ -4149,17 +4261,35 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   root.setAttribute('data-ops-contract', OPS_ORDER_LIST_CONTRACT_VER);
   hostEl.appendChild(root);
 
-  // Header — Row 1 (IMG_09): Title + Declarative LIVE pill portal slot + icon Refresh + "+ Tạo đơn"
+  // UNC Alerts slot (above top shell)
+  const uncSlot = el(doc, 'div', 'tt-ol-unc-slot');
+  root.appendChild(uncSlot);
+
+  // Surface container
+  const surface = el(doc, 'div', 'tt-ol-surface');
+  root.appendChild(surface);
+
+  // Desktop Compact Top Shell (v6.11.68 Item 2 + Addendum 11:28: 2-row compact top + 2-row filter drawer; Mobile < 1024px untouched via display:contents + flex order)
+  const topShell = el(doc, 'div', 'tt-ol-top-shell');
+  topShell.setAttribute('data-desktop-compact-top', '1');
+  surface.appendChild(topShell);
+
+  const topRow1 = el(doc, 'div', 'tt-ol-top-row-1');
+  topRow1.setAttribute('data-desktop-top-row', '1');
+  topShell.appendChild(topRow1);
+
+  // Header — Row 1: Title + <N> đơn pill + Declarative LIVE pill portal slot + icon Refresh + "+ Tạo đơn"
   const head = el(doc, 'header', 'tt-ol-head');
   const headMain = el(doc, 'div', 'tt-ol-head-main');
   const titleRow = el(doc, 'div', 'tt-ol-title-row');
   const h1El = el(doc, 'h1', 'tt-ol-title', roleFlags.pageTitle);
   titleRow.appendChild(h1El);
+  headCountPillEl = el(doc, 'span', 'tt-ol-count-pill', '0 đơn');
+  headCountPillEl.setAttribute('data-order-count-pill', '0');
   if (roleFlags.isKtthT35) {
-    headCountPillEl = el(doc, 'span', 'tt-ol-count-pill', '0 đơn');
     headCountPillEl.setAttribute('data-ktth-order-count', '0');
-    titleRow.appendChild(headCountPillEl);
   }
+  titleRow.appendChild(headCountPillEl);
   const livePillSlot = el(doc, 'span', 'tt-ol-live-pill-slot');
   livePillSlot.setAttribute('data-ops-live-pill-slot', '1');
   if (typeof ctx.renderLiveStatusPill === 'function') {
@@ -4206,17 +4336,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     headActions.appendChild(addBtn);
   }
   head.appendChild(headActions);
-  root.appendChild(head);
+  topRow1.appendChild(head);
 
-  // UNC Alerts slot
-  const uncSlot = el(doc, 'div', 'tt-ol-unc-slot');
-  root.appendChild(uncSlot);
-
-  // Surface container
-  const surface = el(doc, 'div', 'tt-ol-surface');
-  root.appendChild(surface);
-
-  // Row 2: Fixed 2x3 Tabs Grid on Mobile (6x1 clean on Desktop), 0 horizontal scroll
+  // Order Type Tabs (Desktop Row 1 single horizontal row; Mobile 2x3 grid)
   const tabsBar = el(doc, 'div', 'tt-ol-tabs tt-ol-tabs-grid-2x3');
   tabsBar.setAttribute('role', 'tablist');
   tabsBar.setAttribute('aria-label', 'Lọc theo loại đơn');
@@ -4249,7 +4371,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     tabButtons.set(tab.key, btn);
     tabsBar.appendChild(btn);
   }
-  surface.appendChild(tabsBar);
+  topRow1.appendChild(tabsBar);
 
   function updateTabsUi() {
     for (const [key, btn] of tabButtons.entries()) {
@@ -4271,6 +4393,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       destroyCtvRequestsViewHandle();
     }
     if (isCtvReqTab) closeExportMenu();
+    if (typeof topRow2 !== 'undefined') {
+      topRow2.hidden = isCtvOnlyTab;
+    }
     if (typeof toolbar !== 'undefined') {
       toolbar.hidden = isCtvOnlyTab;
     }
@@ -4284,8 +4409,10 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         searchInput.setAttribute('aria-label', 'Tìm mã YC000001, TT-XXXXXX, mã cũ, tên CTV hoặc khách sạn');
       } else {
         searchInput.setAttribute('data-ctv-unified-search', '1');
-        searchInput.placeholder = 'Tìm mã đơn, CODE, tên khách';
-        searchInput.setAttribute('aria-label', 'Tìm mã đơn, CODE, tên khách hoặc SĐT');
+        searchInput.placeholder = roleFlags.isTaxAccountant
+          ? 'Tìm mã đơn, tên công ty, MST, khách hàng'
+          : 'Tìm mã đơn, CODE, tên khách hoặc CTV';
+        searchInput.setAttribute('aria-label', 'Tìm mã đơn, CODE, tên khách hoặc CTV');
       }
     }
     if (typeof filterToggleBtn !== 'undefined') filterToggleBtn.hidden = isCtvReqTab;
@@ -4298,7 +4425,12 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     if (typeof summaryBarSlot !== 'undefined') summaryBarSlot.hidden = isCtvReqTab;
   }
 
-  // Row 3: Compact Search + Filter button toolbar
+  // Desktop Top Row 2 (toolbar + metaRow branch/pageSize)
+  const topRow2 = el(doc, 'div', 'tt-ol-top-row-2');
+  topRow2.setAttribute('data-desktop-top-row', '2');
+  topShell.appendChild(topRow2);
+
+  // Row 2 Toolbar: Search + Nguồn khách (outside filter for ALL roles) + Filter toggle
   const toolbar = el(doc, 'div', 'tt-ol-toolbar');
   const searchWrap = el(doc, 'div', 'tt-ol-search-wrap');
   const searchIcon = el(doc, 'span', 'tt-ol-search-icon');
@@ -4311,12 +4443,12 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   searchInput.setAttribute('data-ctv-unified-search', '1');
   searchInput.placeholder = roleFlags.isTaxAccountant
     ? 'Tìm mã đơn, tên công ty, MST, khách hàng'
-    : 'Tìm mã đơn, CODE, tên khách';
+    : 'Tìm mã đơn, CODE, tên khách hoặc CTV';
   searchInput.setAttribute(
     'aria-label',
     roleFlags.isTaxAccountant
       ? 'Tìm mã đơn, tên công ty, MST hoặc tên khách hàng'
-      : 'Tìm mã đơn, CODE, tên khách hoặc SĐT'
+      : 'Tìm mã đơn, CODE, tên khách hoặc CTV'
   );
   searchInput.value = state.q || '';
   searchWrap.appendChild(searchInput);
@@ -4365,53 +4497,52 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   });
   toolbar.appendChild(searchWrap);
 
-  if (roleFlags.isKtthT35) {
-    const quickSourceSel = doc.createElement('select');
-    quickSourceSel.className = 'tt-ol-source-quick-select';
-    quickSourceSel.setAttribute('data-action', 'quick-customer-source-filter');
-    quickSourceSel.setAttribute('aria-label', 'Lọc theo nguồn khách');
-    const allSrcOpt = doc.createElement('option');
-    allSrcOpt.value = '';
-    allSrcOpt.textContent = 'Nguồn khách';
-    quickSourceSel.appendChild(allSrcOpt);
-    for (const src of ORDER_CUSTOMER_SOURCES_6_T35) {
-      const o = doc.createElement('option');
-      o.value = src.key;
-      o.textContent = src.label;
-      if (state.customerSource === src.key) o.selected = true;
-      quickSourceSel.appendChild(o);
-    }
-    quickSourceSel.addEventListener('change', () => {
-      state.customerSource = getStrictOrderCustomerSourceKey(quickSourceSel.value);
-      state.page = 1;
-      state.scrollTop = 0;
-      pageSizeState.resetVisibleLimit();
-      syncSharedState(ctx, state);
-      renderFilterButtonLabel();
-      renderActiveFilterChips();
-      if (state.filterOpen) renderFilterPanel();
-      loadData({ keepScroll: false });
-    });
-    quickSourceSelEl = quickSourceSel;
-    toolbar.appendChild(quickSourceSel);
+  // v6.11.68 Addendum 11:28: Nguồn khách dropdown OUTSIDE filter panel for ALL roles (green-tinted pill matching mockup)
+  const quickSourceSel = doc.createElement('select');
+  quickSourceSel.className = 'tt-ol-source-quick-select';
+  quickSourceSel.setAttribute('data-action', 'quick-customer-source-filter');
+  quickSourceSel.setAttribute('data-filter', 'customerSource');
+  quickSourceSel.setAttribute('aria-label', 'Lọc theo nguồn khách');
+  const allSrcOpt = doc.createElement('option');
+  allSrcOpt.value = '';
+  allSrcOpt.textContent = 'Nguồn khách';
+  quickSourceSel.appendChild(allSrcOpt);
+  for (const src of ORDER_CUSTOMER_SOURCES_6_T35) {
+    const o = doc.createElement('option');
+    o.value = src.key;
+    o.textContent = src.label;
+    if (state.customerSource === src.key) o.selected = true;
+    quickSourceSel.appendChild(o);
   }
+  quickSourceSel.addEventListener('change', () => {
+    state.customerSource = getStrictOrderCustomerSourceKey(quickSourceSel.value);
+    state.page = 1;
+    state.scrollTop = 0;
+    pageSizeState.resetVisibleLimit();
+    syncSharedState(ctx, state);
+    renderFilterButtonLabel();
+    renderActiveFilterChips();
+    loadData({ keepScroll: false });
+  });
+  quickSourceSelEl = quickSourceSel;
+  toolbar.appendChild(quickSourceSel);
 
   const filterToggleBtn = el(doc, 'button', 'tt-ol-filter-btn');
   filterToggleBtn.type = 'button';
   filterToggleBtn.setAttribute('data-action', 'toggle-order-filter');
   filterToggleBtn.setAttribute('aria-expanded', state.filterOpen ? 'true' : 'false');
   toolbar.appendChild(filterToggleBtn);
-  surface.appendChild(toolbar);
+  topRow2.appendChild(toolbar);
 
-  // Active Filter Chips Strip (IMG_16: removable × chips + "Xóa lọc")
+  // Active Filter Chips Strip (removable × chips + "Xóa lọc")
   const activeChipsSlot = el(doc, 'div', 'tt-ol-active-chips-slot');
-  surface.appendChild(activeChipsSlot);
+  topShell.appendChild(activeChipsSlot);
 
-  // Filter Panel slot (IMG_16: 1-click full panel, no "Lọc thêm")
+  // Filter Panel slot (v6.11.68 Addendum 11:28: 2-row compact Desktop drawer, ZERO Nâng cao)
   const filterPanelSlot = el(doc, 'div', 'tt-ol-filter-slot');
-  surface.appendChild(filterPanelSlot);
+  topShell.appendChild(filterPanelSlot);
 
-  // Row 4 (IMG_09): Compact Month Selector (GMT+7) + Merged Export Dropdown (Excel .xlsx & Google Sheets)
+  // Month Selector (GMT+7) + Export Dropdown (Desktop Row 1 right; Mobile Row 4 via flex order)
   const exportBar = el(doc, 'div', 'tt-ol-export-bar is-v6104-compact');
   exportBar.setAttribute('data-ops-monthly-export', 'true');
 
@@ -4462,8 +4593,14 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   triggerMain.appendChild(el(
     doc,
     'span',
-    'tt-ol-export-trigger-lbl',
+    'tt-ol-export-trigger-lbl tt-ol-export-trigger-lbl-mobile',
     roleFlags.isTaxAccountant ? 'Xuất Excel · Tình trạng đơn' : 'Xuất Excel / Google Trang tính'
+  ));
+  triggerMain.appendChild(el(
+    doc,
+    'span',
+    'tt-ol-export-trigger-lbl tt-ol-export-trigger-lbl-desktop',
+    'Xuất dữ liệu'
   ));
   const triggerChev = el(doc, 'span', 'tt-ol-export-trigger-chev');
   triggerChev.appendChild(createSvgIcon(doc, 'chevron-down'));
@@ -4910,8 +5047,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   exportPopover.append(exportXlsxBtn, exportSheetBtn);
   exportMenuWrap.append(exportMenuTrigger, exportPopover);
   exportRow.append(exportMonthWrap, exportMenuWrap);
-  exportBar.append(exportRow, exportStatusSlot);
-  surface.appendChild(exportBar);
+  exportBar.append(exportRow);
+  topRow1.appendChild(exportBar);
+  topShell.appendChild(exportStatusSlot);
 
   function buildCurrentListFilterPayload() {
     const paymentSources = Array.isArray(state.paymentSources)
@@ -5023,13 +5161,20 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   function renderFilterButtonLabel() {
     const activeCount = countActiveAdvancedFilters(state, roleFlags);
     filterToggleBtn.innerHTML = '';
+    filterToggleBtn.classList.toggle('is-open', Boolean(state.filterOpen));
     filterToggleBtn.classList.toggle('has-active', activeCount > 0 || state.filterOpen);
-    filterToggleBtn.classList.toggle('has-count', activeCount > 0);
+    filterToggleBtn.classList.toggle('has-count', activeCount > 0 && !state.filterOpen);
     filterToggleBtn.setAttribute('aria-expanded', state.filterOpen ? 'true' : 'false');
     filterToggleBtn.setAttribute('data-active-filter-count', String(activeCount));
-    filterToggleBtn.appendChild(createSvgIcon(doc, 'filter'));
-    const labelText = activeCount > 0 ? `Bộ lọc \u00b7 ${activeCount}` : 'Bộ lọc';
-    filterToggleBtn.appendChild(el(doc, 'span', 'tt-ol-filter-btn-lbl', labelText));
+    if (state.filterOpen) {
+      const openText = activeCount > 0 ? `Bộ lọc đang mở \u00b7 ${activeCount}` : 'Bộ lọc đang mở';
+      filterToggleBtn.appendChild(el(doc, 'span', 'tt-ol-filter-btn-lbl', openText));
+      filterToggleBtn.appendChild(createSvgIcon(doc, 'chevron-up'));
+    } else {
+      filterToggleBtn.appendChild(createSvgIcon(doc, 'filter'));
+      const labelText = activeCount > 0 ? `Bộ lọc \u00b7 ${activeCount}` : 'Bộ lọc';
+      filterToggleBtn.appendChild(el(doc, 'span', 'tt-ol-filter-btn-lbl', labelText));
+    }
   }
 
   function formatDateChipRange(prefix, fromIso, toIso) {
@@ -5374,12 +5519,14 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
   function renderFilterPanel() {
     destroyFilterPickers();
+    closePaymentSourcesPopover();
     filterPanelSlot.innerHTML = '';
     if (!state.filterOpen) return;
 
-    const panel = el(doc, 'div', 'tt-ol-filter-panel is-v2');
+    const panel = el(doc, 'div', 'tt-ol-filter-panel is-v2 is-compact-2row');
     panel.setAttribute('data-filter-panel', '1');
     panel.setAttribute('data-filter-version', 'v2');
+    panel.setAttribute('data-filter-layout', 'compact-2row');
 
     const closeFilterPanelWithoutApply = () => {
       state.filterOpen = false;
@@ -5388,7 +5535,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       renderFilterPanel();
     };
 
-    // Header: "Bộ lọc" + close ×
+    // Mobile-only Header: "Bộ lọc" + close × (hidden on Desktop >= 1024px because toolbar has "Bộ lọc đang mở ^")
     const panelHead = el(doc, 'div', 'tt-ol-filter-panel-head');
     panelHead.appendChild(el(doc, 'h2', 'tt-ol-filter-panel-title', 'Bộ lọc'));
     const closePanelBtn = el(doc, 'button', 'tt-ol-filter-close-btn', '\u00d7');
@@ -5399,20 +5546,28 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     panelHead.appendChild(closePanelBtn);
     panel.appendChild(panelHead);
 
-    // T30-M08 Bộ lọc V2: 3-col Desktop / 2-col Mobile, exact 11 fields in exact order (NO Chi nhánh / Tháng-kỳ duplicate, NO "Lọc thêm")
+    // v6.11.68 Addendum 11:28 (03-Loc-gon-tat-ca-truong.png): MAX 2 TIDY ROWS, ZERO "Nâng cao", ALL fields visible immediately
+    // Row 1 (6 compact fields): Ngày đặt | Ngày check-in | Ngày check-out | Trạng thái đơn | Nhân viên phụ trách | VAT
+    // Row 2 (5 compact fields + 2 buttons): Duyệt hoa hồng | Thu khách | Chi NCC | Nguồn tiền | Hình thức thu | Xóa lọc | Áp dụng
     const grid = el(doc, 'div', 'tt-ol-filter-grid tt-ol-filter-grid-v2');
     grid.setAttribute('data-filter-grid-v2', '1');
 
-    // Row 1 Col 1: Ngày đặt
+    const row1 = el(doc, 'div', 'tt-ol-filter-row tt-ol-filter-row-1');
+    row1.setAttribute('data-filter-row', '1');
+
+    // Row 1.1: Ngày đặt
     const fBooked = el(doc, 'div', 'tt-ol-field tt-ol-date-group');
     fBooked.setAttribute('data-filter-field', 'orderDate');
+    const bookedIcon = el(doc, 'span', 'tt-ol-date-icon');
+    bookedIcon.appendChild(createSvgIcon(doc, 'calendar'));
+    fBooked.appendChild(bookedIcon);
     fBooked.appendChild(el(doc, 'span', 'tt-ol-label', 'Ngày đặt'));
     const bookedDrpHost = el(doc, 'div', 'tt-ol-drp-host');
     bookedDrpHost.setAttribute('data-filter-drp', 'bookingDate');
     const bookedPicker = mountDateRangePicker(bookedDrpHost, {
       doc,
       allowSameDay: true,
-      placeholder: 'Chọn khoảng ngày',
+      placeholder: 'Khoảng ngày',
       fromDate: state.bookedFrom || '',
       toDate: state.bookedTo || '',
       fromInputAttrs: {
@@ -5426,18 +5581,21 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     });
     activeFilterPickers.push(bookedPicker);
     fBooked.appendChild(bookedDrpHost);
-    grid.appendChild(fBooked);
+    row1.appendChild(fBooked);
 
-    // Row 1 Col 2: Ngày check-in
+    // Row 1.2: Ngày check-in
     const fStay = el(doc, 'div', 'tt-ol-field tt-ol-date-group');
     fStay.setAttribute('data-filter-field', 'checkIn');
+    const stayIcon = el(doc, 'span', 'tt-ol-date-icon');
+    stayIcon.appendChild(createSvgIcon(doc, 'calendar'));
+    fStay.appendChild(stayIcon);
     fStay.appendChild(el(doc, 'span', 'tt-ol-label', 'Ngày check-in'));
     const stayDrpHost = el(doc, 'div', 'tt-ol-drp-host');
     stayDrpHost.setAttribute('data-filter-drp', 'checkInDate');
     const stayPicker = mountDateRangePicker(stayDrpHost, {
       doc,
       allowSameDay: true,
-      placeholder: 'Chọn khoảng ngày',
+      placeholder: 'Khoảng ngày',
       fromDate: state.checkInFrom || state.dateFrom || '',
       toDate: state.checkInTo || state.dateTo || '',
       fromInputAttrs: {
@@ -5451,18 +5609,21 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     });
     activeFilterPickers.push(stayPicker);
     fStay.appendChild(stayDrpHost);
-    grid.appendChild(fStay);
+    row1.appendChild(fStay);
 
-    // Row 1 Col 3: Ngày check-out
+    // Row 1.3: Ngày check-out
     const fCheckOut = el(doc, 'div', 'tt-ol-field tt-ol-date-group');
     fCheckOut.setAttribute('data-filter-field', 'checkOut');
+    const coIcon = el(doc, 'span', 'tt-ol-date-icon');
+    coIcon.appendChild(createSvgIcon(doc, 'calendar'));
+    fCheckOut.appendChild(coIcon);
     fCheckOut.appendChild(el(doc, 'span', 'tt-ol-label', 'Ngày check-out'));
     const checkOutDrpHost = el(doc, 'div', 'tt-ol-drp-host');
     checkOutDrpHost.setAttribute('data-filter-drp', 'checkOutDate');
     const checkOutPicker = mountDateRangePicker(checkOutDrpHost, {
       doc,
       allowSameDay: true,
-      placeholder: 'Chọn khoảng ngày',
+      placeholder: 'Khoảng ngày',
       fromDate: state.checkOutFrom || '',
       toDate: state.checkOutTo || '',
       fromInputAttrs: {
@@ -5476,9 +5637,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     });
     activeFilterPickers.push(checkOutPicker);
     fCheckOut.appendChild(checkOutDrpHost);
-    grid.appendChild(fCheckOut);
+    row1.appendChild(fCheckOut);
 
-    // Row 2 Col 1: Trạng thái đơn
+    // Row 1.4: Trạng thái đơn
     const fStatus = el(doc, 'label', 'tt-ol-field');
     fStatus.setAttribute('data-filter-field', 'status');
     fStatus.appendChild(el(doc, 'span', 'tt-ol-label', 'Trạng thái đơn'));
@@ -5493,9 +5654,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       statusSel.appendChild(o);
     }
     fStatus.appendChild(statusSel);
-    grid.appendChild(fStatus);
+    row1.appendChild(fStatus);
 
-    // Row 2 Col 2: Nhân viên phụ trách (RBAC: hidden for Sales)
+    // Row 1.5: Nhân viên phụ trách (RBAC: hidden for Sales)
     let staffSel = null;
     const staffOptLookup = new Map();
     if (roleFlags.canFilterSales) {
@@ -5530,10 +5691,32 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         staffSel.appendChild(o);
       }
       fStaff.appendChild(staffSel);
-      grid.appendChild(fStaff);
+      row1.appendChild(fStaff);
     }
 
-    // Row 2 Col 3: Duyệt hoa hồng (RBAC: hidden for KT thuế & KTTT)
+    // Row 1.6: VAT
+    const fVat = el(doc, 'label', 'tt-ol-field');
+    fVat.setAttribute('data-filter-field', 'vatFilter');
+    fVat.appendChild(el(doc, 'span', 'tt-ol-label', 'VAT'));
+    const vatSel = doc.createElement('select');
+    vatSel.className = 'tt-ol-select';
+    vatSel.setAttribute('data-filter', 'vatFilter');
+    for (const opt of FILTER_V2_VAT_OPTIONS) {
+      const o = doc.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      if (state.vatFilter === opt.value) o.selected = true;
+      vatSel.appendChild(o);
+    }
+    fVat.appendChild(vatSel);
+    row1.appendChild(fVat);
+
+    grid.appendChild(row1);
+
+    const row2 = el(doc, 'div', 'tt-ol-filter-row tt-ol-filter-row-2');
+    row2.setAttribute('data-filter-row', '2');
+
+    // Row 2.1: Duyệt hoa hồng (RBAC: hidden for KT thuế & KTTT)
     let commSel = null;
     if (roleFlags.canFilterCommission) {
       const fComm = el(doc, 'label', 'tt-ol-field');
@@ -5550,10 +5733,10 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         commSel.appendChild(o);
       }
       fComm.appendChild(commSel);
-      grid.appendChild(fComm);
+      row2.appendChild(fComm);
     }
 
-    // Row 3 Col 1: Thu khách
+    // Row 2.2: Thu khách
     const fCustPay = el(doc, 'label', 'tt-ol-field');
     fCustPay.setAttribute('data-filter-field', 'customerPayStatus');
     fCustPay.appendChild(el(doc, 'span', 'tt-ol-label', 'Thu khách'));
@@ -5568,9 +5751,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       custPaySel.appendChild(o);
     }
     fCustPay.appendChild(custPaySel);
-    grid.appendChild(fCustPay);
+    row2.appendChild(fCustPay);
 
-    // Row 3 Col 2: Chi NCC (RBAC: hidden for Sales & KT thuế)
+    // Row 2.3: Chi NCC (RBAC: hidden for Sales & KT thuế)
     let supPaySel = null;
     if (roleFlags.canFilterSupplierPay) {
       const fSupPay = el(doc, 'label', 'tt-ol-field');
@@ -5587,33 +5770,40 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         supPaySel.appendChild(o);
       }
       fSupPay.appendChild(supPaySel);
-      grid.appendChild(fSupPay);
+      row2.appendChild(fSupPay);
     }
 
-    // Row 3 Col 3: VAT
-    const fVat = el(doc, 'label', 'tt-ol-field');
-    fVat.setAttribute('data-filter-field', 'vatFilter');
-    fVat.appendChild(el(doc, 'span', 'tt-ol-label', 'VAT'));
-    const vatSel = doc.createElement('select');
-    vatSel.className = 'tt-ol-select';
-    vatSel.setAttribute('data-filter', 'vatFilter');
-    for (const opt of FILTER_V2_VAT_OPTIONS) {
-      const o = doc.createElement('option');
-      o.value = opt.value;
-      o.textContent = opt.label;
-      if (state.vatFilter === opt.value) o.selected = true;
-      vatSel.appendChild(o);
-    }
-    fVat.appendChild(vatSel);
-    grid.appendChild(fVat);
-
-    // Row 4 Cols 1-2 (Desktop) / Full 2 Cols (Mobile): Nguồn tiền (4 checkboxes multi-select)
+    // Row 2.4: Nguồn tiền (Compact multi-select dropdown popover on Desktop; 2x2 checkboxes on Mobile)
     const fSources = el(doc, 'div', 'tt-ol-field tt-ol-field-sources');
     fSources.setAttribute('data-filter-field', 'paymentSources');
     fSources.appendChild(el(doc, 'span', 'tt-ol-label', 'Nguồn tiền'));
     const draftSourceSet = new Set(Array.isArray(state.paymentSources) ? state.paymentSources : []);
+
+    const formatPaySourcesLabel = () => {
+      const picked = Array.from(draftSourceSet);
+      if (picked.length === 0) return 'Tất cả tài khoản';
+      if (picked.length === 1) {
+        const found = FILTER_V2_PAYMENT_SOURCE_OPTIONS.find((o) => o.value === picked[0]);
+        return found ? found.label : picked[0];
+      }
+      return `${picked.length} tài khoản`;
+    };
+
+    const paySrcTrigger = el(doc, 'button', 'tt-ol-pay-src-trigger');
+    paySrcTrigger.type = 'button';
+    paySrcTrigger.setAttribute('data-action', 'toggle-payment-sources-menu');
+    paySrcTrigger.setAttribute('aria-haspopup', 'true');
+    paySrcTrigger.setAttribute('aria-expanded', 'false');
+    const paySrcTriggerText = el(doc, 'span', 'tt-ol-pay-src-trigger-text', formatPaySourcesLabel());
+    paySrcTrigger.append(paySrcTriggerText, createSvgIcon(doc, 'chevron-down'));
+    fSources.appendChild(paySrcTrigger);
+
     const srcChecks = el(doc, 'div', 'tt-ol-source-checks');
     srcChecks.setAttribute('data-payment-sources-group', '1');
+    const isDesktopViewportNow = Number(win?.innerWidth || 1366) >= 1024;
+    if (isDesktopViewportNow) {
+      srcChecks.hidden = true;
+    }
     for (const opt of FILTER_V2_PAYMENT_SOURCE_OPTIONS) {
       const item = el(doc, 'label', `tt-ol-source-check${draftSourceSet.has(opt.value) ? ' is-selected' : ''}`);
       const cb = doc.createElement('input');
@@ -5625,14 +5815,27 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         if (cb.checked) draftSourceSet.add(opt.value);
         else draftSourceSet.delete(opt.value);
         item.classList.toggle('is-selected', cb.checked);
+        paySrcTriggerText.textContent = formatPaySourcesLabel();
       });
       item.append(cb, el(doc, 'span', '', opt.label));
       srcChecks.appendChild(item);
     }
+    paySrcTrigger.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const willOpen = srcChecks.hidden;
+      if (willOpen) {
+        srcChecks.hidden = false;
+        paySrcTrigger.setAttribute('aria-expanded', 'true');
+        openPaymentSourcesPopEl = srcChecks;
+        openPaymentSourcesTriggerEl = paySrcTrigger;
+      } else {
+        closePaymentSourcesPopover();
+      }
+    });
     fSources.appendChild(srcChecks);
-    grid.appendChild(fSources);
+    row2.appendChild(fSources);
 
-    // Row 4 Col 3 (Desktop) / Row 5 Col 2 (Mobile): Hình thức thu (inline dropdown strictly 5 options)
+    // Row 2.5: Hình thức thu
     const fColl = el(doc, 'label', 'tt-ol-field tt-ol-field-collection');
     fColl.setAttribute('data-filter-field', 'collectionMethod');
     fColl.appendChild(el(doc, 'span', 'tt-ol-label', 'Hình thức thu'));
@@ -5647,31 +5850,33 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       collSel.appendChild(o);
     }
     fColl.appendChild(collSel);
-    grid.appendChild(fColl);
+    row2.appendChild(fColl);
 
+    // Row 2.6 & 2.7: Xóa lọc + Áp dụng (burgundy primary button; Hủy shown on Mobile only)
+    const actions = el(doc, 'div', 'tt-ol-filter-actions');
+    const resetBtn = el(doc, 'button', 'tt-ol-filter-clear-btn', 'Xóa lọc');
+    resetBtn.type = 'button';
+    resetBtn.setAttribute('data-action', 'clear-filter-panel');
+    resetBtn.addEventListener('click', () => clearAllAdvancedFilters({ closePanel: false }));
+
+    const rightBtns = el(doc, 'div', 'tt-ol-filter-actions-right');
+    const cancelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm tt-ol-filter-cancel-btn', 'Hủy');
+    cancelBtn.type = 'button';
+    cancelBtn.setAttribute('data-action', 'cancel-order-filter');
+    cancelBtn.addEventListener('click', closeFilterPanelWithoutApply);
+
+    const applyBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm tt-ol-filter-apply-btn', 'Áp dụng');
+    applyBtn.type = 'button';
+    applyBtn.setAttribute('data-action', 'apply-order-filter');
+
+    rightBtns.append(cancelBtn, applyBtn);
+    actions.append(resetBtn, rightBtns);
+    row2.appendChild(actions);
+
+    grid.appendChild(row2);
     panel.appendChild(grid);
 
-    // v6.11.62 (Thẻ 35 M35.15 & M35.17): Customer Source filter (6 canonical sources + 'Tất cả' filter option)
-    // Uses data-customer-source-filter="1" so core V2 data-filter-field count contract stays 100% intact.
-    const custSrcRow = el(doc, 'div', 'tt-ol-filter-src-row');
-    custSrcRow.setAttribute('data-customer-source-filter', '1');
-    const fCustSrc = el(doc, 'label', 'tt-ol-field tt-ol-field-customer-source');
-    fCustSrc.appendChild(el(doc, 'span', 'tt-ol-label', 'Nguồn khách'));
-    const custSrcSel = doc.createElement('select');
-    custSrcSel.className = 'tt-ol-select tt-ol-select-mint';
-    custSrcSel.setAttribute('data-filter', 'customerSource');
-    for (const opt of ORDER_CUSTOMER_SOURCE_FILTER_OPTIONS) {
-      const o = doc.createElement('option');
-      o.value = opt.value;
-      o.textContent = opt.label;
-      if ((state.customerSource || '') === opt.value) o.selected = true;
-      custSrcSel.appendChild(o);
-    }
-    fCustSrc.appendChild(custSrcSel);
-    custSrcRow.appendChild(fCustSrc);
-    panel.appendChild(custSrcRow);
-
-    // v6.11.51 (Thẻ 33 — M05): Additional Tax Accountant filter block (isolated with data-tax-filter-field so core V2 9-field grid contract stays intact)
+    // Additional Tax Accountant filter block (compact row when roleFlags.isTaxAccountant)
     let taxVatStatusSel = null;
     let taxTargetSel = null;
     let taxAmountBasisSel = null;
@@ -5680,11 +5885,11 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     let taxBranchSel = null;
     let taxServiceTypeSel = null;
     if (roleFlags.isTaxAccountant) {
-      const taxExtraGrid = el(doc, 'div', 'tt-ol-filter-grid tt-ol-filter-grid-v2');
+      const taxExtraGrid = el(doc, 'div', 'tt-ol-filter-row tt-ol-tax-extra-row');
       taxExtraGrid.setAttribute('data-tax-extra-filters', '1');
-      taxExtraGrid.style.marginTop = '10px';
-      taxExtraGrid.style.paddingTop = '10px';
-      taxExtraGrid.style.borderTop = '1px solid #E5E9EF';
+      taxExtraGrid.style.marginTop = '8px';
+      taxExtraGrid.style.paddingTop = '8px';
+      taxExtraGrid.style.borderTop = '1px solid #EEF2F0';
 
       const fTaxVatSt = el(doc, 'label', 'tt-ol-field');
       fTaxVatSt.setAttribute('data-tax-filter-field', 'vatStatus');
@@ -5791,23 +5996,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       panel.appendChild(taxExtraGrid);
     }
 
-    // Footer: Xóa lọc (left) | Hủy + Áp dụng (right)
-    const actions = el(doc, 'div', 'tt-ol-filter-actions');
-    const resetBtn = el(doc, 'button', 'tt-ol-filter-clear-btn', 'Xóa lọc');
-    resetBtn.type = 'button';
-    resetBtn.setAttribute('data-action', 'clear-filter-panel');
-    resetBtn.addEventListener('click', () => clearAllAdvancedFilters({ closePanel: false }));
-
-    const rightBtns = el(doc, 'div', 'tt-ol-filter-actions-right');
-    const cancelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm tt-ol-filter-cancel-btn', 'Hủy');
-    cancelBtn.type = 'button';
-    cancelBtn.setAttribute('data-action', 'cancel-order-filter');
-    cancelBtn.addEventListener('click', closeFilterPanelWithoutApply);
-
-    const applyBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm tt-ol-filter-apply-btn', 'Áp dụng');
-    applyBtn.type = 'button';
-    applyBtn.setAttribute('data-action', 'apply-order-filter');
     applyBtn.addEventListener('click', () => {
+      closePaymentSourcesPopover();
       const bkRange = bookedPicker.getRange();
       const ciRange = stayPicker.getRange();
       const coRange = checkOutPicker.getRange();
@@ -5829,8 +6019,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       state.customerPayStatus = custPaySel.value || '';
       if (supPaySel) state.supplierPayStatus = supPaySel.value || '';
       state.vatFilter = vatSel.value || '';
-      state.customerSource = getStrictOrderCustomerSourceKey(custSrcSel.value || '');
-      if (quickSourceSelEl) quickSourceSelEl.value = state.customerSource || '';
+      if (quickSourceSelEl) {
+        state.customerSource = getStrictOrderCustomerSourceKey(quickSourceSelEl.value || '');
+      }
       if (taxVatStatusSel) state.vatStatus = taxVatStatusSel.value || '';
       if (taxTargetSel) state.vatTargetType = taxTargetSel.value || '';
       if (taxAmountBasisSel) state.amountBasis = taxAmountBasisSel.value || 'totalReceivable';
@@ -5852,15 +6043,12 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       loadData({ keepScroll: false });
     });
 
-    rightBtns.append(cancelBtn, applyBtn);
-    actions.append(resetBtn, rightBtns);
-    panel.appendChild(actions);
     filterPanelSlot.appendChild(panel);
   }
 
-  // Row 5 (IMG_09): Compact meta row ("Hiển thị X / Y đơn" + branch dropdown/pill + OpsPaginationBar)
+  // Meta row: Branch + Page-size selector (Desktop Top Row 2 inline; Mobile Row 5 via flex order)
   const metaRow = el(doc, 'div', 'tt-ol-meta-row');
-  surface.appendChild(metaRow);
+  topRow2.appendChild(metaRow);
 
   // Content container (Mobile 3-role Cards + Desktop 3-role 1-row Table + Load More)
   const resultsSlot = el(doc, 'div', 'tt-ol-results-slot');
@@ -7036,12 +7224,68 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     lockBackgroundScroll(true);
   }
 
+  function mountPortaledActionMenu(menu, anchorBtn) {
+    const portalHost = doc.getElementById('tt-ops-root') || doc.body;
+    if (!portalHost || !menu) return;
+
+    menu.classList.add('tt-ol-action-menu-portal');
+    menu.setAttribute('data-portal', 'true');
+    menu.style.position = 'fixed';
+    menu.style.zIndex = '99940';
+    menu.style.top = '0px';
+    menu.style.left = '0px';
+    menu.style.right = 'auto';
+    menu.style.bottom = 'auto';
+    menu.style.visibility = 'hidden';
+
+    portalHost.appendChild(menu);
+    openMenuEl = menu;
+
+    const anchorRect = typeof anchorBtn?.getBoundingClientRect === 'function'
+      ? anchorBtn.getBoundingClientRect()
+      : { top: 0, bottom: 0, left: 0, right: 0 };
+    const menuRect = typeof menu.getBoundingClientRect === 'function'
+      ? menu.getBoundingClientRect()
+      : { width: 0, height: 0 };
+    const summaryRect = typeof summaryBarSlot?.getBoundingClientRect === 'function'
+      ? summaryBarSlot.getBoundingClientRect()
+      : null;
+
+    const menuWidth = Number(menuRect?.width) > 0
+      ? Number(menuRect.width)
+      : (Number(menu.offsetWidth) > 0 ? Number(menu.offsetWidth) : 204);
+    const menuHeight = Number(menuRect?.height) > 0
+      ? Number(menuRect.height)
+      : (Number(menu.offsetHeight) > 0 ? Number(menu.offsetHeight) : Math.max(120, menu.children.length * 40 + 14));
+    const summaryBarTop = (summaryRect && Number(summaryRect.height) > 0 && Number(summaryRect.top) > 0)
+      ? Number(summaryRect.top)
+      : null;
+
+    const pos = computeMorePopoverPosition({
+      anchorRect,
+      menuWidth,
+      menuHeight,
+      viewportWidth: Number(win?.innerWidth || 1366),
+      viewportHeight: Number(win?.innerHeight || 768),
+      summaryBarTop
+    });
+
+    menu.style.top = `${pos.top}px`;
+    menu.style.left = `${pos.left}px`;
+    menu.style.zIndex = String(pos.zIndex);
+    menu.style.maxHeight = `${pos.maxHeight}px`;
+    menu.style.overflowY = pos.needsScroll ? 'auto' : 'visible';
+    menu.style.visibility = 'visible';
+    menu.setAttribute('data-popover-placement', pos.placement);
+    menu.classList.toggle('is-flipped-up', pos.placement === 'up');
+  }
+
   function openMorePopover(order, anchorBtn) {
     const alreadySame = openMenuEl && openMenuEl.getAttribute('data-menu-order') === order.orderCode;
     closeActionMenu();
     if (alreadySame) return;
 
-    const menu = el(doc, 'div', `tt-ol-action-menu${roleFlags.isPaymentAccountant ? ' tt-ol-kttt-menu' : ''}`);
+    const menu = el(doc, 'div', `tt-ol-action-menu tt-ol-action-menu-portal${roleFlags.isPaymentAccountant ? ' tt-ol-kttt-menu' : ''}`);
     menu.setAttribute('role', 'menu');
     menu.setAttribute('data-menu-order', order.orderCode);
 
@@ -7073,6 +7317,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         );
         itemBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
+          closeActionMenu();
           if (itemDef.id === 'schedule_payment') openListPaymentScheduleModal(order);
           else if (itemDef.id === 'propose_credit_offset') openListCreditOffsetModal(order);
           else if (itemDef.id === 'view_documents') openListDocumentsModal(order);
@@ -7082,11 +7327,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
       menu.appendChild(el(doc, 'div', 'tt-ol-kttt-menu-foot', 'Chỉ hiển thị thao tác được cấp quyền.'));
 
-      const wrap = anchorBtn.parentElement;
-      if (wrap) {
-        wrap.appendChild(menu);
-        openMenuEl = menu;
-      }
+      mountPortaledActionMenu(menu, anchorBtn);
       return;
     }
 
@@ -7171,6 +7412,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
           uncancelBtn.setAttribute('data-menu-action', 'uncancel-order');
           uncancelBtn.addEventListener('click', (ev) => {
             ev.stopPropagation();
+            closeActionMenu();
             openUncancelOrderModal(order);
           });
           menu.appendChild(uncancelBtn);
@@ -7181,7 +7423,10 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
           wdrBtn.type = 'button';
           wdrBtn.setAttribute('role', 'menuitem');
           wdrBtn.setAttribute('data-menu-action', 'withdraw-cancel');
-          wdrBtn.addEventListener('click', () => handleListWithdrawCancel(order));
+          wdrBtn.addEventListener('click', () => {
+            closeActionMenu();
+            handleListWithdrawCancel(order);
+          });
           menu.appendChild(wdrBtn);
         }
         const cancelOrderBtn = el(doc, 'button', 'tt-ol-action-item is-danger', 'Hủy đơn');
@@ -7190,16 +7435,13 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         cancelOrderBtn.setAttribute('data-menu-action', 'cancel-order');
         cancelOrderBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
+          closeActionMenu();
           openKtthCancelOrderModal(order);
         });
         menu.appendChild(cancelOrderBtn);
       }
 
-      const wrap = anchorBtn.parentElement;
-      if (wrap) {
-        wrap.appendChild(menu);
-        openMenuEl = menu;
-      }
+      mountPortaledActionMenu(menu, anchorBtn);
       return;
     }
 
@@ -7277,25 +7519,27 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         wdrBtn.type = 'button';
         wdrBtn.setAttribute('role', 'menuitem');
         wdrBtn.setAttribute('data-menu-action', 'withdraw-cancel');
-        wdrBtn.addEventListener('click', () => handleListWithdrawCancel(order));
+        wdrBtn.addEventListener('click', () => {
+          closeActionMenu();
+          handleListWithdrawCancel(order);
+        });
         menu.appendChild(wdrBtn);
       } else {
         const reqCancelBtn = el(doc, 'button', 'tt-ol-action-item is-danger', 'Yêu cầu hủy');
         reqCancelBtn.type = 'button';
         reqCancelBtn.setAttribute('role', 'menuitem');
         reqCancelBtn.setAttribute('data-menu-action', 'request-cancel');
-        reqCancelBtn.addEventListener('click', () => openListRequestCancelModal(order));
+        reqCancelBtn.addEventListener('click', () => {
+          closeActionMenu();
+          openListRequestCancelModal(order);
+        });
         menu.appendChild(reqCancelBtn);
       }
     }
 
     // #7.1: Soft-delete is NEVER shown inside the regular row action menu (Admin-only cleanup zone only).
 
-    const wrap = anchorBtn.parentElement;
-    if (wrap) {
-      wrap.appendChild(menu);
-      openMenuEl = menu;
-    }
+    mountPortaledActionMenu(menu, anchorBtn);
   }
 
   function buildMoreButton(order, { horizontal = false } = {}) {
@@ -9395,6 +9639,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
   function renderResults() {
     if (destroyed) return;
+    closeActionMenu();
     if (state.orderType === 'PENDING_ATTACH') {
       summaryBarSlot.innerHTML = '';
       renderPendingAttachView();
@@ -9457,7 +9702,10 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
     if (headCountPillEl) {
       headCountPillEl.textContent = `${page.totalCount} đơn`;
-      headCountPillEl.setAttribute('data-ktth-order-count', String(page.totalCount));
+      headCountPillEl.setAttribute('data-order-count-pill', String(page.totalCount));
+      if (roleFlags.isKtthT35) {
+        headCountPillEl.setAttribute('data-ktth-order-count', String(page.totalCount));
+      }
     }
     if (quickSourceSelEl && quickSourceSelEl.value !== (state.customerSource || '')) {
       quickSourceSelEl.value = state.customerSource || '';
