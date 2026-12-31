@@ -846,8 +846,8 @@ test('v6.11.65 [TC04] Item #6 & #12: OpsFinanceHubView 1-row top nav, AGM lands 
   const entries = extractZipStoreEntries(xlsxOut.bytes);
   assert.ok(entries.get('xl/styles.xml').includes('[$-409]#,##0;-[$-409]#,##0;0'));
   const sheetXml = entries.get('xl/worksheets/sheet1.xml');
-  assert.ok(sheetXml.includes('VP Đà Nẵng (Dự kiến)'));
-  assert.ok(sheetXml.includes('VP Đà Nẵng (Thực tế)'));
+  assert.ok(sheetXml.includes('VP Đà Nẵng'), 'Compare Excel must include VP Đà Nẵng unit header');
+  assert.ok(sheetXml.includes('Dự kiến') && sheetXml.includes('Thực tế'), 'Compare Excel must include side-by-side Dự kiến & Thực tế subheaders');
   assert.ok(sheetXml.includes('<v>6000000</v>'));
   assert.ok(sheetXml.includes('<v>10000000</v>'));
 

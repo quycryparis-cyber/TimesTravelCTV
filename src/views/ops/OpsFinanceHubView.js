@@ -683,10 +683,21 @@ export function exportUnifiedSummaryReportXlsx({
   ).trim();
 
   if (typeof OpsXlsxBuilderMod.buildUnifiedSummaryReportXlsx === 'function') {
-    const built = OpsXlsxBuilderMod.buildUnifiedSummaryReportXlsx({
-      report: safeReport,
+    const allUnits = [
+      { key: 'VPPT', label: 'VP Phú Thọ' },
+      { key: 'VPDN', label: 'VP Đà Nẵng' },
+      { key: 'VPHN', label: 'VP Hà Nội' },
+      { key: 'HQ', label: 'Trụ sở' },
+      { key: 'TOTAL', label: 'Tổng cộng' }
+    ];
+    const unitColumns = resolvedOffice !== 'ALL' && allUnits.some((u) => u.key === resolvedOffice && u.key !== 'TOTAL')
+      ? [...allUnits.filter((u) => u.key === resolvedOffice), allUnits[4]]
+      : allUnits;
+    const built = OpsXlsxBuilderMod.buildUnifiedSummaryReportXlsx(safeReport, {
       mode: resolvedMode,
-      office: resolvedOffice
+      office: resolvedOffice,
+      unitColumns,
+      periodLabel
     });
     const bytes = built instanceof Uint8Array ? built : built?.bytes;
     if (bytes instanceof Uint8Array) {
