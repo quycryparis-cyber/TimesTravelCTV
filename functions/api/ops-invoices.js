@@ -818,6 +818,222 @@ function isReceiptVoucherCandidate(v) {
   );
 }
 
+function extractStrictBankStatementPayerName(rec) {
+  if (!rec || typeof rec !== 'object') return '';
+  const verSt = String(rec.payerVerificationStatus || '').trim().toLowerCase();
+  const explicitBankPayer = sanitizeOpsText(
+    rec.bankPayerName || rec.bankCounterpartyName || '',
+    160
+  );
+  if (explicitBankPayer) return explicitBankPayer;
+  if (verSt === 'unverified_qr' || verSt === 'unverified_statement') return '';
+  return sanitizeOpsText(
+    rec.senderName || rec.payerName || rec.remitterName || rec.counterpartyName || rec.partnerName || '',
+    160
+  );
+}
+
+function isInactiveAllocationStatus(rawStatus) {
+  const st = String(rawStatus || '').trim().toLowerCase();
+  return ['void', 'voided', 'cancelled', 'canceled', 'deleted', 'reversed', 'rejected'].includes(st);
+}
+
+function isVerifiedBankTxForReceipt(bt) {
+  if (!bt || typeof bt !== 'object') return false;
+  if (bt.isDeleted === true || bt.isVerified === false || bt.isFundTransfer === true || bt.waitingBankStatement === true) {
+    return false;
+  }
+  const dir = String(bt.direction || '').trim().toUpperCase();
+  if (dir === 'OUT') return false;
+  const st = String(bt.status || '').trim().toLowerCase();
+  if (['void', 'voided', 'cancelled', 'canceled', 'deleted', 'rejected', 'pending', 'unverified', 'unallocated', 'unmatched', 'draft'].includes(st)) {
+    return false;
+  }
+  const recSt = String(bt.reconcileStatus || bt.allocationStatus || '').trim().toLowerCase();
+  if (['pending', 'unreconciled', 'unallocated', 'unmatched', 'void', 'voided', 'cancelled', 'deleted', 'rejected'].includes(recSt)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Combine verified ops_vouchers_cash receipts + ops_payment_allocations + ops_bank_transactions
+ * into deduplicated confirmed receipt records with STRICT bank statement remitter provenance
+ * (Đối soát 2027 Col H senderName / TK PL Col O payerName — NEVER guestRepName / customerName / vat.buyerName).
+ */
+function buildBankEnrichedReceiptRecords(voucherRows = [], allocationRows = [], bankTxRows = [], targetEnv = 'pilot') {
+  const bankTxById = new Map();
+  const envBankTxs = [];
+  for (const row of (Array.isArray(bankTxRows) ? bankTxRows : [])) {
+    const bt = row?.data && typeof row.data === 'object' ? { ...row.data, id: row.id || '' } : row;
+    if (!bt || typeof bt !== 'object') continue;
+    const recEnv = bt.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    const txId = String(bt.txId || bt.bankTxId || bt.id || '').trim();
+    if (txId) bankTxById.set(txId, bt);
+    if (bt.id && bt.id !== txId) bankTxById.set(String(bt.id).trim(), bt);
+    envBankTxs.push(bt);
+  }
+
+  const expandedRecords = [];
+  const seenOrderVoucher = new Set();
+  const seenOrderBankTx = new Set();
+
+  for (const row of (Array.isArray(voucherRows) ? voucherRows : [])) {
+    const v = row?.data && typeof row.data === 'object' ? { ...row.data, id: row.id || '' } : row;
+    if (!v || typeof v !== 'object') continue;
+    const recEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+
+    const allocList = Array.isArray(v.allocations)
+      ? v.allocations
+      : (Array.isArray(v.orderAllocations) ? v.orderAllocations : null);
+    const { allocations: _a, orderAllocations: _oa, matchedOrders: _mo, ...baseV } = v;
+    const vNo = String(baseV.voucherNo || baseV.voucherId || baseV.id || '').trim().toUpperCase();
+    const linkedTxId = String(baseV.bankTxId || baseV.linkedBankTxId || baseV.reconciledBankTxId || baseV.txId || '').trim();
+    const linkedBt = linkedTxId ? (bankTxById.get(linkedTxId) || null) : null;
+    const btPayer = linkedBt ? extractStrictBankStatementPayerName(linkedBt) : '';
+    const btRef = sanitizeOpsText(linkedBt?.txRef || linkedBt?.bankRef || '', 80);
+
+    const pieces = allocList && allocList.length > 0
+      ? allocList
+        .filter((a) => a && typeof a === 'object' && !isInactiveAllocationStatus(a.status))
+        .map((a) => {
+          const aTxId = String(a.txId || a.bankTxId || linkedTxId || '').trim();
+          const aBt = aTxId ? (bankTxById.get(aTxId) || linkedBt) : linkedBt;
+          const aBtPayer = aBt ? extractStrictBankStatementPayerName(aBt) : btPayer;
+          const resolvedBankPayer = sanitizeOpsText(
+            a.bankPayerName || a.senderName || baseV.bankPayerName || baseV.bankCounterpartyName || aBtPayer || '',
+            160
+          );
+          const rawVerSt = String(a.payerVerificationStatus || baseV.payerVerificationStatus || '').trim().toLowerCase();
+          return {
+            ...baseV,
+            orderCode: cleanOpsDocId(a.orderCode || '', 40).toUpperCase(),
+            amount: a.amount ?? a.allocatedAmount ?? a.amountVnd ?? baseV.amount,
+            bankTxId: aTxId,
+            bankRef: sanitizeOpsText(a.bankRef || a.txRef || baseV.bankRef || baseV.txRef || btRef || '', 80),
+            bankPayerName: resolvedBankPayer,
+            payerVerificationStatus: resolvedBankPayer
+              ? (rawVerSt === 'unverified_qr' || rawVerSt === 'unverified_statement' ? 'verified_bank_statement' : rawVerSt)
+              : rawVerSt
+          };
+        })
+        .filter((ev) => Boolean(ev.orderCode))
+      : [{
+        ...baseV,
+        orderCode: cleanOpsDocId(baseV.orderCode || '', 40).toUpperCase(),
+        bankTxId: linkedTxId,
+        bankRef: sanitizeOpsText(baseV.bankRef || baseV.txRef || btRef || '', 80),
+        bankPayerName: sanitizeOpsText(baseV.bankPayerName || baseV.bankCounterpartyName || btPayer || '', 160),
+        payerVerificationStatus: (baseV.bankPayerName || baseV.bankCounterpartyName || btPayer)
+          ? (
+            ['unverified_qr', 'unverified_statement'].includes(String(baseV.payerVerificationStatus || '').trim().toLowerCase())
+              ? 'verified_bank_statement'
+              : String(baseV.payerVerificationStatus || '')
+          )
+          : String(baseV.payerVerificationStatus || '')
+      }].filter((ev) => Boolean(ev.orderCode));
+
+    for (const ev of pieces) {
+      expandedRecords.push(ev);
+      if (isConfirmedReceiptForTax(ev)) {
+        if (vNo) seenOrderVoucher.add(`${ev.orderCode}::${vNo}`);
+        if (ev.bankTxId) seenOrderBankTx.add(`${ev.orderCode}::${ev.bankTxId}`);
+      }
+    }
+  }
+
+  // Merge active IN ops_payment_allocations joined with ops_bank_transactions (e.g., allocate_bank_tx without PT doc)
+  for (const row of (Array.isArray(allocationRows) ? allocationRows : [])) {
+    const a = row?.data && typeof row.data === 'object' ? { ...row.data, allocationId: row.data.allocationId || row.id || '' } : row;
+    if (!a || typeof a !== 'object') continue;
+    const recEnv = a.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    if (a.isDeleted === true || isInactiveAllocationStatus(a.status)) continue;
+    const dir = String(a.direction || 'IN').trim().toUpperCase();
+    if (dir === 'OUT') continue;
+    const orderCode = cleanOpsDocId(a.orderCode || '', 40).toUpperCase();
+    if (!orderCode) continue;
+
+    const aVoucherNo = String(a.voucherNo || '').trim().toUpperCase();
+    const aTxId = String(a.txId || a.bankTxId || '').trim();
+    if (aVoucherNo && seenOrderVoucher.has(`${orderCode}::${aVoucherNo}`)) continue;
+    if (aTxId && seenOrderBankTx.has(`${orderCode}::${aTxId}`)) continue;
+
+    const bt = aTxId ? (bankTxById.get(aTxId) || null) : null;
+    if (bt && !isVerifiedBankTxForReceipt(bt)) continue;
+
+    const amt = Math.max(0, Math.round(Number(a.amount ?? a.allocatedAmount ?? a.amountVnd) || 0));
+    if (amt <= 0) continue;
+
+    const bankPayer = sanitizeOpsText(
+      a.bankPayerName
+        || a.senderName
+        || (bt ? extractStrictBankStatementPayerName(bt) : '')
+        || a.payerName
+        || '',
+      160
+    );
+    const syntheticReceipt = {
+      voucherType: VOUCHER_TYPES.RECEIPT,
+      direction: 'IN',
+      dataEnv: targetEnv,
+      orderCode,
+      amount: amt,
+      status: 'active',
+      isVerified: true,
+      isReconciled: true,
+      accountGroup: a.accountGroup || bt?.accountGroup || 'COMPANY_ACCOUNT',
+      fundAccountGroup: a.fundAccountGroup || bt?.fundAccountGroup || bt?.reconcileAccountGroup || '',
+      sheetTab: a.sheetTab || bt?.sheetTab || '',
+      bankTxId: aTxId,
+      bankRef: sanitizeOpsText(a.txRef || a.bankRef || bt?.txRef || bt?.bankRef || '', 80),
+      bankPayerName: bankPayer,
+      payerVerificationStatus: bankPayer ? 'verified_bank_statement' : 'unverified_statement'
+    };
+    expandedRecords.push(syntheticReceipt);
+    if (aVoucherNo) seenOrderVoucher.add(`${orderCode}::${aVoucherNo}`);
+    if (aTxId) seenOrderBankTx.add(`${orderCode}::${aTxId}`);
+  }
+
+  // Merge directly matched & verified ops_bank_transactions (with orderCode set directly, no allocation/voucher yet)
+  for (const bt of envBankTxs) {
+    if (!isVerifiedBankTxForReceipt(bt)) continue;
+    const orderCode = cleanOpsDocId(bt.orderCode || bt.matchedOrderCode || '', 40).toUpperCase();
+    if (!orderCode) continue;
+    const txId = String(bt.txId || bt.bankTxId || bt.id || '').trim();
+    if (txId && seenOrderBankTx.has(`${orderCode}::${txId}`)) continue;
+    const linkedVNo = String(bt.voucherNo || bt.linkedVoucherNo || '').trim().toUpperCase();
+    if (linkedVNo && seenOrderVoucher.has(`${orderCode}::${linkedVNo}`)) continue;
+
+    const amt = Math.max(0, Math.round(Number(bt.amount ?? bt.creditAmount ?? bt.amountVnd) || 0));
+    if (amt <= 0) continue;
+
+    const bankPayer = extractStrictBankStatementPayerName(bt);
+    expandedRecords.push({
+      voucherType: VOUCHER_TYPES.RECEIPT,
+      direction: 'IN',
+      dataEnv: targetEnv,
+      orderCode,
+      amount: amt,
+      status: 'active',
+      isVerified: true,
+      isReconciled: true,
+      accountGroup: bt.accountGroup || 'COMPANY_ACCOUNT',
+      fundAccountGroup: bt.fundAccountGroup || bt.reconcileAccountGroup || '',
+      sheetTab: bt.sheetTab || '',
+      bankTxId: txId,
+      bankRef: sanitizeOpsText(bt.txRef || bt.bankRef || '', 80),
+      bankPayerName: bankPayer,
+      payerVerificationStatus: bankPayer ? 'verified_bank_statement' : 'unverified_statement'
+    });
+    if (txId) seenOrderBankTx.add(`${orderCode}::${txId}`);
+  }
+
+  return expandedRecords;
+}
+
 /* ==================== SHARED QUEUE BUILDER ==================== */
 
 async function buildVatQueuesData(env, saToken, actor, body, config, fetcher, nowMs = Date.now()) {
@@ -830,11 +1046,13 @@ async function buildVatQueuesData(env, saToken, actor, body, config, fetcher, no
     : '';
   const limit = Math.min(500, Math.max(1, Math.floor(Number(body?.limit) || 250)));
 
-  const [invRows, orderRows, voucherRows, itemRows] = await Promise.all([
+  const [invRows, orderRows, voucherRows, itemRows, allocationRows, bankTxRows] = await Promise.all([
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, fetcher),
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher),
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher),
-    listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, fetcher).catch(() => [])
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, fetcher).catch(() => []),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, fetcher, 2, 500).catch(() => []),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, fetcher, 2, 500).catch(() => [])
   ]);
 
   const itemsByOrderCode = indexOrderItemsByOrderCode(itemRows, targetEnv);
@@ -859,75 +1077,46 @@ async function buildVatQueuesData(env, saToken, actor, body, config, fetcher, no
     ordersByCode.set(code, attachItemsToOrder({ ...d, orderCode: code, dataEnv: recEnv }, itemsByOrderCode));
   }
 
-  // Index receipt vouchers by orderCode (track confirmed actualReceived, COMPANY_ACCOUNT inflows & payer names, supporting split order allocations)
+  // Index receipt vouchers + reconciled bank allocations/transactions by orderCode
   const receiptInfoByOrder = new Map();
   const confirmedVouchersByOrder = new Map();
   const allConfirmedVouchers = [];
   const anyReceiptOrderSet = new Set();
-  for (const row of voucherRows) {
-    const v = row?.data || {};
-    const recEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
-    if (recEnv !== targetEnv) continue;
-    const allocList = Array.isArray(v.allocations)
-      ? v.allocations
-      : (Array.isArray(v.orderAllocations) ? v.orderAllocations : null);
-    const { allocations: _a, orderAllocations: _oa, matchedOrders: _mo, ...baseV } = v;
-    const expandedVouchers = allocList && allocList.length > 0
-      ? allocList
-        .filter((a) => a && typeof a === 'object' && !['void', 'voided', 'cancelled', 'canceled', 'deleted', 'reversed', 'rejected'].includes(String(a.status || '').trim().toLowerCase()))
-        .map((a) => ({
-          ...baseV,
-          orderCode: cleanOpsDocId(a.orderCode || '', 40).toUpperCase(),
-          amount: a.amount ?? a.allocatedAmount ?? a.amountVnd ?? baseV.amount,
-          bankPayerName: a.bankPayerName || baseV.bankPayerName || baseV.bankCounterpartyName || '',
-          payerVerificationStatus: a.payerVerificationStatus || baseV.payerVerificationStatus || ''
-        }))
-        .filter((ev) => Boolean(ev.orderCode))
-      : [{ ...baseV, orderCode: cleanOpsDocId(baseV.orderCode || '', 40).toUpperCase() }].filter((ev) => Boolean(ev.orderCode));
+  const enrichedReceiptRecords = buildBankEnrichedReceiptRecords(voucherRows, allocationRows, bankTxRows, targetEnv);
+  for (const ev of enrichedReceiptRecords) {
+    const orderCode = ev.orderCode;
+    if (isReceiptVoucherCandidate(ev)) {
+      anyReceiptOrderSet.add(orderCode);
+    }
+    if (!isConfirmedReceiptForTax(ev)) continue;
+    const vt = normalizeVoucherType(ev.voucherType);
+    if (vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT) continue;
+    const amt = Math.max(0, Math.round(Number(ev.amount ?? ev.allocatedAmount ?? ev.amountVnd) || 0));
+    const grp = normalizeAccountGroup(ev.accountGroup);
+    const payer = extractStrictBankStatementPayerName(ev);
 
-    for (const ev of expandedVouchers) {
-      const orderCode = ev.orderCode;
-      if (isReceiptVoucherCandidate(ev)) {
-        anyReceiptOrderSet.add(orderCode);
-      }
-      if (!isConfirmedReceiptForTax(ev)) continue;
-      const vt = normalizeVoucherType(ev.voucherType);
-      if (vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT) continue;
-      const amt = Math.max(0, Math.round(Number(ev.amount ?? ev.allocatedAmount ?? ev.amountVnd) || 0));
-      const grp = normalizeAccountGroup(ev.accountGroup);
-      const verSt = String(ev.payerVerificationStatus || '').toLowerCase();
-      const payer = sanitizeOpsText(
-        ev.bankPayerName
-          || ev.bankCounterpartyName
-          || (verSt === 'unverified_qr' || verSt === 'unverified_statement'
-            ? ''
-            : (ev.payerName || ev.senderName || ev.remitterName || ev.counterpartyName || ev.partnerName || '')),
-        160
-      );
+    if (!confirmedVouchersByOrder.has(orderCode)) confirmedVouchersByOrder.set(orderCode, []);
+    confirmedVouchersByOrder.get(orderCode).push(ev);
+    allConfirmedVouchers.push(ev);
 
-      if (!confirmedVouchersByOrder.has(orderCode)) confirmedVouchersByOrder.set(orderCode, []);
-      confirmedVouchersByOrder.get(orderCode).push(ev);
-      allConfirmedVouchers.push(ev);
-
-      if (!receiptInfoByOrder.has(orderCode)) {
-        receiptInfoByOrder.set(orderCode, {
-          actualReceived: 0,
-          companyBankReceivedAmount: 0,
-          hasCompanyBankReceipt: false,
-          payerNames: []
-        });
-      }
-      const info = receiptInfoByOrder.get(orderCode);
-      if (amt > 0) {
-        info.actualReceived += amt;
-      }
-      if (grp === ACCOUNT_GROUPS.COMPANY && amt > 0) {
-        info.companyBankReceivedAmount += amt;
-        info.hasCompanyBankReceipt = true;
-      }
-      if (payer && !info.payerNames.includes(payer)) {
-        info.payerNames.push(payer);
-      }
+    if (!receiptInfoByOrder.has(orderCode)) {
+      receiptInfoByOrder.set(orderCode, {
+        actualReceived: 0,
+        companyBankReceivedAmount: 0,
+        hasCompanyBankReceipt: false,
+        payerNames: []
+      });
+    }
+    const info = receiptInfoByOrder.get(orderCode);
+    if (amt > 0) {
+      info.actualReceived += amt;
+    }
+    if (grp === ACCOUNT_GROUPS.COMPANY && amt > 0) {
+      info.companyBankReceivedAmount += amt;
+      info.hasCompanyBankReceipt = true;
+    }
+    if (payer && !info.payerNames.includes(payer)) {
+      info.payerNames.push(payer);
     }
   }
 
@@ -5195,13 +5384,15 @@ async function loadTaxExportCollections(env, saToken, targetEnv, { includeInputI
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher, 2, 500),
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, fetcher, 2, 500),
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher, 2, 500),
-    listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, fetcher, 2, 500).catch(() => [])
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, fetcher, 2, 500).catch(() => []),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, fetcher, 2, 500).catch(() => []),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, fetcher, 2, 500).catch(() => [])
   ];
   if (includeInputInvoices) {
     calls.push(listCollectionBounded(env, saToken, TAX_INPUT_INVOICE_COLLECTION, fetcher, 2, 500));
   }
   const results = await Promise.all(calls);
-  const [orderRows, invRows, voucherRows, itemRows = [], inputRows = []] = results;
+  const [orderRows, invRows, voucherRows, itemRows = [], allocationRows = [], bankTxRows = [], inputRows = []] = results;
 
   const itemsByOrderCode = indexOrderItemsByOrderCode(itemRows, targetEnv);
 
@@ -5214,9 +5405,7 @@ async function loadTaxExportCollections(env, saToken, targetEnv, { includeInputI
   const invoiceRequests = invRows
     .map((r) => ({ ...(r?.data || {}), requestId: r?.data?.requestId || r?.id || '' }))
     .filter((r) => (r.dataEnv === 'live' ? 'live' : 'pilot') === targetEnv);
-  const confirmedVouchers = voucherRows
-    .map((r) => ({ ...(r?.data || {}), id: r?.id || '' }))
-    .filter((v) => (v.dataEnv === 'live' ? 'live' : 'pilot') === targetEnv);
+  const confirmedVouchers = buildBankEnrichedReceiptRecords(voucherRows, allocationRows, bankTxRows, targetEnv);
   const inputInvoices = inputRows
     .map((r) => ({ ...(r?.data || {}), inputInvoiceId: r?.data?.inputInvoiceId || r?.id || '' }))
     .filter((i) => (i.dataEnv === 'live' ? 'live' : 'pilot') === targetEnv);
