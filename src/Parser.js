@@ -76,183 +76,364 @@ const TimesSheet = (() => {
     }
     return hits.length === 1 ? hits[0] : null;
   }
+  function splitDateContextSegments(rawNorm) {
+    const nfc = String(rawNorm ?? '').normalize('NFC');
+    const rawLines = nfc.split(/\r?\n/);
+    const mergedBlocks = [];
+    const hasDateHint = (s) => /(?:\d{1,2}[/.]\d{1,2}|\b(?:THANG|T)\s*\d{1,2}\b|\b(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEPT?|OCT|NOV|DEC)\b)/i.test(norm(s));
+    const startsWithNewLabel = (s) => /^\s*(?:[•\-*+]\s*)?[A-Za-zÀ-ỹ][^:\n]{1,55}[:：]/.test(s)
+      || /^\s*(?:thời\s*gian\s*(?:đặt|lưu\s*trú|ở)|booking\s*period|stay\s*period)\b/iu.test(s);
+
+    for (const rawLine of rawLines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) {
+        mergedBlocks.push('');
+        continue;
+      }
+      const prev = mergedBlocks.length ? mergedBlocks[mergedBlocks.length - 1] : '';
+      const canMerge = Boolean(
+        prev
+        && hasDateHint(prev)
+        && hasDateHint(trimmed)
+        && !startsWithNewLabel(trimmed)
+        && !/\.\s*$/.test(prev)
+      );
+      if (canMerge) {
+        mergedBlocks[mergedBlocks.length - 1] = `${prev}; ${trimmed}`;
+      } else {
+        mergedBlocks.push(trimmed);
+      }
+    }
+
+    const segments = [];
+    for (const block of mergedBlocks) {
+      if (!block) continue;
+      // Split at sentence boundary (". <Letter>"), semicolon before new label ("; <Label>:"), or booking/stay boundary
+      const parts = block
+        .split(/(?<=\.)\s+(?=[A-ZÀ-Ỹa-zà-ỹ])|;\s+(?=[A-Za-zÀ-ỹ][^;:\n]{1,55}[:：])|(?=\b(?:thời\s*gian\s*(?:đặt|lưu\s*trú|ở)|booking\s*period|stay\s*period)\b)/iu)
+        .map(s => s.trim())
+        .filter(Boolean);
+      segments.push(...parts);
+    }
+    return segments;
+  }
+
   function parseFlexibleDateSpans(source, defaultYear = null, stayWindows = null, seqState = null) {
     const rawNorm = normalizeViDateText(source);
     if (!rawNorm.trim()) return [];
     const spans = [];
     const seq = seqState || { lastYear: null, lastMonth: 0 };
-    const lines = rawNorm.split(/\r?\n/);
-    for (let li = 0; li < lines.length; li++) {
-      const s = lines[li];
-      if (!s.trim()) continue;
+    const segments = splitDateContextSegments(rawNorm);
+
+    const isWeekdayTokenNotMonth = (prefix, bodyText, hasExplicitYear, matchIdx, fullNorm) => {
+      if (prefix !== 'T') return false;
+      const before = fullNorm.slice(Math.max(0, matchIdx - 6), matchIdx);
+      if (/(?:CN|CHU\s*NHAT)\s*[-/&,]\s*$/.test(before)) return true;
+      const nums = [...String(bodyText || '').matchAll(/\d{1,2}/g)].map(x => Number(x[0]));
+      if (!nums.length) return true;
+      const allInWeekdayRange = nums.every(n => n >= 2 && n <= 7);
+      const hasZeroPad = /\b0\d\b/.test(String(bodyText || ''));
+      if (allInWeekdayRange && !hasZeroPad) {
+        if (!hasExplicitYear) return true;
+        if (nums.length === 2 && nums[0] >= 2 && nums[1] <= 7) return true;
+      }
+      return false;
+    };
+
+    for (let si = 0; si < segments.length; si++) {
+      const s = segments[si];
+      if (!s) continue;
       const used = [];
-      const lineYears = extractYearsFromText(s);
-      const remainingYears = lineYears.length ? [] : extractYearsFromText(lines.slice(li + 1).join('\n'));
+      const overlapsUsed = (a, b) => used.some(([l, u]) => a < u && b > l);
+      const tokens = [];
+
+      const segYears = extractYearsFromText(s);
+      const remainingYears = segYears.length ? [] : extractYearsFromText(segments.slice(si + 1).join('\n'));
       const trailingYear = remainingYears.length === 1 && (!seq.lastYear || seq.lastYear === remainingYears[0])
         ? remainingYears[0]
         : null;
-      const effDefaultYear = defaultYear ?? (lineYears.length === 1 ? lineYears[0] : trailingYear);
+      const effDefaultYear = defaultYear ?? (segYears.length === 1 ? segYears[0] : trailingYear);
       const effStayWindows = filterStayWindowsForYear(stayWindows, effDefaultYear);
-      const range = /(?<!\d)(\d{1,2})(?:[/.](\d{1,2})(?:[/.](20\d{2}|2\d|3\d))?)?\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/giu;
+
       let m;
+      // 1. Explicit full ranges: dd[/mm[/yy|yyyy]] - dd/mm/(yy|yyyy)
+      const range = /(?<!\d)(\d{1,2})(?:[/.](\d{1,2})(?:[/.](20\d{2}|2\d|3\d))?)?\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/giu;
       while ((m = range.exec(s))) {
-        const y = expandYear(m[6]), mEnd = +m[5], mStart = +(m[2] || mEnd);
-        const yStart = m[3] ? expandYear(m[3]) : (m[2] && mStart > mEnd ? y - 1 : y);
-        const end = validIso(+m[4], mEnd, y), start = validIso(+m[1], mStart, yStart);
+        if (overlapsUsed(m.index, range.lastIndex)) continue;
+        const yEnd = expandYear(m[6]), mEnd = +m[5], mStart = +(m[2] || mEnd);
+        const yStart = m[3] ? expandYear(m[3]) : (m[2] && mStart > mEnd ? yEnd - 1 : yEnd);
+        const end = validIso(+m[4], mEnd, yEnd), start = validIso(+m[1], mStart, yStart);
         if (start && end) {
-          spans.push({ from: start, to: end, conflict: start > end });
-          seq.lastYear = y; seq.lastMonth = mEnd;
-        }
-        used.push([m.index, range.lastIndex]);
-      }
-      const shortRange = /(?<![\d/.])(\d{1,2})(?:[/.](\d{1,2}))?(?![/.]\d)\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})(?![/.]\d)/giu;
-      while ((m = shortRange.exec(s))) {
-        if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
-        const d1 = +m[1], m2 = +m[4], m1 = m[2] ? +m[2] : m2, d2 = +m[3];
-        if (d1 < 1 || d1 > 31 || d2 < 1 || d2 > 31 || m1 < 1 || m1 > 12 || m2 < 1 || m2 > 12 || (!m[2] && d2 < d1)) continue;
-        let resolved = fitYearlessSpanToWindows(d1, m1, d2, m2, effStayWindows);
-        if (!resolved) {
-          let yStart = effDefaultYear;
-          if (!yStart && seq.lastYear) {
-            yStart = (m1 < seq.lastMonth) ? seq.lastYear + 1 : seq.lastYear;
-          }
-          if (yStart) {
-            const yEnd = (m2 < m1 || (m2 === m1 && d2 < d1)) ? yStart + 1 : yStart;
-            const start = validIso(d1, m1, yStart), end = validIso(d2, m2, yEnd);
-            if (start && end) resolved = { from: start, to: end, conflict: false };
-          }
-        }
-        if (resolved) {
-          spans.push(resolved);
-          seq.lastYear = Number(resolved.to.slice(0, 4)); seq.lastMonth = Number(resolved.to.slice(5, 7));
-          used.push([m.index, shortRange.lastIndex]);
+          tokens.push({
+            start: m.index,
+            end: range.lastIndex,
+            kind: 'full_range',
+            d1: +m[1], m1: mStart, y1: yStart,
+            d2: +m[4], m2: mEnd, y2: yEnd,
+            explicitYear: yStart,
+            anchorYear: yEnd,
+            resolvedSpans: [{ from: start, to: end, conflict: start > end }]
+          });
+          used.push([m.index, range.lastIndex]);
         }
       }
+
+      // 2. Open-ended "Từ nay / đến [hết] dd/mm/(yy|yyyy)"
       const nowOrUntil = /(?:(?:từ\s+nay|nay|hiện\s*tại|now)\s*(?:-|đến|tới|to)\s*(?:hết\s*)?|(?:hiệu\s*lực\s*(?:đến|tới)|áp\s*dụng\s*(?:đến|tới)|đến\s*(?:hết)?|tới\s*(?:hết)?|until|through)\s*(?:ngày\s*)?)(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/giu;
       while ((m = nowOrUntil.exec(s))) {
-        if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
+        if (overlapsUsed(m.index, nowOrUntil.lastIndex)) continue;
         const yy = expandYear(m[3]), end = validIso(+m[1], +m[2], yy), start = validIso(1, 1, Math.min(yy, 2026));
         if (start && end && start <= end) {
-          spans.push({ from: start, to: end, conflict: false });
-          seq.lastYear = yy; seq.lastMonth = +m[2];
+          tokens.push({
+            start: m.index,
+            end: nowOrUntil.lastIndex,
+            kind: 'now_until',
+            d1: 1, m1: 1, y1: Math.min(yy, 2026),
+            d2: +m[1], m2: +m[2], y2: yy,
+            explicitYear: yy,
+            anchorYear: yy,
+            resolvedSpans: [{ from: start, to: end, conflict: false }]
+          });
           used.push([m.index, nowOrUntil.lastIndex]);
         }
       }
-      const isWeekdayTokenNotMonth = (prefix, bodyText, hasExplicitYear, matchIdx, fullNorm) => {
-        if (prefix !== 'T') return false;
-        const before = fullNorm.slice(Math.max(0, matchIdx - 6), matchIdx);
-        if (/(?:CN|CHU\s*NHAT)\s*[-/&,]\s*$/.test(before)) return true;
-        const nums = [...String(bodyText || '').matchAll(/\d{1,2}/g)].map(x => Number(x[0]));
-        if (!nums.length) return true;
-        // Never treat Vietnamese weekday ranges/pairs (T2-T5, T2-T6, T2-T7, T5-T7, T6-T7, T6, T7) as months!
-        const allInWeekdayRange = nums.every(n => n >= 2 && n <= 7);
-        const hasZeroPad = /\b0\d\b/.test(String(bodyText || ''));
-        if (allInWeekdayRange && !hasZeroPad) {
-          if (!hasExplicitYear) return true;
-          // Even with a year token nearby, T6-T7 / T5-T7 / T2-T5 / T2-T6 / CN-T5 are weekdays unless written with THANG
-          if (nums.length === 2 && nums[0] >= 2 && nums[1] <= 7) return true;
-        }
-        return false;
-      };
-      const mRange = /\b(THANG|T)\s*(\d{1,2})\s*(?:-|DEN|TOI|TO)\s*(?:THANG|T)?\s*(\d{1,2})(?:\s*(?:NAM|[/.]|,|\()\s*(20\d{2}|2\d|3\d)\)?)?(?!\d)/g;
+
+      // 3. Year-less ranges: dd[/mm] - dd/mm
+      const shortRange = /(?<![\d/.])(\d{1,2})(?:[/.](\d{1,2}))?(?![/.]\d)\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})(?![/.]\d)/giu;
+      while ((m = shortRange.exec(s))) {
+        if (overlapsUsed(m.index, shortRange.lastIndex)) continue;
+        const d1 = +m[1], m2 = +m[4], m1 = m[2] ? +m[2] : m2, d2 = +m[3];
+        if (d1 < 1 || d1 > 31 || d2 < 1 || d2 > 31 || m1 < 1 || m1 > 12 || m2 < 1 || m2 > 12 || (!m[2] && d2 < d1)) continue;
+        tokens.push({
+          start: m.index,
+          end: shortRange.lastIndex,
+          kind: 'short_range',
+          d1, m1, d2, m2,
+          explicitYear: null,
+          anchorYear: null
+        });
+        used.push([m.index, shortRange.lastIndex]);
+      }
+
+      // 4. Month lists & month ranges ("THANG 1-5, 12", "THANG 6 - 8/2027")
       const sNormLine = norm(s);
-      // BUG-08: Support comma-separated month lists e.g. "THANG 1-5, 12" or "THANG 3, 4, 5, 9, 10 (2027)"
       const mListRx = /\b(THANG|T)\s*((?:\d{1,2}(?:\s*(?:-|DEN|TOI|TO)\s*\d{1,2})?(?:\s*[,&]\s*|\s+VA\s+))+\d{1,2}(?:\s*(?:-|DEN|TOI|TO)\s*\d{1,2})?)(?:\s*(?:NAM|[/.]|,|\()\s*(20\d{2}|2\d|3\d)\)?)?(?!\d)/g;
       while ((m = mListRx.exec(sNormLine))) {
+        if (overlapsUsed(m.index, mListRx.lastIndex)) continue;
         if (isWeekdayTokenNotMonth(m[1], m[2], Boolean(m[3]), m.index, sNormLine)) continue;
-        const yy = m[3] ? expandYear(m[3]) : effDefaultYear;
-        if (!yy) continue;
         const parts = String(m[2]).split(/\s*(?:[,&]|VA)\s*/).map(x => x.trim()).filter(Boolean);
+        const monthPairs = [];
         for (const part of parts) {
           const rm = /^(\d{1,2})(?:\s*(?:-|DEN|TOI|TO)\s*(\d{1,2}))?$/.exec(part);
           if (!rm) continue;
           const mo1 = +rm[1], mo2 = rm[2] ? +rm[2] : mo1;
-          if (mo1 >= 1 && mo1 <= 12 && mo2 >= 1 && mo2 <= 12 && mo1 <= mo2) {
-            const lastDay = new Date(Date.UTC(yy, mo2, 0)).getUTCDate();
-            const start = validIso(1, mo1, yy), end = validIso(lastDay, mo2, yy);
-            if (start && end) {
-              spans.push({ from: start, to: end, conflict: false });
-              seq.lastYear = yy; seq.lastMonth = mo2;
-            }
-          }
+          if (mo1 >= 1 && mo1 <= 12 && mo2 >= 1 && mo2 <= 12 && mo1 <= mo2) monthPairs.push([mo1, mo2]);
+        }
+        if (monthPairs.length) {
+          const yy = m[3] ? expandYear(m[3]) : null;
+          tokens.push({
+            start: m.index,
+            end: mListRx.lastIndex,
+            kind: 'month_list',
+            monthPairs,
+            m1: monthPairs[0][0],
+            m2: monthPairs[monthPairs.length - 1][1],
+            explicitYear: yy,
+            anchorYear: yy
+          });
+          used.push([m.index, mListRx.lastIndex]);
         }
       }
+
+      const mRange = /\b(THANG|T)\s*(\d{1,2})\s*(?:-|DEN|TOI|TO)\s*(?:THANG|T)?\s*(\d{1,2})(?:\s*(?:NAM|[/.]|,|\()\s*(20\d{2}|2\d|3\d)\)?)?(?!\d)/g;
       while ((m = mRange.exec(sNormLine))) {
+        if (overlapsUsed(m.index, mRange.lastIndex)) continue;
         if (isWeekdayTokenNotMonth(m[1], `${m[2]}-${m[3]}`, Boolean(m[4]), m.index, sNormLine)) continue;
-        const mo1 = +m[2], mo2 = +m[3], yy = m[4] ? expandYear(m[4]) : effDefaultYear;
-        if (yy && mo1 >= 1 && mo1 <= 12 && mo2 >= 1 && mo2 <= 12 && mo1 <= mo2) {
-          const lastDay = new Date(Date.UTC(yy, mo2, 0)).getUTCDate();
-          const start = validIso(1, mo1, yy), end = validIso(lastDay, mo2, yy);
-          if (start && end) {
-            spans.push({ from: start, to: end, conflict: false });
-            seq.lastYear = yy; seq.lastMonth = mo2;
-          }
+        const mo1 = +m[2], mo2 = +m[3];
+        if (mo1 >= 1 && mo1 <= 12 && mo2 >= 1 && mo2 <= 12 && mo1 <= mo2) {
+          const yy = m[4] ? expandYear(m[4]) : null;
+          tokens.push({
+            start: m.index,
+            end: mRange.lastIndex,
+            kind: 'month_list',
+            monthPairs: [[mo1, mo2]],
+            m1: mo1,
+            m2: mo2,
+            explicitYear: yy,
+            anchorYear: yy
+          });
+          used.push([m.index, mRange.lastIndex]);
         }
       }
-      // Support explicit day lists: "01,02/09/2026" and "29+30+31/8"
+
+      // 5. Explicit day lists: "01,02/09/2026" and "29+30+31/8"
       const dayList = /(?<![\d/.])((?:\d{1,2}\s*[,+]\s*)+\d{1,2})[/.](\d{1,2})(?:[/.](20\d{2}|2\d|3\d))?(?!\d)/g;
       while ((m = dayList.exec(s))) {
-        if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
+        if (overlapsUsed(m.index, dayList.lastIndex)) continue;
         const mo = +m[2];
         if (mo < 1 || mo > 12) continue;
         const daysArr = m[1].split(/[,+]/).map(x => Number(x.trim())).filter(d => d >= 1 && d <= 31);
         if (!daysArr.length) continue;
-        let yy = m[3] ? expandYear(m[3]) : effDefaultYear;
-        if (!yy && effStayWindows.length) {
-          const fit = fitYearlessSpanToWindows(daysArr[0], mo, daysArr[daysArr.length - 1], mo, effStayWindows);
-          if (fit) yy = Number(fit.from.slice(0, 4));
-        }
-        if (!yy && seq.lastYear) {
-          yy = (mo < seq.lastMonth) ? seq.lastYear + 1 : seq.lastYear;
-        }
-        if (!yy) continue;
-        let addedAny = false;
-        for (const dNum of daysArr) {
-          const dt = validIso(dNum, mo, yy);
-          if (dt) {
-            spans.push({ from: dt, to: dt, conflict: false });
-            addedAny = true;
-          }
-        }
-        if (addedAny) {
-          seq.lastYear = yy; seq.lastMonth = mo;
-          used.push([m.index, dayList.lastIndex]);
-        }
+        const yy = m[3] ? expandYear(m[3]) : null;
+        tokens.push({
+          start: m.index,
+          end: dayList.lastIndex,
+          kind: 'day_list',
+          daysArr,
+          d1: daysArr[0],
+          d2: daysArr[daysArr.length - 1],
+          m1: mo,
+          m2: mo,
+          explicitYear: yy,
+          anchorYear: yy
+        });
+        used.push([m.index, dayList.lastIndex]);
       }
+
+      // 6. Single explicit dates: dd/mm/yyyy
       const exact = /(?<!\d)(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/g;
       while ((m = exact.exec(s))) {
-        if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
+        if (overlapsUsed(m.index, exact.lastIndex)) continue;
         const yy = expandYear(m[3]);
         const dt = validIso(+m[1], +m[2], yy);
         if (dt) {
-          spans.push({ from: dt, to: dt, conflict: false });
-          seq.lastYear = yy; seq.lastMonth = +m[2];
+          tokens.push({
+            start: m.index,
+            end: exact.lastIndex,
+            kind: 'exact_single',
+            d1: +m[1], m1: +m[2], y1: yy,
+            d2: +m[1], m2: +m[2], y2: yy,
+            explicitYear: yy,
+            anchorYear: yy,
+            resolvedSpans: [{ from: dt, to: dt, conflict: false }]
+          });
           used.push([m.index, exact.lastIndex]);
         }
       }
+
+      // 7. Standalone year-less single dates: dd/mm
       const shortSingle = /(?<![\d/.])(\d{1,2})[/.](\d{1,2})(?![/.]\d)/g;
       while ((m = shortSingle.exec(s))) {
-        if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
+        if (overlapsUsed(m.index, shortSingle.lastIndex)) continue;
         const d1 = +m[1], m1 = +m[2];
         if (d1 < 1 || d1 > 31 || m1 < 1 || m1 > 12) continue;
-        let resolved = fitYearlessSpanToWindows(d1, m1, d1, m1, effStayWindows);
-        if (!resolved) {
-          let yStart = effDefaultYear;
-          if (!yStart && seq.lastYear) {
-            yStart = (m1 < seq.lastMonth) ? seq.lastYear + 1 : seq.lastYear;
+        tokens.push({
+          start: m.index,
+          end: shortSingle.lastIndex,
+          kind: 'short_single',
+          d1, m1, d2: d1, m2: m1,
+          explicitYear: null,
+          anchorYear: null
+        });
+        used.push([m.index, shortSingle.lastIndex]);
+      }
+
+      // Position-Ordered Resolution (Left-to-Right)
+      tokens.sort((a, b) => a.start - b.start);
+      const segHasExplicitAnchor = tokens.some(tk => tk.explicitYear !== null);
+      let prevYear = null;
+      let prevMonth = 0;
+
+      for (let ti = 0; ti < tokens.length; ti++) {
+        const tk = tokens[ti];
+        if (tk.resolvedSpans) {
+          for (const sp of tk.resolvedSpans) spans.push(sp);
+          prevYear = tk.y2 ?? tk.explicitYear;
+          prevMonth = tk.m2 ?? tk.m1;
+          seq.lastYear = prevYear;
+          seq.lastMonth = prevMonth;
+          continue;
+        }
+
+        let resolvedYear = tk.explicitYear;
+        if (resolvedYear === null) {
+          const nextAnchor = tokens.slice(ti + 1).find(x => x.explicitYear !== null) || null;
+          // Priority 1 when no explicit anchor in segment: unique stayWindow fit
+          if (!segHasExplicitAnchor && effStayWindows.length && (tk.kind === 'short_range' || tk.kind === 'short_single' || tk.kind === 'day_list')) {
+            const fit = fitYearlessSpanToWindows(tk.d1, tk.m1, tk.d2, tk.m2, effStayWindows);
+            if (fit) resolvedYear = Number(fit.from.slice(0, 4));
           }
-          if (yStart) {
-            const dt = validIso(d1, m1, yStart);
-            if (dt) resolved = { from: dt, to: dt, conflict: false };
+          // Priority 2: nearest explicit anchor in same List-Segment (Forward rollover + Backward lookahead)
+          if (resolvedYear === null && segHasExplicitAnchor) {
+            if (prevYear !== null) {
+              let cand = (tk.m1 < prevMonth) ? prevYear + 1 : prevYear;
+              if (nextAnchor) {
+                const ny = nextAnchor.explicitYear;
+                const nm = nextAnchor.m1;
+                if (cand > ny || (cand === ny && tk.m2 > nm && tk.m1 >= tk.m2)) {
+                  cand = tk.m1 > nm ? ny - 1 : ny;
+                }
+              }
+              resolvedYear = cand;
+            } else if (nextAnchor) {
+              const ny = nextAnchor.explicitYear;
+              const nm = nextAnchor.m1;
+              resolvedYear = (tk.m1 > nm) ? (ny - 1) : ny;
+            }
+          }
+          // Priority 1 fallback when segment had anchor but didn't resolve
+          if (resolvedYear === null && effStayWindows.length && (tk.kind === 'short_range' || tk.kind === 'short_single' || tk.kind === 'day_list')) {
+            const fit = fitYearlessSpanToWindows(tk.d1, tk.m1, tk.d2, tk.m2, effStayWindows);
+            if (fit) resolvedYear = Number(fit.from.slice(0, 4));
+          }
+          // Priority 3: effDefaultYear / cross-segment seqState rollover
+          if (resolvedYear === null) {
+            if (effDefaultYear) {
+              resolvedYear = effDefaultYear;
+            } else if (seq.lastYear) {
+              resolvedYear = (tk.m1 < seq.lastMonth) ? seq.lastYear + 1 : seq.lastYear;
+            }
           }
         }
-        if (resolved) {
-          spans.push(resolved);
-          seq.lastYear = Number(resolved.to.slice(0, 4)); seq.lastMonth = Number(resolved.to.slice(5, 7));
-          used.push([m.index, shortSingle.lastIndex]);
+
+        if (!resolvedYear) continue;
+
+        if (tk.kind === 'short_range') {
+          const yEnd = (tk.m2 < tk.m1 || (tk.m2 === tk.m1 && tk.d2 < tk.d1)) ? resolvedYear + 1 : resolvedYear;
+          const start = validIso(tk.d1, tk.m1, resolvedYear);
+          const end = validIso(tk.d2, tk.m2, yEnd);
+          if (start && end) {
+            spans.push({ from: start, to: end, conflict: false });
+            prevYear = yEnd; prevMonth = tk.m2;
+            seq.lastYear = yEnd; seq.lastMonth = tk.m2;
+          }
+        } else if (tk.kind === 'short_single') {
+          const dt = validIso(tk.d1, tk.m1, resolvedYear);
+          if (dt) {
+            spans.push({ from: dt, to: dt, conflict: false });
+            prevYear = resolvedYear; prevMonth = tk.m1;
+            seq.lastYear = resolvedYear; seq.lastMonth = tk.m1;
+          }
+        } else if (tk.kind === 'day_list') {
+          let addedAny = false;
+          for (const dNum of tk.daysArr) {
+            const dt = validIso(dNum, tk.m1, resolvedYear);
+            if (dt) { spans.push({ from: dt, to: dt, conflict: false }); addedAny = true; }
+          }
+          if (addedAny) {
+            prevYear = resolvedYear; prevMonth = tk.m1;
+            seq.lastYear = resolvedYear; seq.lastMonth = tk.m1;
+          }
+        } else if (tk.kind === 'month_list') {
+          let lastMo = prevMonth;
+          let addedAny = false;
+          for (const [mo1, mo2] of tk.monthPairs) {
+            const lastDay = new Date(Date.UTC(resolvedYear, mo2, 0)).getUTCDate();
+            const start = validIso(1, mo1, resolvedYear), end = validIso(lastDay, mo2, resolvedYear);
+            if (start && end) {
+              spans.push({ from: start, to: end, conflict: false });
+              lastMo = mo2;
+              addedAny = true;
+            }
+          }
+          if (addedAny) {
+            prevYear = resolvedYear; prevMonth = lastMo;
+            seq.lastYear = resolvedYear; seq.lastMonth = lastMo;
+          }
         }
       }
     }
+
     const seen = new Set();
     return spans.filter(sp => {
       const k = sp.from + '..' + sp.to + ':' + sp.conflict;
@@ -260,6 +441,211 @@ const TimesSheet = (() => {
       seen.add(k);
       return true;
     });
+  }
+
+  function parseAgeBandSpec(text, opts = {}) {
+    const inAgeContext = Boolean(opts && opts.inAgeContext);
+    const raw = String(text ?? '').trim();
+    if (!raw) return null;
+    const pre = raw
+      .replace(/≥/g, '>=')
+      .replace(/≤/g, '<=')
+      .replace(/[\u2010-\u2015\u2212]/g, '-')
+      .replace(/\b\d{1,3}(?:[.,]\d{3})+\s*(?:vnđ|vnd|đ|d)?\b/giu, ' ')
+      .replace(/\b\d{2,4}\s*k\b/giu, ' ');
+    const f = norm(pre).replace(/\s+/g, ' ').trim();
+    if (!f) return null;
+
+    const isExtraBedHint = /\b(?:GIUONG\s*PHU|EXTRA\s*BED|EX+E*TRABED|KE\s*GIUONG|SOFA\s*BED)\b/.test(f);
+    const FORBIDDEN_UNIT_RE = /^\s*(?:PHONG|ROOMS?|DEM|NIGHTS?|NGAY|DAYS?|THANG|MONTHS?|NAM|%|M2|SQM|KM|KG|GIUONG|BEDS?|VND|USD|TRIEU|NGAN|K\b)/;
+
+    const toHeightCm = (numPart, unitPart) => {
+      const u = String(unitPart || '').toUpperCase().trim();
+      if (/^CM$/.test(u)) {
+        const v = Number(String(numPart).replace(',', '.'));
+        return Number.isFinite(v) && v >= 30 && v <= 220 ? Math.round(v) : null;
+      }
+      const mCompact = /^M(\d{1,2})$/.exec(u);
+      if (mCompact) {
+        const meters = Number(numPart);
+        const fracStr = mCompact[1].length === 1 ? `${mCompact[1]}0` : mCompact[1];
+        const cm = meters * 100 + Number(fracStr);
+        return cm >= 30 && cm <= 220 ? Math.round(cm) : null;
+      }
+      if (/^M$/.test(u)) {
+        const v = Number(String(numPart).replace(',', '.'));
+        const cm = Math.round(v * 100);
+        return cm >= 30 && cm <= 220 ? cm : null;
+      }
+      return null;
+    };
+
+    // 1. Height band detection (< 1m, 1m - 1m4, 1.0m - 1.4m, >= 1m4, 100cm - 140cm)
+    const hTok = '(\\d{1,3}(?:[.,]\\d{1,2})?)\\s*(CM|M\\d{0,2})(?!\\d|2\\b)';
+    const hRangeRx = new RegExp(`(?:TU\\s*)?(\\d{1,3}(?:[.,]\\d{1,2})?)\\s*(CM|M\\d{0,2})?(?!\\d|2\\b)\\s*(?:-|DEN|TOI|TO)\\s*(?:(DUOI|<|<=)\\s*)?${hTok}`);
+    const mHRange = hRangeRx.exec(f);
+    if (mHRange) {
+      const uRight = mHRange[5];
+      const uLeft = mHRange[2] || uRight;
+      const h1 = toHeightCm(mHRange[1], uLeft);
+      const h2 = toHeightCm(mHRange[4], uRight);
+      if (h1 !== null && h2 !== null && h2 >= h1) {
+        const excl = Boolean(mHRange[3] && /^(?:DUOI|<)$/.test(mHRange[3]));
+        return {
+          kind: 'height_band',
+          minAge: null,
+          maxAge: null,
+          minInclusive: true,
+          maxInclusive: !excl,
+          minHeightCm: h1,
+          maxHeightCm: excl ? h2 - 1 : h2,
+          isExtraBedHint
+        };
+      }
+    }
+    const hUpToRx = new RegExp(`(?:<=|TOI\\s*DA|UP\\s*TO|DEN|TOI)\\s*${hTok}`);
+    const mHUpTo = hUpToRx.exec(f);
+    if (mHUpTo) {
+      const h = toHeightCm(mHUpTo[1], mHUpTo[2]);
+      if (h !== null) {
+        return { kind: 'height_band', minAge: null, maxAge: null, minInclusive: true, maxInclusive: true, minHeightCm: 0, maxHeightCm: h, isExtraBedHint };
+      }
+    }
+    const hUnderRx = new RegExp(`(?:DUOI|NHO\\s*HON|UNDER|BELOW|<)\\s*${hTok}`);
+    const mHUnder = hUnderRx.exec(f);
+    if (mHUnder) {
+      const h = toHeightCm(mHUnder[1], mHUnder[2]);
+      if (h !== null) {
+        return { kind: 'height_band', minAge: null, maxAge: null, minInclusive: true, maxInclusive: false, minHeightCm: 0, maxHeightCm: Math.max(0, h - 1), isExtraBedHint };
+      }
+    }
+    const hGeRx = new RegExp(`(?:>=|TU|FROM)\\s*${hTok}(?:\\s*(?:TRO\\s*LEN|\\+))?|${hTok}\\s*(?:TRO\\s*LEN|\\+)`);
+    const mHGe = hGeRx.exec(f);
+    if (mHGe) {
+      const h = toHeightCm(mHGe[1] || mHGe[3], mHGe[2] || mHGe[4]);
+      if (h !== null) {
+        return { kind: 'height_band', minAge: null, maxAge: null, minInclusive: true, maxInclusive: false, minHeightCm: h, maxHeightCm: null, isExtraBedHint };
+      }
+    }
+    const hGtRx = new RegExp(`(?:TREN|LON\\s*HON|OVER|ABOVE|>)\\s*${hTok}`);
+    const mHGt = hGtRx.exec(f);
+    if (mHGt) {
+      const h = toHeightCm(mHGt[1], mHGt[2]);
+      if (h !== null) {
+        return { kind: 'height_band', minAge: null, maxAge: null, minInclusive: false, maxInclusive: false, minHeightCm: h + 1, maxHeightCm: null, isExtraBedHint };
+      }
+    }
+
+    const hasAgeCue = inAgeContext
+      || /\b(?:TUOI|TRE(?:\s*EM)?|TE\b|EM\s*BE|BE\b|INFANT|CHILD(?:REN)?|KID|NGUOI\s*LON|NL\b|ADULT|YEARS?|YRS?|AGE)\b/.test(f)
+      || /\b\d{1,2}\s*T\b/.test(f);
+    if (!hasAgeCue) return null;
+
+    const classifyKind = (minAge, maxAge) => {
+      if (minAge !== null && minAge >= 12) return 'adult';
+      if (maxAge !== null && maxAge <= 2) return 'infant';
+      if (/\b(?:EM\s*BE|SO\s*SINH|INFANT|BABY)\b/.test(f) && (maxAge === null || maxAge <= 3)) return 'infant';
+      return 'child';
+    };
+    const isForbiddenAfter = (idxEnd) => FORBIDDEN_UNIT_RE.test(f.slice(idxEnd));
+
+    // 2. Double inequality: "6 <= tuổi < 12", "6 < age <= 11"
+    const mDbl = /(?<![\d/.])(\d{1,2}(?:[.,]\d{1,2})?)\s*(<=|<)\s*(?:TUOI|AGE|T|TRE|TE)\s*(<=|<)\s*(\d{1,2}(?:[.,]\d{1,2})?)(?![\d/.])/.exec(f);
+    if (mDbl && !isForbiddenAfter(mDbl.index + mDbl[0].length)) {
+      const a = Number(mDbl[1].replace(',', '.'));
+      const b = Number(mDbl[4].replace(',', '.'));
+      const minAge = mDbl[2] === '<=' ? Math.ceil(a) : Math.floor(a) + 1;
+      const exclMax = mDbl[3] === '<';
+      const maxAge = exclMax ? Math.ceil(b) - 1 : Math.floor(b);
+      if (minAge >= 0 && maxAge >= minAge && maxAge <= 25) {
+        return { kind: classifyKind(minAge, maxAge), minAge, maxAge, minInclusive: true, maxInclusive: !exclMax, rawMaxAge: b, isExtraBedHint };
+      }
+    }
+
+    // 3. Age range: "6–dưới 12 tuổi", "6 - <12", "0-5.99", "6-11", "từ 6 - dưới 12 tuổi", "TE 6-11t"
+    const rangeRx = /(?<![\d/.])(?:TU\s*)?(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:TUOI|T\b)?\s*(?:-|DEN|TOI|TO)\s*(?:(DUOI|NHO\s*HON|UNDER|BELOW|<|<=)\s*)?(\d{1,2}(?:[.,]\d{1,2})?)(?:\s*(TUOI|T\b|YEARS?|YRS?|Y\.O\.?))?(?![/.]\d)/g;
+    let mr;
+    while ((mr = rangeRx.exec(f))) {
+      const endIdx = mr.index + mr[0].length;
+      if (isForbiddenAfter(endIdx)) continue;
+      if (!inAgeContext && !mr[4] && !/\b(?:TRE(?:\s*EM)?|TE\b|BE\b|CHILD|KID|TUOI|AGE)\b/.test(f)) continue;
+      const a = Number(mr[1].replace(',', '.'));
+      const b = Number(mr[3].replace(',', '.'));
+      if (!Number.isFinite(a) || !Number.isFinite(b) || a < 0 || a > 25 || b < a || b > 25) continue;
+      const excl = Boolean(mr[2] && /^(?:DUOI|NHO\s*HON|UNDER|BELOW|<)$/.test(mr[2]));
+      const minAge = Math.floor(a);
+      const maxAge = excl ? Math.ceil(b) - 1 : Math.floor(b);
+      if (maxAge >= minAge) {
+        return { kind: classifyKind(minAge, maxAge), minAge, maxAge, minInclusive: true, maxInclusive: !excl, rawMaxAge: b, isExtraBedHint };
+      }
+    }
+
+    // 4. Upper-bound inclusive (<= 6, ≤ 5, đến 5 tuổi, 5 tuổi trở xuống)
+    const upIncRx = /(?<![\d/.])(?:<=|TOI\s*DA|UP\s*TO|DEN|TOI)\s*(\d{1,2}(?:[.,]\d{1,2})?)(?:\s*(TUOI|T\b|YEARS?|YRS?))?(?![/.]\d)|(?<![\d/.])(\d{1,2}(?:[.,]\d{1,2})?)\s*(TUOI|T\b)\s*TRO\s*XUONG/g;
+    while ((mr = upIncRx.exec(f))) {
+      const endIdx = mr.index + mr[0].length;
+      if (isForbiddenAfter(endIdx)) continue;
+      const rawV = Number((mr[1] || mr[3]).replace(',', '.'));
+      const hasUnit = Boolean(mr[2] || mr[4]);
+      if (!inAgeContext && !hasUnit && !/\b(?:TRE(?:\s*EM)?|TE\b|BE\b|CHILD|KID|TUOI|AGE)\b/.test(f)) continue;
+      if (rawV >= 0 && rawV <= 25) {
+        const maxAge = Math.floor(rawV);
+        return { kind: classifyKind(0, maxAge), minAge: 0, maxAge, minInclusive: true, maxInclusive: true, rawMaxAge: rawV, isExtraBedHint };
+      }
+    }
+
+    // 5. Upper-bound exclusive (< 6, dưới 6 tuổi, nhỏ hơn 6t)
+    const upExcRx = /(?<![\d/.])(?:DUOI|NHO\s*HON|UNDER|BELOW|<)\s*(\d{1,2}(?:[.,]\d{1,2})?)(?:\s*(TUOI|T\b|YEARS?|YRS?))?(?![/.]\d)/g;
+    while ((mr = upExcRx.exec(f))) {
+      const endIdx = mr.index + mr[0].length;
+      if (isForbiddenAfter(endIdx)) continue;
+      const rawV = Number(mr[1].replace(',', '.'));
+      const hasUnit = Boolean(mr[2]);
+      if (!inAgeContext && !hasUnit && !/\b(?:TRE(?:\s*EM)?|TE\b|BE\b|CHILD|KID|TUOI|AGE)\b/.test(f)) continue;
+      if (rawV >= 1 && rawV <= 25) {
+        const maxAge = Math.ceil(rawV) - 1;
+        return { kind: classifyKind(0, maxAge), minAge: 0, maxAge, minInclusive: true, maxInclusive: false, rawMaxAge: rawV, isExtraBedHint };
+      }
+    }
+
+    // 6. Lower-bound inclusive (>= 12, ≥ 12, 12+, từ 12 tuổi trở lên, từ 12 tuổi)
+    const loIncRx = /(?<![\d/.])(?:>=|TU|FROM)\s*(\d{1,2})(?:\s*(TUOI|T\b|YEARS?|YRS?))?(?:\s*(?:TRO\s*LEN|AND\s*ABOVE|UP|\+))?(?![/.]\d)|(?<![\d/.])(\d{1,2})(?:\s*(TUOI|T\b))?\s*\+(?!\d)|(?<![\d/.])(\d{1,2})\s*(TUOI|T\b)\s*(?:TRO\s*LEN|AND\s*ABOVE)/g;
+    while ((mr = loIncRx.exec(f))) {
+      const endIdx = mr.index + mr[0].length;
+      if (isForbiddenAfter(endIdx)) continue;
+      const rawV = Number(mr[1] || mr[3] || mr[5]);
+      const hasUnit = Boolean(mr[2] || mr[4] || mr[6]);
+      if (!inAgeContext && !hasUnit && !/\b(?:TRE(?:\s*EM)?|TE\b|BE\b|CHILD|KID|NGUOI\s*LON|NL\b|ADULT|TUOI|AGE)\b/.test(f)) continue;
+      if (rawV >= 1 && rawV <= 25) {
+        return { kind: classifyKind(rawV, null), minAge: rawV, maxAge: null, minInclusive: true, maxInclusive: false, rawMaxAge: null, isExtraBedHint };
+      }
+    }
+
+    // 7. Lower-bound strict (> 11, trên 11 tuổi)
+    const loExcRx = /(?<![\d/.])(?:TREN|LON\s*HON|OVER|ABOVE|>)\s*(\d{1,2})(?:\s*(TUOI|T\b|YEARS?|YRS?))?(?![/.]\d)/g;
+    while ((mr = loExcRx.exec(f))) {
+      const endIdx = mr.index + mr[0].length;
+      if (isForbiddenAfter(endIdx)) continue;
+      const rawV = Number(mr[1]);
+      const hasUnit = Boolean(mr[2]);
+      if (!inAgeContext && !hasUnit && !/\b(?:TRE(?:\s*EM)?|TE\b|BE\b|CHILD|KID|NGUOI\s*LON|NL\b|ADULT|TUOI|AGE)\b/.test(f)) continue;
+      if (rawV >= 0 && rawV <= 24) {
+        const minAge = rawV + 1;
+        return { kind: classifyKind(minAge, null), minAge, maxAge: null, minInclusive: true, maxInclusive: false, rawMaxAge: null, isExtraBedHint };
+      }
+    }
+
+    // 8. Keyword-only bands
+    if (/\b(?:MOI\s*DO\s*TUOI|ALL\s*AGES|TAT\s*CA\s*DO\s*TUOI)\b/.test(f)) {
+      return { kind: 'all_ages', minAge: 0, maxAge: null, minInclusive: true, maxInclusive: false, rawMaxAge: null, isExtraBedHint };
+    }
+    if (/\b(?:EM\s*BE|SO\s*SINH|INFANT|BABY)\b/.test(f)) {
+      return { kind: 'infant', minAge: 0, maxAge: 1, minInclusive: true, maxInclusive: true, rawMaxAge: 1, isExtraBedHint };
+    }
+    if (/\b(?:NGUOI\s*LON|NL\s*THEM|NL\s*THU\s*3|ADULT|EXTRA\s*ADULT)\b/.test(f)) {
+      return { kind: 'adult', minAge: 12, maxAge: null, minInclusive: true, maxInclusive: false, rawMaxAge: null, isExtraBedHint };
+    }
+    return null;
   }
   const BLACKOUT_MARKER_RE = /(?:không\s+áp\s+dụng(?:\s+cho)?(?:\s+trong)?(?:\s+(?:giai\s+đoạn|các\s+đêm|các\s+ngày|đêm|dịp|kỳ|ngày|từ|lễ|tết))*|ngoại\s+trừ(?:\s+(?:giai\s+đoạn|các\s+đêm|các\s+ngày|dịp|ngày))?|loại\s+trừ(?:\s+(?:giai\s+đoạn|các\s+đêm|các\s+ngày|dịp|ngày))?|trừ\s+(?:giai\s+đoạn|các\s+đêm|các\s+ngày|dịp|ngày)|ngày\s+loại\s+trừ|giai\s+đoạn\s+loại\s+trừ|blackout(?:\s*dates?)?|stop[\s-]*sell|dừng\s+bán|ngưng\s+bán|except|excluding)\b/giu;
   function extractSemanticBlackouts(text, opts = {}) {
@@ -1430,6 +1816,7 @@ const TimesSheet = (() => {
     normalizeViDateText,
     extractYearsFromText,
     parseFlexibleDateSpans,
+    parseAgeBandSpec,
     extractSemanticBlackouts,
     parseRateColumnCondition,
     parseStayNightsRule,

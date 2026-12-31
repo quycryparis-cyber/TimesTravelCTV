@@ -620,7 +620,7 @@ function extractBenefitRequiredMinNights(line) {
 
 const ROOM_TIER_RANKS = [
   { rank: 8, rx: /\b(?:VILLA|BIET\s*THU|RESIDENCE|PENTHOUSE|PRESIDENTIAL)\b/ },
-  { rank: 7, rx: /\b(?:MONOGRAM\s*SUITE|GRAND\s*SUITE|EXECUTIVE\s*SUITE|DUPLEX|OCEAN\s*SUITE|FAMILY\s*SUITE)\b/ },
+  { rank: 7, rx: /\b(?:GRAND\s*SUITE|EXECUTIVE\s*SUITE|DUPLEX|OCEAN\s*SUITE|FAMILY\s*SUITE)\b/ },
   { rank: 6, rx: /\b(?:CORNER\s*SUITE)\b/ },
   { rank: 5, rx: /\b(?:JUNIOR\s*SUITE|SUITE)\b/ },
   { rank: 4, rx: /\b(?:CLUB|EXECUTIVE)\b/ },
@@ -638,7 +638,7 @@ function getRoomTierRank(roomName) {
   return 0;
 }
 
-function matchesRoomTierRestriction(lineTextVal, roomName) {
+function matchesRoomTierRestriction(lineTextVal, roomName, req = null) {
   const cleanRoom = canonicalRoomKey(roomName);
   if (!cleanRoom) return true;
   const f = normFold(lineTextVal);
@@ -647,8 +647,20 @@ function matchesRoomTierRestriction(lineTextVal, roomName) {
     return false;
   }
   const selectedRank = getRoomTierRank(roomName);
-  // Pattern: "từ hạng Corner Suite trở lên", "áp dụng từ Deluxe trở lên", "Corner Suite+"
-  const mFromTier = /(?:(?:AP\s*DUNG\s*)?TU\s*(?:HANG\s*)?(?:PHONG\s*)?|CHI\s*AP\s*DUNG\s*(?:CHO\s*)?(?:HANG\s*)?)(CORNER\s*SUITE|MONOGRAM\s*SUITE|JUNIOR\s*SUITE|SUITE|CLUB|EXECUTIVE|PREMIER\s*DELUXE|DELUXE|VILLA)\s*(?:TRO\s*LEN|\+|AND\s*ABOVE|OR\s*HIGHER)?/.exec(f);
+  if (req && typeof req === 'object' && req.roomTier) {
+    const reqRank = getRoomTierRank(req.roomTier);
+    const mode = req.roomTierMode || 'from_tier_up';
+    const isUpwardMode = mode === 'from_tier_up' || mode === 'at_least';
+    const isExactMode = mode === 'exact_tier' || mode === 'exact';
+    if (isUpwardMode && selectedRank > 0 && reqRank > 0) {
+      if (selectedRank < reqRank) return false;
+    } else if (isExactMode) {
+      const reqKey = canonicalRoomKey(req.roomTier);
+      if (reqKey && !cleanRoom.includes(reqKey) && !reqKey.includes(cleanRoom)) return false;
+    }
+  }
+  // Universal upward/exact tier pattern: "từ hạng Corner Suite trở lên", "áp dụng từ Deluxe trở lên", "Corner Suite+", "Executive Suite+"
+  const mFromTier = /(?:(?:AP\s*DUNG\s*)?TU\s*(?:HANG\s*)?(?:PHONG\s*)?|CHI\s*AP\s*DUNG\s*(?:CHO\s*)?(?:HANG\s*)?)(EXECUTIVE\s*SUITE|GRAND\s*SUITE|FAMILY\s*SUITE|OCEAN\s*SUITE|CORNER\s*SUITE|JUNIOR\s*SUITE|SUITE|CLUB|EXECUTIVE|PREMIER\s*DELUXE|DELUXE|VILLA)\s*(?:TRO\s*LEN|\+|AND\s*ABOVE|OR\s*HIGHER)?/.exec(f);
   if (mFromTier) {
     const reqTier = mFromTier[1];
     const isUpward = /(?:TRO\s*LEN|\+|AND\s*ABOVE|OR\s*HIGHER|TU\s*)/.test(mFromTier[0]);
@@ -659,10 +671,10 @@ function matchesRoomTierRestriction(lineTextVal, roomName) {
       }
     }
   }
-  // Shilla Monogram Lounge / Club Lounge restriction when room is below Suite/Club/Corner Suite
-  if (/\b(?:MONOGRAM\s*LOUNGE|CLUB\s*LOUNGE)\b/.test(f) && selectedRank > 0 && selectedRank < 4) {
-    // Only restrict if text explicitly scopes it or is specifically Monogram Lounge (Corner Suite+ perk)
-    if (/\bMONOGRAM\s*LOUNGE\b/.test(f) || /\b(?:CORNER\s*SUITE|SUITE|CLUB|VILLA)\b/.test(f)) {
+  // Universal Lounge perk restriction when room is below Club/Executive/Suite tier
+  if (/\b(?:[A-Z]+\s+)?LOUNGE\b/.test(f) && selectedRank > 0 && selectedRank < 4) {
+    if (/\b(?:CLUB\s*LOUNGE|EXECUTIVE\s*LOUNGE|VIP\s*LOUNGE|PRIVATE\s*LOUNGE|QUYEN\s*LOI\s+[A-Z]+\s*LOUNGE)\b/.test(f)
+      || /\b(?:CORNER\s*SUITE|SUITE|CLUB|EXECUTIVE|VILLA)\b/.test(f)) {
       return false;
     }
   }
@@ -692,7 +704,7 @@ function resolveMappedUpgradeText(txt, roomName) {
 /**
  * Filters benefit/promotion lines so any perk requiring more nights than `stayNights`
  * (e.g. "từ 03 đêm", "tối thiểu 3 đêm", "Đặt Deluxe từ 3 đêm liên tiếp: miễn phí nâng 1 hạng")
- * or restricted to a higher room tier (e.g. Corner Suite+ Monogram Lounge, Deluxe+ >=2N F&B 500k)
+ * or restricted to a higher room tier (e.g. Corner Suite+ Club Lounge, Deluxe+ >=2N F&B 500k)
  * is excluded when ineligible, without ever cutting universal inclusions (like Buffet sáng).
  */
 export function filterPromotionBenefitsByStay(lines = [], { stayNights = 0, roomName = '', onlyBenefitPerks = false } = {}) {
@@ -837,7 +849,13 @@ export function extractPoliciesForQuote(detail, opts = '') {
           if (roomRank > 0 && reqRank > 0 && roomRank < reqRank) continue;
         }
         if (roomName && req.roomTier) {
-          if (!matchProgramTitleLoosely(roomName, req.roomTier)) continue;
+          const reqRank = getRoomTierRank(req.roomTier);
+          const isUpwardReqMode = req.roomTierMode === 'from_tier_up' || req.roomTierMode === 'at_least';
+          if (isUpwardReqMode && roomRank > 0 && reqRank > 0) {
+            if (roomRank < reqRank) continue;
+          } else if (!matchProgramTitleLoosely(roomName, req.roomTier)) {
+            continue;
+          }
         }
         if (roomName && req.upgradeMap && typeof req.upgradeMap === 'object') {
           const mapEntries = Object.entries(req.upgradeMap);
@@ -1318,17 +1336,25 @@ export function resolveDefaultStayRoomIndex(roomOptions = [], evalFn = null, pre
   return firstPriced >= 0 ? firstPriced : 0;
 }
 
-function checkOccupancyCompatibility({ row, roomName, program, rooms = 1, adults = 2, children = 0 } = {}) {
+function checkOccupancyCompatibility({ row, roomName, program, rooms = 1, adults = 2, children = 0, childAges = [] } = {}) {
   if (typeof PricingMod.evaluateOccupancyForStay === 'function') {
     try {
-      const out = PricingMod.evaluateOccupancyForStay({ roomRow: row, roomName, program, rooms, adults, children });
+      const out = PricingMod.evaluateOccupancyForStay({ roomRow: row, roomName, program, rooms, adults, children, rawChildAges: childAges });
       if (out && out.ok === false) {
         return {
           exceeded: true,
+          code: out.code || 'CAPACITY_EXCEEDED',
           message: out.message || 'Số lượng khách vượt định mức sức chứa của hạng phòng — vui lòng tăng số phòng, đổi hạng phù hợp hoặc liên hệ Sales kiểm tra.'
         };
       }
-      if (out && out.ok === true) return { exceeded: false, message: '' };
+      if (out && out.ok === true) {
+        return {
+          exceeded: false,
+          status: out.status || 'OK',
+          requiresChildAgeCheck: Boolean(out.requiresChildAgeCheck),
+          message: out.message || ''
+        };
+      }
     } catch (_) {}
   }
 
@@ -1738,7 +1764,8 @@ export function buildClientQuoteModel({
     program: meta.prog,
     rooms: safeRooms,
     adults,
-    children: declaredKids
+    children: declaredKids,
+    childAges: rawAgesInput
   });
   const fitCheck = typeof PricingMod.evaluateFitRoomLimit === 'function'
     ? PricingMod.evaluateFitRoomLimit({ program: meta.prog, rooms: safeRooms })
@@ -1788,9 +1815,10 @@ export function buildClientQuoteModel({
   let unconfirmedMandatoryNote = '';
   let unconfirmedReason = '';
   let optionalSurchargeNotes = [];
+  let mealOptions = [];
   let evaluatedStaySurcharges = null;
 
-  if (effectiveRateStatus === 'EXACT' && effectiveCustomTotal <= 0 && meta.prog) {
+  if (effectiveRateStatus === 'EXACT' && effectiveCustomTotal <= 0 && (meta.prog || detail)) {
     if (typeof PricingMod.evaluateStaySurcharges === 'function') {
       try {
         const surOut = PricingMod.evaluateStaySurcharges({
@@ -1810,6 +1838,9 @@ export function buildClientQuoteModel({
           evaluatedStaySurcharges = surOut;
           if (Array.isArray(surOut.galaNotes) && surOut.galaNotes.length) {
             galaNotes = surOut.galaNotes;
+          }
+          if (Array.isArray(surOut.mealOptions) && surOut.mealOptions.length) {
+            mealOptions = surOut.mealOptions;
           }
           if (Number.isSafeInteger(surOut.mandatoryTotal) && surOut.mandatoryTotal > 0) {
             mandatorySurchargeTotal = surOut.mandatoryTotal;
@@ -1836,15 +1867,28 @@ export function buildClientQuoteModel({
                 : `${unconfirmedReason} — Còn khoản phụ thu Lễ/Tết bắt buộc chưa đủ căn cứ tự tính — vui lòng liên hệ Sales xác nhận.`);
           }
           if (Array.isArray(surOut.optionalItems) && surOut.optionalItems.length) {
-            optionalSurchargeNotes = surOut.optionalItems
-              .map((o) => {
-                if (typeof o === 'string') return o;
-                const lbl = o?.label || o?.text || '';
-                if (!lbl) return '';
+            const seenOpt = new Set();
+            const hasMealAddon = surOut.optionalItems.some((o) => o && typeof o === 'object' && o.category === 'meal_addon');
+            optionalSurchargeNotes = [];
+            for (const o of surOut.optionalItems) {
+              let lineStr = '';
+              if (typeof o === 'string') {
+                lineStr = o.trim();
+              } else {
+                const lbl = String(o?.label || o?.text || '').trim();
+                if (!lbl) continue;
                 const amt = Number.isSafeInteger(o?.unitAmount) ? `: ${money(o.unitAmount)}` : '';
-                return `${lbl}${amt}`;
-              })
-              .filter(Boolean);
+                lineStr = `${lbl}${amt}`;
+              }
+              if (!lineStr) continue;
+              const k = normFold(lineStr);
+              if (seenOpt.has(k)) continue;
+              seenOpt.add(k);
+              optionalSurchargeNotes.push(lineStr);
+            }
+            if (hasMealAddon && !optionalSurchargeNotes.some((n) => /Dịch vụ bữa ăn bổ sung tùy chọn/i.test(n))) {
+              optionalSurchargeNotes.unshift('Dịch vụ bữa ăn bổ sung tùy chọn — chưa cộng vào giá phòng');
+            }
           }
         }
       } catch (_) {}
@@ -1961,6 +2005,7 @@ export function buildClientQuoteModel({
   vm.mandatorySurchargeVerification = evaluatedStaySurcharges?.mandatorySurchargeVerification
     || (hasUnconfirmedMandatory ? 'UNCONFIRMED' : (mandatorySurchargeTotal > 0 ? 'VERIFIED_CTV' : 'NONE'));
   vm.optionalSurchargeNotes = optionalSurchargeNotes;
+  vm.mealOptions = mealOptions;
   vm.blackoutNights = Array.isArray(blackoutNights) ? [...blackoutNights] : [];
 
   if (effectiveRateStatus === 'STOP_SALE') {

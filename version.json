@@ -1,6 +1,7 @@
 {
-  "version": "6.11.70",
-  "releasedAt": "2026-12-31T07:36:00Z",
-  "build": "v6.11.70-pro-1",
-  "notes": "v6.11.70: Tổng quan Tài chính chuẩn 8 ảnh chốt (Founder Desktop/Mobile + 3 vai trò Kế toán Tổng hợp, Thanh toán AGM, Thuế, bỏ mô tả & Chỉ xem, số liệu dùng chung Báo cáo tổng hợp); sửa lỗi TIMESBK5126 (669766) đọc đúng CODE từng dịch vụ & chặn Reply All giả khi chưa có chuỗi Gmail; mở rộng Chỉnh sửa toàn bộ 12 trường Email gửi khách + nút sao chép số TK/nội dung CK + Sao chép ảnh/Tải PNG gửi Zalo; siết chặt cột M Excel VAT lấy đúng sao kê đã đối soát (H/O) & phân quyền 5 vai trò (Sales/ADOS/AGM/KT Thuế/KT Tổng hợp)."
+  "version": "6.11.71",
+  "releasedAt": "2026-12-31T08:00:11Z",
+  "build": "v6.11.71-pro-1",
+  "notes": "v6.11.71 (Schema v670): Xoa 100% quy tac tien-neo/hardcode ten khach san trong GAS va Web; nang cap bo quet ngay viet lien Position-Ordered Token Stream + Ke thua o ngay chung 3 tang; bo phan tich do tuoi/cong thuc (<=6, 6-duoi 12, >=12, chieu cao) & so khach (HOAC da phong); bo tu nhan dien ma tran da chieu 4 huong A/B/C/D (bao gom Bang gia Bua an bo sung dat do tuoi o cot) + T=0 Web Self-Heal.",
+  "updatedAt": "2026-12-31T07:59:52.440Z"
 }

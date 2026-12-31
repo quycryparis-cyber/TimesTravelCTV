@@ -477,6 +477,47 @@ function fitYearlessToWindows(d1, m1, d2, m2, windows) {
   return hits.length === 1 ? hits[0] : null;
 }
 
+function splitDateContextSegments(rawNorm) {
+  const nfc = String(rawNorm ?? '').normalize('NFC');
+  const rawLines = nfc.split(/\r?\n/);
+  const mergedBlocks = [];
+  const hasDateHint = (s) => /(?:\d{1,2}[/.]\d{1,2}|\b(?:THANG|T)\s*\d{1,2}\b|\b(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEPT?|OCT|NOV|DEC)\b)/i.test(normFold(s));
+  const startsWithNewLabel = (s) => /^\s*(?:[•\-*+]\s*)?[A-Za-zÀ-ỹ][^:\n]{1,55}[:：]/.test(s)
+    || /^\s*(?:thời\s*gian\s*(?:đặt|lưu\s*trú|ở)|booking\s*period|stay\s*period)\b/iu.test(s);
+
+  for (const rawLine of rawLines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      mergedBlocks.push('');
+      continue;
+    }
+    const prev = mergedBlocks.length ? mergedBlocks[mergedBlocks.length - 1] : '';
+    const canMerge = Boolean(
+      prev
+      && hasDateHint(prev)
+      && hasDateHint(trimmed)
+      && !startsWithNewLabel(trimmed)
+      && !/\.\s*$/.test(prev)
+    );
+    if (canMerge) {
+      mergedBlocks[mergedBlocks.length - 1] = `${prev}; ${trimmed}`;
+    } else {
+      mergedBlocks.push(trimmed);
+    }
+  }
+
+  const segments = [];
+  for (const block of mergedBlocks) {
+    if (!block) continue;
+    const parts = block
+      .split(/(?<=\.)\s+(?=[A-ZÀ-Ỹa-zà-ỹ])|;\s+(?=[A-Za-zÀ-ỹ][^;:\n]{1,55}[:：])|(?=\b(?:thời\s*gian\s*(?:đặt|lưu\s*trú|ở)|booking\s*period|stay\s*period)\b)/iu)
+      .map(s => s.trim())
+      .filter(Boolean);
+    segments.push(...parts);
+  }
+  return segments;
+}
+
 export function parseFlexibleDateSpans(text, opts = {}) {
   const fallbackYear = typeof opts === 'number' ? opts : (opts?.fallbackYear ?? null);
   const stayWindows = Array.isArray(opts?.stayWindows) ? opts.stayWindows : null;
@@ -484,199 +525,318 @@ export function parseFlexibleDateSpans(text, opts = {}) {
   if (!raw.trim()) return [];
   const inferred = [];
   const seq = opts?.seqState || { lastYear: null, lastMonth: 0 };
-  const lines = raw.split(/\r?\n/);
+  const segments = splitDateContextSegments(raw);
 
-  for (let li = 0; li < lines.length; li++) {
-    const lbl = lines[li];
+  const isWeekdayTokenNotMonth = (prefix, bodyText, hasExplicitYear, matchIdx, fullNorm) => {
+    if (prefix !== 'T') return false;
+    const before = fullNorm.slice(Math.max(0, matchIdx - 6), matchIdx);
+    if (/(?:CN|CHU\s*NHAT)\s*[-/&,]\s*$/.test(before)) return true;
+    const nums = [...String(bodyText || '').matchAll(/\d{1,2}/g)].map(x => Number(x[0]));
+    if (!nums.length) return true;
+    const allInWeekdayRange = nums.every(n => n >= 2 && n <= 7);
+    const hasZeroPad = /\b0\d\b/.test(String(bodyText || ''));
+    if (allInWeekdayRange && !hasZeroPad) {
+      if (!hasExplicitYear) return true;
+      if (nums.length === 2 && nums[0] >= 2 && nums[1] <= 7) return true;
+    }
+    return false;
+  };
+
+  for (let si = 0; si < segments.length; si++) {
+    const lbl = segments[si];
+    if (!lbl) continue;
     const used = [];
-    const lineY = extractYearsFromText(lbl);
-    const remainingYears = lineY.length ? [] : extractYearsFromText(lines.slice(li + 1).join('\n'));
+    const overlapsUsed = (a, b) => used.some(([l, u]) => a < u && b > l);
+    const tokens = [];
+
+    const segY = extractYearsFromText(lbl);
+    const remainingYears = segY.length ? [] : extractYearsFromText(segments.slice(si + 1).join('\n'));
     const trailingDefY = remainingYears.length === 1 && (!seq.lastYear || seq.lastYear === remainingYears[0])
       ? remainingYears[0]
       : null;
-    const defY = lineY.length === 1 ? lineY[0] : (fallbackYear ?? trailingDefY);
+    const defY = segY.length === 1 ? segY[0] : (fallbackYear ?? trailingDefY);
     const effStayWindows = filterStayWindowsForProgramYear(stayWindows, defY);
 
-    // 1. Explicit full ranges: dd[/mm[/yy|yyyy]] - dd/mm/(yy|yyyy) (supports dd.mm.yy & left shorthand 05-09/02/2027)
-    const fullRx = /(?<!\d)(\d{1,2})(?:[/.](\d{1,2})(?:[/.](20\d{2}|2\d|3\d))?)?\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/giu;
     let mm;
+    // 1. Explicit full ranges: dd[/mm[/yy|yyyy]] - dd/mm/(yy|yyyy)
+    const fullRx = /(?<!\d)(\d{1,2})(?:[/.](\d{1,2})(?:[/.](20\d{2}|2\d|3\d))?)?\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/giu;
     while ((mm = fullRx.exec(lbl))) {
-      const y = expandYearToken(mm[6]), mEnd = +mm[5], mStart = +(mm[2] || mEnd);
-      const yStart = mm[3] ? expandYearToken(mm[3]) : (mm[2] && mStart > mEnd ? y - 1 : y);
-      const end = validIsoStr(+mm[4], mEnd, y), start = validIsoStr(+mm[1], mStart, yStart);
+      if (overlapsUsed(mm.index, fullRx.lastIndex)) continue;
+      const yEnd = expandYearToken(mm[6]), mEnd = +mm[5], mStart = +(mm[2] || mEnd);
+      const yStart = mm[3] ? expandYearToken(mm[3]) : (mm[2] && mStart > mEnd ? yEnd - 1 : yEnd);
+      const end = validIsoStr(+mm[4], mEnd, yEnd), start = validIsoStr(+mm[1], mStart, yStart);
       if (start && end && start <= end) {
-        inferred.push({ from: start, to: end, conflict: false });
-        seq.lastYear = y;
-        seq.lastMonth = mEnd;
+        tokens.push({
+          start: mm.index,
+          end: fullRx.lastIndex,
+          kind: 'full_range',
+          d1: +mm[1], m1: mStart, y1: yStart,
+          d2: +mm[4], m2: mEnd, y2: yEnd,
+          explicitYear: yStart,
+          resolvedSpans: [{ from: start, to: end, conflict: false }]
+        });
         used.push([mm.index, fullRx.lastIndex]);
       }
     }
 
-    // 2. Year-less ranges: dd/mm - dd/mm AND left-shorthand dd - dd/mm (with stayWindow fit -> defY -> rollover)
+    // 2. "Từ nay / Hiện tại - dd/mm/(yy|yyyy)" & open-ended "đến [hết] dd/mm/(yy|yyyy)"
+    const nowUntilRx = /(?:(?:từ\s+nay|nay|hiện\s*tại|now)\s*(?:-|đến|tới|to)\s*(?:hết\s*)?|(?:hiệu\s*lực\s*(?:đến|tới)|áp\s*dụng\s*(?:đến|tới)|đến\s*(?:hết)?|tới\s*(?:hết)?|until|through)\s*(?:ngày\s*)?)(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/giu;
+    while ((mm = nowUntilRx.exec(lbl))) {
+      if (overlapsUsed(mm.index, nowUntilRx.lastIndex)) continue;
+      const y = expandYearToken(mm[3]), end = validIsoStr(+mm[1], +mm[2], y), start = validIsoStr(1, 1, Math.min(y, 2026));
+      if (start && end && start <= end) {
+        tokens.push({
+          start: mm.index,
+          end: nowUntilRx.lastIndex,
+          kind: 'now_until',
+          d1: 1, m1: 1, y1: Math.min(y, 2026),
+          d2: +mm[1], m2: +mm[2], y2: y,
+          explicitYear: y,
+          resolvedSpans: [{ from: start, to: end, conflict: false }]
+        });
+        used.push([mm.index, nowUntilRx.lastIndex]);
+      }
+    }
+
+    // 3. Year-less ranges: dd/mm - dd/mm AND left-shorthand dd - dd/mm
     const shortRangeRx = /(?<![\d/.])(\d{1,2})(?:[/.](\d{1,2}))?(?![/.]\d)\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})(?![/.]\d)/giu;
     while ((mm = shortRangeRx.exec(lbl))) {
-      if (used.some(([l, u]) => mm.index >= l && mm.index < u)) continue;
+      if (overlapsUsed(mm.index, shortRangeRx.lastIndex)) continue;
       const d1 = +mm[1], m2 = +mm[4], m1 = mm[2] ? +mm[2] : m2, d2 = +mm[3];
       if (d1 < 1 || d1 > 31 || d2 < 1 || d2 > 31 || m1 < 1 || m1 > 12 || m2 < 1 || m2 > 12 || (!mm[2] && d2 < d1)) continue;
-      let hit = fitYearlessToWindows(d1, m1, d2, m2, effStayWindows);
-      if (!hit) {
-        let yStart = defY;
-        if (!yStart && seq.lastYear) yStart = (m1 < seq.lastMonth) ? seq.lastYear + 1 : seq.lastYear;
-        if (yStart) {
-          const yEnd = (m2 < m1 || (m2 === m1 && d2 < d1)) ? yStart + 1 : yStart;
-          const from = validIsoStr(d1, m1, yStart), to = validIsoStr(d2, m2, yEnd);
-          if (from && to && from <= to) hit = { from, to, conflict: false };
-        }
-      }
-      if (hit) {
-        inferred.push(hit);
-        seq.lastYear = Number(hit.to.slice(0, 4));
-        seq.lastMonth = Number(hit.to.slice(5, 7));
-        used.push([mm.index, shortRangeRx.lastIndex]);
-      }
+      tokens.push({
+        start: mm.index,
+        end: shortRangeRx.lastIndex,
+        kind: 'short_range',
+        d1, m1, d2, m2,
+        explicitYear: null
+      });
+      used.push([mm.index, shortRangeRx.lastIndex]);
     }
 
-    // 3. "Từ nay / Hiện tại - dd/mm/(yy|yyyy)"
-    const nowRx = /(?:từ\s+nay|nay|hiện\s*tại|now)\s*(?:-|đến|tới|to)\s*(?:hết\s*)?(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/giu;
-    while ((mm = nowRx.exec(lbl))) {
-      const y = expandYearToken(mm[3]), end = validIsoStr(+mm[1], +mm[2], y), start = validIsoStr(1, 1, Math.min(y, 2026));
-      if (start && end && start <= end) {
-        inferred.push({ from: start, to: end, conflict: false });
-        seq.lastYear = y;
-        seq.lastMonth = +mm[2];
-        used.push([mm.index, nowRx.lastIndex]);
-      }
-    }
-
-    // 3b. Open-ended "đến [hết] dd/mm/(yy|yyyy)" / "hiệu lực đến dd/mm/yyyy" (e.g. Jardin de Pu Luong -> 28/02/2027)
-    const untilRx = /(?:hiệu\s*lực\s*(?:đến|tới)|áp\s*dụng\s*(?:đến|tới)|đến\s*(?:hết)?|tới\s*(?:hết)?|until|through)\s*(?:ngày\s*)?(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/giu;
-    while ((mm = untilRx.exec(lbl))) {
-      if (used.some(([l, u]) => mm.index >= l && mm.index < u)) continue;
-      const y = expandYearToken(mm[3]), end = validIsoStr(+mm[1], +mm[2], y), start = validIsoStr(1, 1, Math.min(y, 2026));
-      if (start && end && start <= end) {
-        inferred.push({ from: start, to: end, conflict: false });
-        seq.lastYear = y;
-        seq.lastMonth = +mm[2];
-        used.push([mm.index, untilRx.lastIndex]);
-      }
-    }
-
-    // 4. Vietnamese month ranges: "THÁNG 6 - 8/2027", "Tháng 9 - tháng 12 năm 2026", "T9 - T12/2026"
+    // 4. Vietnamese month lists & ranges
     const sNorm = normFold(lbl);
-    const isWeekdayTokenNotMonth = (prefix, bodyText, hasExplicitYear, matchIdx, fullNorm) => {
-      if (prefix !== 'T') return false;
-      const before = fullNorm.slice(Math.max(0, matchIdx - 6), matchIdx);
-      if (/(?:CN|CHU\s*NHAT)\s*[-/&,]\s*$/.test(before)) return true;
-      const nums = [...String(bodyText || '').matchAll(/\d{1,2}/g)].map(x => Number(x[0]));
-      if (!nums.length) return true;
-      const allInWeekdayRange = nums.every(n => n >= 2 && n <= 7);
-      const hasZeroPad = /\b0\d\b/.test(String(bodyText || ''));
-      if (allInWeekdayRange && !hasZeroPad) {
-        if (!hasExplicitYear) return true;
-        if (nums.length === 2 && nums[0] >= 2 && nums[1] <= 7) return true;
+    const mListRx = /\b(THANG|T)\s*((?:\d{1,2}(?:\s*(?:-|DEN|TOI|TO)\s*\d{1,2})?(?:\s*[,&]\s*|\s+VA\s+))+\d{1,2}(?:\s*(?:-|DEN|TOI|TO)\s*\d{1,2})?)(?:\s*(?:NAM|[/.]|,|\()\s*(20\d{2}|2\d|3\d)\)?)?(?!\d)/g;
+    while ((mm = mListRx.exec(sNorm))) {
+      if (overlapsUsed(mm.index, mListRx.lastIndex)) continue;
+      if (isWeekdayTokenNotMonth(mm[1], mm[2], Boolean(mm[3]), mm.index, sNorm)) continue;
+      const parts = String(mm[2]).split(/\s*(?:[,&]|VA)\s*/).map(x => x.trim()).filter(Boolean);
+      const monthPairs = [];
+      for (const part of parts) {
+        const rm = /^(\d{1,2})(?:\s*(?:-|DEN|TOI|TO)\s*(\d{1,2}))?$/.exec(part);
+        if (!rm) continue;
+        const mo1 = +rm[1], mo2 = rm[2] ? +rm[2] : mo1;
+        if (mo1 >= 1 && mo1 <= 12 && mo2 >= 1 && mo2 <= 12 && mo1 <= mo2) monthPairs.push([mo1, mo2]);
       }
-      return false;
-    };
+      if (monthPairs.length) {
+        tokens.push({
+          start: mm.index,
+          end: mListRx.lastIndex,
+          kind: 'month_list',
+          monthPairs,
+          m1: monthPairs[0][0],
+          m2: monthPairs[monthPairs.length - 1][1],
+          explicitYear: mm[3] ? expandYearToken(mm[3]) : null
+        });
+        used.push([mm.index, mListRx.lastIndex]);
+      }
+    }
+
     const mRange = /\b(THANG|T)\s*(\d{1,2})\s*(?:-|DEN|TOI|TO)\s*(?:THANG|T)?\s*(\d{1,2})(?:\s*(?:NAM|[/.]|,|\()\s*(20\d{2}|2\d|3\d)\)?)?(?!\d)/g;
     while ((mm = mRange.exec(sNorm))) {
+      if (overlapsUsed(mm.index, mRange.lastIndex)) continue;
       if (isWeekdayTokenNotMonth(mm[1], `${mm[2]}-${mm[3]}`, Boolean(mm[4]), mm.index, sNorm)) continue;
-      const m1 = +mm[2], m2 = +mm[3], y = mm[4] ? expandYearToken(mm[4]) : defY;
-      if (y && m1 >= 1 && m1 <= 12 && m2 >= 1 && m2 <= 12 && m1 <= m2) {
-        const from = validIsoStr(1, m1, y), to = monthEndIsoStr(m2, y);
-        if (from && to) inferred.push({ from, to, conflict: false });
+      const m1 = +mm[2], m2 = +mm[3];
+      if (m1 >= 1 && m1 <= 12 && m2 >= 1 && m2 <= 12 && m1 <= m2) {
+        tokens.push({
+          start: mm.index,
+          end: mRange.lastIndex,
+          kind: 'month_list',
+          monthPairs: [[m1, m2]],
+          m1, m2,
+          explicitYear: mm[4] ? expandYearToken(mm[4]) : null
+        });
+        used.push([mm.index, mRange.lastIndex]);
       }
     }
 
     // 5. Explicit day lists: 01,02/09/2026, 24,31/12/2026, or 29+30+31/8
     const dayListRx = /(?<![\d/.])((?:\d{1,2}\s*[,+]\s*)+\d{1,2})[/.](\d{1,2})(?:[/.](20\d{2}|2\d|3\d))?(?!\d)/g;
     while ((mm = dayListRx.exec(lbl))) {
-      if (used.some(([l, u]) => mm.index >= l && mm.index < u)) continue;
+      if (overlapsUsed(mm.index, dayListRx.lastIndex)) continue;
       const mo = +mm[2];
-      const yy = mm[3] ? expandYearToken(mm[3]) : (defY || seq.lastYear);
-      if (!yy || mo < 1 || mo > 12) continue;
-      for (const item of mm[1].split(/[,+]/)) {
-        const dNum = Number(item.trim());
-        const dt = validIsoStr(dNum, mo, yy);
-        if (dt) inferred.push({ from: dt, to: dt, conflict: false });
-      }
-      seq.lastYear = yy;
-      seq.lastMonth = mo;
+      if (mo < 1 || mo > 12) continue;
+      const daysArr = mm[1].split(/[,+]/).map(item => Number(item.trim())).filter(d => d >= 1 && d <= 31);
+      if (!daysArr.length) continue;
+      tokens.push({
+        start: mm.index,
+        end: dayListRx.lastIndex,
+        kind: 'day_list',
+        daysArr,
+        d1: daysArr[0],
+        d2: daysArr[daysArr.length - 1],
+        m1: mo,
+        m2: mo,
+        explicitYear: mm[3] ? expandYearToken(mm[3]) : null
+      });
       used.push([mm.index, dayListRx.lastIndex]);
     }
 
-    // 5b. English abbreviated month day lists: "AUG: 29+30+31 SEP: 01 DEC: 31" (with Y-2026 / defY)
-    // 5b. BUG-08: Comma-separated month lists e.g. "THÁNG 1-5, 12" or "THÁNG 3, 4, 5, 9, 10"
-    const mListRx = /\b(THANG|T)\s*((?:\d{1,2}(?:\s*(?:-|DEN|TOI|TO)\s*\d{1,2})?(?:\s*[,&]\s*|\s+VA\s+))+\d{1,2}(?:\s*(?:-|DEN|TOI|TO)\s*\d{1,2})?)(?:\s*(?:NAM|[/.]|,|\()\s*(20\d{2}|2\d|3\d)\)?)?(?!\d)/g;
-    while ((mm = mListRx.exec(sNorm))) {
-      if (isWeekdayTokenNotMonth(mm[1], mm[2], Boolean(mm[3]), mm.index, sNorm)) continue;
-      const yy = mm[3] ? expandYearToken(mm[3]) : (defY || seq.lastYear);
-      if (!yy) continue;
-      const parts = String(mm[2]).split(/\s*(?:[,&]|VA)\s*/).map(x => x.trim()).filter(Boolean);
-      for (const part of parts) {
-        const rm = /^(\d{1,2})(?:\s*(?:-|DEN|TOI|TO)\s*(\d{1,2}))?$/.exec(part);
-        if (!rm) continue;
-        const mo1 = +rm[1], mo2 = rm[2] ? +rm[2] : mo1;
-        if (mo1 >= 1 && mo1 <= 12 && mo2 >= 1 && mo2 <= 12 && mo1 <= mo2) {
-          const lastDay = new Date(Date.UTC(yy, mo2, 0)).getUTCDate();
-          const st = validIsoStr(1, mo1, yy), en = validIsoStr(lastDay, mo2, yy);
-          if (st && en) {
-            inferred.push({ from: st, to: en, conflict: false });
-            seq.lastYear = yy;
-            seq.lastMonth = mo2;
-          }
-        }
-      }
-    }
-
+    // 5b. English abbreviated month day lists: "AUG: 29+30+31 SEP: 01 DEC: 31"
     const engMonthMap = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, SEPT: 9, OCT: 10, NOV: 11, DEC: 12 };
     const engMonthRx = /\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEPT?|OCT|NOV|DEC)\s*[:.]?\s*((?:\d{1,2}(?:\s*[,+&]\s*\d{1,2})*))\b/g;
     while ((mm = engMonthRx.exec(sNorm))) {
+      if (overlapsUsed(mm.index, engMonthRx.lastIndex)) continue;
       const mo = engMonthMap[mm[1]];
-      const yy = defY || seq.lastYear;
-      if (!mo || !yy) continue;
-      for (const item of mm[2].split(/[,+&]/)) {
-        const dNum = Number(item.trim());
-        const dt = validIsoStr(dNum, mo, yy);
-        if (dt) inferred.push({ from: dt, to: dt, conflict: false });
-      }
-      seq.lastYear = yy;
-      seq.lastMonth = mo;
+      if (!mo) continue;
+      const daysArr = mm[2].split(/[,+&]/).map(item => Number(item.trim())).filter(d => d >= 1 && d <= 31);
+      if (!daysArr.length) continue;
+      tokens.push({
+        start: mm.index,
+        end: engMonthRx.lastIndex,
+        kind: 'day_list',
+        daysArr,
+        d1: daysArr[0],
+        d2: daysArr[daysArr.length - 1],
+        m1: mo,
+        m2: mo,
+        explicitYear: null
+      });
+      used.push([mm.index, engMonthRx.lastIndex]);
     }
 
     // 6. Single explicit dates dd/mm/yyyy or dd.mm.yy
     const singleFullRx = /(?<!\d)(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/g;
     while ((mm = singleFullRx.exec(lbl))) {
-      if (used.some(([l, u]) => mm.index >= l && mm.index < u)) continue;
+      if (overlapsUsed(mm.index, singleFullRx.lastIndex)) continue;
       const yy = expandYearToken(mm[3]);
       const dt = validIsoStr(+mm[1], +mm[2], yy);
       if (dt) {
-        inferred.push({ from: dt, to: dt, conflict: false });
-        seq.lastYear = yy;
-        seq.lastMonth = +mm[2];
+        tokens.push({
+          start: mm.index,
+          end: singleFullRx.lastIndex,
+          kind: 'exact_single',
+          d1: +mm[1], m1: +mm[2], y1: yy,
+          d2: +mm[1], m2: +mm[2], y2: yy,
+          explicitYear: yy,
+          resolvedSpans: [{ from: dt, to: dt, conflict: false }]
+        });
         used.push([mm.index, singleFullRx.lastIndex]);
       }
     }
 
-    // 7. Standalone year-less single dates ("24/12", "31/12", "01 tháng 09") via stayWindow / defY / rollover
+    // 7. Standalone year-less single dates ("24/12", "31/12", "01 tháng 09")
     const singleShortRx = /(?<![\d/.])(\d{1,2})[/.](\d{1,2})(?![/.]\d)/g;
     while ((mm = singleShortRx.exec(lbl))) {
-      if (used.some(([l, u]) => mm.index >= l && mm.index < u)) continue;
+      if (overlapsUsed(mm.index, singleShortRx.lastIndex)) continue;
       const d1 = +mm[1], m1 = +mm[2];
       if (d1 < 1 || d1 > 31 || m1 < 1 || m1 > 12) continue;
-      let hit = fitYearlessToWindows(d1, m1, d1, m1, effStayWindows);
-      if (!hit) {
-        let yStart = defY;
-        if (!yStart && seq.lastYear) yStart = (m1 < seq.lastMonth) ? seq.lastYear + 1 : seq.lastYear;
-        if (yStart) {
-          const dt = validIsoStr(d1, m1, yStart);
-          if (dt) hit = { from: dt, to: dt, conflict: false };
+      tokens.push({
+        start: mm.index,
+        end: singleShortRx.lastIndex,
+        kind: 'short_single',
+        d1, m1, d2: d1, m2: m1,
+        explicitYear: null
+      });
+      used.push([mm.index, singleShortRx.lastIndex]);
+    }
+
+    // Position-Ordered Resolution (Left-to-Right within List-Segment)
+    tokens.sort((a, b) => a.start - b.start);
+    const segHasExplicitAnchor = tokens.some(tk => tk.explicitYear !== null);
+    let prevYear = null;
+    let prevMonth = 0;
+
+    for (let ti = 0; ti < tokens.length; ti++) {
+      const tk = tokens[ti];
+      if (tk.resolvedSpans) {
+        for (const sp of tk.resolvedSpans) inferred.push(sp);
+        prevYear = tk.y2 ?? tk.explicitYear;
+        prevMonth = tk.m2 ?? tk.m1;
+        seq.lastYear = prevYear;
+        seq.lastMonth = prevMonth;
+        continue;
+      }
+
+      let resolvedYear = tk.explicitYear;
+      if (resolvedYear === null) {
+        const nextAnchor = tokens.slice(ti + 1).find(x => x.explicitYear !== null) || null;
+        if (!segHasExplicitAnchor && effStayWindows.length && (tk.kind === 'short_range' || tk.kind === 'short_single' || tk.kind === 'day_list')) {
+          const fit = fitYearlessToWindows(tk.d1, tk.m1, tk.d2, tk.m2, effStayWindows);
+          if (fit) resolvedYear = Number(fit.from.slice(0, 4));
+        }
+        if (resolvedYear === null && segHasExplicitAnchor) {
+          if (prevYear !== null) {
+            let cand = (tk.m1 < prevMonth) ? prevYear + 1 : prevYear;
+            if (nextAnchor) {
+              const ny = nextAnchor.explicitYear;
+              const nm = nextAnchor.m1;
+              if (cand > ny || (cand === ny && tk.m2 > nm && tk.m1 >= tk.m2)) {
+                cand = tk.m1 > nm ? ny - 1 : ny;
+              }
+            }
+            resolvedYear = cand;
+          } else if (nextAnchor) {
+            const ny = nextAnchor.explicitYear;
+            const nm = nextAnchor.m1;
+            resolvedYear = (tk.m1 > nm) ? (ny - 1) : ny;
+          }
+        }
+        if (resolvedYear === null && effStayWindows.length && (tk.kind === 'short_range' || tk.kind === 'short_single' || tk.kind === 'day_list')) {
+          const fit = fitYearlessToWindows(tk.d1, tk.m1, tk.d2, tk.m2, effStayWindows);
+          if (fit) resolvedYear = Number(fit.from.slice(0, 4));
+        }
+        if (resolvedYear === null) {
+          if (defY) {
+            resolvedYear = defY;
+          } else if (seq.lastYear) {
+            resolvedYear = (tk.m1 < seq.lastMonth) ? seq.lastYear + 1 : seq.lastYear;
+          }
         }
       }
-      if (hit) {
-        inferred.push(hit);
-        seq.lastYear = Number(hit.to.slice(0, 4));
-        seq.lastMonth = Number(hit.to.slice(5, 7));
-        used.push([mm.index, singleShortRx.lastIndex]);
+
+      if (!resolvedYear) continue;
+
+      if (tk.kind === 'short_range') {
+        const yEnd = (tk.m2 < tk.m1 || (tk.m2 === tk.m1 && tk.d2 < tk.d1)) ? resolvedYear + 1 : resolvedYear;
+        const from = validIsoStr(tk.d1, tk.m1, resolvedYear), to = validIsoStr(tk.d2, tk.m2, yEnd);
+        if (from && to && from <= to) {
+          inferred.push({ from, to, conflict: false });
+          prevYear = yEnd; prevMonth = tk.m2;
+          seq.lastYear = yEnd; seq.lastMonth = tk.m2;
+        }
+      } else if (tk.kind === 'short_single') {
+        const dt = validIsoStr(tk.d1, tk.m1, resolvedYear);
+        if (dt) {
+          inferred.push({ from: dt, to: dt, conflict: false });
+          prevYear = resolvedYear; prevMonth = tk.m1;
+          seq.lastYear = resolvedYear; seq.lastMonth = tk.m1;
+        }
+      } else if (tk.kind === 'day_list') {
+        let addedAny = false;
+        for (const dNum of tk.daysArr) {
+          const dt = validIsoStr(dNum, tk.m1, resolvedYear);
+          if (dt) { inferred.push({ from: dt, to: dt, conflict: false }); addedAny = true; }
+        }
+        if (addedAny) {
+          prevYear = resolvedYear; prevMonth = tk.m1;
+          seq.lastYear = resolvedYear; seq.lastMonth = tk.m1;
+        }
+      } else if (tk.kind === 'month_list') {
+        let lastMo = prevMonth;
+        let addedAny = false;
+        for (const [mo1, mo2] of tk.monthPairs) {
+          const from = validIsoStr(1, mo1, resolvedYear), to = monthEndIsoStr(mo2, resolvedYear);
+          if (from && to) {
+            inferred.push({ from, to, conflict: false });
+            lastMo = mo2;
+            addedAny = true;
+          }
+        }
+        if (addedAny) {
+          prevYear = resolvedYear; prevMonth = lastMo;
+          seq.lastYear = resolvedYear; seq.lastMonth = lastMo;
+        }
       }
     }
   }
@@ -688,6 +848,211 @@ export function parseFlexibleDateSpans(text, opts = {}) {
     seen.add(k);
     return true;
   });
+}
+
+export function parseAgeBandSpec(text, opts = {}) {
+  const inAgeContext = Boolean(opts && opts.inAgeContext);
+  const raw = String(text ?? '').trim();
+  if (!raw) return null;
+  const pre = raw
+    .replace(/≥/g, '>=')
+    .replace(/≤/g, '<=')
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .replace(/\b\d{1,3}(?:[.,]\d{3})+\s*(?:vnđ|vnd|đ|d)?\b/giu, ' ')
+    .replace(/\b\d{2,4}\s*k\b/giu, ' ');
+  const f = normFold(pre).replace(/\s+/g, ' ').trim();
+  if (!f) return null;
+
+  const isExtraBedHint = /\b(?:GIUONG\s*PHU|EXTRA\s*BED|EX+E*TRABED|KE\s*GIUONG|SOFA\s*BED)\b/.test(f);
+  const FORBIDDEN_UNIT_RE = /^\s*(?:PHONG|ROOMS?|DEM|NIGHTS?|NGAY|DAYS?|THANG|MONTHS?|NAM|%|M2|SQM|KM|KG|GIUONG|BEDS?|VND|USD|TRIEU|NGAN|K\b)/;
+
+  const toHeightCm = (numPart, unitPart) => {
+    const u = String(unitPart || '').toUpperCase().trim();
+    if (/^CM$/.test(u)) {
+      const v = Number(String(numPart).replace(',', '.'));
+      return Number.isFinite(v) && v >= 30 && v <= 220 ? Math.round(v) : null;
+    }
+    const mCompact = /^M(\d{1,2})$/.exec(u);
+    if (mCompact) {
+      const meters = Number(numPart);
+      const fracStr = mCompact[1].length === 1 ? `${mCompact[1]}0` : mCompact[1];
+      const cm = meters * 100 + Number(fracStr);
+      return cm >= 30 && cm <= 220 ? Math.round(cm) : null;
+    }
+    if (/^M$/.test(u)) {
+      const v = Number(String(numPart).replace(',', '.'));
+      const cm = Math.round(v * 100);
+      return cm >= 30 && cm <= 220 ? cm : null;
+    }
+    return null;
+  };
+
+  // 1. Height band (< 1m, 1m - 1m4, 1.0m - 1.4m, >= 1m4, 100cm - 140cm)
+  const hTok = '(\\d{1,3}(?:[.,]\\d{1,2})?)\\s*(CM|M\\d{0,2})(?!\\d|2\\b)';
+  const hRangeRx = new RegExp(`(?:TU\\s*)?(\\d{1,3}(?:[.,]\\d{1,2})?)\\s*(CM|M\\d{0,2})?(?!\\d|2\\b)\\s*(?:-|DEN|TOI|TO)\\s*(?:(DUOI|<|<=)\\s*)?${hTok}`);
+  const mHRange = hRangeRx.exec(f);
+  if (mHRange) {
+    const uRight = mHRange[5];
+    const uLeft = mHRange[2] || uRight;
+    const h1 = toHeightCm(mHRange[1], uLeft);
+    const h2 = toHeightCm(mHRange[4], uRight);
+    if (h1 !== null && h2 !== null && h2 >= h1) {
+      const excl = Boolean(mHRange[3] && /^(?:DUOI|<)$/.test(mHRange[3]));
+      return {
+        kind: 'height_band',
+        minAge: null,
+        maxAge: null,
+        minInclusive: true,
+        maxInclusive: !excl,
+        minHeightCm: h1,
+        maxHeightCm: excl ? h2 - 1 : h2,
+        isExtraBedHint
+      };
+    }
+  }
+  const hUpToRx = new RegExp(`(?:<=|TOI\\s*DA|UP\\s*TO|DEN|TOI)\\s*${hTok}`);
+  const mHUpTo = hUpToRx.exec(f);
+  if (mHUpTo) {
+    const h = toHeightCm(mHUpTo[1], mHUpTo[2]);
+    if (h !== null) {
+      return { kind: 'height_band', minAge: null, maxAge: null, minInclusive: true, maxInclusive: true, minHeightCm: 0, maxHeightCm: h, isExtraBedHint };
+    }
+  }
+  const hUnderRx = new RegExp(`(?:DUOI|NHO\\s*HON|UNDER|BELOW|<)\\s*${hTok}`);
+  const mHUnder = hUnderRx.exec(f);
+  if (mHUnder) {
+    const h = toHeightCm(mHUnder[1], mHUnder[2]);
+    if (h !== null) {
+      return { kind: 'height_band', minAge: null, maxAge: null, minInclusive: true, maxInclusive: false, minHeightCm: 0, maxHeightCm: Math.max(0, h - 1), isExtraBedHint };
+    }
+  }
+  const hGeRx = new RegExp(`(?:>=|TU|FROM)\\s*${hTok}(?:\\s*(?:TRO\\s*LEN|\\+))?|${hTok}\\s*(?:TRO\\s*LEN|\\+)`);
+  const mHGe = hGeRx.exec(f);
+  if (mHGe) {
+    const h = toHeightCm(mHGe[1] || mHGe[3], mHGe[2] || mHGe[4]);
+    if (h !== null) {
+      return { kind: 'height_band', minAge: null, maxAge: null, minInclusive: true, maxInclusive: false, minHeightCm: h, maxHeightCm: null, isExtraBedHint };
+    }
+  }
+  const hGtRx = new RegExp(`(?:TREN|LON\\s*HON|OVER|ABOVE|>)\\s*${hTok}`);
+  const mHGt = hGtRx.exec(f);
+  if (mHGt) {
+    const h = toHeightCm(mHGt[1], mHGt[2]);
+    if (h !== null) {
+      return { kind: 'height_band', minAge: null, maxAge: null, minInclusive: false, maxInclusive: false, minHeightCm: h + 1, maxHeightCm: null, isExtraBedHint };
+    }
+  }
+
+  const hasAgeCue = inAgeContext
+    || /\b(?:TUOI|TRE(?:\s*EM)?|TE\b|EM\s*BE|BE\b|INFANT|CHILD(?:REN)?|KID|NGUOI\s*LON|NL\b|ADULT|YEARS?|YRS?|AGE)\b/.test(f)
+    || /\b\d{1,2}\s*T\b/.test(f);
+  if (!hasAgeCue) return null;
+
+  const classifyKind = (minAge, maxAge) => {
+    if (minAge !== null && minAge >= 12) return 'adult';
+    if (maxAge !== null && maxAge <= 2) return 'infant';
+    if (/\b(?:EM\s*BE|SO\s*SINH|INFANT|BABY)\b/.test(f) && (maxAge === null || maxAge <= 3)) return 'infant';
+    return 'child';
+  };
+  const isForbiddenAfter = (idxEnd) => FORBIDDEN_UNIT_RE.test(f.slice(idxEnd));
+
+  // 2. Double inequality: "6 <= tuổi < 12"
+  const mDbl = /(?<![\d/.])(\d{1,2}(?:[.,]\d{1,2})?)\s*(<=|<)\s*(?:TUOI|AGE|T|TRE|TE)\s*(<=|<)\s*(\d{1,2}(?:[.,]\d{1,2})?)(?![\d/.])/.exec(f);
+  if (mDbl && !isForbiddenAfter(mDbl.index + mDbl[0].length)) {
+    const a = Number(mDbl[1].replace(',', '.'));
+    const b = Number(mDbl[4].replace(',', '.'));
+    const minAge = mDbl[2] === '<=' ? Math.ceil(a) : Math.floor(a) + 1;
+    const exclMax = mDbl[3] === '<';
+    const maxAge = exclMax ? Math.ceil(b) - 1 : Math.floor(b);
+    if (minAge >= 0 && maxAge >= minAge && maxAge <= 25) {
+      return { kind: classifyKind(minAge, maxAge), minAge, maxAge, minInclusive: true, maxInclusive: !exclMax, rawMaxAge: b, isExtraBedHint };
+    }
+  }
+
+  // 3. Range: "6–dưới 12 tuổi", "6 - dưới 12", "6-<12", "0-5.99", "6-11", "TE 6-11t"
+  const rangeRx = /(?<![\d/.])(?:TU\s*)?(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:TUOI|T\b)?\s*(?:-|DEN|TOI|TO)\s*(?:(DUOI|NHO\s*HON|UNDER|BELOW|<|<=)\s*)?(\d{1,2}(?:[.,]\d{1,2})?)(?:\s*(TUOI|T\b|YEARS?|YRS?|Y\.O\.?))?(?![/.]\d)/g;
+  let mr;
+  while ((mr = rangeRx.exec(f))) {
+    const endIdx = mr.index + mr[0].length;
+    if (isForbiddenAfter(endIdx)) continue;
+    if (!inAgeContext && !mr[4] && !/\b(?:TRE(?:\s*EM)?|TE\b|BE\b|CHILD|KID|TUOI|AGE)\b/.test(f)) continue;
+    const a = Number(mr[1].replace(',', '.'));
+    const b = Number(mr[3].replace(',', '.'));
+    if (!Number.isFinite(a) || !Number.isFinite(b) || a < 0 || a > 25 || b < a || b > 25) continue;
+    const excl = Boolean(mr[2] && /^(?:DUOI|NHO\s*HON|UNDER|BELOW|<)$/.test(mr[2]));
+    const minAge = Math.floor(a);
+    const maxAge = excl ? Math.ceil(b) - 1 : Math.floor(b);
+    if (maxAge >= minAge) {
+      return { kind: classifyKind(minAge, maxAge), minAge, maxAge, minInclusive: true, maxInclusive: !excl, rawMaxAge: b, isExtraBedHint };
+    }
+  }
+
+  // 4. Upper-bound inclusive: "<= 6", "≤ 5", "đến 5 tuổi", "5 tuổi trở xuống"
+  const upIncRx = /(?<![\d/.])(?:<=|TOI\s*DA|UP\s*TO|DEN|TOI)\s*(\d{1,2}(?:[.,]\d{1,2})?)(?:\s*(TUOI|T\b|YEARS?|YRS?))?(?![/.]\d)|(?<![\d/.])(\d{1,2}(?:[.,]\d{1,2})?)\s*(TUOI|T\b)\s*TRO\s*XUONG/g;
+  while ((mr = upIncRx.exec(f))) {
+    const endIdx = mr.index + mr[0].length;
+    if (isForbiddenAfter(endIdx)) continue;
+    const rawV = Number((mr[1] || mr[3]).replace(',', '.'));
+    const hasUnit = Boolean(mr[2] || mr[4]);
+    if (!inAgeContext && !hasUnit && !/\b(?:TRE(?:\s*EM)?|TE\b|BE\b|CHILD|KID|TUOI|AGE)\b/.test(f)) continue;
+    if (rawV >= 0 && rawV <= 25) {
+      const maxAge = Math.floor(rawV);
+      return { kind: classifyKind(0, maxAge), minAge: 0, maxAge, minInclusive: true, maxInclusive: true, rawMaxAge: rawV, isExtraBedHint };
+    }
+  }
+
+  // 5. Upper-bound exclusive: "< 6", "dưới 6 tuổi", "nhỏ hơn 6t"
+  const upExcRx = /(?<![\d/.])(?:DUOI|NHO\s*HON|UNDER|BELOW|<)\s*(\d{1,2}(?:[.,]\d{1,2})?)(?:\s*(TUOI|T\b|YEARS?|YRS?))?(?![/.]\d)/g;
+  while ((mr = upExcRx.exec(f))) {
+    const endIdx = mr.index + mr[0].length;
+    if (isForbiddenAfter(endIdx)) continue;
+    const rawV = Number(mr[1].replace(',', '.'));
+    const hasUnit = Boolean(mr[2]);
+    if (!inAgeContext && !hasUnit && !/\b(?:TRE(?:\s*EM)?|TE\b|BE\b|CHILD|KID|TUOI|AGE)\b/.test(f)) continue;
+    if (rawV >= 1 && rawV <= 25) {
+      const maxAge = Math.ceil(rawV) - 1;
+      return { kind: classifyKind(0, maxAge), minAge: 0, maxAge, minInclusive: true, maxInclusive: false, rawMaxAge: rawV, isExtraBedHint };
+    }
+  }
+
+  // 6. Lower-bound inclusive: ">= 12", "≥ 12", "12+", "từ 12 tuổi trở lên"
+  const loIncRx = /(?<![\d/.])(?:>=|TU|FROM)\s*(\d{1,2})(?:\s*(TUOI|T\b|YEARS?|YRS?))?(?:\s*(?:TRO\s*LEN|AND\s*ABOVE|UP|\+))?(?![/.]\d)|(?<![\d/.])(\d{1,2})(?:\s*(TUOI|T\b))?\s*\+(?!\d)|(?<![\d/.])(\d{1,2})\s*(TUOI|T\b)\s*(?:TRO\s*LEN|AND\s*ABOVE)/g;
+  while ((mr = loIncRx.exec(f))) {
+    const endIdx = mr.index + mr[0].length;
+    if (isForbiddenAfter(endIdx)) continue;
+    const rawV = Number(mr[1] || mr[3] || mr[5]);
+    const hasUnit = Boolean(mr[2] || mr[4] || mr[6]);
+    if (!inAgeContext && !hasUnit && !/\b(?:TRE(?:\s*EM)?|TE\b|BE\b|CHILD|KID|NGUOI\s*LON|NL\b|ADULT|TUOI|AGE)\b/.test(f)) continue;
+    if (rawV >= 1 && rawV <= 25) {
+      return { kind: classifyKind(rawV, null), minAge: rawV, maxAge: null, minInclusive: true, maxInclusive: false, rawMaxAge: null, isExtraBedHint };
+    }
+  }
+
+  // 7. Lower-bound strict: "> 11", "trên 11 tuổi"
+  const loExcRx = /(?<![\d/.])(?:TREN|LON\s*HON|OVER|ABOVE|>)\s*(\d{1,2})(?:\s*(TUOI|T\b|YEARS?|YRS?))?(?![/.]\d)/g;
+  while ((mr = loExcRx.exec(f))) {
+    const endIdx = mr.index + mr[0].length;
+    if (isForbiddenAfter(endIdx)) continue;
+    const rawV = Number(mr[1]);
+    const hasUnit = Boolean(mr[2]);
+    if (!inAgeContext && !hasUnit && !/\b(?:TRE(?:\s*EM)?|TE\b|BE\b|CHILD|KID|NGUOI\s*LON|NL\b|ADULT|TUOI|AGE)\b/.test(f)) continue;
+    if (rawV >= 0 && rawV <= 24) {
+      const minAge = rawV + 1;
+      return { kind: classifyKind(minAge, null), minAge, maxAge: null, minInclusive: true, maxInclusive: false, rawMaxAge: null, isExtraBedHint };
+    }
+  }
+
+  // 8. Keyword-only bands
+  if (/\b(?:MOI\s*DO\s*TUOI|ALL\s*AGES|TAT\s*CA\s*DO\s*TUOI)\b/.test(f)) {
+    return { kind: 'all_ages', minAge: 0, maxAge: null, minInclusive: true, maxInclusive: false, rawMaxAge: null, isExtraBedHint };
+  }
+  if (/\b(?:EM\s*BE|SO\s*SINH|INFANT|BABY)\b/.test(f)) {
+    return { kind: 'infant', minAge: 0, maxAge: 1, minInclusive: true, maxInclusive: true, rawMaxAge: 1, isExtraBedHint };
+  }
+  if (/\b(?:NGUOI\s*LON|NL\s*THEM|NL\s*THU\s*3|ADULT|EXTRA\s*ADULT)\b/.test(f)) {
+    return { kind: 'adult', minAge: 12, maxAge: null, minInclusive: true, maxInclusive: false, rawMaxAge: null, isExtraBedHint };
+  }
+  return null;
 }
 
 const SEMANTIC_BLACKOUT_MARKER_RE = /(?:không\s+áp\s+dụng(?:\s+cho)?(?:\s+trong)?(?:\s+(?:giai\s+đoạn|các\s+đêm|các\s+ngày|đêm|dịp|kỳ|ngày|từ|lễ|tết))*|ngoại\s+trừ(?:\s+(?:giai\s+đoạn|các\s+đêm|các\s+ngày|dịp|ngày))?|loại\s+trừ(?:\s+(?:giai\s+đoạn|các\s+đêm|các\s+ngày|dịp|ngày))?|trừ\s+(?:giai\s+đoạn|các\s+đêm|các\s+ngày|dịp|ngày)|ngày\s+loại\s+trừ|giai\s+đoạn\s+loại\s+trừ|blackout(?:\s*dates?)?|stop[\s-]*sell|dừng\s+bán|ngưng\s+bán|except|excluding)\b/giu;
@@ -1818,27 +2183,17 @@ export function classifyProgramAllotmentNeed(programTitle = '', programKind = ''
   return /\b(?:CTKM|PROMOTION|PROMO|KHUYEN\s*MAI|COMMIT(?:\s*202\d)?|VOUCHER|TOP[\s-]*(?:ACCOUNT|ACC)|FLASH\s*SALE|UU\s*DAI\s*DAC\s*BIET)\b/.test(t);
 }
 
-export const ANGSANA_PROGRAM_TITLE_2027 = 'Hợp đồng 2027 — Angsana Hồ Tràm';
-export const DHAWA_PROGRAM_TITLE_2027 = 'Hợp đồng 2027 — Dhawa Hồ Tràm';
-
-function isAngsanaDhawaHotel(hotel) {
-  if (!hotel || typeof hotel !== 'object') return false;
-  if (String(hotel.gid || '').trim() === '876259639') return true;
-  const hay = normFold([hotel.hotelName, hotel.fullHotelName, hotel.tabName, hotel.id].filter(Boolean).join(' '));
-  return /\bANGSANA\b/.test(hay) && /\bDHAWA\b/.test(hay);
-}
-
-function parseMirrorCellMoney(cell) {
+function parseMirrorCellMoney(cell, minVal = 150000) {
   if (!cell) return null;
-  if (Number.isSafeInteger(cell.n) && cell.n >= 150000 && cell.n <= limit) return cell.n;
+  if (Number.isSafeInteger(cell.n) && cell.n >= minVal && cell.n <= limit) return cell.n;
   const raw = String(cell.t ?? cell.text ?? '').trim();
   if (!raw) return null;
   // Reject date strings before parsing money
   if (/^\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?$/.test(raw)) return null;
   const cleanM = raw.replace(/\s*(?:vnđ|vnd|đ|d)\s*$/i, '').trim();
-  if (/^\d{1,3}(?:[.,]\d{3})+$/.test(cleanM) || /^\d{6,9}$/.test(cleanM)) {
+  if (/^\d{1,3}(?:[.,]\d{3})+$/.test(cleanM) || /^\d{5,9}$/.test(cleanM)) {
     const n = Number(cleanM.replace(/[.,]/g, ''));
-    if (Number.isSafeInteger(n) && n >= 150000 && n <= limit) return n;
+    if (Number.isSafeInteger(n) && n >= minVal && n <= limit) return n;
   }
   return null;
 }
@@ -1861,11 +2216,10 @@ function extractMirrorBlocks(hotel) {
   return [];
 }
 
-function buildProgramPriceTableFromMirrorTable(tblBlk, progTitle, fallbackYear, stayWindows) {
+export function expandMirrorTableToVirtualGrid(tblBlk) {
   const rawRows = Array.isArray(tblBlk?.rows) ? tblBlk.rows : [];
-  if (rawRows.length < 2) return null;
+  if (!rawRows.length) return { grid: [], maxCols: 0, hr: 0, colHeaders: [] };
 
-  // Build logical 2D grid resolving colspan & rowspan
   const grid = [];
   let maxCols = 0;
   for (let r = 0; r < rawRows.length; r++) {
@@ -1874,15 +2228,16 @@ function buildProgramPriceTableFromMirrorTable(tblBlk, progTitle, fallbackYear, 
     for (const cell of (rawRows[r] || [])) {
       while (grid[r][colCursor]) colCursor++;
       const cIdx = Number.isInteger(cell?.c) ? Math.max(colCursor, cell.c) : colCursor;
-      const rs = Math.max(1, Number(cell?.rs || cell?.rowspan || 1) || 1);
-      const cs = Math.max(1, Number(cell?.cs || cell?.colspan || 1) || 1);
+      const rs = Math.max(1, Number(cell?.rs ?? cell?.rowSpan ?? cell?.rowspan ?? 1) || 1);
+      const cs = Math.max(1, Number(cell?.cs ?? cell?.colSpan ?? cell?.colspan ?? 1) || 1);
       for (let dr = 0; dr < rs; dr++) {
         if (!grid[r + dr]) grid[r + dr] = [];
         for (let dc = 0; dc < cs; dc++) {
           grid[r + dr][cIdx + dc] = {
             cell,
             isOrigin: dr === 0 && dc === 0,
-            isVertCont: dr > 0 && dc === 0
+            isVertCont: dr > 0 && dc === 0,
+            isHorizCont: dr === 0 && dc > 0
           };
         }
       }
@@ -1890,31 +2245,244 @@ function buildProgramPriceTableFromMirrorTable(tblBlk, progTitle, fallbackYear, 
       if (colCursor > maxCols) maxCols = colCursor;
     }
   }
-  if (maxCols < 2) return null;
 
-  // Determine header rows (rows before first room-price row)
-  let hr = Math.max(0, Number(tblBlk.hr ?? tblBlk.headerRows ?? 0) || 0);
-  if (hr <= 0 || hr >= rawRows.length) {
+  let hr = Math.max(0, Number(tblBlk?.hr ?? tblBlk?.headerRows ?? 0) || 0);
+  if (hr <= 0 || hr >= grid.length) {
     hr = 0;
     for (let r = 0; r < Math.min(4, grid.length); r++) {
-      const hasPrice = (grid[r] || []).slice(1).some(slot => slot && parseMirrorCellMoney(slot.cell) !== null);
+      const hasPrice = (grid[r] || []).slice(1).some(slot => slot && parseMirrorCellMoney(slot.cell, 50000) !== null);
       if (hasPrice) break;
       hr = r + 1;
     }
   }
-  if (hr <= 0 || hr >= grid.length) return null;
 
-  // Build per-column headers
   const colHeaders = [];
   for (let c = 0; c < maxCols; c++) {
     const parts = [];
     for (let r = 0; r < hr; r++) {
-      const txt = String(grid[r]?.[c]?.cell?.t ?? grid[r]?.[c]?.cell?.text ?? '').trim();
+      const txt = String(grid[r]?.[c]?.cell?.t ?? grid[r]?.[c]?.cell?.text ?? '').replace(/\s*\r?\n\s*/g, ' ').trim();
       if (txt && !parts.includes(txt)) parts.push(txt);
     }
     colHeaders.push(parts.join(' · '));
   }
 
+  return { grid, maxCols, hr, colHeaders };
+}
+
+const MIRROR_NON_ROOM_COL0_RE = /^(?:DOI\s*TUONG|LOAI\s*PHU\s*THU|PHAM\s*VI|TIEU\s*CHI|DICH\s*VU|LOAI\s*DICH\s*VU|BUA\s*AN|LOAI\s*BUA\s*AN|GOI\s*AN|HANG\s*MUC|MEAL|SERVICE|ITEM)\b/;
+const MIRROR_ADDON_HEADING_RE = /\b(?:BANG\s+GIA\s+(?:BUA\s+AN|AN\s+UONG|AM\s+THUC|BUFFET|TIEC\s+TOI|GALA|SPA|XE\s+DUA\s+DON|DICH\s+VU\s+(?:BO\s+SUNG|DAT\s+THEM|KHAC)|PHU\s+THU|TRE\s+EM)|BUA\s+AN\s+BO\s+SUNG|MEAL\s+RATES?)\b/;
+
+export function classifyMirrorTableOrientation(tblBlk, headingText = '') {
+  if (tblBlk?.tableOrientation && ['A', 'B', 'C', 'D'].includes(tblBlk.tableOrientation)) {
+    return tblBlk.tableOrientation;
+  }
+  const { grid, maxCols, hr, colHeaders } = expandMirrorTableToVirtualGrid(tblBlk);
+  if (maxCols < 2 || hr <= 0 || hr >= grid.length) return 'A';
+
+  const c0N = normFold(colHeaders[0] || '');
+  const joinedHdr = colHeaders.map(h => normFold(h)).join(' | ');
+  const hasStandardPolicySchema = /^(?:DOI\s*TUONG|LOAI\s*PHU\s*THU|PHAM\s*VI)\b/.test(c0N)
+    && /\b(?:DON\s*GIA|MUC\s*PHU\s*THU|SO\s*LUONG\s*TOI\s*DA|DON\s*VI|KHOAN\s*PHU\s*THU)\b/.test(joinedHdr);
+  if (hasStandardPolicySchema) return 'C';
+
+  const valCols = [];
+  for (let c = 1; c < maxCols; c++) {
+    const h = colHeaders[c] || '';
+    const hN = normFold(h);
+    if (!hN) continue;
+    if (/^(?:CHI\s*TIET|MO\s*TA|DETAIL|DESCRIPTION|NOI\s*DUNG|GHI\s*CHU|NOTE|DON\s*VI|UNIT|SO\s*KHACH|SUC\s*CHUA|NGAY\s*O)\b/.test(hN)) continue;
+    valCols.push({ c, label: h, norm: hN });
+  }
+  const nValCols = valCols.length;
+  if (nValCols === 0) return 'A';
+
+  let ageCount = 0;
+  let roomCount = 0;
+  let periodCount = 0;
+  for (const vc of valCols) {
+    if (parseAgeBandSpec(vc.label, { inAgeContext: true }) !== null) ageCount += 1;
+    if (ROOM_TIER_CUE_RE.test(vc.norm) && !/\b(?:MUA|KY\s+[A-Z0-9]|NGAY\s*THUONG|CUOI\s*TUAN|LE[\s/&-]*TET)\b/.test(vc.norm)) {
+      roomCount += 1;
+    }
+    if (
+      parseFlexibleDateSpans(vc.label, { fallbackYear: 2027 }).length > 0
+      || /\b(?:MUA|KY\s+[A-Z0-9]|NGAY\s*THUONG|CUOI\s*TUAN|LE[\s/&-]*TET|THAP\s*DIEM|CAO\s*DIEM|DINH\s*DIEM|GIA\s*THUONG|GIA\s*PHONG|WEEKDAY|WEEKEND|SEASON)\b/.test(vc.norm)
+    ) {
+      periodCount += 1;
+    }
+  }
+  const ageColRatio = ageCount / nValCols;
+  const roomColRatio = roomCount / nValCols;
+  const periodColRatio = periodCount / nValCols;
+
+  const headingNorm = normFold(headingText || '');
+  const isNonRoomHeading = MIRROR_ADDON_HEADING_RE.test(headingNorm);
+  const col0IsRoomType = /^(?:HANG\s*(?:PHONG|VILLA)|LOAI\s*(?:PHONG|VILLA)|(?:ROOM|VILLA)\s*(?:TYPE|CATEGORY))\b/.test(c0N);
+  const col0IsServiceOrTarget = MIRROR_NON_ROOM_COL0_RE.test(c0N);
+
+  if (
+    nValCols >= 2
+    && (ageColRatio >= 0.5 || (roomColRatio >= 0.6 && isNonRoomHeading))
+    && periodColRatio < 0.5
+    && (isNonRoomHeading || col0IsServiceOrTarget || !col0IsRoomType)
+  ) {
+    return 'D';
+  }
+
+  let bodyRowsCount = 0;
+  let col0PeriodHits = 0;
+  let bodyPricedRows = 0;
+  for (let r = hr; r < grid.length; r++) {
+    const firstTxt = String(grid[r]?.[0]?.cell?.t ?? grid[r]?.[0]?.cell?.text ?? '').trim();
+    if (!firstTxt) continue;
+    bodyRowsCount += 1;
+    const fN = normFold(firstTxt);
+    if (
+      parseFlexibleDateSpans(firstTxt, { fallbackYear: 2027 }).length > 0
+      || /\b(?:THAP\s*DIEM|CAO\s*DIEM|DINH\s*DIEM|LE[\s/&-]*TET|GIANG\s*SINH|NAM\s*MOI|MUA\s+(?:THAP|CAO|HE|DONG)|KY\s+[A-Z0-9]|NGAY\s*THUONG|CUOI\s*TUAN)\b/.test(fN)
+    ) {
+      col0PeriodHits += 1;
+    }
+    const rowHasPrice = valCols.some(vc => parseMirrorCellMoney(grid[r]?.[vc.c]?.cell, 150000) !== null);
+    if (rowHasPrice) bodyPricedRows += 1;
+  }
+  const col0IsPeriod = /^(?:THOI\s*GIAN|GIAI\s*DOAN|MUA\s*GIA|KY\s*GIA|NGAY\s*LUU\s*TRU|PERIOD|DATES?|SEASON)\b/.test(c0N)
+    || (bodyRowsCount > 0 && col0PeriodHits / bodyRowsCount >= 0.5);
+
+  if (col0IsPeriod && nValCols >= 1 && roomColRatio >= 0.6 && bodyPricedRows >= 2) {
+    return 'B';
+  }
+  return 'A';
+}
+
+export function extractStructuredMealsFromMirrorTable(tblBlk, headingText = '', fallbackYear = null, stayWindows = []) {
+  const { grid, maxCols, hr, colHeaders } = expandMirrorTableToVirtualGrid(tblBlk);
+  if (maxCols < 2 || hr <= 0 || hr >= grid.length) return [];
+
+  let detailCol = -1;
+  const targetCols = [];
+  for (let c = 1; c < maxCols; c++) {
+    const lbl = colHeaders[c] || '';
+    const hN = normFold(lbl);
+    if (!hN) continue;
+    if (detailCol < 0 && /^(?:CHI\s*TIET|MO\s*TA|DETAIL|DESCRIPTION|NOI\s*DUNG|BAO\s*GOM)\b/.test(hN)) {
+      detailCol = c;
+      continue;
+    }
+    if (/^(?:GHI\s*CHU|NOTE|DON\s*VI|UNIT)\b/.test(hN)) continue;
+    const ageBand = parseAgeBandSpec(lbl, { inAgeContext: true });
+    const roomScope = !ageBand && looksLikeRoomTierScope(lbl) ? lbl : null;
+    if (ageBand || roomScope || /\b(?:NGUOI\s*LON|TRE\s*EM|ADULT|CHILD|PAX|KHACH)\b/.test(hN)) {
+      targetCols.push({ c, label: lbl, ageBand, roomScope });
+    }
+  }
+  if (!targetCols.length) return [];
+
+  const headingNorm = normFold(headingText || '');
+  const mandatory = /\b(?:BAT\s*BUOC|COMPULSORY|MANDATORY)\b/.test(headingNorm)
+    && !/\b(?:BO\s*SUNG|TUY\s*CHON|DAT\s*THEM|OPTIONAL)\b/.test(headingNorm);
+  const headingSpans = parseFlexibleDateSpans(headingText || '', { fallbackYear, stayWindows })
+    .filter(sp => sp && !sp.conflict && sp.from && sp.to);
+
+  const out = [];
+  let lastService = '';
+  for (let r = hr; r < grid.length; r++) {
+    const rowSlots = grid[r] || [];
+    const svcRaw = String(rowSlots[0]?.cell?.t ?? rowSlots[0]?.cell?.text ?? '').replace(/\s*\r?\n\s*/g, ' ').trim();
+    const service = svcRaw || (rowSlots[0]?.isVertCont ? lastService : '');
+    if (svcRaw) lastService = svcRaw;
+    if (!service || /^(?:GHI\s*CHU|LUU\s*Y|DIEU\s*KIEN|TONG\s*CONG)\b/.test(normFold(service))) continue;
+
+    const detail = detailCol >= 0
+      ? String(rowSlots[detailCol]?.cell?.t ?? rowSlots[detailCol]?.cell?.text ?? '').replace(/\s*\r?\n\s*/g, ' ').trim()
+      : '';
+
+    for (const tc of targetCols) {
+      const slot = rowSlots[tc.c];
+      if (!slot || !slot.cell) continue;
+      const rawVal = String(slot.cell.t ?? slot.cell.text ?? '').replace(/\s*\r?\n\s*/g, ' ').trim();
+      if (!rawVal && slot.cell.n === undefined) continue;
+      const valNorm = normFold(rawVal);
+      let amount = null;
+      if (/^(?:MIEN\s*PHI|FREE|FOC|0\s*(?:VND|D)?)$/.test(valNorm)) {
+        amount = 0;
+      } else {
+        const parsedAmt = parseMirrorCellMoney(slot.cell, 50000);
+        if (parsedAmt !== null && parsedAmt <= 50000000) amount = parsedAmt;
+      }
+      const entry = {
+        service,
+        ...(detail ? { detail } : {}),
+        targetLabel: tc.label,
+        ...(tc.ageBand ? { ageBand: tc.ageBand } : {}),
+        ...(tc.roomScope ? { roomScope: tc.roomScope } : {}),
+        ...(amount !== null ? { amount } : {}),
+        ...(amount === null && rawVal ? { textPolicy: rawVal } : {}),
+        unit: 'VND/person/meal',
+        ...(headingSpans.length ? { dates: headingSpans.map(sp => ({ f: sp.from, t: sp.to })) } : {}),
+        mandatory
+      };
+      out.push(entry);
+    }
+  }
+  return out;
+}
+
+function buildProgramPriceTableFromMirrorTable(tblBlk, progTitle, fallbackYear, stayWindows) {
+  const { grid, maxCols, hr, colHeaders } = expandMirrorTableToVirtualGrid(tblBlk);
+  if (maxCols < 2 || hr <= 0 || hr >= grid.length) return null;
+
+  const orient = classifyMirrorTableOrientation(tblBlk, progTitle);
+  if (orient === 'C' || orient === 'D') return null;
+
+  const effStayWins = filterStayWindowsForProgramYear(stayWindows, fallbackYear);
+
+  // Orientation B (Transposed: Col 0 = Period/Dates, Col 1..K = Room Categories)
+  if (orient === 'B') {
+    const roomCols = [];
+    for (let c = 1; c < maxCols; c++) {
+      const lbl = colHeaders[c] || '';
+      if (!lbl || isNonRoomRowName(lbl) || isSurchargeColumn(lbl, null)) continue;
+      roomCols.push({ c, room: lbl });
+    }
+    if (!roomCols.length) return null;
+    const outRows = [];
+    for (const rc of roomCols) {
+      const villa = /\b(?:villa|biệt\s*thự|biet\s*thu|pool\s*villa)\b/iu.test(rc.room);
+      const unit = villa ? 'VND/villa/night' : 'VND/room/night';
+      const rates = [];
+      for (let r = hr; r < grid.length; r++) {
+        const periodLabel = String(grid[r]?.[0]?.cell?.t ?? grid[r]?.[0]?.cell?.text ?? '').replace(/\s*\r?\n\s*/g, ' ').trim();
+        if (!periodLabel || /^(?:GHI\s*CHU|LUU\s*Y|DIEU\s*KIEN|MO\s*TA)\b/.test(normFold(periodLabel))) continue;
+        const slot = grid[r]?.[rc.c];
+        if (!slot || (!slot.isOrigin && !slot.isVertCont)) continue;
+        const amt = parseMirrorCellMoney(slot.cell);
+        if (amt === null) continue;
+        const seedRate = {
+          amount: amt,
+          unit,
+          cellStatus: 'PRICE',
+          colLabel: periodLabel,
+          stayNightsRule: parseStayNightsRule(periodLabel),
+          period: { periods: [], blackouts: [], days: '', weekdayCodes: [] }
+        };
+        const resolvedP = resolveRatePeriodWithFallback(seedRate, fallbackYear, effStayWins, [], { clampToProgramYear: Boolean(fallbackYear) });
+        if (!resolvedP.periods.length && fallbackYear && !isDedicatedHolidayLabel(periodLabel)) {
+          resolvedP.periods = [{ from: `${fallbackYear}-01-01`, to: `${fallbackYear}-12-31`, conflict: false }];
+        }
+        rates.push({ ...seedRate, period: resolvedP });
+      }
+      if (!rates.length) continue;
+      outRows.push({
+        room: rc.room,
+        occupancy: defaultBedroomCountFromRoomName(rc.room) ? `${defaultBedroomCountFromRoomName(rc.room) * 2} NL` : '2 NL',
+        rates: applySiblingHolidayBlackoutsToPrepared(rates)
+      });
+    }
+    return outRows.length ? { tableOrientation: 'B', rows: outRows } : null;
+  }
+
+  // Orientation A (Standard: Col 0 = Room Categories, Col 1..K = Periods)
   let occCol = -1;
   let dayCol = -1;
   const rateCols = [];
@@ -1935,7 +2503,6 @@ function buildProgramPriceTableFromMirrorTable(tblBlk, progTitle, fallbackYear, 
   }
   if (!rateCols.length) return null;
 
-  const effStayWins = filterStayWindowsForProgramYear(stayWindows, fallbackYear);
   const rawOutRows = [];
   let lastRoomName = '';
   for (let r = hr; r < grid.length; r++) {
@@ -2028,32 +2595,12 @@ function programHasPricedRows(prog) {
   return false;
 }
 
-function classifyAngsanaDhawaTag(text, tables = []) {
-  const hay = normFold(text || '');
-  const hasAng = /\bANGSANA\b/.test(hay);
-  const hasDha = /\bDHAWA\b/.test(hay);
-  if (hasAng && !hasDha) return 'angsana';
-  if (hasDha && !hasAng) return 'dhawa';
-  const roomHay = normFold(
-    (tables || []).flatMap(t => (t?.rows || []).map(r => r?.room || '')).join(' ')
-  );
-  if (/\bDHAWA\b|\bSUPERIOR\b|\bDELUXE\b|\bCLASSIC\b|\bCHIC\b/.test(roomHay) && !/\b(?:SUITE|VILLA|RESIDENCE|ANGSANA)\b/.test(roomHay)) {
-    return 'dhawa';
-  }
-  if (/\b(?:ANGSANA|VILLA|SUITE|RESIDENCE)\b/.test(roomHay) && !/\bDHAWA\b/.test(roomHay)) {
-    return 'angsana';
-  }
-  return null;
-}
-
 function extractProgramsFromMirrorForRecovery(hotel, hotelStayWins) {
   const blocks = extractMirrorBlocks(hotel);
   if (!blocks.length) return [];
   const recovered = [];
   let currentHeading = '';
-  let currentTag = null;
   let inPolicySection = false;
-  const isAngDha = isAngsanaDhawaHotel(hotel);
 
   for (const blk of blocks) {
     if (!blk || typeof blk !== 'object') continue;
@@ -2067,17 +2614,30 @@ function extractProgramsFromMirrorForRecovery(hotel, hotelStayWins) {
       } else if (txt) {
         inPolicySection = false;
         currentHeading = txt;
-        if (isAngDha) {
-          const tag = classifyAngsanaDhawaTag(txt);
-          if (tag) currentTag = tag;
-        }
+      }
+      continue;
+    }
+    if (blk.type === 'text_block' && Array.isArray(blk.lines) && blk.lines.length) {
+      const firstLineTxt = blk.lines
+        .map(l => String(l?.t ?? l?.text ?? '').split(/\r?\n/)[0].trim())
+        .find(Boolean) || '';
+      const firstNorm = normFold(firstLineTxt).replace(/^(?:(?:[IVX]+|\d+)[.)]\s*|PHAN\s+\d+\s*[:–—-]\s*)/, '').trim();
+      if (
+        firstLineTxt
+        && firstLineTxt.length <= 140
+        && !isPolicyHeadingProgram({ title: firstLineTxt })
+        && !isNonRoomProgram({ title: firstLineTxt })
+        && /\b(?:HOP\s*DONG|CONTRACT|PROMO(?:TION)?|COMMIT(?:MENT)?|BANG\s*GIA|TARIFF|PACKAGE|COMBO|VOUCHER|TOP\s*ACCOUNT|TACTICAL|OFFER)\b/.test(firstNorm)
+      ) {
+        inPolicySection = false;
+        currentHeading = firstLineTxt;
       }
       continue;
     }
     if (blk.type !== 'table') continue;
     if (inPolicySection || blk.isRoomRateTable === false) continue;
     const firstColHdrNorm = normFold(String(blk.rows?.[0]?.[0]?.t ?? blk.rows?.[0]?.[0]?.text ?? ''));
-    if (/^(?:DOI\s*TUONG|LOAI\s*PHU\s*THU|PHAM\s*VI)\b/.test(firstColHdrNorm)) continue;
+    if (MIRROR_NON_ROOM_COL0_RE.test(firstColHdrNorm)) continue;
     const hdrRowCells = (blk.rows?.[0] || []).slice(1).map(c => String(c?.t ?? c?.text ?? '').trim()).filter(Boolean);
     const inlineProgCell = hdrRowCells.find(txt => {
       const n = normFold(txt);
@@ -2089,6 +2649,10 @@ function extractProgramsFromMirrorForRecovery(hotel, hotelStayWins) {
       : currentHeading;
     if (isNonRoomProgram({ title: effectiveHeading })) continue;
     if (isMismatchedBranchProgram(hotel, effectiveHeading)) continue;
+
+    const tblOrient = classifyMirrorTableOrientation(blk, effectiveHeading);
+    if (tblOrient === 'C' || tblOrient === 'D') continue;
+
     const headingYears = extractYearsFromText(effectiveHeading);
     const tblTextSample = (blk.rows || []).slice(0, 4).flatMap(rw => (rw || []).map(c => c?.t || '')).join(' ');
     const tblYears = extractYearsFromText(tblTextSample);
@@ -2096,7 +2660,7 @@ function extractProgramsFromMirrorForRecovery(hotel, hotelStayWins) {
     const has2027Plus = allYears.some(y => y >= 2027);
     const effNorm = normFold(effectiveHeading + ' ' + tblTextSample);
     const isCommitOrPromoBlock = /\b(?:COMMIT(?:MENT)?|PROMO(?:TION)?|KHUYEN\s*MAI|UU\s*DAI)\b/.test(effNorm);
-    if (!has2027Plus && !isAngDha && !isCommitOrPromoBlock) continue;
+    if (!has2027Plus && !isCommitOrPromoBlock) continue;
     const fallbackYear = headingYears.length === 1
       ? headingYears[0]
       : (tblYears.length === 1 ? tblYears[0] : (allYears.length ? Math.max(...allYears) : 2026));
@@ -2105,22 +2669,15 @@ function extractProgramsFromMirrorForRecovery(hotel, hotelStayWins) {
     const parsedTbl = buildProgramPriceTableFromMirrorTable(blk, effectiveHeading || `Hợp đồng ${fallbackYear}`, fallbackYear, stayWins);
     if (!parsedTbl || !parsedTbl.rows.length) continue;
 
-    const blockTag = isAngDha ? (currentTag || classifyAngsanaDhawaTag(effectiveHeading, [parsedTbl])) : null;
-    const title = isAngDha && blockTag === 'angsana'
-      ? ANGSANA_PROGRAM_TITLE_2027
-      : (isAngDha && blockTag === 'dhawa'
-        ? DHAWA_PROGRAM_TITLE_2027
-        : (effectiveHeading || `Hợp đồng ${fallbackYear}`));
-
-    // Merge consecutive tables belonging to the exact same recovered title/tag
-    const existing = recovered.find(p => (blockTag && p._v68SplitTag === blockTag) || (!blockTag && normFold(p.title) === normFold(title)));
+    const title = effectiveHeading || `Hợp đồng ${fallbackYear}`;
+    const existing = recovered.find(p => normFold(p.title) === normFold(title));
     if (existing) {
       existing.prices.push(parsedTbl);
     } else {
       recovered.push({
-        id: blockTag ? `v68-${blockTag}-ho-tram-2027` : `v68-recovered-${recovered.length + 1}-${fallbackYear}`,
+        id: `v68-recovered-${recovered.length + 1}-${fallbackYear}`,
         title,
-        kind: isAngDha ? 'contract' : inferProgramKindFromTitle(title),
+        kind: inferProgramKindFromTitle(title),
         prices: [parsedTbl],
         includes: [],
         offers: [],
@@ -2130,12 +2687,47 @@ function extractProgramsFromMirrorForRecovery(hotel, hotelStayWins) {
         notes: [],
         reviewLocks: [],
         quoteMode: 'reference_only',
-        _v68Recovered: true,
-        ...(blockTag ? { _v68SplitTag: blockTag } : {})
+        _v68Recovered: true
       });
     }
   }
   return recovered;
+}
+
+function extractOrientationDMealsFromMirror(hotel, hotelStayWins = []) {
+  const blocks = extractMirrorBlocks(hotel);
+  if (!blocks.length) return [];
+  const meals = [];
+  const seen = new Set();
+  let currentHeading = '';
+  let currentProgramBanner = '';
+
+  for (const blk of blocks) {
+    if (!blk || typeof blk !== 'object') continue;
+    if (blk.type === 'program_banner') {
+      const txt = String(blk.text || '').trim();
+      currentHeading = txt;
+      if (!isNonRoomProgram({ title: txt })) currentProgramBanner = txt;
+      continue;
+    }
+    if (blk.type === 'section_header') {
+      currentHeading = String(blk.text || '').trim();
+      continue;
+    }
+    if (blk.type !== 'table') continue;
+    const orient = classifyMirrorTableOrientation(blk, currentHeading);
+    if (orient !== 'D') continue;
+    const hYears = extractYearsFromText(`${currentHeading} ${currentProgramBanner}`);
+    const defYear = hYears.length === 1 ? hYears[0] : null;
+    const extracted = extractStructuredMealsFromMirrorTable(blk, currentHeading, defYear, hotelStayWins);
+    for (const m of extracted) {
+      const k = `${normFold(m.service)}|${normFold(m.targetLabel)}|${m.amount ?? normFold(m.textPolicy || '')}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      meals.push(m);
+    }
+  }
+  return meals;
 }
 
 const ROOM_TIER_CUE_RE = /\b(?:SUITE|DELUXE|SUPERIOR|STANDARD|CLASSIC|STUDIO|VILLA|VILLAS|BUNGALOW|RESIDENCE|PENTHOUSE|CLUB|EXECUTIVE|PREMIER|FAMILY|GRAND|JUNIOR|ROYAL|SIGNATURE|OCEAN|GARDEN|BEACHFRONT|LAGOON|POOL|MOUNTAIN|RIVER|CITY|SEA|CORNER|CONNECTING|PANORAMIC|LOFT|DUPLEX|CABANA|COTTAGE|CHALET|PAVILION|APARTMENT|CAN\s*HO|BIET\s*THU|PHONG\s*NGU|\d+\s*(?:BR|PN|BEDROOM|BEDROOMS))\b/;
@@ -2409,7 +3001,34 @@ function applyModel04ProgramHeals(programs, hotelStayWins = []) {
       }));
     }
 
-    // QĐ04 5-column child & holiday surcharge extraction into structured childRules & mandatoryFees
+    // QĐ04 / v670 child & holiday surcharge extraction into structured childRules & mandatoryFees
+    // 1. Prefer v670 structuredChildren[] when present
+    if (!Array.isArray(p.childRules) && !p.childFee?.bands && Array.isArray(p.structuredChildren) && p.structuredChildren.length) {
+      const fromStruct = [];
+      for (const sc of p.structuredChildren) {
+        if (!sc || !sc.ageBand || !Number.isSafeInteger(sc.amount) || sc.amount < 0 || sc.amount > limit) continue;
+        const ab = sc.ageBand;
+        if (!Number.isInteger(ab.minAge) || ab.minAge < 0 || ab.minAge > 17) continue;
+        const maxAge = ab.maxAge == null ? 17 : Math.min(17, Number(ab.maxAge));
+        if (!Number.isInteger(maxAge) || maxAge < ab.minAge) continue;
+        if (!fromStruct.some(b => b.minAge === ab.minAge && b.maxAge === maxAge && b.amount === sc.amount)) {
+          fromStruct.push({
+            minAge: ab.minAge,
+            maxAge,
+            amount: sc.amount,
+            unit: 'VND/child/night',
+            ...(sc.isExtraBed ? { isExtraBed: true } : {}),
+            note: sc.note || ''
+          });
+        }
+      }
+      if (fromStruct.length) {
+        fromStruct.sort((a, b) => a.minAge - b.minAge || a.maxAge - b.maxAge);
+        p.childRules = fromStruct;
+        changed = true;
+      }
+    }
+
     const childLines = [
       ...(Array.isArray(p.children) ? p.children : []),
       ...(Array.isArray(p.surcharges) ? p.surcharges : [])
@@ -2431,22 +3050,11 @@ function applyModel04ProgramHeals(programs, hotelStayWins = []) {
         if (/\b(?:THU\s*HAI|THU\s*2|BE\s*THU\s*2|TRE\s*THU\s*2|GALA|TIEC\s*TOI)\b/.test(`${subjN} ${itemN}`)) continue;
         if (/\b(?:LIEN\s*HE|TBA|CHUA\s*CONG\s*BO)\b/.test(normFold(priceRaw))) continue;
 
-        let minAge = null, maxAge = null;
-        const mRange = /(?:TU\s*)?(\d{1,2})\s*(?:[-–—]|DEN|TO)\s*(?:(DUOI|<)\s*)?(\d{1,2})\s*TUOI/.exec(subjN);
-        const mUnder = /(?:DUOI|NHO\s*HON|<)\s*(\d{1,2})\s*TUOI/.exec(subjN);
-        const mFrom = /(?:TU|>=|FROM)\s*(\d{1,2})\s*TUOI/.exec(subjN);
-        if (mRange) {
-          const a = Number(mRange[1]), b = Number(mRange[3]);
-          const hi = mRange[2] ? b - 1 : b;
-          if (a >= 0 && hi >= a && hi <= 17) { minAge = a; maxAge = hi; }
-        } else if (mUnder) {
-          const u = Number(mUnder[1]);
-          if (u >= 1 && u <= 18) { minAge = 0; maxAge = u - 1; }
-        } else if (mFrom) {
-          const lo = Number(mFrom[1]);
-          if (lo >= 10 && lo <= 17) { minAge = lo; maxAge = 17; }
-        }
-        if (minAge === null || maxAge === null) continue;
+        const bandSpec = parseAgeBandSpec(subj, { inAgeContext: true });
+        if (!bandSpec || bandSpec.kind === 'height_band' || !Number.isInteger(bandSpec.minAge)) continue;
+        const minAge = bandSpec.minAge;
+        const maxAge = bandSpec.maxAge == null ? 17 : Math.min(17, bandSpec.maxAge);
+        if (minAge < 0 || minAge > 17 || maxAge < minAge) continue;
         if (minAge < 12 && !isChildUnit) continue;
         if (minAge < 12 && /\b(?:GIUONG\s*PHU|EXTRA\s*BED)\b/.test(itemN)) continue;
 
@@ -2457,7 +3065,7 @@ function applyModel04ProgramHeals(programs, hotelStayWins = []) {
         else if (priceClean) amt = Number(priceClean);
         if (amt === null || !Number.isSafeInteger(amt) || amt < 0 || amt > limit) continue;
         const isExtraBed = minAge >= 12 && /\b(?:GIUONG\s*PHU|EXTRA\s*BED|GIUONG\s*\/\s*DEM)\b/.test(`${itemN} ${unitN}`);
-        if (!derivedBands.some(b => b.minAge === minAge && b.maxAge === maxAge)) {
+        if (!derivedBands.some(b => b.minAge === minAge && b.maxAge === maxAge && b.amount === amt)) {
           derivedBands.push({
             minAge,
             maxAge,
@@ -2469,30 +3077,75 @@ function applyModel04ProgramHeals(programs, hotelStayWins = []) {
         }
       }
       if (derivedBands.length) {
+        // Keep exact mathematical boundaries even when adjacent bands overlap (e.g. <=6 & 6-11):
+        // Fail-Closed strictly at the overlapping boundary age in evaluateChildSurcharges/quoteStay!
         derivedBands.sort((a, b) => a.minAge - b.minAge || a.maxAge - b.maxAge);
-        let overlap = false;
-        for (let i = 1; i < derivedBands.length; i++) {
-          if (derivedBands[i].minAge <= derivedBands[i - 1].maxAge) { overlap = true; break; }
-        }
-        if (!overlap) {
-          p.childRules = derivedBands;
-          changed = true;
-        }
+        p.childRules = derivedBands;
+        changed = true;
       }
     }
 
+    // 2. Prefer v670 structuredSurcharges[] when present (avoids double-counting flat surcharges[])
+    if ((!Array.isArray(p.mandatoryFees) || !p.mandatoryFees.length) && Array.isArray(p.structuredSurcharges) && p.structuredSurcharges.length) {
+      const derivedFromV670 = [];
+      const seenFeeKey = new Set();
+      for (const ss of p.structuredSurcharges) {
+        if (!ss || ss.ageBand || ss.mandatory === false) continue;
+        if (!integer(ss.amount, 10000, limit)) continue;
+        const feeUnit = ss.unit || 'VND/room/night';
+        if (!['VND/room/night', 'VND/villa/night', 'VND/bedroom/night'].includes(feeUnit)) continue;
+        const rawDates = Array.isArray(ss.dates) ? ss.dates : [];
+        const dates = [];
+        for (const sp of rawDates) {
+          const fIso = sp?.f ?? sp?.from;
+          const tIso = sp?.t ?? sp?.to ?? fIso;
+          const t0 = stamp(fIso), t1 = stamp(tIso);
+          if (t0 === null || t1 === null || t1 < t0 || (t1 - t0) / DAY > 31) continue;
+          for (let t = t0; t <= t1; t += DAY) dates.push(iso(t));
+        }
+        const uniqDates = [...new Set(dates)];
+        if (!uniqDates.length) continue;
+        const roomScope = ss.roomScope || extractRoomTierScopeFromText(ss.item || '', progRoomNames) || extractRoomTierScopeFromText(ss.target || '', progRoomNames) || null;
+        const noteN = normFold(ss.note || '');
+        let feeMarket = null;
+        if (/\b(?:CHI\s*AP\s*DUNG\s*(?:THI\s*TRUONG\s*)?NOI\s*DIA|RIENG\s*NOI\s*DIA|DOMESTIC\s*ONLY)\b/.test(noteN)) feeMarket = 'domestic';
+        else if (/\b(?:CHI\s*AP\s*DUNG\s*(?:THI\s*TRUONG\s*)?(?:INBOUND|QUOC\s*TE)|RIENG\s*(?:INBOUND|QUOC\s*TE)|INBOUND\s*ONLY)\b/.test(noteN)) feeMarket = 'inbound';
+        const fk = `${uniqDates.join(',')}|${ss.amount}|${feeUnit}|${feeMarket || ''}|${roomScope || ''}`;
+        if (seenFeeKey.has(fk)) continue;
+        seenFeeKey.add(fk);
+        derivedFromV670.push({
+          label: `Phụ thu Lễ/Tết (${ss.item || ss.target || 'Cao điểm'})`,
+          dates: uniqDates,
+          amount: ss.amount,
+          unit: feeUnit,
+          ...(ss.minNights ? { minNights: ss.minNights } : {}),
+          ...(ss.dateSource ? { dateSource: ss.dateSource } : {}),
+          ...(feeMarket ? { market: feeMarket } : {}),
+          ...(roomScope ? { roomScope } : {})
+        });
+      }
+      if (derivedFromV670.length) {
+        p.mandatoryFees = derivedFromV670;
+        changed = true;
+      }
+    }
+
+    // 3. T=0 Web Self-Heal for v660 flat surcharges[] with Table-Level Shared Date Inheritance (3 Tiers)
     const surLines = (Array.isArray(p.surcharges) ? p.surcharges : [])
       .map(x => String(typeof x === 'string' ? x : (x?.text || '')).trim()).filter(Boolean);
     if ((!Array.isArray(p.mandatoryFees) || !p.mandatoryFees.length) && surLines.length) {
-      const derivedFees = [];
-      const seenFeeKey = new Set();
+      const parsed5Rows = [];
       for (const ln of surLines) {
         const row5 = parse5ColSurchargeRowLine(ln);
-        if (!row5) continue;
-        const { subj, item, priceRaw, unitRaw, noteRaw } = row5;
+        if (row5) parsed5Rows.push(row5);
+      }
+      const inheritedRows = applySharedDateInheritanceTo5ColRows(parsed5Rows, progRoomNames, { fallbackYear: defYear, stayWindows: hotelStayWins });
+      const derivedFees = [];
+      const seenFeeKey = new Set();
+      for (const r5 of inheritedRows) {
+        const { subj, item, priceRaw, unitRaw, noteRaw, resolvedSpans, dateSource, minNights } = r5;
         const allN = normFold(`${subj} ${item} ${unitRaw} ${noteRaw}`);
-        const isTbaLine = /\b(?:CHUA\s*CONG\s*BO|THONG\s*BAO\s*SAU|CAP\s*NHAP?\s*SAU|CHUA\s*CO\s*LICH|LIEN\s*HE|TBA)\b/.test(allN);
-        if (isTbaLine) continue;
+        if (/\b(?:CHUA\s*CONG\s*BO|THONG\s*BAO\s*SAU|CAP\s*NHAP?\s*SAU|CHUA\s*CO\s*LICH|LIEN\s*HE|TBA)\b/.test(allN)) continue;
         if (/\b(?:TRE\s*EM|TRE\s*DUOI|DUOI\s*\d+\s*TUOI|\d+\s*[-–—]\s*(?:(?:DUOI|<)\s*)?\d+\s*TUOI|TU\s*\d+\s*TUOI|GIUONG\s*PHU|EXTRA\s*BED|GALA|TIEC\s*TOI)\b/.test(allN)) continue;
         const unitN = normFold(unitRaw);
         let feeUnit = null;
@@ -2506,12 +3159,10 @@ function applyModel04ProgramHeals(programs, hotelStayWins = []) {
         const amt = Number(priceClean);
         if (!integer(amt, 10000, limit)) continue;
 
-        const dateSpans = parseFlexibleDateSpans(`${item} ${noteRaw}`, { fallbackYear: defYear, stayWindows: hotelStayWins })
-          .filter(sp => sp && !sp.conflict && sp.from && sp.to);
-        if (!dateSpans.length) continue;
+        if (!Array.isArray(resolvedSpans) || !resolvedSpans.length) continue;
 
         const dates = [];
-        for (const sp of dateSpans) {
+        for (const sp of resolvedSpans) {
           const t0 = stamp(sp.from), t1 = stamp(sp.to);
           if (t0 === null || t1 === null || t1 < t0 || (t1 - t0) / DAY > 31) continue;
           for (let t = t0; t <= t1; t += DAY) dates.push(iso(t));
@@ -2534,6 +3185,9 @@ function applyModel04ProgramHeals(programs, hotelStayWins = []) {
           dates: uniqDates,
           amount: amt,
           unit: feeUnit,
+          ...(dateSource ? { dateSource } : {}),
+          ...(minNights ? { minNights } : {}),
+          ...(noteRaw ? { note: noteRaw } : {}),
           ...(feeMarket ? { market: feeMarket } : {}),
           ...(roomScope ? { roomScope } : {})
         });
@@ -2548,6 +3202,95 @@ function applyModel04ProgramHeals(programs, hotelStayWins = []) {
   return { programs: next, changed };
 }
 
+const NO_INHERIT_DATE_GUARD_RE = /\b(?:CHUA\s*CONG\s*BO|THONG\s*BAO\s*SAU|CAP\s*NHAP?\s*SAU|CHUA\s*CO\s*LICH|LIEN\s*HE(?:\s*SALES)?|TBA|TRE\s*EM|TRE\s*DUOI|DUOI\s*\d+\s*TUOI|\d+\s*[-–—]\s*(?:(?:DUOI|<)\s*)?\d+\s*TUOI|TU\s*\d+\s*TUOI|GIUONG\s*PHU|EXTRA\s*BED|EX+E*TRABED|CUOI\s*TUAN|WEEKEND|T6\s*[-–—,&/]\s*T7|THU\s*6\s*[-–—,&/]\s*THU\s*7|NHAN\s*PHONG\s*SOM|EARLY\s*CHECK[\s-]*IN|TRA\s*PHONG\s*MUON|LATE\s*CHECK[\s-]*OUT|NANG\s*HANG|UPGRADE|THU\s*CUNG|PET|DUA\s*DON|TRANSFER|SAN\s*BAY|SPA|MASSAGE|TUY\s*CHON|OPTIONAL|KHONG\s*BAT\s*BUOC)\b/;
+const T3_DATE_ELIGIBLE_RE = /\b(?:LE[\s/&-]*TET|NGAY\s*LE|CAO\s*DIEM|DINH\s*DIEM|PHAO\s*HOA|DIFF|PEAK|HOLIDAY|FESTIVE|TET\s*DUONG|TET\s*AM|NOEL|GIANG\s*SINH|GIAO\s*THUA|NAM\s*MOI)\b/;
+
+function applySharedDateInheritanceTo5ColRows(rows5 = [], knownRooms = [], parseOpts = {}) {
+  if (!Array.isArray(rows5) || !rows5.length) return [];
+  const enriched = [];
+  let lastHolidayGroupKey = '';
+
+  for (const r5 of rows5) {
+    const subj = String(r5.subj || '').trim();
+    const item = String(r5.item || '').trim();
+    const priceRaw = String(r5.priceRaw || '').trim();
+    const unitRaw = String(r5.unitRaw || '').trim();
+    const noteRaw = String(r5.noteRaw || '').trim();
+    const fullFold = normFold(`${subj} ${item} ${priceRaw} ${unitRaw} ${noteRaw}`);
+    const blockedByGuard = NO_INHERIT_DATE_GUARD_RE.test(fullFold);
+    const ownSpans = parseFlexibleDateSpans(`${item} ${noteRaw}`, parseOpts)
+      .filter(sp => sp && !sp.conflict && sp.from && sp.to);
+    const minNightsRule = parseStayNightsRule(`${item} ${noteRaw}`);
+    const minNights = minNightsRule?.kind === 'min' ? minNightsRule.minNights : null;
+
+    let groupKey = normFold(subj).replace(/\s+/g, ' ').trim();
+    if (groupKey && !blockedByGuard && (ownSpans.length > 0 || T3_DATE_ELIGIBLE_RE.test(groupKey))) {
+      lastHolidayGroupKey = groupKey;
+    } else if (!groupKey && !blockedByGuard && lastHolidayGroupKey) {
+      groupKey = lastHolidayGroupKey;
+    }
+
+    const spanSig = ownSpans.length
+      ? ownSpans.map(sp => `${sp.from}..${sp.to}`).sort().join('|')
+      : '';
+    enriched.push({
+      ...r5,
+      subj,
+      item,
+      priceRaw,
+      unitRaw,
+      noteRaw,
+      fullFold,
+      blockedByGuard,
+      ownSpans,
+      spanSig,
+      groupKey,
+      minNights
+    });
+  }
+
+  // Tier 2: unique span set per groupKey
+  const groupSpanMap = new Map();
+  for (const row of enriched) {
+    if (!row.groupKey || !row.ownSpans.length || row.blockedByGuard) continue;
+    if (!groupSpanMap.has(row.groupKey)) groupSpanMap.set(row.groupKey, new Map());
+    groupSpanMap.get(row.groupKey).set(row.spanSig, row.ownSpans);
+  }
+  const uniqueGroupSpans = new Map();
+  for (const [gk, sigMap] of groupSpanMap.entries()) {
+    if (sigMap.size === 1) {
+      uniqueGroupSpans.set(gk, [...sigMap.values()][0]);
+    }
+  }
+
+  // Tier 3: unique span set across the entire surcharge table
+  const tableSigMap = new Map();
+  for (const row of enriched) {
+    if (!row.ownSpans.length || row.blockedByGuard) continue;
+    tableSigMap.set(row.spanSig, row.ownSpans);
+  }
+  const uniqueTableSpans = tableSigMap.size === 1 ? [...tableSigMap.values()][0] : null;
+
+  return enriched.map(row => {
+    if (row.ownSpans.length > 0) {
+      return { ...row, resolvedSpans: row.ownSpans, dateSource: 'row' };
+    }
+    if (row.blockedByGuard) {
+      return { ...row, resolvedSpans: [], dateSource: null };
+    }
+    if (row.groupKey && uniqueGroupSpans.has(row.groupKey)) {
+      return { ...row, resolvedSpans: uniqueGroupSpans.get(row.groupKey), dateSource: 'group_shared' };
+    }
+    const isT3Eligible = T3_DATE_ELIGIBLE_RE.test(row.fullFold)
+      || looksLikeRoomTierScope(row.item, knownRooms)
+      || looksLikeRoomTierScope(row.subj, knownRooms);
+    if (uniqueTableSpans && isT3Eligible) {
+      return { ...row, resolvedSpans: uniqueTableSpans, dateSource: 'table_shared' };
+    }
+    return { ...row, resolvedSpans: [], dateSource: null };
+  });
+}
+
 export function healHotelProgramsV68(hotel) {
   if (!hotel || typeof hotel !== 'object') return hotel;
   if (isIgnoredHiddenHotelTab(hotel)) {
@@ -2555,164 +3298,136 @@ export function healHotelProgramsV68(hotel) {
   }
   const origProgs = Array.isArray(hotel.programs) ? hotel.programs : [];
   const hotelStayWins = extractExplicitWindows(String(hotel.stayPeriod || '') + '\n' + String(hotel.bookingPeriod || ''));
-  const isAngDha = isAngsanaDhawaHotel(hotel);
   const hasMirror = extractMirrorBlocks(hotel).length > 0;
   const hasMismatchedBranch = origProgs.some(p => isMismatchedBranchProgram(hotel, p?.title || p?.label || ''));
-  const hasPolicyOrHiddenProg = origProgs.some(p => isPolicyHeadingProgram(p) || isIgnoredHiddenHotelTab(p));
+  const hasPolicyOrHiddenProg = origProgs.some(p => (p?.kind !== 'addon_service' && isPolicyHeadingProgram(p)) || isIgnoredHiddenHotelTab(p));
 
   const m04Heal = applyModel04ProgramHeals(origProgs, hotelStayWins);
   const baseProgs = m04Heal.changed ? m04Heal.programs : origProgs;
 
-  // Quick bypass if neither Angsana/Dhawa, sheetMirror recovery, branch mismatch, nor policy/hidden cleanup is applicable
-  if (!isAngDha && !hasMirror && !hasMismatchedBranch && !hasPolicyOrHiddenProg) {
+  // Quick bypass if neither sheetMirror recovery, branch mismatch, nor policy/hidden cleanup is applicable
+  if (!hasMirror && !hasMismatchedBranch && !hasPolicyOrHiddenProg) {
     return m04Heal.changed ? { ...hotel, programs: baseProgs } : hotel;
   }
 
   const isPlaceholderProgram = (p) => !programHasPricedRows(p) && /HOI SALES|CONTACT/i.test(normFold(p?.title || p?.label || ''));
 
   let nextProgs = baseProgs
-    .filter(p => !isMismatchedBranchProgram(hotel, p?.title || p?.label || '') && !isPolicyHeadingProgram(p) && !isIgnoredHiddenHotelTab(p))
+    .filter(p => !isMismatchedBranchProgram(hotel, p?.title || p?.label || '') && (p?.kind === 'addon_service' || !isPolicyHeadingProgram(p)) && !isIgnoredHiddenHotelTab(p))
     .map(p => ({ ...p }));
   let changed = m04Heal.changed || nextProgs.length !== origProgs.length;
 
-  // 1. Angsana & Dhawa Hồ Tràm: guarantee 2 distinct canonical programs (strictly idempotent!)
-  if (isAngDha) {
-    const priced = nextProgs.filter(p => programHasPricedRows(p));
-    const nonPlaceholderOther = nextProgs.filter(p => !programHasPricedRows(p) && !isPlaceholderProgram(p));
-
-    const splitOut = [];
-    const seenTags = new Set();
-
-    const pushSplitProg = (tag, baseProg, tables) => {
-      if (!tables.length) return;
-      const canonTitle = tag === 'angsana' ? ANGSANA_PROGRAM_TITLE_2027 : DHAWA_PROGRAM_TITLE_2027;
-      if (seenTags.has(tag)) {
-        const target = splitOut.find(x => x._v68SplitTag === tag);
-        if (target) {
-          // Only append tables whose rooms are not already present (idempotency guard)
-          const existRoomKeys = new Set(target.prices.flatMap(t => (t?.rows || []).map(r => normalizeRoomKey(r?.room))));
-          for (const tbl of tables) {
-            const freshRows = (tbl?.rows || []).filter(r => !existRoomKeys.has(normalizeRoomKey(r?.room)));
-            if (freshRows.length) {
-              target.prices.push({ ...tbl, rows: freshRows });
-              for (const r of freshRows) existRoomKeys.add(normalizeRoomKey(r?.room));
-            }
-          }
-        }
-        return;
-      }
-      seenTags.add(tag);
-      if (baseProg.title !== canonTitle || baseProg._v68SplitTag !== tag) changed = true;
-      splitOut.push({
-        ...baseProg,
-        id: baseProg.id && !/^v68-/.test(String(baseProg.id)) ? `${baseProg.id}-${tag}` : `v68-${tag}-ho-tram-2027`,
-        title: canonTitle,
-        kind: baseProg.kind && baseProg.kind !== 'other' ? baseProg.kind : 'contract',
-        prices: tables,
-        _v68SplitTag: tag
-      });
-    };
-
-    for (const p of priced) {
-      const explicitTag = p._v68SplitTag || classifyAngsanaDhawaTag(p.title || p.label || '', p.prices || []);
-      if (explicitTag === 'angsana' || explicitTag === 'dhawa') {
-        // Check if this single program actually contains BOTH Angsana and Dhawa tables/rows
-        const tblTags = (p.prices || []).map(t => classifyAngsanaDhawaTag('', [t]));
-        const hasBothTbls = tblTags.includes('angsana') && tblTags.includes('dhawa');
-        if (!hasBothTbls) {
-          pushSplitProg(explicitTag, p, p.prices || []);
-          continue;
-        }
-      }
-      // Split combined program by table or row classification
-      const angTbls = [];
-      const dhaTbls = [];
-      for (const tbl of (p.prices || [])) {
-        const tTag = classifyAngsanaDhawaTag(tbl?.title || tbl?.label || '', [tbl]);
-        if (tTag === 'angsana') {
-          angTbls.push(tbl);
-        } else if (tTag === 'dhawa') {
-          dhaTbls.push(tbl);
-        } else {
-          const angRows = [];
-          const dhaRows = [];
-          for (const rw of (tbl?.rows || [])) {
-            const rTag = classifyAngsanaDhawaTag(rw?.room || '', [{ rows: [rw] }]);
-            if (rTag === 'dhawa') dhaRows.push(rw);
-            else angRows.push(rw);
-          }
-          if (angRows.length) angTbls.push({ ...tbl, rows: angRows });
-          if (dhaRows.length) dhaTbls.push({ ...tbl, rows: dhaRows });
-        }
-      }
-      if (angTbls.length && dhaTbls.length) {
-        changed = true;
-        pushSplitProg('angsana', p, angTbls);
-        pushSplitProg('dhawa', p, dhaTbls);
-      } else if (angTbls.length) {
-        pushSplitProg('angsana', p, angTbls);
-      } else if (dhaTbls.length) {
-        pushSplitProg('dhawa', p, dhaTbls);
-      } else {
-        splitOut.push(p);
-      }
-    }
-
-    // If Angsana or Dhawa is still missing, recover from sheetMirror!
-    if (hasMirror && (!seenTags.has('angsana') || !seenTags.has('dhawa'))) {
-      const mirrorProgs = extractProgramsFromMirrorForRecovery(hotel, hotelStayWins);
-      for (const mp of mirrorProgs) {
-        const mTag = mp._v68SplitTag || classifyAngsanaDhawaTag(mp.title, mp.prices);
-        if (mTag && !seenTags.has(mTag)) {
-          changed = true;
-          pushSplitProg(mTag, mp, mp.prices);
-        }
-      }
-    }
-
-    if (splitOut.length) {
-      // Order consistently: Angsana first, then Dhawa, then any non-placeholder extra programs
-      splitOut.sort((a, b) => {
-        const r = x => x._v68SplitTag === 'angsana' ? 0 : (x._v68SplitTag === 'dhawa' ? 1 : 2);
-        return r(a) - r(b);
-      });
-      nextProgs = [...splitOut, ...nonPlaceholderOther];
-    }
-  } else if (hasMirror) {
-    // 2. General 2027 SheetMirror Recovery Hook (e.g. Brics Boutique Đà Lạt rows 49-52 Hợp đồng 2027)
+  if (hasMirror) {
+    // 1. Universal SheetMirror Recovery & Disjoint Multi-Sub-Brand Partition (0% hardcode hotel names/gids!)
     const mirrorProgs = extractProgramsFromMirrorForRecovery(hotel, hotelStayWins);
-    for (const mp of mirrorProgs) {
-      const mpTitleNorm = normFold(mp.title);
-      const mpYears = extractYearsFromText(mp.title);
-      const mpRoomSigs = new Set(
-        mp.prices.flatMap(t => (t?.rows || []).flatMap(r =>
-          (r?.rates || []).map(rt => `${normalizeRoomKey(r.room)}|${rt.amount}`)
-        ))
+    const pricedExisting = nextProgs.filter(p => programHasPricedRows(p));
+
+    // Universal Disjoint Room-Set Partition: when 1 legacy fused program combines >= 2 disjoint sub-brand banners in sheetMirror
+    let didDisjointPartition = false;
+    if (mirrorProgs.length >= 2 && pricedExisting.length === 1) {
+      const ep = pricedExisting[0];
+      const epRoomKeys = new Set(
+        (ep.prices || []).flatMap(t => (t?.rows || []).map(r => normalizeRoomKey(r?.room)).filter(Boolean))
       );
-      const alreadyExists = nextProgs.some((ep) => {
-        if (!programHasPricedRows(ep)) return false;
-        const epTitleNorm = normFold(ep.title || ep.label || '');
-        if (epTitleNorm === mpTitleNorm) return true;
-        const epYears = extractYearsFromText(ep.title || ep.label || '');
-        const sameYear = (mpYears.length > 0 && mpYears.some(y => epYears.includes(y)))
-          || mpYears.length === 0
-          || epYears.length === 0;
-        if (!sameYear) return false;
-        const epRoomSigs = new Set(
-          (ep.prices || []).flatMap(t => (t?.rows || []).flatMap(r =>
+      const mpRoomSets = mirrorProgs.map(mp => new Set(
+        (mp.prices || []).flatMap(t => (t?.rows || []).map(r => normalizeRoomKey(r?.room)).filter(Boolean))
+      ));
+      const allNonEmpty = mpRoomSets.every(s => s.size > 0);
+      let mutuallyDisjoint = allNonEmpty;
+      if (mutuallyDisjoint) {
+        const unionCheck = new Set();
+        for (const s of mpRoomSets) {
+          for (const rk of s) {
+            if (unionCheck.has(rk)) { mutuallyDisjoint = false; break; }
+            unionCheck.add(rk);
+          }
+          if (!mutuallyDisjoint) break;
+        }
+      }
+      const coveredPartitions = mpRoomSets.filter(s => [...s].some(rk => epRoomKeys.has(rk))).length;
+      if (mutuallyDisjoint && coveredPartitions >= 2) {
+        const nonPlaceholderOther = nextProgs.filter(p => p !== ep && !isPlaceholderProgram(p));
+        const splitProgs = mirrorProgs.map((mp, idx) => ({
+          ...mp,
+          id: ep.id ? `${ep.id}-part-${idx + 1}` : mp.id,
+          includes: mp.includes?.length ? mp.includes : (ep.includes || []),
+          children: mp.children?.length ? mp.children : (ep.children || []),
+          surcharges: mp.surcharges?.length ? mp.surcharges : (ep.surcharges || []),
+          conditions: mp.conditions?.length ? mp.conditions : (ep.conditions || []),
+          notes: mp.notes?.length ? mp.notes : (ep.notes || []),
+          quoteMode: ep.quoteMode || mp.quoteMode
+        }));
+        nextProgs = [...splitProgs, ...nonPlaceholderOther];
+        changed = true;
+        didDisjointPartition = true;
+      }
+    }
+
+    if (!didDisjointPartition) {
+      for (const mp of mirrorProgs) {
+        const mpTitleNorm = normFold(mp.title);
+        const mpYears = extractYearsFromText(mp.title);
+        const mpRoomSigs = new Set(
+          mp.prices.flatMap(t => (t?.rows || []).flatMap(r =>
             (r?.rates || []).map(rt => `${normalizeRoomKey(r.room)}|${rt.amount}`)
           ))
         );
-        let overlap = 0;
-        for (const sig of mpRoomSigs) {
-          if (epRoomSigs.has(sig)) overlap++;
+        const alreadyExists = nextProgs.some((ep) => {
+          if (!programHasPricedRows(ep)) return false;
+          const epTitleNorm = normFold(ep.title || ep.label || '');
+          if (epTitleNorm === mpTitleNorm) return true;
+          const epYears = extractYearsFromText(ep.title || ep.label || '');
+          const sameYear = (mpYears.length > 0 && mpYears.some(y => epYears.includes(y)))
+            || mpYears.length === 0
+            || epYears.length === 0;
+          if (!sameYear) return false;
+          const epRoomSigs = new Set(
+            (ep.prices || []).flatMap(t => (t?.rows || []).flatMap(r =>
+              (r?.rates || []).map(rt => `${normalizeRoomKey(r.room)}|${rt.amount}`)
+            ))
+          );
+          let overlap = 0;
+          for (const sig of mpRoomSigs) {
+            if (epRoomSigs.has(sig)) overlap++;
+          }
+          return overlap > 0 && (mpYears.length > 0 && epYears.length > 0 ? true : overlap * 2 >= mpRoomSigs.size);
+        });
+        if (!alreadyExists) {
+          nextProgs = nextProgs.filter(p => !isPlaceholderProgram(p));
+          nextProgs.push(mp);
+          changed = true;
         }
-        return overlap > 0 && (mpYears.length > 0 && epYears.length > 0 ? true : overlap * 2 >= mpRoomSigs.size);
-      });
-      if (!alreadyExists) {
-        nextProgs = nextProgs.filter(p => !isPlaceholderProgram(p));
-        nextProgs.push(mp);
-        changed = true;
+      }
+    }
+
+    // 2. T=0 Orientation D (BẢNG GIÁ BỮA ĂN BỔ SUNG) extraction from sheetMirror when doc is still v660
+    const alreadyHasStructMeals = nextProgs.some(p => Array.isArray(p?.structuredMeals) && p.structuredMeals.length > 0);
+    if (!alreadyHasStructMeals) {
+      const mirrorMeals = extractOrientationDMealsFromMirror(hotel, hotelStayWins);
+      if (mirrorMeals.length) {
+        const roomProgs = nextProgs.filter(p => p && !isNonRoomProgram(p));
+        if (roomProgs.length) {
+          for (const rp of roomProgs) {
+            rp.structuredMeals = mirrorMeals;
+          }
+          changed = true;
+        } else {
+          nextProgs.push({
+            id: 'v670-t0-addon-meals',
+            title: 'BẢNG GIÁ BỮA ĂN BỔ SUNG',
+            kind: 'addon_service',
+            prices: [],
+            structuredMeals: mirrorMeals,
+            includes: [],
+            offers: [],
+            children: [],
+            surcharges: [],
+            conditions: [],
+            notes: [],
+            reviewLocks: []
+          });
+          changed = true;
+        }
       }
     }
   }
@@ -3785,24 +4500,142 @@ function defaultBedroomCountFromRoomName(roomName) {
   return null;
 }
 
-function parseRoomOccupancySpec(roomRow, rawOccupancyArg = null, roomName = '') {
-  const rawSrc = rawOccupancyArg !== null && rawOccupancyArg !== undefined ? rawOccupancyArg : roomRow?.occupancy;
-  const brCount = defaultBedroomCountFromRoomName(roomName || roomRow?.room || '');
-  const isFamilyNamed = !brCount && /\bFAMILY\b/i.test(String(roomName || roomRow?.room || ''));
+function matchesAgeBandForAge(age, ageBand) {
+  if (!ageBand || !Number.isInteger(age)) return true;
+  if (ageBand.kind === 'height_band' || ageBand.kind === 'all_ages') return true;
+  const lo = Number.isInteger(ageBand.minAge) ? ageBand.minAge : 0;
+  const hi = Number.isInteger(ageBand.maxAge) ? ageBand.maxAge : 99;
+  return age >= lo && age <= hi;
+}
+
+function parseSingleOccupancyBranch(branchStr, { adultsOnly = false, defAdults = 2, defChildren = 2, isMultiBranch = false } = {}) {
+  const raw = String(branchStr || '').trim();
+  if (!raw) return null;
+  const f = normFold(raw.replace(/≥/g, '>=').replace(/≤/g, '<=').replace(/[\u2010-\u2015\u2212]/g, '-'));
+  if (!f) return null;
+
+  // Compact shorthand: 2A1C, 2A+1C, 2A + 2C (<12)
+  const mCompact = /\b(\d{1,2})\s*A\s*(?:\+\s*)?(\d{1,2})\s*C\b/.exec(f);
+  let standardAdults = null;
+  let maxAdults = null;
+  let maxChildren = null;
+  let childAgeBand = null;
+
+  if (mCompact) {
+    standardAdults = Number(mCompact[1]);
+    maxAdults = standardAdults;
+    maxChildren = adultsOnly ? 0 : Number(mCompact[2]);
+    const afterC = raw.slice(mCompact.index + mCompact[0].length);
+    if (afterC.trim()) childAgeBand = parseAgeBandSpec(afterC, { inAgeContext: true });
+  } else {
+    const mRange = /(\d{1,2})\s*-\s*(\d{1,2})\s*(?:NL|NGUOI\s*LON|NGUOI|KHACH|ADULTS?|PAX|A\b)/.exec(f);
+    const mAdult = mRange ? null : (
+      /(\d{1,2})\s*(?:NL|NGUOI\s*LON|ADULTS?|PAX|A\b)/.exec(f)
+      || /(\d{1,2})\s*(?:NGUOI|KHACH)(?!\s*LON)/.exec(f)
+      || /^\s*(?:TOI\s*DA\s*)?(\d{1,2})\s*$/.exec(f)
+      || /^\s*(\d{1,2})\b(?!\s*(?:TE|TRE|BE|CHILD|KID|C\b|TUOI|T\b|PN|BR|PHONG|BEDROOM))/.exec(f)
+    );
+    if (mRange) {
+      standardAdults = Math.min(30, Math.max(1, Number(mRange[1])));
+      maxAdults = Math.min(30, Math.max(standardAdults, Number(mRange[2])));
+    } else if (mAdult) {
+      standardAdults = Math.min(30, Math.max(1, Number(mAdult[1])));
+      maxAdults = standardAdults;
+    }
+
+    const mChild = adultsOnly
+      ? null
+      : /(\d{1,2})\s*(?:TE|TRE(?:\s*EM)?|BE|CHILD(?:REN)?|KIDS?|C\b)/.exec(f);
+    if (mChild) {
+      maxChildren = Math.min(15, Number(mChild[1]));
+      const childTail = raw.slice(mChild.index);
+      const parsedBand = parseAgeBandSpec(childTail, { inAgeContext: false });
+      if (parsedBand && parsedBand.kind !== 'adult' && parsedBand.kind !== 'all_ages') {
+        childAgeBand = parsedBand;
+      } else {
+        const mParen = /\(([^()]{1,40})\)/.exec(childTail);
+        if (mParen) {
+          const parenBand = parseAgeBandSpec(mParen[1], { inAgeContext: true });
+          if (parenBand) childAgeBand = parenBand;
+        }
+      }
+    }
+  }
+
+  if (maxAdults === null && maxChildren === null) return null;
+  const effMaxAdults = maxAdults ?? defAdults;
+  const effStdAdults = standardAdults ?? effMaxAdults;
+  const effMaxChildren = adultsOnly
+    ? 0
+    : (maxChildren !== null ? maxChildren : (isMultiBranch ? 0 : defChildren));
+  const mTotalCap = /TOI\s*DA\s*(\d{1,2})\s*(?:KHACH|NGUOI|PAX)(?!\s*LON)/.exec(f);
+  const totalGuests = mTotalCap
+    ? Math.max(effMaxAdults, Math.min(40, Number(mTotalCap[1])))
+    : Math.min(40, effMaxAdults + effMaxChildren);
+
+  return {
+    standardAdults: effStdAdults,
+    adults: effMaxAdults,
+    children: effMaxChildren,
+    childAgeBand,
+    totalGuests,
+    explicitAdults: maxAdults !== null,
+    explicitChildren: maxChildren !== null
+  };
+}
+
+export function parseRoomOccupancySpec(roomRow, rawOccupancyArg = null, roomName = '') {
+  const effectiveRoomName = roomName || roomRow?.room || '';
+  const brFromRoom = defaultBedroomCountFromRoomName(effectiveRoomName);
+  const isFamilyNamed = !brFromRoom && /\bFAMILY\b/i.test(String(effectiveRoomName));
+
+  // Priority 1: v670 roomRow.occupancySpec when no explicit override argument passed
+  const v670Spec = (rawOccupancyArg === null || rawOccupancyArg === undefined) && roomRow?.occupancySpec && typeof roomRow.occupancySpec === 'object'
+    ? roomRow.occupancySpec
+    : null;
+  const rawSrc = v670Spec ?? (rawOccupancyArg !== null && rawOccupancyArg !== undefined ? rawOccupancyArg : roomRow?.occupancy);
+
+  const brCount = integer(v670Spec?.bedrooms, 1, 15)
+    ? v670Spec.bedrooms
+    : (brFromRoom ?? (typeof rawSrc === 'string' ? defaultBedroomCountFromRoomName(rawSrc) : null));
   const defAdults = brCount ? Math.min(30, brCount * 2) : (isFamilyNamed ? 4 : 2);
   const defChildren = brCount ? Math.min(12, brCount * 2) : 2;
 
   if (rawSrc && typeof rawSrc === 'object') {
-    const maxAdults = integer(rawSrc.maxAdults, 1, 30) ? rawSrc.maxAdults : defAdults;
-    const maxChildren = integer(rawSrc.maxChildren, 0, 20) ? rawSrc.maxChildren : defChildren;
-    const maxGuests = integer(rawSrc.maxGuests, maxAdults, 40) ? rawSrc.maxGuests : (maxAdults + maxChildren);
+    const adultsOnly = Boolean(rawSrc.adultsOnly === true);
+    const alternatives = Array.isArray(rawSrc.alternatives)
+      ? rawSrc.alternatives.filter(a => a && integer(a.adults, 1, 30)).map(a => ({
+        adults: a.adults,
+        children: adultsOnly ? 0 : (integer(a.children, 0, 20) ? a.children : 0),
+        childAgeBand: a.childAgeBand || null,
+        totalGuests: integer(a.totalGuests, a.adults, 40) ? a.totalGuests : (a.adults + (adultsOnly ? 0 : (integer(a.children, 0, 20) ? a.children : 0)))
+      }))
+      : [];
+    const maxAdults = integer(rawSrc.maxAdults, 1, 30)
+      ? rawSrc.maxAdults
+      : (alternatives.length ? Math.max(...alternatives.map(a => a.adults)) : defAdults);
+    const standardAdults = integer(rawSrc.standardAdults, 1, maxAdults) ? rawSrc.standardAdults : maxAdults;
+    const maxChildren = adultsOnly
+      ? 0
+      : (integer(rawSrc.maxChildren, 0, 20)
+        ? rawSrc.maxChildren
+        : (alternatives.length ? Math.max(...alternatives.map(a => a.children)) : defChildren));
+    const maxGuests = integer(rawSrc.maxGuests, maxAdults, 40)
+      ? rawSrc.maxGuests
+      : (alternatives.length ? Math.max(...alternatives.map(a => a.totalGuests)) : (maxAdults + maxChildren));
     const extraFee = Number.isSafeInteger(rawSrc.extraBedFee) ? rawSrc.extraBedFee : (Number.isSafeInteger(roomRow?.extraBedFee) ? roomRow.extraBedFee : null);
     const allowExtraBed = Boolean((rawSrc.allowExtraBed === true || roomRow?.allowExtraBed === true) && integer(extraFee, 10000, limit));
+    const includedChildren = Array.isArray(rawSrc.includedChildren) ? rawSrc.includedChildren : [];
     return {
       minAdults: integer(rawSrc.minAdults, 1, maxAdults) ? rawSrc.minAdults : 1,
+      standardAdults,
       maxAdults,
       maxChildren,
       maxGuests,
+      includedChildren,
+      alternatives,
+      bedrooms: integer(rawSrc.bedrooms, 1, 15) ? rawSrc.bedrooms : (brCount || null),
+      adultsOnly,
       allowExtraBed,
       maxExtraAdults: allowExtraBed ? (integer(rawSrc.maxExtraAdults, 1, 4) ? rawSrc.maxExtraAdults : 1) : 0,
       extraBedFee: allowExtraBed ? extraFee : null,
@@ -3811,19 +4644,58 @@ function parseRoomOccupancySpec(roomRow, rawOccupancyArg = null, roomName = '') 
   }
 
   const raw = typeof rawSrc === 'string' ? rawSrc.trim() : '';
-  const mRange = /(\d{1,2})\s*[-–—]\s*(\d{1,2})\s*(?:nl|người\s*lớn|nguoi\s*lon|người|nguoi|khách|khach|adults?|pax|a\b)/iu.exec(raw);
-  const mAdult = mRange ? null : (/(\d{1,2})\s*(?:nl|người\s*lớn|nguoi\s*lon|người|nguoi|khách|khach|adults?|pax|a\b)/iu.exec(raw) || /^(\d{1,2})\b/.exec(raw));
-  const noChild = /không\s*(?:nhận\s*)?trẻ\s*em|0\s*(?:te|trẻ|child)/iu.test(raw);
-  const mChild = noChild ? null : /(\d{1,2})\s*(?:te|trẻ(?:\s*em)?|tre(?:\s*em)?|bé|be|child(?:ren)?|kids?|c\b)/iu.exec(raw);
+  const rawFold = normFold(raw);
+  const adultsOnly = /\b(?:ADULTS?\s*ONLY|KHONG\s*(?:NHAN|CHO\s*PHEP)\s*TRE\s*EM|CHI\s*(?:NHAN|DANH\s*CHO)\s*NGUOI\s*LON|NO\s*CHILD(?:REN)?|0\s*(?:TE|TRE(?:\s*EM)?|CHILD(?:REN)?))\b/.test(rawFold);
 
-  const maxAdults = mRange
-    ? Math.min(30, Math.max(1, Number(mRange[2])))
-    : (mAdult ? Math.min(30, Math.max(1, Number(mAdult[1]))) : defAdults);
-  const maxChildren = noChild ? 0 : (mChild ? Math.min(15, Number(mChild[1])) : defChildren);
-  const mTotalCap = /tối\s*đa\s*(\d{1,2})\s*(?:khách|người|pax)(?!\s*lớn)/iu.exec(raw);
-  const maxGuests = mTotalCap
-    ? Math.max(maxAdults, Math.min(40, Number(mTotalCap[1])))
-    : Math.min(40, maxAdults + maxChildren);
+  // Strip leading bedroom tag (e.g. "1 PN (2 NL)", "Villa 3PN — 6 NL + 3 TE", "2BR") before parsing guest counts
+  const workStr = raw
+    .replace(/\b(?:villa\s*)?[1-9]\s*(?:pn|br|phòng\s*ngủ|phong\s*ngu|bedrooms?)\b\s*(?:[-–—:,·|]\s*)?/giu, ' ')
+    .replace(/[()]/g, (ch) => ch)
+    .trim();
+
+  // Split HOẶC / OR branches
+  const rawBranches = workStr
+    .split(/\s*(?:\bhoặc\b|\bhoac\b|\bor\b)\s*/iu)
+    .map(s => s.trim())
+    .filter(Boolean);
+  const isMultiBranch = rawBranches.length >= 2;
+  const parsedBranches = rawBranches
+    .map(b => parseSingleOccupancyBranch(b, { adultsOnly, defAdults, defChildren, isMultiBranch }))
+    .filter(Boolean);
+
+  let standardAdults = defAdults;
+  let maxAdults = defAdults;
+  let maxChildren = adultsOnly ? 0 : defChildren;
+  let maxGuests = Math.min(40, maxAdults + maxChildren);
+  let alternatives = [];
+  let includedChildren = [];
+  let inferred = true;
+
+  if (parsedBranches.length >= 2) {
+    alternatives = parsedBranches.map(b => ({
+      adults: b.adults,
+      children: adultsOnly ? 0 : b.children,
+      childAgeBand: b.childAgeBand || null,
+      totalGuests: b.totalGuests
+    }));
+    standardAdults = Math.min(...parsedBranches.map(b => b.standardAdults));
+    maxAdults = Math.max(...parsedBranches.map(b => b.adults));
+    maxChildren = adultsOnly ? 0 : Math.max(...parsedBranches.map(b => b.children));
+    maxGuests = Math.max(...parsedBranches.map(b => b.totalGuests));
+    inferred = false;
+  } else if (parsedBranches.length === 1) {
+    const b = parsedBranches[0];
+    standardAdults = b.standardAdults;
+    maxAdults = b.adults;
+    maxChildren = adultsOnly ? 0 : b.children;
+    maxGuests = b.totalGuests;
+    inferred = !b.explicitAdults && !b.explicitChildren && !adultsOnly && !brCount;
+    if (!adultsOnly && b.explicitChildren && b.children > 0) {
+      includedChildren = [{ count: b.children, ...(b.childAgeBand ? { ageBand: b.childAgeBand } : {}) }];
+    }
+  } else if (adultsOnly || brCount) {
+    inferred = !adultsOnly && !defaultBedroomCountFromRoomName(raw);
+  }
 
   let allowExtraBed = false;
   let extraBedFee = null;
@@ -3843,13 +4715,304 @@ function parseRoomOccupancySpec(roomRow, rawOccupancyArg = null, roomName = '') 
 
   return {
     minAdults: 1,
+    standardAdults,
     maxAdults,
     maxChildren,
     maxGuests,
+    includedChildren,
+    alternatives,
+    bedrooms: brCount || null,
+    adultsOnly,
     allowExtraBed,
     maxExtraAdults: allowExtraBed ? 1 : 0,
     extraBedFee,
-    inferred: !mRange && !mAdult
+    inferred
+  };
+}
+
+function enumerateCompositions(total, bins, cb) {
+  const counts = new Array(bins).fill(0);
+  if (bins === 1) {
+    counts[0] = total;
+    return Boolean(cb(counts));
+  }
+  if (bins === 2) {
+    for (let k0 = 0; k0 <= total; k0++) {
+      counts[0] = k0;
+      counts[1] = total - k0;
+      if (cb(counts)) return true;
+    }
+    return false;
+  }
+  const dfs = (idx, rem) => {
+    if (idx === bins - 1) {
+      counts[idx] = rem;
+      return Boolean(cb(counts));
+    }
+    for (let k = 0; k <= rem; k++) {
+      counts[idx] = k;
+      if (dfs(idx + 1, rem - k)) return true;
+    }
+    return false;
+  };
+  return dfs(0, total);
+}
+
+export function checkOccupancyAllocation(spec, {
+  rooms = 1,
+  adults = 2,
+  children = 0,
+  childAges = []
+} = {}) {
+  const safeRooms = integer(Number(rooms), 1, 50) ? Number(rooms) : 1;
+  const safeAdults = integer(Number(adults), 1, 250) ? Number(adults) : 2;
+  const rawAgesList = Array.isArray(childAges)
+    ? childAges.filter(a => integer(Number(a), 0, 17)).map(Number)
+    : (typeof childAges === 'string' && childAges.trim()
+      ? parseAndValidateChildAges(childAges, Math.max(Number(children) || 0, 1)).ages
+      : []);
+  const safeChildren = Math.max(Number.isInteger(Number(children)) ? Number(children) : 0, rawAgesList.length);
+  const hasCompleteAges = safeChildren === 0 || rawAgesList.length === safeChildren;
+  const minAdults = integer(spec?.minAdults, 1, 30) ? spec.minAdults : 1;
+  const maxAdults = integer(spec?.maxAdults, 1, 30) ? spec.maxAdults : 2;
+  const maxChildren = integer(spec?.maxChildren, 0, 20) ? spec.maxChildren : 2;
+  const maxGuests = integer(spec?.maxGuests, maxAdults, 40) ? spec.maxGuests : (maxAdults + maxChildren);
+  const totalMaxAdults = safeRooms * maxAdults;
+  const totalMaxChildren = safeRooms * maxChildren;
+  const totalMaxGuests = safeRooms * maxGuests;
+
+  const baseInfo = {
+    maxAdultsPerRoom: maxAdults,
+    maxChildrenPerRoom: maxChildren,
+    maxGuestsPerRoom: maxGuests,
+    totalMaxAdults,
+    totalMaxChildren,
+    totalMaxGuests,
+    extraBedsNeeded: 0,
+    extraBedFeePerNight: 0,
+    promotedChildren: 0,
+    requiresChildAgeCheck: false
+  };
+
+  if (spec?.adultsOnly === true && safeChildren > 0) {
+    return {
+      ...baseInfo,
+      ok: false,
+      status: 'CAPACITY_EXCEEDED',
+      code: 'ADULTS_ONLY_ROOM',
+      recommendedMinRooms: safeRooms,
+      message: 'Hạng phòng chỉ dành cho người lớn (Adults Only — không nhận trẻ em).'
+    };
+  }
+
+  const alts = Array.isArray(spec?.alternatives) && spec.alternatives.length ? spec.alternatives : null;
+  if (alts && safeRooms <= 20 && alts.length <= 4) {
+    const checkCountsGeometry = (counts, reqA, reqC) => {
+      if (reqA < safeRooms * minAdults) return false;
+      let sumA = 0, sumC = 0, sumTot = 0;
+      for (let i = 0; i < alts.length; i++) {
+        const k = counts[i];
+        if (!k) continue;
+        sumA += k * alts[i].adults;
+        sumC += k * alts[i].children;
+        sumTot += k * (alts[i].totalGuests ?? (alts[i].adults + alts[i].children));
+      }
+      return reqA <= sumA && reqC <= sumC && (reqA + reqC) <= sumTot;
+    };
+
+    const sortedAges = [...rawAgesList].sort((a, b) => a - b);
+    const evaluateCountsWithAges = (counts) => {
+      // Build child slot capacities ordered from strictest (lowest maxAge) to unconstrained
+      const slotGroups = [];
+      for (let i = 0; i < alts.length; i++) {
+        const cap = counts[i] * alts[i].children;
+        if (cap > 0) {
+          const ab = alts[i].childAgeBand || null;
+          const maxCapAge = ab && Number.isInteger(ab.maxAge) ? ab.maxAge : 99;
+          slotGroups.push({ rem: cap, ageBand: ab, maxCapAge });
+        }
+      }
+      slotGroups.sort((a, b) => a.maxCapAge - b.maxCapAge);
+
+      let promoted = 0;
+      for (const age of sortedAges) {
+        const slot = slotGroups.find(sg => sg.rem > 0 && matchesAgeBandForAge(age, sg.ageBand));
+        if (slot) {
+          slot.rem -= 1;
+        } else {
+          promoted += 1;
+        }
+      }
+      const effA = safeAdults + promoted;
+      const effC = safeChildren - promoted;
+      if (!checkCountsGeometry(counts, effA, effC)) return null;
+      return { counts: [...counts], promoted };
+    };
+
+    const hasAnyAgeBand = alts.some(a => Boolean(a.childAgeBand));
+
+    if (!hasAnyAgeBand || safeChildren === 0) {
+      let bestMatch = null;
+      enumerateCompositions(safeRooms, alts.length, (counts) => {
+        if (checkCountsGeometry(counts, safeAdults, safeChildren)) {
+          bestMatch = [...counts];
+          return true;
+        }
+        return false;
+      });
+      if (bestMatch) {
+        return { ...baseInfo, ok: true, status: 'OK', code: 'OK', allocationCounts: bestMatch, recommendedMinRooms: safeRooms, message: '' };
+      }
+    } else if (hasCompleteAges) {
+      let bestDirect = null;
+      let bestPromoted = null;
+      enumerateCompositions(safeRooms, alts.length, (counts) => {
+        const res = evaluateCountsWithAges(counts);
+        if (!res) return false;
+        if (res.promoted === 0) {
+          bestDirect = res;
+          return true;
+        }
+        if (!bestPromoted || res.promoted < bestPromoted.promoted) {
+          bestPromoted = res;
+        }
+        return false;
+      });
+      if (bestDirect) {
+        return { ...baseInfo, ok: true, status: 'OK', code: 'OK', allocationCounts: bestDirect.counts, recommendedMinRooms: safeRooms, message: '' };
+      }
+      if (bestPromoted) {
+        return {
+          ...baseInfo,
+          ok: true,
+          status: 'OK_WITH_CHILD_PROMOTED',
+          code: 'OK_WITH_CHILD_PROMOTED',
+          promotedChildren: bestPromoted.promoted,
+          allocationCounts: bestPromoted.counts,
+          recommendedMinRooms: safeRooms,
+          message: ''
+        };
+      }
+      // Check if geometric capacity WOULD have fit without ageBand restriction -> specific age-exceeded error code
+      let fitsGeometrically = false;
+      enumerateCompositions(safeRooms, alts.length, (counts) => {
+        if (checkCountsGeometry(counts, safeAdults, safeChildren)) {
+          fitsGeometrically = true;
+          return true;
+        }
+        return false;
+      });
+      const altDesc = alts.map(a => {
+        const ageTxt = a.childAgeBand && Number.isInteger(a.childAgeBand.maxAge) ? ` (<= ${a.childAgeBand.maxAge}t)` : '';
+        return a.children > 0 ? `${a.adults} NL + ${a.children} TE${ageTxt}` : `${a.adults} NL`;
+      }).join(' hoặc ');
+      return {
+        ...baseInfo,
+        ok: false,
+        status: 'CAPACITY_EXCEEDED',
+        code: fitsGeometrically ? 'ALTERNATIVE_OCCUPANCY_AGE_EXCEEDED' : 'ALTERNATIVE_OCCUPANCY_EXCEEDED',
+        recommendedMinRooms: safeRooms + 1,
+        message: fitsGeometrically
+          ? `Hạng phòng chỉ nhận tối đa ${altDesc}; có trẻ em vượt ngưỡng tuổi của phương án này — vui lòng tăng lên tối thiểu ${safeRooms + 1} phòng, chọn hạng lớn hơn hoặc liên hệ Sales kiểm tra.`
+          : `Số khách vượt sức chứa hạng phòng (tối đa ${altDesc}/phòng, hiện chọn ${safeRooms} phòng cho ${safeAdults} người lớn + ${safeChildren} trẻ em) — vui lòng tăng lên tối thiểu ${safeRooms + 1} phòng.`
+      };
+    } else {
+      // Child ages NOT entered yet, and at least one alternative has childAgeBand
+      let fitsGeometrically = false;
+      let fitsWithoutAgeBand = false;
+      enumerateCompositions(safeRooms, alts.length, (counts) => {
+        if (!checkCountsGeometry(counts, safeAdults, safeChildren)) return false;
+        fitsGeometrically = true;
+        // Check if fits even if all ageBand-constrained children are promoted to adult slots
+        const unconstrainedChildCap = alts.reduce((s, a, idx) => s + (!a.childAgeBand ? counts[idx] * a.children : 0), 0);
+        const promotedNeeded = Math.max(0, safeChildren - unconstrainedChildCap);
+        if (checkCountsGeometry(counts, safeAdults + promotedNeeded, safeChildren - promotedNeeded)) {
+          fitsWithoutAgeBand = true;
+          return true;
+        }
+        return false;
+      });
+      if (!fitsGeometrically) {
+        const altDesc = alts.map(a => (a.children > 0 ? `${a.adults} NL + ${a.children} TE` : `${a.adults} NL`)).join(' hoặc ');
+        return {
+          ...baseInfo,
+          ok: false,
+          status: 'CAPACITY_EXCEEDED',
+          code: 'ALTERNATIVE_OCCUPANCY_EXCEEDED',
+          recommendedMinRooms: safeRooms + 1,
+          message: `Số khách vượt sức chứa hạng phòng (tối đa ${altDesc}/phòng, hiện chọn ${safeRooms} phòng cho ${safeAdults} người lớn${safeChildren > 0 ? ` + ${safeChildren} trẻ em` : ''}) — vui lòng tăng lên tối thiểu ${safeRooms + 1} phòng.`
+        };
+      }
+      if (fitsWithoutAgeBand) {
+        return { ...baseInfo, ok: true, status: 'OK', code: 'OK', recommendedMinRooms: safeRooms, message: '' };
+      }
+      return {
+        ...baseInfo,
+        ok: true,
+        status: 'AGE_VERIFICATION_REQUIRED',
+        code: 'AGE_VERIFICATION_REQUIRED',
+        requiresChildAgeCheck: true,
+        recommendedMinRooms: safeRooms,
+        message: 'Vui lòng nhập đầy đủ độ tuổi trẻ em để xác nhận sức chứa theo điều kiện độ tuổi của hạng phòng.'
+      };
+    }
+
+    // Fallback CAPACITY_EXCEEDED for alternatives without age bands
+    const altDesc = alts.map(a => (a.children > 0 ? `${a.adults} NL + ${a.children} TE` : `${a.adults} NL`)).join(' hoặc ');
+    return {
+      ...baseInfo,
+      ok: false,
+      status: 'CAPACITY_EXCEEDED',
+      code: 'ALTERNATIVE_OCCUPANCY_EXCEEDED',
+      recommendedMinRooms: safeRooms + 1,
+      message: `Số khách vượt sức chứa hạng phòng (tối đa ${altDesc}/phòng, hiện chọn ${safeRooms} phòng cho ${safeAdults} người lớn${safeChildren > 0 ? ` + ${safeChildren} trẻ em` : ''}) — vui lòng tăng lên tối thiểu ${safeRooms + 1} phòng.`
+    };
+  }
+
+  // Standard single-config room check
+  if (safeAdults >= safeRooms * minAdults && safeAdults <= totalMaxAdults && safeChildren <= totalMaxChildren && (safeAdults + safeChildren) <= totalMaxGuests) {
+    return { ...baseInfo, ok: true, status: 'OK', code: 'OK', recommendedMinRooms: safeRooms, message: '' };
+  }
+
+  const extraAdults = Math.max(0, safeAdults - totalMaxAdults);
+  if (
+    extraAdults > 0
+    && spec?.allowExtraBed
+    && spec?.extraBedFee > 0
+    && extraAdults <= safeRooms * (spec.maxExtraAdults || 1)
+    && safeChildren <= totalMaxChildren
+    && (safeAdults + safeChildren) <= totalMaxGuests + safeRooms * (spec.maxExtraAdults || 1)
+  ) {
+    return {
+      ...baseInfo,
+      ok: true,
+      status: 'OK_WITH_EXTRA_BED',
+      code: 'OK_WITH_EXTRA_BED',
+      extraBedsNeeded: extraAdults,
+      extraBedFeePerNight: spec.extraBedFee,
+      recommendedMinRooms: safeRooms,
+      message: ''
+    };
+  }
+
+  const minRoomsForAdults = Math.ceil(safeAdults / Math.max(1, maxAdults));
+  const minRoomsForKids = maxChildren > 0
+    ? Math.ceil(safeChildren / maxChildren)
+    : (safeChildren > 0 ? safeRooms + 1 : 1);
+  const minRoomsForTotal = Math.ceil((safeAdults + safeChildren) / Math.max(1, maxGuests));
+  const recommendedMinRooms = Math.max(safeRooms + 1, minRoomsForAdults, minRoomsForKids, minRoomsForTotal);
+  const code = safeAdults > totalMaxAdults ? 'ADULT_CAPACITY_EXCEEDED' : 'CHILD_OR_TOTAL_CAPACITY_EXCEEDED';
+  const capLabel = maxChildren > 0
+    ? `${maxAdults} người lớn + ${maxChildren} trẻ em/phòng`
+    : `${maxAdults} người lớn/phòng`;
+
+  return {
+    ...baseInfo,
+    ok: false,
+    status: 'CAPACITY_EXCEEDED',
+    code,
+    recommendedMinRooms,
+    message: `Số khách vượt sức chứa hạng phòng (tối đa ${capLabel}, hiện chọn ${safeRooms} phòng cho ${safeAdults} người lớn${safeChildren > 0 ? ` + ${safeChildren} trẻ em` : ''}) — vui lòng tăng lên tối thiểu ${recommendedMinRooms} phòng, chọn hạng phòng lớn hơn hoặc liên hệ Sales kiểm tra.`
   };
 }
 
@@ -3866,12 +5029,15 @@ export function evaluateOccupancyForStay({
   rooms = 1,
   adults = 2,
   children = 0,
+  childAges = [],
+  rawChildAges = undefined,
   extraBedsRequested = 0,
   surchargeLimits = null,
   market = 'DOM'
 } = {}) {
   const safeRooms = integer(Number(rooms), 1, 50) ? Number(rooms) : 1;
   const safeAdults = integer(Number(adults), 1, 250) ? Number(adults) : 2;
+  const effAgesInput = rawChildAges !== undefined ? rawChildAges : childAges;
   const safeChildren = Math.max(0, Number.isInteger(Number(children)) ? Number(children) : 0);
 
   let resolvedRow = roomRow;
@@ -3931,113 +5097,68 @@ export function evaluateOccupancyForStay({
       };
     }
   }
-  const totalMaxAdults = safeRooms * spec.maxAdults;
-  const totalMaxChildren = safeRooms * spec.maxChildren;
-  const totalMaxGuests = safeRooms * spec.maxGuests;
 
-  if (safeAdults <= totalMaxAdults && safeChildren <= totalMaxChildren && (safeAdults + safeChildren) <= totalMaxGuests) {
-    return {
-      ok: true,
-      status: 'OK',
-      code: 'OK',
-      maxAdultsPerRoom: spec.maxAdults,
-      maxChildrenPerRoom: spec.maxChildren,
-      maxGuestsPerRoom: spec.maxGuests,
-      totalMaxAdults,
-      totalMaxChildren,
-      totalMaxGuests,
-      extraBedsNeeded: 0,
-      extraBedFeePerNight: 0,
-      recommendedMinRooms: safeRooms,
-      message: ''
-    };
-  }
-
-  const extraAdults = Math.max(0, safeAdults - totalMaxAdults);
-  if (
-    extraAdults > 0
-    && spec.allowExtraBed
-    && spec.extraBedFee > 0
-    && extraAdults <= safeRooms * spec.maxExtraAdults
-    && safeChildren <= totalMaxChildren
-    && (safeAdults + safeChildren) <= totalMaxGuests + safeRooms * spec.maxExtraAdults
-  ) {
-    return {
-      ok: true,
-      status: 'OK_WITH_EXTRA_BED',
-      code: 'OK_WITH_EXTRA_BED',
-      maxAdultsPerRoom: spec.maxAdults,
-      maxChildrenPerRoom: spec.maxChildren,
-      maxGuestsPerRoom: spec.maxGuests,
-      totalMaxAdults,
-      totalMaxChildren,
-      totalMaxGuests,
-      extraBedsNeeded: extraAdults,
-      extraBedFeePerNight: spec.extraBedFee,
-      recommendedMinRooms: safeRooms,
-      message: ''
-    };
-  }
-
-  const minRoomsForAdults = Math.ceil(safeAdults / Math.max(1, spec.maxAdults));
-  const minRoomsForKids = spec.maxChildren > 0
-    ? Math.ceil(safeChildren / spec.maxChildren)
-    : (safeChildren > 0 ? safeRooms + 1 : 1);
-  const minRoomsForTotal = Math.ceil((safeAdults + safeChildren) / Math.max(1, spec.maxGuests));
-  const recommendedMinRooms = Math.max(safeRooms + 1, minRoomsForAdults, minRoomsForKids, minRoomsForTotal);
-  const code = safeAdults > totalMaxAdults ? 'ADULT_CAPACITY_EXCEEDED' : 'CHILD_OR_TOTAL_CAPACITY_EXCEEDED';
-  const capLabel = spec.maxChildren > 0
-    ? `${spec.maxAdults} người lớn + ${spec.maxChildren} trẻ em/phòng`
-    : `${spec.maxAdults} người lớn/phòng`;
-
-  return {
-    ok: false,
-    status: 'CAPACITY_EXCEEDED',
-    code,
-    maxAdultsPerRoom: spec.maxAdults,
-    maxChildrenPerRoom: spec.maxChildren,
-    maxGuestsPerRoom: spec.maxGuests,
-    totalMaxAdults,
-    totalMaxChildren,
-    totalMaxGuests,
-    extraBedsNeeded: 0,
-    extraBedFeePerNight: 0,
-    recommendedMinRooms,
-    message: `Số khách vượt sức chứa hạng phòng (tối đa ${capLabel}, hiện chọn ${safeRooms} phòng cho ${safeAdults} người lớn${safeChildren > 0 ? ` + ${safeChildren} trẻ em` : ''}) — vui lòng tăng lên tối thiểu ${recommendedMinRooms} phòng, chọn hạng phòng lớn hơn hoặc liên hệ Sales kiểm tra.`
-  };
+  return checkOccupancyAllocation(spec, {
+    rooms: safeRooms,
+    adults: safeAdults,
+    children: safeChildren,
+    childAges: effAgesInput
+  });
 }
 
 function inferOccupancy(row) {
-  const spec = parseRoomOccupancySpec(row, null, row?.room || '');
-  return {
-    minAdults: spec.minAdults,
-    maxAdults: spec.maxAdults,
-    maxChildren: spec.maxChildren,
-    maxGuests: spec.maxGuests,
-    inferred: spec.inferred
-  };
+  return parseRoomOccupancySpec(row, null, row?.room || '');
 }
 
 function guests(row, params, allowReference = false) {
-  let o = typeof row.occupancy === 'object' && row.occupancy !== null ? row.occupancy : row;
-  let inferredBase = false;
-  if (allowReference && !integer(o.maxAdults, 1, 30)) { o = inferOccupancy(row); inferredBase = o.inferred === true; }
-  const min = o.minAdults ?? 1, max = o.maxAdults, kid = o.maxChildren, end = o.maxGuests ?? max + kid;
-  if (!integer(min, 1, 30) || !integer(max, min, 30) || !integer(kid, 0, 30) || !integer(end, max, 30)) return null;
+  const hasStructuredObj = (row?.occupancySpec && typeof row.occupancySpec === 'object')
+    || (typeof row?.occupancy === 'object' && row.occupancy !== null && integer(row.occupancy.maxAdults, 1, 30))
+    || integer(row?.maxAdults, 1, 30);
+  const rawOccStr = typeof row?.occupancy === 'string' ? row.occupancy.trim() : '';
+  const spec = (hasStructuredObj && !row?.occupancySpec && typeof row?.occupancy !== 'object' && integer(row?.maxAdults, 1, 30))
+    ? parseRoomOccupancySpec(row, row, row?.room || '')
+    : parseRoomOccupancySpec(row, null, row?.room || '');
+
+  if (!allowReference && !hasStructuredObj && (!rawOccStr || spec.inferred === true)) {
+    return null;
+  }
+
+  const reqChildren = Math.max(
+    Number.isInteger(Number(params.children)) ? Number(params.children) : 0,
+    Array.isArray(params.childAges) ? params.childAges.length : 0
+  );
+
   if (params.allocation !== undefined) {
     if (!Array.isArray(params.allocation) || params.allocation.length !== params.rooms) return null;
     const ages = params.allocation.flatMap(x => Array.isArray(x?.childAges) ? x.childAges : [NaN]);
     if (JSON.stringify([...ages].sort((a, b) => a - b)) !== JSON.stringify([...params.childAges].sort((a, b) => a - b)) ||
       params.allocation.reduce((s, x) => s + (integer(x?.adults, 1, 30) ? x.adults : NaN), 0) !== params.adults) return null;
-    return params.allocation.every(x => integer(x.adults, min, max) && x.childAges.length <= kid && x.adults + x.childAges.length <= end);
+    return params.allocation.every(x => checkOccupancyAllocation(spec, {
+      rooms: 1,
+      adults: x.adults,
+      children: x.childAges.length,
+      childAges: x.childAges
+    }).ok);
   }
-  if (params.adults < params.rooms * min || params.adults > params.rooms * max || params.childAges.length > params.rooms * kid ||
-    params.adults + params.childAges.length > params.rooms * end) {
-    if (allowReference && inferredBase && params.adults >= params.rooms) return 'EXTRA_CHECK';
+
+  const alloc = checkOccupancyAllocation(spec, {
+    rooms: params.rooms,
+    adults: params.adults,
+    children: reqChildren,
+    childAges: params.childAges
+  });
+
+  if (!alloc.ok) {
+    if (allowReference && spec.inferred === true && params.adults >= params.rooms) return 'EXTRA_CHECK';
     return false;
   }
-  if (params.rooms === 1) return true;
-  return params.childAges.length === 0 ? true : (allowReference ? 'EXTRA_CHECK' : null);
+  if (alloc.status === 'AGE_VERIFICATION_REQUIRED') {
+    return allowReference ? 'AGE_VERIFICATION_REQUIRED' : false;
+  }
+  if (params.rooms > 1 && reqChildren > 0 && !(spec.alternatives && spec.alternatives.length)) {
+    return allowReference ? 'EXTRA_CHECK' : true;
+  }
+  return true;
 }
 
 const msg = {
@@ -4183,10 +5304,14 @@ export function parseStrictChildPolicyBands(policyLines = []) {
 
   for (const ln of lines) {
     const f = normFold(ln);
-    if (/(?:TRE\s*EM|BE|TUOI|CHILD)/.test(f) && CHILD_POLICY_AMBIGUOUS_RE.test(f)) {
+    if (!/(?:TRE\s*EM|BE|TUOI|CHILD|TE\b)/.test(f)) continue;
+    const preBand = parseAgeBandSpec(ln, { inAgeContext: false });
+    const isOlderSingleBed = preBand && Number.isInteger(preBand.minAge) && preBand.minAge >= 12
+      && !/\b(?:NGU\s*CHUNG|KHONG\s*GIUONG|BE\s*THU\s*2|TRE\s*THU\s*2|TUY\s*CHON|HOAC|CUOI\s*TUAN|LE\s*TET|CAO\s*DIEM|THAP\s*DIEM|AN\s*SANG\s*RIENG|TIEC\s*TOI|GALA)\b/.test(f);
+    if (!isOlderSingleBed && CHILD_POLICY_AMBIGUOUS_RE.test(f)) {
       return null;
     }
-    if (/(?:TRE\s*EM|BE|TUOI|CHILD)/.test(f) && /\d{2,3}[.,]\d{3}\s*[-–—]\s*\d{2,3}[.,]\d{3}/.test(ln)) {
+    if (/\d{2,3}[.,]\d{3}\s*[-–—]\s*\d{2,3}[.,]\d{3}/.test(ln)) {
       return null;
     }
   }
@@ -4194,23 +5319,13 @@ export function parseStrictChildPolicyBands(policyLines = []) {
   const bands = [];
   for (const ln of lines) {
     const f = normFold(ln);
-    if (!/(?:TRE\s*EM|TRE|BE|TUOI|CHILD)/.test(f)) continue;
+    const bandSpec = parseAgeBandSpec(ln, { inAgeContext: false });
+    if (!bandSpec || bandSpec.kind === 'height_band' || !Number.isInteger(bandSpec.minAge)) continue;
+    const minAge = bandSpec.minAge;
+    const maxAge = bandSpec.maxAge == null ? 17 : Math.min(17, bandSpec.maxAge);
+    if (minAge < 0 || minAge > 17 || maxAge < minAge) continue;
 
-    let minAge = null, maxAge = null;
-    const mUnder = /(?:DUOI|NHO\s*HON|<)\s*(\d{1,2})\s*TUOI/.exec(f);
-    const mRange = /(?:TU\s*)?(\d{1,2})\s*(?:[-–—]|DEN|TO)\s*(?:DUOI\s*)?(\d{1,2})\s*TUOI/.exec(f);
-    if (mUnder) {
-      const u = Number(mUnder[1]);
-      if (u >= 1 && u <= 18) { minAge = 0; maxAge = u - 1; }
-    } else if (mRange) {
-      const a = Number(mRange[1]), b = Number(mRange[2]);
-      const isExclusiveUpper = /DEN\s*DUOI\s*\d/.test(f);
-      const hi = isExclusiveUpper ? b - 1 : b;
-      if (a >= 0 && hi >= a && hi <= 17) { minAge = a; maxAge = hi; }
-    }
-    if (minAge === null || maxAge === null) continue;
-
-    const isFree = /\b(?:MIEN\s*PHI|FREE|0\s*(?:D|VND))\b/.test(f) && !/[1-9]\d{1,2}[.,]\d{3}/.test(ln);
+    const isFree = /\b(?:MIEN\s*PHI|FREE|FOC|0\s*(?:D|VND))\b/.test(f) && !/[1-9]\d{1,2}[.,]\d{3}/.test(ln);
     if (isFree) {
       bands.push({ minAge, maxAge, amount: 0, unit: 'VND/child/night', free: true });
       continue;
@@ -4219,16 +5334,18 @@ export function parseStrictChildPolicyBands(policyLines = []) {
     const amtMatches = [...ln.matchAll(/(\d{1,3}(?:[.,]\d{3})+)\s*(?:đ|d|vnđ|vnd)?/gi)];
     if (amtMatches.length !== 1) return null;
     const amt = Number(amtMatches[0][1].replace(/[.,]/g, ''));
-    const hasPerNight = /(?:\/\s*(?:TRE|BE|NGUOI|KHACH|PAX)\s*\/\s*DEM|\/\s*DEM|\/\s*NIGHT)/i.test(f);
+    const hasPerNight = /(?:\/\s*(?:TRE|BE|NGUOI|KHACH|PAX)\s*\/\s*DEM|\/\s*DEM|\/\s*NIGHT)/i.test(f)
+      || (minAge >= 12 && /(?:\/\s*GIUONG(?:\s*PHU)?\s*\/\s*DEM|\/\s*BED\s*\/\s*NIGHT)/i.test(f));
     if (!hasPerNight || !integer(amt, 10000, limit)) return null;
-    bands.push({ minAge, maxAge, amount: amt, unit: 'VND/child/night', free: false });
+    const isExtraBed = minAge >= 12 && /(?:GIUONG(?:\s*PHU)?|EXTRA\s*BED|BED\s*\/\s*NIGHT)/i.test(f);
+    bands.push({ minAge, maxAge, amount: amt, unit: 'VND/child/night', free: false, ...(isExtraBed ? { isExtraBed: true } : {}) });
   }
 
   if (!bands.length) return null;
+  // Preserve exact mathematical boundaries even when overlapping (e.g. <= 6 vs 6-11):
+  // evaluateChildSurcharges fails closed strictly on the overlapping boundary age (6),
+  // while continuing to price non-overlapping ages (4, 9) accurately!
   bands.sort((a, b) => a.minAge - b.minAge || a.maxAge - b.maxAge);
-  for (let i = 1; i < bands.length; i++) {
-    if (bands[i].minAge <= bands[i - 1].maxAge) return null;
-  }
   return bands;
 }
 
@@ -4239,15 +5356,16 @@ export function extractChildBreakfastSurchargeRules(policyLines = [], structured
       if (!b || typeof b !== 'object') continue;
       const bfAmt = Number(b.breakfastSurcharge ?? b.breakfastAmount ?? b.breakfastFee ?? b.mealSurcharge ?? 0);
       const reqBf = Boolean(b.requiresBreakfastConfirmation || b.breakfastOptional || (bfAmt > 0 && Number(b.amount || 0) === 0));
-      if (integer(b.minAge, 0, 17) && integer(b.maxAge, b.minAge, 17) && (bfAmt > 0 || reqBf)) {
+      const effMax = b.maxAge == null ? 17 : b.maxAge;
+      if (integer(b.minAge, 0, 17) && integer(effMax, b.minAge, 17) && (bfAmt > 0 || reqBf)) {
         const effAmt = integer(bfAmt, 10000, limit) ? bfAmt : (integer(Number(b.amount), 10000, limit) ? Number(b.amount) : 0);
         if (effAmt > 0) {
           rules.push({
             minAge: b.minAge,
-            maxAge: b.maxAge,
+            maxAge: effMax,
             breakfastAmount: effAmt,
             roomSharingAmount: integer(Number(b.amount), 0, limit) && Number(b.amount) !== effAmt ? Number(b.amount) : 0,
-            label: String(b.label || `Trẻ em ${b.minAge}–${b.maxAge} tuổi: phụ thu bữa sáng ${new Intl.NumberFormat('vi-VN').format(effAmt)}đ/trẻ/đêm`)
+            label: String(b.label || `Trẻ em ${b.minAge}–${effMax} tuổi: phụ thu bữa sáng ${new Intl.NumberFormat('vi-VN').format(effAmt)}đ/trẻ/đêm`)
           });
         }
       }
@@ -4261,16 +5379,11 @@ export function extractChildBreakfastSurchargeRules(policyLines = [], structured
     const f = normFold(ln);
     if (!/(?:TRE\s*EM|TRE|BE|TUOI|CHILD)/.test(f)) continue;
     if (!/\b(?:BUA\s*SANG|AN\s*SANG|BREAKFAST|BUFFET\s*SANG)\b/.test(f)) continue;
-    let minAge = null;
-    let maxAge = null;
-    const mRange = /(?:TU\s*)?(\d{1,2})\s*(?:[-–—]|DEN|TO)\s*(?:DUOI\s*)?(\d{1,2})\s*(?:TUOI|T\b)/.exec(f);
-    if (mRange) {
-      const a = Number(mRange[1]);
-      const b = Number(mRange[2]);
-      const hi = /DEN\s*DUOI\s*\d/.test(f) ? b - 1 : b;
-      if (a >= 0 && hi >= a && hi <= 17) { minAge = a; maxAge = hi; }
-    }
-    if (minAge === null || maxAge === null) continue;
+    const bandSpec = parseAgeBandSpec(ln, { inAgeContext: false });
+    if (!bandSpec || bandSpec.kind === 'height_band' || !Number.isInteger(bandSpec.minAge) || !Number.isInteger(bandSpec.maxAge)) continue;
+    const minAge = bandSpec.minAge;
+    const maxAge = Math.min(17, bandSpec.maxAge);
+    if (minAge < 0 || maxAge < minAge) continue;
     const mAmt = /(\d{1,3}(?:[.,]\d{3})+|\b\d{3,4}\s*k\b)/i.exec(ln);
     if (!mAmt) continue;
     const amt = parseVndAmountToken(mAmt[1]);
@@ -4404,15 +5517,30 @@ export function evaluateChildSurcharges({
   const breakdown = [];
   let perNightChildTotal = 0;
   for (const age of ageCheck.ages) {
-    const matched = bands.filter(b =>
-      integer(b?.minAge, 0, 17) &&
-      integer(b?.maxAge, b.minAge, 17) &&
-      age >= b.minAge && age <= b.maxAge &&
-      integer(b?.amount, 0, limit) &&
-      (b.unit ?? defaultChildUnit) === 'VND/child/night'
-    );
+    const matched = bands.filter(b => {
+      const effMax = b?.maxAge == null ? 17 : b.maxAge;
+      return integer(b?.minAge, 0, 17)
+        && integer(effMax, b.minAge, 17)
+        && age >= b.minAge && age <= effMax
+        && integer(b?.amount, 0, limit)
+        && (b.unit ?? defaultChildUnit) === 'VND/child/night';
+    });
     if (matched.length !== 1) {
-      return { status: 'UNCONFIRMED', ages: ageCheck.ages, childSurchargeTotal: null, perNightChildTotal: null, allFree: false, breakdown: [], note: 'Chưa gồm phụ thu trẻ em, nếu có', reason: 'AGE_OUT_OF_BAND_OR_AMBIGUOUS', source, breakfastSurchargeInfo: null };
+      const isOverlap = matched.length > 1;
+      return {
+        status: 'UNCONFIRMED',
+        ages: ageCheck.ages,
+        childSurchargeTotal: null,
+        perNightChildTotal: null,
+        allFree: false,
+        breakdown: [],
+        note: isOverlap
+          ? `Biên độ tuổi trẻ em bị trùng ở tuổi ${age} — cần Sales xác nhận mức phụ thu`
+          : 'Chưa gồm phụ thu trẻ em, nếu có',
+        reason: isOverlap ? 'AGE_BAND_OVERLAP_UNCONFIRMED' : 'AGE_OUT_OF_BAND_OR_AMBIGUOUS',
+        source,
+        breakfastSurchargeInfo: null
+      };
     }
     const amt = matched[0].amount;
     perNightChildTotal += amt;
@@ -4540,43 +5668,7 @@ function extractScopedProgramSurchargeEntries(program, detail, programTitle = ''
     } else if (blk.type === 'text_block' && inSurchargeSection && Array.isArray(blk.lines)) {
       for (const ln of blk.lines) pushTxt(ln?.t || '', { fromPublishedCtvBlock: isPublishedCtvContext });
     } else if (blk.type === 'table' && inSurchargeSection && Array.isArray(blk.rows)) {
-      const hr = Math.max(0, Number(blk.hr ?? blk.headerRows ?? 0));
-      // Expand rs/cs vertical & horizontal spans into a 2D logical grid so continuation rows inherit merged Col A & Col E
-      const mGrid = [];
-      let mMaxCols = 0;
-      for (let r = 0; r < blk.rows.length; r++) {
-        if (!mGrid[r]) mGrid[r] = [];
-        let colCursor = 0;
-        for (const cell of (blk.rows[r] || [])) {
-          while (mGrid[r][colCursor]) colCursor++;
-          const cIdx = Number.isInteger(cell?.c) ? Math.max(colCursor, cell.c) : colCursor;
-          const rs = Math.max(1, Number(cell?.rs ?? cell?.rowSpan ?? cell?.rowspan ?? 1) || 1);
-          const cs = Math.max(1, Number(cell?.cs ?? cell?.colSpan ?? cell?.colspan ?? 1) || 1);
-          for (let dr = 0; dr < rs; dr++) {
-            if (!mGrid[r + dr]) mGrid[r + dr] = [];
-            for (let dc = 0; dc < cs; dc++) {
-              mGrid[r + dr][cIdx + dc] = {
-                cell,
-                isOrigin: dr === 0 && dc === 0,
-                isVertCont: dr > 0 && dc === 0
-              };
-            }
-          }
-          colCursor = cIdx + cs;
-          if (colCursor > mMaxCols) mMaxCols = colCursor;
-        }
-      }
-      const hdr = [];
-      if (hr > 0) {
-        for (let c = 0; c < mMaxCols; c++) {
-          const parts = [];
-          for (let r = 0; r < hr; r++) {
-            const ht = String(mGrid[r]?.[c]?.cell?.t ?? mGrid[r]?.[c]?.cell?.text ?? '').replace(/\s*\r?\n\s*/g, ' ').trim();
-            if (ht && !parts.includes(ht)) parts.push(ht);
-          }
-          hdr.push(parts.join(' '));
-        }
-      }
+      const { grid: mGrid, maxCols: mMaxCols, hr, colHeaders: hdr } = expandMirrorTableToVirtualGrid(blk);
       const hasCtvHeader = hdr.some(h => ctvColHeaderRe.test(normFold(h)));
       for (let r = hr; r < mGrid.length; r++) {
         const rw = [];
@@ -4631,25 +5723,10 @@ function parseGalaChildSubBand(text) {
   const mentionsChild = /\b(?:TRE\s*EM|TRE\s*TU|TRE\s*DUOI|CHO\s*TRE|EM\s*BE|CHILD(?:REN)?|TE\b)\b/.test(f);
   if (!mentionsChild) return null;
 
-  let minAge = null;
-  let maxAge = null;
-  const mRange = /(?:TU\s*)?(\d{1,2})\s*(?:[-–—]|DEN|TOI|TO)\s*(?:DUOI\s*)?(\d{1,2})\s*(?:TUOI|T\b|YEARS?|YRS?)/i.exec(f);
-  const mUnder = /(?:DUOI|<|UNDER|BELOW)\s*(\d{1,2})\s*(?:TUOI|T\b|YEARS?|YRS?)/i.exec(f);
-  const mUpTo = /(?:<=|DEN|TOI)\s*(\d{1,2})\s*(?:TUOI|T\b|YEARS?|YRS?)/i.exec(f);
-  const mFromUp = /(?:TU|>=|FROM)\s*(\d{1,2})\s*(?:TUOI|T\b|YEARS?|YRS?)\s*(?:TRO\s*LEN|AND\s*ABOVE|\+)/i.exec(f);
-  if (mRange) {
-    minAge = Number(mRange[1]);
-    maxAge = /DUOI/.test(mRange[0]) ? Math.max(minAge, Number(mRange[2]) - 1) : Number(mRange[2]);
-  } else if (mUnder) {
-    minAge = 0;
-    maxAge = Math.max(0, Number(mUnder[1]) - 1);
-  } else if (mUpTo) {
-    minAge = 0;
-    maxAge = Number(mUpTo[1]);
-  } else if (mFromUp) {
-    minAge = Number(mFromUp[1]);
-    maxAge = 17;
-  }
+  const bandSpec = parseAgeBandSpec(stripped, { inAgeContext: false });
+  if (!bandSpec || bandSpec.kind === 'height_band' || !Number.isInteger(bandSpec.minAge)) return null;
+  const minAge = bandSpec.minAge;
+  const maxAge = bandSpec.maxAge == null ? 17 : Math.min(17, bandSpec.maxAge);
   if (!integer(minAge, 0, 17) || !integer(maxAge, minAge, 17)) return null;
 
   if (/\b(?:MIEN\s*PHI|FREE|FOC)\b/.test(f)) {
@@ -4919,12 +5996,12 @@ function extractAmountsAndUnitFromSurchargeClause(clause) {
   if (adultAmount !== null) {
     let childAmount = null;
     let childBand = null;
-    const mChildPart = /(?:TRE\s*EM|(?:\bTE\b)|CHILD(?:REN)?)\s*(?:\(?(\d{1,2})\s*[-–—]\s*(?:DUOI\s*)?(\d{1,2})\s*(?:TUOI|T)?\)?)?[^0-9]{0,20}(\d{1,3}(?:[.,]\d{3})+)/iu.exec(f);
-    if (mChildPart) {
-      childAmount = parseVndAmountToken(mChildPart[3]);
-      if (mChildPart[1] && mChildPart[2]) {
-        const hi = /DUOI/.test(mChildPart[0]) ? Number(mChildPart[2]) - 1 : Number(mChildPart[2]);
-        childBand = { minAge: Number(mChildPart[1]), maxAge: hi };
+    const mChildClause = /(?:TRE\s*EM|(?:\bTE\b)|CHILD(?:REN)?)[^;\n]{0,60}?(\d{1,3}(?:[.,]\d{3})+)/iu.exec(f);
+    if (mChildClause) {
+      childAmount = parseVndAmountToken(mChildClause[1]);
+      const parsedCb = parseAgeBandSpec(mChildClause[0], { inAgeContext: false });
+      if (parsedCb && parsedCb.kind !== 'height_band' && Number.isInteger(parsedCb.minAge)) {
+        childBand = { minAge: parsedCb.minAge, maxAge: parsedCb.maxAge == null ? 17 : Math.min(17, parsedCb.maxAge) };
       }
     }
     return { amount: adultAmount, unit: 'VND/adult/night', childAmount, childBand, ambiguous: false };
@@ -4989,6 +6066,7 @@ export function evaluateStaySurcharges({
       mandatoryItems: [],
       galaNotes: [],
       optionalItems: [],
+      mealOptions: [],
       unconfirmedMandatoryItems: []
     };
   }
@@ -5031,10 +6109,34 @@ export function evaluateStaySurcharges({
   const mandatoryItems = [];
   const galaNotes = [];
   const optionalItems = [];
+  const mealOptions = [];
   const unconfirmedMandatoryItems = [];
   const seenMandatoryKeys = new Set();
+  const seenOptionalKeys = new Set();
+  const seenMealKeys = new Set();
   const seenGalaNoteKeys = new Set();
   const dinnerIncludedInPkg = isProgramDinnerIncludedInPackage(resolvedProg, detail, roomName || resolvedRow?.room || '', effProgTitle);
+
+  const pushOptionalItem = (optObj) => {
+    if (!optObj) return;
+    const lbl = String(optObj.label || optObj.text || '').trim();
+    if (!lbl) return;
+    const amtKey = Number.isSafeInteger(optObj.unitAmount)
+      ? optObj.unitAmount
+      : (Number.isSafeInteger(optObj.amount) ? optObj.amount : '');
+    const ok = `${normFold(lbl)}|${amtKey}`;
+    if (seenOptionalKeys.has(ok)) return;
+    seenOptionalKeys.add(ok);
+    optionalItems.push(optObj);
+  };
+
+  const pushMealOption = (mObj) => {
+    if (!mObj || !mObj.service) return;
+    const mk = `${normFold(mObj.service)}|${normFold(mObj.targetLabel || '')}|${mObj.amount ?? normFold(mObj.textPolicy || '')}`;
+    if (seenMealKeys.has(mk)) return;
+    seenMealKeys.add(mk);
+    mealOptions.push(mObj);
+  };
 
   const pushGalaNote = (noteObj) => {
     if (!noteObj || !noteObj.dates?.length) return;
@@ -5075,7 +6177,7 @@ export function evaluateStaySurcharges({
     if (!hitNights.length) continue;
     const lbl = clean(fee.label ?? fee.text, 180) || 'Phụ thu bắt buộc';
     if (fee.optional === true) {
-      optionalItems.push({ label: lbl, dates: hitNights, amount: fee.amount ?? null, unit: fee.unit || 'VND/person/night' });
+      pushOptionalItem({ label: lbl, dates: hitNights, unitAmount: fee.amount ?? null, amount: fee.amount ?? null, unit: fee.unit || 'VND/person/night' });
       continue;
     }
     // The 20 (#4.2): Gala / festive dinner fees are NOTE-ONLY (galaNotes[]), NEVER added to mandatoryTotal or blocking quote buttons!
@@ -5129,9 +6231,189 @@ export function evaluateStaySurcharges({
     });
   }
 
+  // 1b. v670 structuredSurcharges[] consumption (strictly deduplicated via seenMandatoryKeys / seenOptionalKeys)
+  // Also track suppressedMandatoryDateAmounts so roomScope/market-filtered v670 entries are NEVER resurrected by legacy surcharges[] text lines!
+  const suppressedMandatoryDateAmounts = new Set();
+  const markSuppressedV670Surcharge = (ssObj) => {
+    const amt = Number(ssObj?.amount);
+    if (!integer(amt, 10000, limit)) return;
+    const ssDatesLocal = Array.isArray(ssObj?.dates) ? ssObj.dates : [];
+    for (const dt of stayNights) {
+      const t = stamp(dt);
+      const hitsDate = ssDatesLocal.length === 0 || ssDatesLocal.some(sp => {
+        const fIso = sp?.f ?? sp?.from;
+        const tIso = sp?.t ?? sp?.to ?? fIso;
+        const ab = span({ from: fIso, to: tIso, conflict: false });
+        return ab && t >= ab[0] && t <= ab[1];
+      });
+      if (hitsDate) suppressedMandatoryDateAmounts.add(`${dt}|${amt}`);
+    }
+  };
+  const v670StructSurcharges = Array.isArray(resolvedProg?.structuredSurcharges) ? resolvedProg.structuredSurcharges : [];
+  for (const ss of v670StructSurcharges) {
+    if (!ss || ss.ageBand) continue;
+    if (ss.roomScope && effRoomName && !matchesSurchargeRoomScope(ss.roomScope, effRoomName)) {
+      markSuppressedV670Surcharge(ss);
+      continue;
+    }
+    const noteN = normFold(ss.note || '');
+    if (/\b(?:RIENG\s*NOI\s*DIA|CHI\s*AP\s*DUNG\s*(?:THI\s*TRUONG\s*)?NOI\s*DIA|DOMESTIC\s*ONLY)\b/.test(noteN) && !isDomesticTop) {
+      markSuppressedV670Surcharge(ss);
+      continue;
+    }
+    if (/\b(?:RIENG\s*(?:INBOUND|QUOC\s*TE)|CHI\s*AP\s*DUNG\s*(?:THI\s*TRUONG\s*)?(?:INBOUND|QUOC\s*TE)|INBOUND\s*ONLY)\b/.test(noteN) && isDomesticTop) {
+      markSuppressedV670Surcharge(ss);
+      continue;
+    }
+    const ssDates = Array.isArray(ss.dates) ? ss.dates : [];
+    const hitNights = stayNights.filter(dt => {
+      if (holidayInclusiveNights.has(dt)) return false;
+      const t = stamp(dt);
+      return ssDates.some(sp => {
+        const fIso = sp?.f ?? sp?.from;
+        const tIso = sp?.t ?? sp?.to ?? fIso;
+        const ab = span({ from: fIso, to: tIso, conflict: false });
+        return ab && t >= ab[0] && t <= ab[1];
+      });
+    });
+    if (!hitNights.length) continue;
+    const lbl = clean(ss.item ? `${ss.target ? `${ss.target} (${ss.item})` : ss.item}` : (ss.target || 'Phụ thu Lễ/Tết'), 180) || 'Phụ thu Lễ/Tết';
+    if (ss.mandatory === false || /\b(?:TUY\s*CHON|OPTIONAL|KHONG\s*BAT\s*BUOC)\b/.test(normFold(`${ss.target || ''} ${ss.item || ''} ${ss.note || ''}`))) {
+      pushOptionalItem({ label: lbl, dates: hitNights, unitAmount: integer(ss.amount, 0, limit) ? ss.amount : null, unit: ss.unit || 'VND/person/night' });
+      continue;
+    }
+    if (isGalaMealSurcharge(lbl, ss.unit || '')) {
+      pushGalaNote(buildGalaNoteObject({
+        label: lbl,
+        dates: hitNights,
+        adultAmount: integer(ss.amount, 10000, limit) ? ss.amount : null,
+        adultsCount: safeAdults,
+        childrenCount: safeChildren,
+        ageCheck,
+        includedInPackage: dinnerIncludedInPkg
+      }));
+      continue;
+    }
+    if (!integer(ss.amount, 10000, limit)) {
+      unconfirmedMandatoryItems.push({ label: lbl, dates: hitNights, reason: 'MISSING_AMOUNT' });
+      continue;
+    }
+    const unit = ss.unit || 'VND/room/night';
+    let qty = safeRooms;
+    if (unit === 'VND/bedroom/night') {
+      const brCount = defaultBedroomCountFromRoomName(effRoomName);
+      qty = brCount ? safeRooms * brCount : null;
+    } else if (unit === 'VND/adult/night') {
+      qty = safeAdults;
+    } else if (unit === 'VND/person/night') {
+      qty = safeChildren === 0 ? safeAdults : null;
+    } else if (unit === 'VND/child/night') {
+      qty = safeChildren;
+    }
+    if (qty === null) {
+      unconfirmedMandatoryItems.push({ label: lbl, dates: hitNights, reason: 'AMOUNT_OR_PAX_UNCONFIRMED' });
+      continue;
+    }
+    const cat = 'holiday_room';
+    const freshNights = hitNights.filter(dt => {
+      const dedupeKey = `${dt}|${cat}|${ss.amount}|${unit}`;
+      if (seenMandatoryKeys.has(dedupeKey)) return false;
+      seenMandatoryKeys.add(dedupeKey);
+      return true;
+    });
+    if (!freshNights.length) continue;
+    mandatoryItems.push({
+      label: lbl,
+      category: cat,
+      dates: freshNights,
+      nightsCount: freshNights.length,
+      unitAmount: ss.amount,
+      unitPrice: ss.amount,
+      unit,
+      quantityPerNight: qty,
+      total: ss.amount * qty * freshNights.length,
+      verificationStatus: 'VERIFIED_CTV',
+      ...(ss.dateSource ? { dateSource: ss.dateSource } : {})
+    });
+  }
+
+  // 1c. v670 structuredMeals[] (from active program + linked addon_service programs + T=0 v660 sheetMirror Orientation D fallback)
+  if (Array.isArray(resolvedProg?.structuredMeals)) {
+    for (const m of resolvedProg.structuredMeals) pushMealOption(m);
+  }
+  if (Array.isArray(detail?.programs)) {
+    for (const ap of detail.programs) {
+      if (!ap || ap === resolvedProg || !Array.isArray(ap.structuredMeals) || !ap.structuredMeals.length) continue;
+      const isAttached = Boolean(ap.attachedRoomProgramId && resolvedProg?.id && ap.attachedRoomProgramId === resolvedProg.id);
+      const apYears = extractYearsFromText(ap.title ?? ap.label ?? '');
+      const yearCompatible = !apYears.length || !progYears.length || apYears.some(y => progYears.includes(y));
+      if (isAttached || (ap.kind === 'addon_service' && yearCompatible)) {
+        for (const m of ap.structuredMeals) pushMealOption(m);
+      }
+    }
+  }
+  if (!mealOptions.length && detail?.sheetMirror) {
+    const mirrorMeals = extractOrientationDMealsFromMirror(detail, stayWindows);
+    for (const m of mirrorMeals) pushMealOption(m);
+  }
+
+  // Surface optional structuredMeals[] in optionalItems[] (grouped by service, NEVER added to mandatoryTotal!)
+  const optionalMealGroups = new Map();
+  for (const m of mealOptions) {
+    if (m.mandatory === true) continue;
+    if (m.roomScope && effRoomName && !matchesSurchargeRoomScope(m.roomScope, effRoomName)) continue;
+    const gKey = normFold(m.service);
+    if (!optionalMealGroups.has(gKey)) {
+      optionalMealGroups.set(gKey, { service: m.service, detail: m.detail || '', parts: [] });
+    }
+    const grp = optionalMealGroups.get(gKey);
+    const valStr = Number.isSafeInteger(m.amount)
+      ? (m.amount === 0 ? 'Miễn phí' : `${new Intl.NumberFormat('vi-VN').format(m.amount)}đ`)
+      : (m.textPolicy || 'Liên hệ');
+    const partTxt = `${m.targetLabel}: ${valStr}`;
+    if (!grp.parts.includes(partTxt)) grp.parts.push(partTxt);
+  }
+  for (const grp of optionalMealGroups.values()) {
+    const detailTxt = grp.detail ? ` (${grp.detail})` : '';
+    const mealLabel = `Bữa ăn bổ sung · ${grp.service}${detailTxt}: ${grp.parts.join(' · ')}`;
+    pushOptionalItem({
+      label: mealLabel,
+      category: 'meal_addon',
+      service: grp.service,
+      unitAmount: null,
+      unit: 'VND/person/meal'
+    });
+  }
+
   // 2. Scoped text/table surcharges inside the active program ONLY
   const rawEntries = extractScopedProgramSurchargeEntries(resolvedProg, detail, effProgTitle);
-  const stitchedEntries = stitchGalaMultilineBlocks(rawEntries, parseOpts);
+
+  // T=0 Table-Level Shared Date Inheritance (3 tiers) across 5-column surcharge rows (fixes Row 30 without merge!)
+  const raw5ColItems = [];
+  for (let ei = 0; ei < rawEntries.length; ei++) {
+    const parsed5 = parse5ColSurchargeRowLine(rawEntries[ei]?.text || '');
+    if (parsed5) raw5ColItems.push({ ei, parsed5 });
+  }
+  const inheritedDateMap = new Map();
+  if (raw5ColItems.length >= 2) {
+    const resolved5 = applySharedDateInheritanceTo5ColRows(
+      raw5ColItems.map(x => x.parsed5),
+      knownProgramRooms,
+      parseOpts
+    );
+    for (let k = 0; k < raw5ColItems.length; k++) {
+      const r5 = resolved5[k];
+      if (r5 && r5.dateSource && r5.dateSource !== 'row' && Array.isArray(r5.resolvedSpans) && r5.resolvedSpans.length) {
+        inheritedDateMap.set(raw5ColItems[k].ei, { spans: r5.resolvedSpans, dateSource: r5.dateSource });
+      }
+    }
+  }
+  const entriesWithInheritedDates = rawEntries.map((ent, ei) => {
+    const inh = inheritedDateMap.get(ei);
+    return inh ? { ...ent, inheritedSpans: inh.spans, inheritedDateSource: inh.dateSource } : ent;
+  });
+
+  const stitchedEntries = stitchGalaMultilineBlocks(entriesWithInheritedDates, parseOpts);
   let carryHeader = null; // { amount, unit, childAmount, childBand, isOptional, category, label, hasNetToken, verifiedNet }
   let carryDates = null;  // { spans, label }
 
@@ -5179,7 +6461,7 @@ export function evaluateStaySurcharges({
         : { amount: null, unit: null, childAmount: null, childBand: null, ambiguous: false };
 
       if (isOptional) {
-        optionalItems.push({
+        pushOptionalItem({
           label: cleanHeaderLbl,
           category: 'gala',
           dates: hitNights,
@@ -5290,6 +6572,9 @@ export function evaluateStaySurcharges({
       const isOptional = hasExplicitOptional || (isGalaOrMeal && !hasExplicitMandatory && /\bDAT\s*THEM\b/.test(f));
       const category = isGalaOrMeal ? 'gala' : 'holiday_room';
       let spans = parseFlexibleDateSpans(clause, parseOpts);
+      if (!spans.length && Array.isArray(entry.inheritedSpans) && entry.inheritedSpans.length) {
+        spans = entry.inheritedSpans;
+      }
       if (strictYearFence) {
         spans = spans.filter(sp => Number(sp.to.slice(0, 4)) >= strictYearFence);
       }
@@ -5348,7 +6633,7 @@ export function evaluateStaySurcharges({
       ) || (effCategory === 'gala' ? 'Tiệc Lễ/Tết' : 'Phụ thu Lễ/Tết');
 
       if (effOptional) {
-        optionalItems.push({
+        pushOptionalItem({
           label: displayLbl,
           category: effCategory,
           dates: hitNights,
@@ -5429,6 +6714,7 @@ export function evaluateStaySurcharges({
       }
 
       const freshNights = hitNights.filter(dt => {
+        if (suppressedMandatoryDateAmounts.has(`${dt}|${effMoney.amount}`)) return false;
         const dk = `${dt}|${effCategory}|${effMoney.amount}|${effMoney.unit}`;
         if (seenMandatoryKeys.has(dk)) return false;
         seenMandatoryKeys.add(dk);
@@ -5475,6 +6761,7 @@ export function evaluateStaySurcharges({
       mandatoryItems,
       galaNotes,
       optionalItems,
+      mealOptions,
       unconfirmedMandatoryItems
     };
   }
@@ -5492,6 +6779,7 @@ export function evaluateStaySurcharges({
     mandatoryItems,
     galaNotes,
     optionalItems,
+    mealOptions,
     unconfirmedMandatoryItems: []
   };
 }
@@ -5615,7 +6903,8 @@ export function buildPublicQuoteViewModel({
     detail,
     rooms: safeRooms,
     adults: safeAdults,
-    children: safeDeclaredChildren
+    children: safeDeclaredChildren,
+    rawChildAges
   });
 
   const isStopSale = Boolean(stopSaleBlocked || rateStatus === 'STOP_SALE' || (Array.isArray(stopSaleNights) && stopSaleNights.length > 0));
@@ -5881,6 +7170,7 @@ export function buildPublicQuoteViewModel({
     mandatorySurchargeBreakdown,
     galaNotes: resolvedGalaNotes,
     optionalSurcharges: resolvedOptionalSurcharges,
+    mealOptions: Array.isArray(computedSurcharges?.mealOptions) ? computedSurcharges.mealOptions : [],
     unconfirmedMandatorySurcharges: resolvedUnconfirmedMandatory,
     extraBedTotal: showRoomTotal ? extraBedTotal : 0,
     childSurchargeStatus: childEval.status,
@@ -6666,6 +7956,7 @@ export function quoteStay(hotel, job = {}, options = {}) {
     ...job,
     rooms: job.rooms ?? 1,
     adults: job.adults ?? 2,
+    children: job.children ?? (job.childAges ?? job.ages ?? []).length,
     childAges: job.childAges ?? job.ages ?? [],
     markup: job.markup ?? job.margin ?? 0,
     markupMode: job.markupMode ?? job.marginType ?? 'total'
@@ -6722,8 +8013,8 @@ export function quoteStay(hotel, job = {}, options = {}) {
           continue;
         }
         const guestCheck = hasExplicitPersonUnit ? true : guests(row, params, allowReference);
-        if (guestCheck !== true && guestCheck !== 'EXTRA_CHECK') { issue('OCCUPANCY', context); continue; }
-        let surchargeUnconfirmed = guestCheck === 'EXTRA_CHECK' || (allowReference && villa && !hasExplicitOcc);
+        if (guestCheck !== true && guestCheck !== 'EXTRA_CHECK' && guestCheck !== 'AGE_VERIFICATION_REQUIRED') { issue('OCCUPANCY', context); continue; }
+        let surchargeUnconfirmed = guestCheck === 'EXTRA_CHECK' || guestCheck === 'AGE_VERIFICATION_REQUIRED' || (allowReference && villa && !hasExplicitOcc);
         const rowChecks = (row.reviewLocks ?? []).flatMap(l => blocked(l, nights, params, allowReference));
         if (rowChecks.length) { for (const c of rowChecks) issue(c.code, { ...context, date: c.date }); continue; }
         const ssCheck = evaluateStopSaleForStay({
@@ -6883,14 +8174,17 @@ export function quoteStay(hotel, job = {}, options = {}) {
         }
         const applied = new Set(), lineItems = [];
         if (guestCheck === 'EXTRA_CHECK') applied.add('Giá phòng cơ bản cho 2 người lớn/phòng · Chưa gồm phụ thu thêm người hoặc giường phụ cần xác nhận.');
+        if (guestCheck === 'AGE_VERIFICATION_REQUIRED') applied.add('Vui lòng nhập đầy đủ độ tuổi trẻ em để xác nhận sức chứa và phụ thu.');
         if (allowReference && villa && !hasExplicitOcc) applied.add('Hạng Villa chưa ghi số khách tiêu chuẩn · Chưa gồm phụ thu thêm người cần xác nhận với Sales.');
         for (const note of textAddonNotes) applied.add(note);
         let fail = false;
         for (const [i, { date, r }] of rateDates.entries()) {
           let supplement = 0;
           for (const age of params.childAges) {
-            const applicable = Array.isArray(rules) ? rules.filter(b => integer(b?.minAge, 0, 17) && integer(b?.maxAge, b.minAge, 17) &&
-              age >= b.minAge && age <= b.maxAge) : [];
+            const applicable = Array.isArray(rules) ? rules.filter(b => {
+              const effMax = b?.maxAge == null ? 17 : b.maxAge;
+              return integer(b?.minAge, 0, 17) && integer(effMax, b.minAge, 17) && age >= b.minAge && age <= effMax;
+            }) : [];
             if (applicable.length !== 1 || !integer(applicable[0].amount, 0, limit) || (applicable[0].unit ?? defaultChildUnit) !== 'VND/child/night') {
               if (allowReference) {
                 surchargeUnconfirmed = true;

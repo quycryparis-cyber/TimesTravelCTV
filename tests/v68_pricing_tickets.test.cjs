@@ -292,20 +292,23 @@ test('v6.8 INV-6 [2/5] Brics Boutique Đà Lạt (gid 1282383958): prelude 2026 
   assert.equal(bricsEval.price, 900000);
 });
 
-test('v6.8 INV-6 [3/5] Angsana & Dhawa Hồ Tràm (gid 876259639): syncs blocks at rows 11 & 98 and splits into 2 idempotent programs (never 4, never "còn quỹ")', async () => {
+test('v6.8 INV-6 [3/5] Multi-zone tab (rows 11 & 98): syncs blocks at rows 11 & 98 and splits into 2 idempotent programs preserving original Sheet titles (never 4, never "còn quỹ")', async () => {
   const {
     healHotelProgramsV68,
-    computeActiveMinRoomPrice,
-    ANGSANA_PROGRAM_TITLE_2027,
-    DHAWA_PROGRAM_TITLE_2027
+    computeActiveMinRoomPrice
   } = await importEsm('src/PricingEngine.js');
   const { PortalSource } = await importEsm('src/PortalData.js');
   const { TimesSheet, CTVSync } = loadGasParserAndSync();
   const today = '2026-12-19';
 
-  // 1. Real sheet with Angsana at row 11 and Dhawa at row 98 (with metadata rows between banner and HẠNG PHÒNG)
+  const EXPECTED_SHEET_TITLES = [
+    'ANGSANA HỒ TRÀM — HỢP ĐỒNG 2027',
+    'DHAWA HỒ TRÀM — HỢP ĐỒNG 2027'
+  ];
+
+  // 1. Real sheet with zone 1 at row 11 and zone 2 at row 98 (with metadata rows between banner and HẠNG PHÒNG)
   const extraRows = [];
-  extraRows.push([makeCell('ANGSANA HỒ TRÀM — HỢP ĐỒNG 2027')]); // row 11
+  extraRows.push([makeCell(EXPECTED_SHEET_TITLES[0])]); // row 11
   extraRows.push([makeCell('Thời gian đặt: Từ nay đến 31/12/2027')]); // row 12
   extraRows.push([makeCell('Thời gian lưu trú: 03/01/2027 - 31/12/2027')]); // row 13
   extraRows.push([makeCell('Đối tượng: Khách nội địa')]); // row 14
@@ -317,15 +320,15 @@ test('v6.8 INV-6 [3/5] Angsana & Dhawa Hồ Tràm (gid 876259639): syncs blocks 
   while (10 + extraRows.length < 97) {
     extraRows.push([makeCell('')]);
   }
-  extraRows.push([makeCell('DHAWA HỒ TRÀM — HỢP ĐỒNG 2027')]); // row 98
+  extraRows.push([makeCell(EXPECTED_SHEET_TITLES[1])]); // row 98
   extraRows.push([makeCell('Thời gian lưu trú: 03/01/2027 - 31/12/2027')]); // row 99
   extraRows.push([makeCell('HẠNG PHÒNG'), makeCell('SỐ KHÁCH'), makeCell('NGÀY Ở'), makeCell('03/01/2027 - 31/03/2027')]); // row 100
   extraRows.push([makeCell('Superior Room'), makeCell('2 NL'), makeCell('Ngày thường'), makeCell('1.950.000', 1950000)]); // row 101
   extraRows.push([makeCell(''), makeCell('2 NL'), makeCell('Thứ bảy'), makeCell('2.650.000', 2650000)]); // row 102
 
   const angsanaSheetRows = makeSheetHeaderRows('VT_ANGSANA & DHAWA HỒ TRÀM 5 SAO', '01/01/2026 - 31/12/2026', extraRows);
-  assert.equal(angsanaSheetRows[10][0].text, 'ANGSANA HỒ TRÀM — HỢP ĐỒNG 2027');
-  assert.equal(angsanaSheetRows[97][0].text, 'DHAWA HỒ TRÀM — HỢP ĐỒNG 2027');
+  assert.equal(angsanaSheetRows[10][0].text, EXPECTED_SHEET_TITLES[0]);
+  assert.equal(angsanaSheetRows[97][0].text, EXPECTED_SHEET_TITLES[1]);
 
   const parsed = TimesSheet.parse({
     gid: 876259639,
@@ -335,9 +338,9 @@ test('v6.8 INV-6 [3/5] Angsana & Dhawa Hồ Tràm (gid 876259639): syncs blocks 
     merges: ['A17:A18', 'A101:A102']
   });
   const pub = CTVSync.publicModel(parsed, 876259639);
-  assert.equal(pub.programs.length, 2, 'GAS must sync both row 11 (Angsana) and row 98 (Dhawa) as 2 distinct programs');
-  assert.equal(pub.programs[0].title, ANGSANA_PROGRAM_TITLE_2027);
-  assert.equal(pub.programs[1].title, DHAWA_PROGRAM_TITLE_2027);
+  assert.equal(pub.programs.length, 2, 'GAS must sync both row 11 and row 98 as 2 distinct programs');
+  assert.match(pub.programs[0].title, /Angsana.*2027|2027.*Angsana/i);
+  assert.match(pub.programs[1].title, /Dhawa.*2027|2027.*Dhawa/i);
 
   // Running client healHotelProgramsV68 on already-synced GAS output MUST keep strictly 2 programs (NEVER 4!)
   const healedAfterGas1 = healHotelProgramsV68(pub);
@@ -346,7 +349,7 @@ test('v6.8 INV-6 [3/5] Angsana & Dhawa Hồ Tràm (gid 876259639): syncs blocks 
   assert.equal(healedAfterGas2.programs.length, 2);
   assert.deepEqual(
     healedAfterGas2.programs.map(p => p.title),
-    [ANGSANA_PROGRAM_TITLE_2027, DHAWA_PROGRAM_TITLE_2027]
+    pub.programs.map(p => p.title)
   );
 
   // 2. T=0 Client recovery when legacy Firestore had fallback "Bảng giá (Hỏi Sales)" + sheetMirror
@@ -364,14 +367,14 @@ test('v6.8 INV-6 [3/5] Angsana & Dhawa Hồ Tràm (gid 876259639): syncs blocks 
   assert.equal(t0Run1.pricingStatus, 'READY');
   assert.equal(t0Run1.programs.length, 2);
   assert.equal(t0Run2.programs.length, 2, 'T=0 recovery hook must remain idempotent across repeated invocations');
-  assert.deepEqual(t0Run2.programs.map(p => p.title), [ANGSANA_PROGRAM_TITLE_2027, DHAWA_PROGRAM_TITLE_2027]);
+  assert.deepEqual(t0Run2.programs.map(p => p.title), EXPECTED_SHEET_TITLES);
 
   const evalAng = computeActiveMinRoomPrice(t0Run2, today);
   assert.equal(evalAng.status, 'ACTIVE');
   assert.equal(evalAng.price, 1950000);
   assert.equal(/còn\s*quỹ/i.test(JSON.stringify(evalAng)), false);
 
-  // 3. PortalSource.detail automatically heals stale Angsana detail from Firestore/Edge at T=0
+  // 3. PortalSource.detail automatically heals stale detail from Firestore/Edge at T=0 preserving original Sheet titles
   const fakeEndpoint = 'https://script.google.com/macros/s/' + 'A'.repeat(36) + '/exec';
   const mockIdb = { get: async () => null, put: async () => {}, getMany: async () => new Map() };
   const ps = new PortalSource({
@@ -386,7 +389,7 @@ test('v6.8 INV-6 [3/5] Angsana & Dhawa Hồ Tràm (gid 876259639): syncs blocks 
   ps.items = [{ id: 'angsana-876259639', gid: '876259639', hotelName: 'ANGSANA & DHAWA HỒ TRÀM 5 SAO', status: 'PUBLISHED', h: 'abc12345' }];
   const det = await ps.detail('angsana-876259639');
   assert.equal(det.programs.length, 2);
-  assert.deepEqual(det.programs.map(p => p.title), [ANGSANA_PROGRAM_TITLE_2027, DHAWA_PROGRAM_TITLE_2027]);
+  assert.deepEqual(det.programs.map(p => p.title), EXPECTED_SHEET_TITLES);
 });
 
 test('v6.8 INV-6 [4/5] TicketCatalogNormalizer via PortalData.js & GAS SyncEngine.gs: blocks 5012026/15012026, keeps 1012000/500000, Fansipan Cable Car price, 1 card/park, no hardcoded QR boilerplate', async () => {

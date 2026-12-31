@@ -734,7 +734,7 @@ test('v6.6 [5/6] Mục 14 & Mục 15 — Angsana & Dhawa Hồ Tràm (gid=8762596
   });
   const pubAngsana = CTVSync.publicModel(parsedAngsana, 876259639);
   assert.equal(pubAngsana.gid, '876259639');
-  assert.equal(pubAngsana.syncSchemaVersion, 660);
+  assert.ok(pubAngsana.syncSchemaVersion >= 660, 'syncSchemaVersion must be >= 660');
   const pubRows = pubAngsana.programs[0].prices[0].rows;
   assert.equal(pubRows.length, 1, 'Ngày thường / Thứ sáu / Thứ bảy MUST merge into 1 canonical room row');
   assert.equal(pubRows[0].room, 'Garden View Suite King/Twin');
@@ -887,7 +887,7 @@ test('v6.6 [6/6] Mục 1, 2, 14 — GAS st.ff fontFamily, 485 Trần Hưng Đạ
   assert.equal(adapted.rows[12][0].fontFamily, 'Times New Roman');
   const parsed = TimesSheet.parse(adapted);
   const pub = CTVSync.publicModel(parsed, 876259639);
-  assert.equal(pub.syncSchemaVersion, 660);
+  assert.ok(pub.syncSchemaVersion >= 660, 'syncSchemaVersion must be >= 660');
   assert.ok(pub.sheetMirror.sp.some(st => st.ff === 'Times New Roman'), 'sheetMirror.sp must contain st.ff = Times New Roman');
 
   // 2. fallbackProduct preserves gid: String(tabMeta.gid || '') and syncSchemaVersion: 660
@@ -900,7 +900,7 @@ test('v6.6 [6/6] Mục 1, 2, 14 — GAS st.ff fontFamily, 485 Trần Hưng Đạ
   const mockBook = { getSheetByName: () => null, getSheets: () => [] };
   const fb = CTVSync.fallbackProduct(mockFallbackSheet, mockBook, { gid: '876259639' }, 'NO_PUBLIC_PRICE');
   assert.equal(fb.gid, '876259639');
-  assert.equal(fb.syncSchemaVersion, 660);
+  assert.ok(fb.syncSchemaVersion >= 660, 'fallback syncSchemaVersion must be >= 660');
 
   // 3. SyncEngine.parseCompanyDirectory uses 485 Trần Hưng Đạo, Phường An Hải, Đà Nẵng
   const mockDirSheet = {
