@@ -286,7 +286,7 @@ test('T29-M01 Ca (a): iOS 16.4+ standalone check, Android/Desktop support, sw.js
   });
   await Promise.all(waitPromises);
   assert.equal(shownNotifications.length, 1);
-  assert.equal(shownNotifications[0].title, 'Đã nhận tiền');
+  assert.equal(shownNotifications[0].title, '✅ Đã nhận tiền');
   assert.equal(shownNotifications[0].opts.body, 'TIMESBK000901: +5.000.000đ\nCòn phải thu: 3.000.000đ');
   assert.equal(shownNotifications[0].opts.data.url, '/#ops/order/TIMESBK000901');
 

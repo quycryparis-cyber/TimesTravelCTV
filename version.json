@@ -1,6 +1,6 @@
 {
-  "version": "6.11.74",
-  "releasedAt": "2026-12-31T08:54:00Z",
-  "build": "v6.11.74-pro-1",
-  "notes": "v6.11.74: Tách rạch ròi cột Thực tế ở nhóm II. Chi phí (chỉ tính Đã chi đã đối soát sao kê = 0đ, tuyệt đối không gộp khoản Còn phải chi vào cột Thực tế trên cả Báo cáo tổng hợp, Tổng quan Tài chính và Excel); bổ sung cơ chế sao chép số TK/nội dung CK tương thích iPhone/Android (execCommand fallback) và Web Share API mở thẳng Zalo khi bấm Sao chép ảnh trên điện thoại."
+  "version": "6.11.75",
+  "releasedAt": "2026-12-31T10:35:00Z",
+  "build": "v6.11.75-pro-1",
+  "notes": "v6.11.75: Hoàn thiện Thông báo đẩy Live cho đội Sales: bổ sung icon 🔔 (3 mẫu CTV/đơn hàng) & ✅ (2 mẫu thu tiền QR/CK) kèm renotify:true trên sw.js; tự nhận diện & cảnh báo khi mở link trong Zalo/Messenger hoặc iOS < 16.4; bổ sung hộp hướng dẫn cài App màn hình chính chi tiết cho iPhone (iOS 16.4+) & Android (Chrome/Edge, lưu ý pin Xiaomi/OPPO/Vivo) và nút Gửi thử thông báo lên máy này (0 dữ liệu rác Live) tại Quản lý -> Thông báo điện thoại."
 }

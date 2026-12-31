@@ -842,7 +842,7 @@ test('v61160 [TC04]: sw.js supports all 5 new push titles + legacy compat, scrub
     return shown[shown.length - 1];
   };
 
-  // All 5 new events
+  // All 5 new events (v6.11.75: prefixed with 🔔 for CTV events and ✅ for verified receipt events + renotify:true)
   const s1 = await firePush({
     ttPush: '1',
     ttView: 'ctv_request',
@@ -852,8 +852,9 @@ test('v61160 [TC04]: sw.js supports all 5 new push titles + legacy compat, scrub
     title: 'Yêu cầu mới từ CTV Minh Anh',
     body: 'KOI Đà Nẵng · 02–04/01 · 2 phòng'
   });
-  assert.equal(s1.title, 'Yêu cầu mới từ CTV Minh Anh');
+  assert.equal(s1.title, '🔔 Yêu cầu mới từ CTV Minh Anh');
   assert.equal(s1.opts.body, 'KOI Đà Nẵng · 02–04/01 · 2 phòng');
+  assert.equal(s1.opts.renotify, true);
   assert.equal(s1.opts.data.url, '/KLV?tab=ctv_requests&requestId=req_e1');
 
   const s2 = await firePush({
@@ -864,7 +865,7 @@ test('v61160 [TC04]: sw.js supports all 5 new push titles + legacy compat, scrub
     title: 'Khách đã chốt đơn',
     body: 'Ngọc Lan · KOI Đà Nẵng · 02–04/01'
   });
-  assert.equal(s2.title, 'Khách đã chốt đơn');
+  assert.equal(s2.title, '🔔 Khách đã chốt đơn');
   assert.equal(s2.opts.body, 'Ngọc Lan · KOI Đà Nẵng · 02–04/01');
 
   const s3 = await firePush({
@@ -875,7 +876,7 @@ test('v61160 [TC04]: sw.js supports all 5 new push titles + legacy compat, scrub
     title: 'Có phản hồi mới',
     body: 'Minh Anh · TIMESBK3826 · KOI Đà Nẵng · 0912345678 · NET 3tr · lợi nhuận 500k'
   });
-  assert.equal(s3.title, 'Có phản hồi mới');
+  assert.equal(s3.title, '🔔 Có phản hồi mới');
   assert.equal(s3.opts.body, 'Minh Anh · TIMESBK3826 · KOI Đà Nẵng');
   assertNoSensitivePushLeak(s3);
 
@@ -887,8 +888,9 @@ test('v61160 [TC04]: sw.js supports all 5 new push titles + legacy compat, scrub
     title: 'Đã thu tiền QR',
     body: 'TIMESBK3826 · 1.000.000đ'
   });
-  assert.equal(s4.title, 'Đã thu tiền QR');
+  assert.equal(s4.title, '✅ Đã thu tiền QR');
   assert.equal(s4.opts.body, 'TIMESBK3826 · 1.000.000đ');
+  assert.equal(s4.opts.renotify, true);
   assert.equal(s4.opts.data.url, '/#ops/order/TIMESBK3826');
 
   const s5 = await firePush({
@@ -899,7 +901,7 @@ test('v61160 [TC04]: sw.js supports all 5 new push titles + legacy compat, scrub
     title: 'Đã thu tiền chuyển khoản',
     body: 'TIMESBK3826 · 1.000.000đ · Đã đối soát · Số dư 999.000.000đ'
   });
-  assert.equal(s5.title, 'Đã thu tiền chuyển khoản');
+  assert.equal(s5.title, '✅ Đã thu tiền chuyển khoản');
   assert.equal(s5.opts.body, 'TIMESBK3826 · 1.000.000đ · Đã đối soát');
   assertNoSensitivePushLeak(s5);
 
@@ -911,7 +913,7 @@ test('v61160 [TC04]: sw.js supports all 5 new push titles + legacy compat, scrub
     title: 'Đã nhận tiền',
     body: 'TIMESBK3826: +1.000.000đ\nCòn phải thu: 2.000.000đ'
   });
-  assert.equal(sLeg1.title, 'Đã nhận tiền');
+  assert.equal(sLeg1.title, '✅ Đã nhận tiền');
   assert.equal(sLeg1.opts.body, 'TIMESBK3826: +1.000.000đ\nCòn phải thu: 2.000.000đ');
 
   const sLeg2 = await firePush({
@@ -921,7 +923,7 @@ test('v61160 [TC04]: sw.js supports all 5 new push titles + legacy compat, scrub
     title: 'Đã thanh toán đủ',
     body: 'TIMESBK3826: +2.000.000đ\nCòn phải thu: 0đ'
   });
-  assert.equal(sLeg2.title, 'Đã thanh toán đủ');
+  assert.equal(sLeg2.title, '✅ Đã thanh toán đủ');
 
   // Spoofed/malicious ctv_request title -> falls back to safe default by eventType (0 PII)
   const sSpoof = await firePush({
@@ -932,7 +934,7 @@ test('v61160 [TC04]: sw.js supports all 5 new push titles + legacy compat, scrub
     title: 'Khách Nguyễn Văn A - 0988888888 - NET 5tr',
     body: 'Khách Nguyễn Văn A - 0988888888 - NET 5tr'
   });
-  assert.equal(sSpoof.title, 'Khách đã chốt đơn');
+  assert.equal(sSpoof.title, '🔔 Khách đã chốt đơn');
   assert.equal(sSpoof.opts.body, 'Bấm để xem chi tiết');
   assert.equal(JSON.stringify(sSpoof).includes('Nguyễn Văn A'), false);
   assertNoSensitivePushLeak(sSpoof);

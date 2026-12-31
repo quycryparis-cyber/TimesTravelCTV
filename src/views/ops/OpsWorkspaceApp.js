@@ -46,7 +46,7 @@ export const OPS_NOTIF_POLL_IDLE_MS = 60000;
 export const OPS_NOTIF_IDLE_THRESHOLD_MS = 120000;
 const OPS_KLV_PENDING_TARGET_KEY = 'tt_klv_pending_target_v1';
 const OPS_PUSH_BOUND_UID_KEY = 'tt_push_bound_uid_v1';
-const OPS_IOS_PUSH_GUIDE_VI = 'Trên iPhone/iPad (iOS 16.4+), bấm Chia sẻ -> Thêm vào MH chính, mở App Times Travel từ màn hình chính rồi vào Quản lý -> Thông báo điện thoại để bật.';
+const OPS_IOS_PUSH_GUIDE_VI = 'Trên iPhone/iPad (bắt buộc iOS 16.4+), KHÔNG bấm bật trong Zalo hay tab Safari. Mở ctv.timestravel.vn bằng Safari -> Chia sẻ -> Thêm vào MH chính -> mở App Times CTV từ màn hình chính rồi vào Quản lý -> Thông báo điện thoại để bật.';
 
 const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 const IT_ADMIN_EMAILS = Object.freeze(['book.timestravel@gmail.com', 'quycryparis@gmail.com']);
@@ -2287,12 +2287,48 @@ export async function openOpsWorkspace({
   managePushActionBtn.setAttribute('aria-label', 'Thông báo điện thoại');
   managePushActionBtn.textContent = 'Bật thông báo điện thoại';
 
+  const managePushTestBtn = doc.createElement('button');
+  managePushTestBtn.type = 'button';
+  managePushTestBtn.className = 'ops-manage-push-test';
+  managePushTestBtn.setAttribute('data-ops-push-test-btn', '1');
+  managePushTestBtn.textContent = 'Gửi thử thông báo lên máy này';
+  managePushTestBtn.hidden = true;
+
   const managePushNote = doc.createElement('p');
   managePushNote.className = 'ops-manage-push-note';
   managePushNote.setAttribute('data-ops-push-note', '1');
   managePushNote.textContent = 'Bật 1 lần trên từng thiết bị để nhận cảnh báo khi đóng ứng dụng. Chuông Web và email vẫn hoạt động độc lập.';
 
-  managePushBox.append(managePushHead, managePushActionBtn, managePushNote);
+  const managePushGuide = doc.createElement('details');
+  managePushGuide.className = 'ops-manage-push-guide';
+  managePushGuide.setAttribute('data-ops-push-guide', '1');
+  const managePushGuideSummary = doc.createElement('summary');
+  managePushGuideSummary.textContent = 'Hướng dẫn cài App & bật thông báo (iPhone / Android)';
+  const managePushGuideBody = doc.createElement('div');
+  managePushGuideBody.className = 'ops-manage-push-guide-body';
+  const guideWarn = doc.createElement('p');
+  guideWarn.className = 'ops-manage-push-guide-warn';
+  guideWarn.textContent = 'Quan trọng: Hạn chế mở link trực tiếp từ Zalo, Messenger hoặc tab Safari rồi bấm bật luôn — nên cài App Times CTV ra màn hình chính trước.';
+  const guideIos = doc.createElement('p');
+  guideIos.className = 'ops-manage-push-guide-sec';
+  const guideIosStrong = doc.createElement('strong');
+  guideIosStrong.textContent = 'iPhone / iPad (iOS 16.4 trở lên): ';
+  guideIos.append(
+    guideIosStrong,
+    'Mở ctv.timestravel.vn bằng Safari -> bấm Chia sẻ -> Thêm vào MH chính -> mở icon Times CTV ngoài màn hình chính -> Quản lý -> Thông báo điện thoại -> Bật thông báo (Cho phép).'
+  );
+  const guideAndroid = doc.createElement('p');
+  guideAndroid.className = 'ops-manage-push-guide-sec';
+  const guideAndroidStrong = doc.createElement('strong');
+  guideAndroidStrong.textContent = 'Android (Chrome / Edge): ';
+  guideAndroid.append(
+    guideAndroidStrong,
+    'Mở ctv.timestravel.vn bằng Chrome -> bấm dấu ba chấm -> Cài đặt ứng dụng / Thêm vào màn hình chính -> mở App từ màn hình chính -> bật thông báo. Máy Xiaomi/OPPO/Vivo nên tắt hạn chế pin cho Chrome/Times CTV.'
+  );
+  managePushGuideBody.append(guideWarn, guideIos, guideAndroid);
+  managePushGuide.append(managePushGuideSummary, managePushGuideBody);
+
+  managePushBox.append(managePushHead, managePushActionBtn, managePushTestBtn, managePushNote, managePushGuide);
 
   const notiList = doc.createElement('div');
   notiList.className = 'ops-noti-list';
@@ -2876,8 +2912,9 @@ export async function openOpsWorkspace({
   // M34.01: Web Push state & opt-in helper connected to src/PushManager.js (Fail-Closed)
   let cachedPushMod = pushApi || null;
   let pushUiState = {
-    state: 'default', // 'enabled' | 'default' | 'ios_guide' | 'denied' | 'not_configured' | 'unsupported'
+    state: 'default', // 'enabled' | 'default' | 'ios_guide' | 'in_app_blocked' | 'ios_old' | 'denied' | 'not_configured' | 'unsupported'
     busy: false,
+    testing: false,
     message: ''
   };
 
@@ -2896,11 +2933,17 @@ export async function openOpsWorkspace({
     managePushBox.setAttribute('data-push-state', st);
     managePushActionBtn.setAttribute('data-push-state', st);
     managePushActionBtn.classList.toggle('is-enabled', st === 'enabled');
-    managePushActionBtn.classList.toggle('is-warn', st === 'ios_guide' || st === 'denied' || st === 'not_configured');
+    managePushActionBtn.classList.toggle('is-warn', st === 'ios_guide' || st === 'in_app_blocked' || st === 'ios_old' || st === 'denied' || st === 'not_configured');
     managePushStatusBadge.classList.toggle('is-on', st === 'enabled');
-    managePushStatusBadge.classList.toggle('is-warn', st === 'ios_guide' || st === 'denied' || st === 'not_configured');
+    managePushStatusBadge.classList.toggle('is-warn', st === 'ios_guide' || st === 'in_app_blocked' || st === 'ios_old' || st === 'denied' || st === 'not_configured');
     managePushStatusBadge.classList.toggle('is-off', st === 'default' || st === 'unsupported');
-    managePushActionBtn.disabled = pushUiState.busy || st === 'enabled' || st === 'unsupported';
+    managePushActionBtn.disabled = pushUiState.busy || st === 'enabled' || st === 'unsupported' || st === 'ios_old';
+    managePushTestBtn.hidden = st !== 'enabled';
+    managePushTestBtn.disabled = Boolean(pushUiState.testing || pushUiState.busy);
+    managePushTestBtn.textContent = pushUiState.testing ? 'Đang gửi thông báo thử...' : 'Gửi thử thông báo lên máy này';
+    if (st === 'ios_guide' || st === 'in_app_blocked' || st === 'ios_old') {
+      managePushGuide.open = true;
+    }
 
     if (pushUiState.busy) {
       managePushStatusBadge.textContent = 'Đang bật...';
@@ -2911,6 +2954,14 @@ export async function openOpsWorkspace({
       managePushStatusBadge.textContent = 'Đã bật';
       managePushActionBtn.textContent = 'Đã bật thông báo';
       managePushNote.textContent = pushUiState.message || 'Thiết bị này đã bật thông báo điện thoại. Chuông Web và email vẫn hoạt động độc lập.';
+    } else if (st === 'in_app_blocked') {
+      managePushStatusBadge.textContent = 'Mở ngoài Zalo';
+      managePushActionBtn.textContent = 'Mở bằng Safari / Chrome';
+      managePushNote.textContent = pushUiState.message || 'Hạn chế mở link trực tiếp từ Zalo/Messenger. Hãy mở bằng Safari (iPhone) hoặc Chrome (Android), cài App ra màn hình chính rồi bật thông báo.';
+    } else if (st === 'ios_old') {
+      managePushStatusBadge.textContent = 'Cần iOS 16.4+';
+      managePushActionBtn.textContent = 'Cần cập nhật iOS 16.4 trở lên';
+      managePushNote.textContent = pushUiState.message || 'iPhone/iPad cần iOS 16.4 trở lên để nhận thông báo đẩy Web App.';
     } else if (st === 'ios_guide') {
       managePushStatusBadge.textContent = 'Chưa bật';
       managePushActionBtn.textContent = 'Xem hướng dẫn iPhone';
@@ -2945,12 +2996,16 @@ export async function openOpsWorkspace({
       ? mod.supportPush({ nav: navRef, win: winRef, notifications: notifRef })
       : { ok: false, reason: 'UNSUPPORTED' };
     if (!sup?.ok) {
-      if (sup?.reason === 'IOS_HOME_SCREEN_REQUIRED') {
-        pushUiState = { state: 'ios_guide', busy: false, message: sup.message || OPS_IOS_PUSH_GUIDE_VI };
+      if (sup?.reason === 'IN_APP_BROWSER_BLOCKED') {
+        pushUiState = { state: 'in_app_blocked', busy: false, testing: false, message: sup.message || '' };
+      } else if (sup?.reason === 'IOS_VERSION_TOO_OLD') {
+        pushUiState = { state: 'ios_old', busy: false, testing: false, message: sup.message || '' };
+      } else if (sup?.reason === 'IOS_HOME_SCREEN_REQUIRED') {
+        pushUiState = { state: 'ios_guide', busy: false, testing: false, message: sup.message || OPS_IOS_PUSH_GUIDE_VI };
       } else if (sup?.reason === 'PERMISSION_DENIED') {
-        pushUiState = { state: 'denied', busy: false, message: 'Thông báo đang bị tắt trên trình duyệt/thiết bị. Chuông Web và email vẫn hoạt động độc lập.' };
+        pushUiState = { state: 'denied', busy: false, testing: false, message: 'Thông báo đang bị tắt trên trình duyệt/thiết bị. Chuông Web và email vẫn hoạt động độc lập.' };
       } else {
-        pushUiState = { state: 'unsupported', busy: false, message: sup?.message || 'Trình duyệt hiện tại chưa hỗ trợ thông báo đẩy. Chuông Web và email vẫn hoạt động độc lập.' };
+        pushUiState = { state: 'unsupported', busy: false, testing: false, message: sup?.message || 'Trình duyệt hiện tại chưa hỗ trợ thông báo đẩy. Chuông Web và email vẫn hoạt động độc lập.' };
       }
       renderPushUiState();
       return;
@@ -3012,9 +3067,17 @@ export async function openOpsWorkspace({
 
   async function handleEnablePushClick() {
     if (isClosed || pushUiState.busy) return;
+    if (pushUiState.state === 'in_app_blocked' || pushUiState.state === 'ios_old') {
+      managePop.hidden = false;
+      manageBtn.setAttribute('aria-expanded', 'true');
+      managePushGuide.open = true;
+      showToast(pushUiState.message || OPS_IOS_PUSH_GUIDE_VI, 'warn', { durationMs: 7000 });
+      return;
+    }
     if (pushUiState.state === 'ios_guide') {
       managePop.hidden = false;
       manageBtn.setAttribute('aria-expanded', 'true');
+      managePushGuide.open = true;
       showToast(OPS_IOS_PUSH_GUIDE_VI, 'info', { durationMs: 6500 });
       return;
     }
@@ -3092,9 +3155,48 @@ export async function openOpsWorkspace({
     }
   }
 
+  async function handleSelfTestPushClick() {
+    if (isClosed || pushUiState.testing || pushUiState.busy || pushUiState.state !== 'enabled') return;
+    pushUiState.testing = true;
+    renderPushUiState();
+    try {
+      const mod = await loadPushManagerMod();
+      const storedTok = (() => {
+        try { return String(globalThis.localStorage?.getItem?.(mod?.PUSH_TOKEN_STORAGE_KEY || 'tt_ops_push_token_v1') || '').trim(); } catch (_) { return ''; }
+      })();
+      let res = null;
+      if (typeof client?.selfTestPush === 'function') {
+        res = await client.selfTestPush(storedTok ? { token: storedTok } : {});
+      } else if (typeof mod?.sendSelfTestPush === 'function') {
+        const idToken = typeof getToken === 'function'
+          ? String(await getToken().catch(() => '') || '')
+          : (typeof client?.getToken === 'function' ? String(await client.getToken().catch(() => '') || '') : '');
+        res = await mod.sendSelfTestPush({ idToken, token: storedTok });
+      }
+      if (isClosed) return;
+      if (res?.ok === true && Number(res?.sentCount || 0) > 0) {
+        showToast(res.message || 'Đã gửi thông báo thử. Kiểm tra pop-up trên điện thoại của bạn.', 'success', { durationMs: 5500 });
+      } else {
+        showToast(res?.message || 'Chưa gửi được thông báo thử. Hãy bấm bật lại thông báo trên máy này.', 'warn', { durationMs: 5500 });
+      }
+    } catch (_) {
+      if (!isClosed) showToast('Chưa gửi được thông báo thử. Vui lòng thử lại sau.', 'warn');
+    } finally {
+      if (!isClosed) {
+        pushUiState.testing = false;
+        renderPushUiState();
+      }
+    }
+  }
+
   managePushActionBtn.addEventListener('click', (ev) => {
     ev.stopPropagation();
     handleEnablePushClick();
+  });
+
+  managePushTestBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    handleSelfTestPushClick();
   });
 
   // M34.01: Adaptive Stamp Polling (15s active / 60s idle / STOPPED when document.hidden === true)

@@ -4,9 +4,30 @@
 const DEFAULT_SDK = 'https://www.gstatic.com/firebasejs/11.10.0/firebase-messaging.js';
 export const PUSH_TOKEN_STORAGE_KEY = 'tt_ops_push_token_v1';
 export const PUSH_BOUND_UID_STORAGE_KEY = 'tt_push_bound_uid_v1';
-const iosMessage = 'Trên iPhone/iPad (iOS 16.4+), bấm Chia sẻ -> Thêm vào MH chính, mở App Times Travel từ màn hình chính rồi vào Quản lý -> Thông báo điện thoại để bật.';
+const iosMessage = 'Trên iPhone/iPad (bắt buộc iOS 16.4+), KHÔNG bật trực tiếp trong Zalo hay tab Safari. Mở ctv.timestravel.vn bằng Safari -> bấm Chia sẻ -> Thêm vào MH chính -> mở App Times CTV từ màn hình chính rồi vào Quản lý -> Thông báo điện thoại để bật.';
 const isIosDevice = (n) => /iPhone|iPad|iPod/.test(n?.userAgent ?? '')
   || (/Mac/.test(n?.platform ?? '') && Number(n?.maxTouchPoints || 0) > 1);
+
+export function detectInAppBrowser(n) {
+  const ua = String(n?.userAgent ?? '');
+  if (!ua) return '';
+  if (/Zalo/i.test(ua)) return 'Zalo';
+  if (/Messenger/i.test(ua)) return 'Messenger';
+  if (/FBAN|FBAV|FB_IAB/i.test(ua)) return 'Facebook';
+  if (/Instagram/i.test(ua)) return 'Instagram';
+  if (/Line\//i.test(ua)) return 'LINE';
+  return '';
+}
+
+export function parseIosVersion(n) {
+  const ua = String(n?.userAgent ?? '');
+  const m = ua.match(/OS\s+(\d+)[_.](\d+)/i);
+  if (!m) return null;
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  if (!Number.isFinite(major) || !Number.isFinite(minor)) return null;
+  return { major, minor, label: `${major}.${minor}` };
+}
 
 function safeStorageGet(storage, key) {
   try { return String(storage?.getItem?.(key) || '').trim(); } catch (_) { return ''; }
@@ -20,18 +41,42 @@ function safeStorageSet(storage, key, value) {
 
 export function supportPush({ nav = globalThis.navigator, win = globalThis.window, notifications = globalThis.Notification } = {}) {
   const ios = isIosDevice(nav);
-  if (ios && !nav?.standalone && !win?.matchMedia?.('(display-mode: standalone)')?.matches) {
-    return { ok: false, reason: 'IOS_HOME_SCREEN_REQUIRED', platform: 'ios', message: iosMessage };
+  const platform = ios ? 'ios' : (/Android/i.test(nav?.userAgent ?? '') ? 'android' : 'web');
+  const inAppName = detectInAppBrowser(nav);
+  if (inAppName) {
+    const targetBrowser = ios ? 'Safari' : 'Chrome';
+    return {
+      ok: false,
+      reason: 'IN_APP_BROWSER_BLOCKED',
+      platform,
+      inAppName,
+      message: `Bạn đang mở link trực tiếp trong ${inAppName}. Không bấm bật tại đây — hãy mở ctv.timestravel.vn bằng ${targetBrowser}, cài App Times CTV ra màn hình chính rồi mở từ icon ngoài màn hình chính để bật thông báo.`
+    };
+  }
+  if (ios) {
+    const iosVer = parseIosVersion(nav);
+    if (iosVer && (iosVer.major < 16 || (iosVer.major === 16 && iosVer.minor < 4))) {
+      return {
+        ok: false,
+        reason: 'IOS_VERSION_TOO_OLD',
+        platform: 'ios',
+        iosVersion: iosVer.label,
+        message: `Thiết bị đang dùng iOS ${iosVer.label}. Apple chỉ hỗ trợ thông báo đẩy Web App từ iOS 16.4 trở lên — vui lòng cập nhật iOS rồi thêm App ra màn hình chính.`
+      };
+    }
+    if (!nav?.standalone && !win?.matchMedia?.('(display-mode: standalone)')?.matches) {
+      return { ok: false, reason: 'IOS_HOME_SCREEN_REQUIRED', platform: 'ios', message: iosMessage };
+    }
   }
   if (!win?.isSecureContext || !nav?.serviceWorker || !notifications?.requestPermission || !win.PushManager) {
-    return { ok: false, reason: 'UNSUPPORTED', platform: ios ? 'ios' : 'web', message: 'Thiết bị hoặc trình duyệt chưa hỗ trợ thông báo web.' };
+    return { ok: false, reason: 'UNSUPPORTED', platform, message: 'Thiết bị hoặc trình duyệt chưa hỗ trợ thông báo web.' };
   }
   if (notifications.permission === 'denied') {
-    return { ok: false, reason: 'PERMISSION_DENIED', platform: ios ? 'ios' : (/Android/i.test(nav?.userAgent ?? '') ? 'android' : 'web'), message: 'Thông báo đang bị chặn. Mở cài đặt thiết bị để cấp lại.' };
+    return { ok: false, reason: 'PERMISSION_DENIED', platform, message: 'Thông báo đang bị chặn. Mở cài đặt thiết bị để cấp lại.' };
   }
   return {
     ok: true,
-    platform: ios ? 'ios' : (/Android/i.test(nav?.userAgent ?? '') ? 'android' : 'web'),
+    platform,
     permission: String(notifications.permission || 'default')
   };
 }
@@ -304,5 +349,43 @@ export async function disablePush({ firebaseApp, messagingSdk } = {}) {
     return await sdk.deleteToken(sdk.getMessaging(firebaseApp));
   } catch (_) {
     return false;
+  }
+}
+
+export async function sendSelfTestPush({
+  idToken = '',
+  token = '',
+  fetcher = globalThis.fetch,
+  endpoint = '/api/ops-push',
+  storage = globalThis.localStorage
+} = {}) {
+  if (!idToken || typeof fetcher !== 'function') {
+    return { ok: false, error: 'MISSING_AUTH', message: 'Vui lòng đăng nhập lại trước khi gửi thử thông báo.' };
+  }
+  const effectiveToken = String(token || safeStorageGet(storage, PUSH_TOKEN_STORAGE_KEY) || '').trim();
+  try {
+    const res = await fetcher(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json'
+      },
+      credentials: 'omit',
+      cache: 'no-store',
+      body: JSON.stringify({
+        action: 'self_test_push',
+        ...(effectiveToken ? { token: effectiveToken } : {})
+      })
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok === true) return data;
+    return {
+      ok: false,
+      status: res.status,
+      error: data?.error || 'SELF_TEST_PUSH_FAILED',
+      message: data?.message || 'Chưa gửi được thông báo thử. Vui lòng thử lại.'
+    };
+  } catch (_) {
+    return { ok: false, error: 'SELF_TEST_PUSH_NETWORK_ERROR', message: 'Lỗi mạng khi gửi thử thông báo.' };
   }
 }

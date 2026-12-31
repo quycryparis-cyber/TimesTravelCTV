@@ -39,6 +39,7 @@ import {
   isFcmWebPushConfigured,
   resolveSalesOwnerIdentity,
   revokeUidPushDevices,
+  sendSelfTestWebPush,
   sendTingeePaymentWebPush
 } from '../_lib/fcmEdgePush.js';
 import { dispatchCtvRequest3ChannelNotification } from '../_lib/opsCtvNotificationBridge.js';
@@ -1293,6 +1294,25 @@ async function handlePilotSandboxCleanup(env, saToken, actor, fetcher, corsHeade
   }, 200, corsHeaders);
 }
 
+async function handleSelfTestPush(env, saToken, actor, config, body, fetcher, corsHeaders, nowMs) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  const dataEnv = config?.activeDataEnv === 'live' ? 'live' : 'pilot';
+  const deviceToken = validatePushToken(body?.token || body?.fcmToken || '');
+  const result = await sendSelfTestWebPush(
+    env,
+    saToken,
+    {
+      uid: actor.uid,
+      email: actor.email,
+      deviceToken,
+      dataEnv
+    },
+    { fetcher, nowMs }
+  );
+  return jsonResponse({ dataEnv, ...result }, result.ok ? 200 : 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -1336,6 +1356,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'device_status') {
       return await handleDeviceStatus(env, auth.saToken, auth.actor, fetcher, corsHeaders);
+    }
+    if (action === 'self_test_push') {
+      return await handleSelfTestPush(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders, nowMs);
     }
     if (action === 'test_push_simulation') {
       return await handleTestPushSimulation(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders, nowIso);

@@ -10425,6 +10425,82 @@ body.tt-ops-modal-open,
   overflow-wrap: break-word;
 }
 
+#tt-ops-root .ops-manage-push-test {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid #CBD5E1;
+  background: #FFFFFF;
+  color: #1E293B;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-manage-push-test:hover:not(:disabled) {
+  background: #F1F5F9;
+  border-color: #94A3B8;
+}
+
+#tt-ops-root .ops-manage-push-test:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+#tt-ops-root .ops-manage-push-test[hidden] {
+  display: none !important;
+}
+
+#tt-ops-root .ops-manage-push-guide {
+  margin-top: 2px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #334155;
+}
+
+#tt-ops-root .ops-manage-push-guide summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: #0F172A;
+  list-style: none;
+}
+
+#tt-ops-root .ops-manage-push-guide summary::-webkit-details-marker {
+  display: none;
+}
+
+#tt-ops-root .ops-manage-push-guide-body {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+#tt-ops-root .ops-manage-push-guide-warn {
+  margin: 0;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: #FEF3C7;
+  border: 1px solid #FCD34D;
+  color: #92400E;
+  font-weight: 600;
+}
+
+#tt-ops-root .ops-manage-push-guide-sec {
+  margin: 0;
+}
+
+#tt-ops-root .ops-manage-push-guide-sec strong {
+  color: #0F172A;
+}
+
 @media (min-width: 1024px) {
   #tt-ops-root .ops-topbar {
     padding: 0 14px;

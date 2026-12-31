@@ -1475,6 +1475,13 @@ export class OpsClient {
       body: { action: 'test_push_simulation', ...p }
     });
   }
+  selfTestPush(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-push', {
+      method: 'POST',
+      body: { action: 'self_test_push', ...p }
+    });
+  }
   previewCommit2027Mapping(payload = {}) {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/ops-suppliers', {

@@ -1480,3 +1480,121 @@ export function dispatchReceiptNotificationAfterCommit(
   }
   return task;
 }
+
+/**
+ * Safe Live/Pilot self-test push to the authenticated staff member's own registered device(s).
+ * ZERO writes to orders, vouchers, notifications, or push_deliveries (zero test garbage on Live).
+ * Auto-cleans UNREGISTERED / INVALID_ARGUMENT tokens from ops_push_devices.
+ */
+export async function sendSelfTestWebPush(
+  env,
+  saToken,
+  {
+    uid = '',
+    email = '',
+    deviceToken = '',
+    dataEnv = 'live'
+  } = {},
+  {
+    fetcher = fetch,
+    nowMs = Date.now(),
+    timeoutMs = FCM_SEND_TIMEOUT_MS
+  } = {}
+) {
+  const cleanUid = String(uid || '').trim();
+  const cleanToken = String(deviceToken || '').trim();
+  if (!cleanUid) {
+    return { ok: false, error: 'MISSING_UID', sentCount: 0, failedCount: 0, cleanedInvalidCount: 0 };
+  }
+  if (!isFcmWebPushConfigured(env)) {
+    return {
+      ok: false,
+      error: 'PUSH_NOT_CONFIGURED',
+      message: 'Máy chủ chưa cấu hình khóa thông báo đẩy (FCM_WEB_PUSH_VAPID_KEY).',
+      sentCount: 0,
+      failedCount: 0,
+      cleanedInvalidCount: 0
+    };
+  }
+
+  const allDevices = await listCollectionBounded(
+    env,
+    saToken,
+    OPS_COLLECTIONS.PUSH_DEVICES,
+    { pageSize: 200, maxPages: 3, maxDocs: 600 },
+    fetcher
+  ).catch(() => []);
+
+  let targets = allDevices
+    .filter((row) => {
+      const d = row?.data || {};
+      return d.active !== false && d.revoked !== true && String(d.uid || '').trim() === cleanUid && Boolean(d.token);
+    })
+    .map((row) => ({ docId: row.id, ...row.data }));
+
+  if (cleanToken) {
+    const exact = targets.filter((d) => String(d.token || '').trim() === cleanToken);
+    if (exact.length) targets = exact;
+  }
+
+  if (!targets.length) {
+    return {
+      ok: false,
+      error: 'NO_REGISTERED_DEVICES',
+      message: 'Chưa có thiết bị nào đăng ký thông báo cho tài khoản này. Vui lòng bấm Bật thông báo điện thoại trước.',
+      sentCount: 0,
+      failedCount: 0,
+      cleanedInvalidCount: 0
+    };
+  }
+
+  const fcmAccessToken = await getCachedGoogleSaAccessToken(env, FCM_MESSAGING_SCOPE, fetcher);
+  const projectId = getProjectId(env);
+  const deliveryId = `SELF_TEST_${nowMs}`;
+  const fcmData = {
+    ttPush: '1',
+    ttView: 'self_test',
+    deliveryId,
+    dataEnv: dataEnv === 'live' ? 'live' : 'pilot',
+    title: 'Kiểm tra thông báo điện thoại',
+    body: 'Thông báo đẩy Times Travel đang hoạt động bình thường trên máy này.',
+    url: '/KLV'
+  };
+
+  const results = await Promise.all(
+    targets.map(async (dev) => {
+      const res = await sendSingleFcmMessage({
+        projectId,
+        fcmAccessToken,
+        deviceToken: dev.token,
+        fcmData,
+        deepLinkUrl: '/KLV',
+        timeoutMs,
+        fetcher
+      });
+      return { docId: dev.docId, ...res };
+    })
+  );
+
+  const invalidDocIds = results.filter((r) => !r.ok && r.invalidToken && r.docId).map((r) => r.docId);
+  if (invalidDocIds.length) {
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      for (const docId of invalidDocIds) {
+        tx.delete(OPS_COLLECTIONS.PUSH_DEVICES, docId);
+      }
+    }, { fetcher }).catch(() => {});
+  }
+
+  const sentCount = results.filter((r) => r.ok).length;
+  const failedCount = results.length - sentCount;
+  return {
+    ok: sentCount > 0,
+    sentCount,
+    failedCount,
+    cleanedInvalidCount: invalidDocIds.length,
+    targetCount: targets.length,
+    message: sentCount > 0
+      ? 'Đã gửi thông báo thử thành công. Hãy kiểm tra pop-up trên điện thoại của bạn.'
+      : 'Không thể gửi thông báo tới thiết bị đã lưu. Vui lòng tắt rồi bật lại thông báo trên máy này.'
+  };
+}

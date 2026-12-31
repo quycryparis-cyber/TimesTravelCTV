@@ -1,8 +1,8 @@
 /* TimesTravelCTV: Offline public shell only. Pricing requests and config always go to network. */
 'use strict';
 const CACHE_PREFIX='timestravel-ctv-shell-';
-const CACHE_REV=CACHE_PREFIX+'v6.11.74-pro-1';
-const VENDOR_CACHE='timestravel-ctv-vendor-v6.11.74';
+const CACHE_REV=CACHE_PREFIX+'v6.11.75-pro-1';
+const VENDOR_CACHE='timestravel-ctv-vendor-v6.11.75';
 const VENDOR_PREFIX='/assets/vendor/';
 const SCOPE=new URL(self.registration.scope);
 const URLS=['./','./index.html','./catalog.html','./manifest.webmanifest','./assets/pwa.js','./assets/pwa.css',
@@ -11,7 +11,7 @@ const URLS=['./','./index.html','./catalog.html','./manifest.webmanifest','./ass
   './assets/icons/sprite.svg','./icons/icon-192.png','./icons/icon-512.png','./icons/maskable-512.png'];
 const ALLOW=new Set(URLS.map(p=>new URL(p,SCOPE).href));
 const HTML=new Set(['./','./index.html','./catalog.html'].map(p=>new URL(p,SCOPE).href));
-const VERSIONS=new Set(['p4-rc1','p6-rc1','p6-rc2','p6-rc3','p6-rc4','p6-rc5','v2.0-rc6','v2.1-pro','v2.2','v2.2-pro','v3.0','v3.0-pro','v3.1','v3.1-pro','v3.2','v3.2-pro','v3.3','v3.3-pro','v3.4','v3.5','v3.5-pro','v4.0','v4.0-pro','v4.0.0','v4.1','v4.1-pro','v4.1.0','v4.2','v4.2-pro','v4.2.0','v4.3','v4.3-pro','v4.3.0','v4.4','v4.4-pro','v4.4.0','v4.5','v4.5-pro','v4.5.0','v4.6','v4.6-pro','v4.6.0','v4.7','v4.7-pro','v4.7.0','v4.8','v4.8-pro','v4.8.0','v4.9','v4.9-pro','v4.9.0','v4.10','v4.10-pro','v4.10.0','v4.11','v4.11-pro','v4.11.0','v4.12','v4.12-pro','v4.12.0','v4.13','v4.13-pro','v4.13.0','v4.14','v4.14-pro','v4.14.0','v4.15','v4.15-pro','v4.15.0','v5.0','v5.0-pro','v5.0.0','v5.1','v5.1-pro','v5.1.0','v5.2','v5.2-pro','v5.2.0','v5.3','v5.3-pro','v5.3.0','v5.4','v5.4-pro','v5.4.0','v5.5','v5.5-pro','v5.5.0','v6.0','v6.0-pro','v6.0.0','v6.1','v6.1-pro','v6.1.0','v6.2','v6.2-pro','v6.2.0','v6.3','v6.3-pro','v6.3.0','v6.4','v6.4-pro','v6.4.0','v6.5','v6.5-pro','v6.5.0','v6.6','v6.6-pro','v6.6.0','v6.7','v6.7-pro','v6.7.0','v6.8','v6.8-pro','v6.8.0','v6.8.1','v6.8.1-pro','v6.8.2','v6.8.2-pro','v6.8.3','v6.8.3-pro','v6.8.4','v6.8.4-pro','v6.8.5','v6.8.5-pro','v6.8.6','v6.8.6-pro','v6.8.7','v6.8.7-pro','v6.8.8','v6.8.8-pro','v6.8.9','v6.8.9-pro','v6.8.10','v6.8.10-pro','v6.8.11','v6.8.11-pro','v6.8.12','v6.8.12-pro','v6.8.13','v6.8.13-pro','v6.8.14','v6.8.14-pro','v6.8.15','v6.8.15-pro','v6.8.16','v6.8.16-pro','v6.8.17','v6.8.17-pro','v6.8.18','v6.8.18-pro','v6.8.19','v6.8.19-pro','v6.8.20','v6.8.20-pro','v6.8.21','v6.8.21-pro','v6.8.22','v6.8.22-pro','v6.8.23','v6.8.23-pro','v6.8.24','v6.8.24-pro','v6.8.25','v6.8.25-pro','v6.8.26','v6.8.26-pro','v6.8.27','v6.8.27-pro','v6.8.28','v6.8.28-pro','v6.8.29','v6.8.29-pro','v6.8.30','v6.8.30-pro','v6.8.31','v6.8.31-pro','v6.8.32','v6.8.32-pro','v6.8.33','v6.8.33-pro','v6.8.34','v6.8.34-pro','v6.8.35','v6.8.35-pro','v6.8.36','v6.8.36-pro','v6.8.37','v6.8.37-pro','v6.8.38','v6.8.38-pro','v6.8.39','v6.8.39-pro','v6.8.40','v6.8.40-pro','v6.8.41','v6.8.41-pro','v6.8.42','v6.8.42-pro','v6.8.43','v6.8.43-pro','v6.8.44','v6.8.44-pro','v6.8.45','v6.8.45-pro','v6.8.46','v6.8.46-pro','v6.8.47','v6.8.47-pro','v6.8.48','v6.8.48-pro','v6.8.49','v6.8.49-pro','v6.8.50','v6.8.50-pro','v6.8.51','v6.8.51-pro','v6.8.52','v6.8.52-pro','v6.8.53','v6.8.53-pro','v6.8.54','v6.8.54-pro','v6.9','v6.9-pro','v6.9.0','v6.9.0-pro','v6.9.1','v6.9.1-pro','v6.9.2','v6.9.2-pro','v6.9.3','v6.9.3-pro','v6.9.4','v6.9.4-pro','v6.9.5','v6.9.5-pro','v6.9.6','v6.9.6-pro','v6.9.7','v6.9.7-pro','v6.10','v6.10-pro','v6.10.0','v6.10.0-pro','v6.10.1','v6.10.1-pro','v6.10.2','v6.10.2-pro','v6.10.3','v6.10.3-pro','v6.10.4','v6.10.4-pro','v6.10.5','v6.10.5-pro','v6.10.8','v6.10.8-pro','v6.10.9','v6.10.9-pro','v6.11','v6.11-pro','v6.11.0','v6.11.0-pro','v6.11.1','v6.11.1-pro','v6.11.2','v6.11.2-pro','v6.11.3','v6.11.3-pro','v6.11.4','v6.11.4-pro','v6.11.5','v6.11.5-pro','v6.11.6','v6.11.6-pro','v6.11.7','v6.11.7-pro','v6.11.8','v6.11.8-pro','v6.11.9','v6.11.9-pro','v6.11.10','v6.11.10-pro','v6.11.11','v6.11.11-pro','v6.11.12','v6.11.12-pro','v6.11.13','v6.11.13-pro','v6.11.14','v6.11.14-pro','v6.11.15','v6.11.15-pro','v6.11.16','v6.11.16-pro','v6.11.17','v6.11.17-pro','v6.11.19','v6.11.19-pro','v6.11.20','v6.11.20-pro','v6.11.21','v6.11.21-pro','v6.11.22','v6.11.22-pro','v6.11.23','v6.11.23-pro','v6.11.24','v6.11.24-pro','v6.11.25','v6.11.25-pro','v6.11.26','v6.11.26-pro','v6.11.27','v6.11.27-pro','v6.11.28','v6.11.28-pro','v6.11.29','v6.11.29-pro','v6.11.30','v6.11.30-pro','v6.11.31','v6.11.31-pro','v6.11.32','v6.11.32-pro','v6.11.33','v6.11.33-pro','v6.11.34','v6.11.34-pro','v6.11.35','v6.11.35-pro','v6.11.38','v6.11.38-pro','v6.11.39','v6.11.39-pro','v6.11.40','v6.11.40-pro','v6.11.41','v6.11.41-pro','v6.11.42','v6.11.42-pro','v6.11.43','v6.11.43-pro','v6.11.44','v6.11.44-pro','v6.11.45','v6.11.45-pro','v6.11.46','v6.11.46-pro','v6.11.47','v6.11.47-pro','v6.11.48','v6.11.48-pro','v6.11.49','v6.11.49-pro','v6.11.50','v6.11.50-pro','v6.11.51','v6.11.51-pro','v6.11.52','v6.11.52-pro','v6.11.53','v6.11.53-pro','v6.11.54','v6.11.54-pro','v6.11.55','v6.11.55-pro','v6.11.56','v6.11.56-pro','v6.11.57','v6.11.57-pro','v6.11.58','v6.11.58-pro','v6.11.59','v6.11.59-pro','v6.11.60','v6.11.60-pro','v6.11.61','v6.11.61-pro','v6.11.62','v6.11.62-pro','v6.11.63','v6.11.63-pro','v6.11.64','v6.11.64-pro','v6.11.65','v6.11.65-pro','v6.11.66','v6.11.66-pro','v6.11.67','v6.11.67-pro','v6.11.68','v6.11.68-pro','v6.11.69','v6.11.69-pro','v6.11.70','v6.11.70-pro','v6.11.71','v6.11.71-pro','v6.11.72','v6.11.72-pro','v6.11.73','v6.11.73-pro','v6.11.74','v6.11.74-pro','04-pages-77']);
+const VERSIONS=new Set(['p4-rc1','p6-rc1','p6-rc2','p6-rc3','p6-rc4','p6-rc5','v2.0-rc6','v2.1-pro','v2.2','v2.2-pro','v3.0','v3.0-pro','v3.1','v3.1-pro','v3.2','v3.2-pro','v3.3','v3.3-pro','v3.4','v3.5','v3.5-pro','v4.0','v4.0-pro','v4.0.0','v4.1','v4.1-pro','v4.1.0','v4.2','v4.2-pro','v4.2.0','v4.3','v4.3-pro','v4.3.0','v4.4','v4.4-pro','v4.4.0','v4.5','v4.5-pro','v4.5.0','v4.6','v4.6-pro','v4.6.0','v4.7','v4.7-pro','v4.7.0','v4.8','v4.8-pro','v4.8.0','v4.9','v4.9-pro','v4.9.0','v4.10','v4.10-pro','v4.10.0','v4.11','v4.11-pro','v4.11.0','v4.12','v4.12-pro','v4.12.0','v4.13','v4.13-pro','v4.13.0','v4.14','v4.14-pro','v4.14.0','v4.15','v4.15-pro','v4.15.0','v5.0','v5.0-pro','v5.0.0','v5.1','v5.1-pro','v5.1.0','v5.2','v5.2-pro','v5.2.0','v5.3','v5.3-pro','v5.3.0','v5.4','v5.4-pro','v5.4.0','v5.5','v5.5-pro','v5.5.0','v6.0','v6.0-pro','v6.0.0','v6.1','v6.1-pro','v6.1.0','v6.2','v6.2-pro','v6.2.0','v6.3','v6.3-pro','v6.3.0','v6.4','v6.4-pro','v6.4.0','v6.5','v6.5-pro','v6.5.0','v6.6','v6.6-pro','v6.6.0','v6.7','v6.7-pro','v6.7.0','v6.8','v6.8-pro','v6.8.0','v6.8.1','v6.8.1-pro','v6.8.2','v6.8.2-pro','v6.8.3','v6.8.3-pro','v6.8.4','v6.8.4-pro','v6.8.5','v6.8.5-pro','v6.8.6','v6.8.6-pro','v6.8.7','v6.8.7-pro','v6.8.8','v6.8.8-pro','v6.8.9','v6.8.9-pro','v6.8.10','v6.8.10-pro','v6.8.11','v6.8.11-pro','v6.8.12','v6.8.12-pro','v6.8.13','v6.8.13-pro','v6.8.14','v6.8.14-pro','v6.8.15','v6.8.15-pro','v6.8.16','v6.8.16-pro','v6.8.17','v6.8.17-pro','v6.8.18','v6.8.18-pro','v6.8.19','v6.8.19-pro','v6.8.20','v6.8.20-pro','v6.8.21','v6.8.21-pro','v6.8.22','v6.8.22-pro','v6.8.23','v6.8.23-pro','v6.8.24','v6.8.24-pro','v6.8.25','v6.8.25-pro','v6.8.26','v6.8.26-pro','v6.8.27','v6.8.27-pro','v6.8.28','v6.8.28-pro','v6.8.29','v6.8.29-pro','v6.8.30','v6.8.30-pro','v6.8.31','v6.8.31-pro','v6.8.32','v6.8.32-pro','v6.8.33','v6.8.33-pro','v6.8.34','v6.8.34-pro','v6.8.35','v6.8.35-pro','v6.8.36','v6.8.36-pro','v6.8.37','v6.8.37-pro','v6.8.38','v6.8.38-pro','v6.8.39','v6.8.39-pro','v6.8.40','v6.8.40-pro','v6.8.41','v6.8.41-pro','v6.8.42','v6.8.42-pro','v6.8.43','v6.8.43-pro','v6.8.44','v6.8.44-pro','v6.8.45','v6.8.45-pro','v6.8.46','v6.8.46-pro','v6.8.47','v6.8.47-pro','v6.8.48','v6.8.48-pro','v6.8.49','v6.8.49-pro','v6.8.50','v6.8.50-pro','v6.8.51','v6.8.51-pro','v6.8.52','v6.8.52-pro','v6.8.53','v6.8.53-pro','v6.8.54','v6.8.54-pro','v6.9','v6.9-pro','v6.9.0','v6.9.0-pro','v6.9.1','v6.9.1-pro','v6.9.2','v6.9.2-pro','v6.9.3','v6.9.3-pro','v6.9.4','v6.9.4-pro','v6.9.5','v6.9.5-pro','v6.9.6','v6.9.6-pro','v6.9.7','v6.9.7-pro','v6.10','v6.10-pro','v6.10.0','v6.10.0-pro','v6.10.1','v6.10.1-pro','v6.10.2','v6.10.2-pro','v6.10.3','v6.10.3-pro','v6.10.4','v6.10.4-pro','v6.10.5','v6.10.5-pro','v6.10.8','v6.10.8-pro','v6.10.9','v6.10.9-pro','v6.11','v6.11-pro','v6.11.0','v6.11.0-pro','v6.11.1','v6.11.1-pro','v6.11.2','v6.11.2-pro','v6.11.3','v6.11.3-pro','v6.11.4','v6.11.4-pro','v6.11.5','v6.11.5-pro','v6.11.6','v6.11.6-pro','v6.11.7','v6.11.7-pro','v6.11.8','v6.11.8-pro','v6.11.9','v6.11.9-pro','v6.11.10','v6.11.10-pro','v6.11.11','v6.11.11-pro','v6.11.12','v6.11.12-pro','v6.11.13','v6.11.13-pro','v6.11.14','v6.11.14-pro','v6.11.15','v6.11.15-pro','v6.11.16','v6.11.16-pro','v6.11.17','v6.11.17-pro','v6.11.19','v6.11.19-pro','v6.11.20','v6.11.20-pro','v6.11.21','v6.11.21-pro','v6.11.22','v6.11.22-pro','v6.11.23','v6.11.23-pro','v6.11.24','v6.11.24-pro','v6.11.25','v6.11.25-pro','v6.11.26','v6.11.26-pro','v6.11.27','v6.11.27-pro','v6.11.28','v6.11.28-pro','v6.11.29','v6.11.29-pro','v6.11.30','v6.11.30-pro','v6.11.31','v6.11.31-pro','v6.11.32','v6.11.32-pro','v6.11.33','v6.11.33-pro','v6.11.34','v6.11.34-pro','v6.11.35','v6.11.35-pro','v6.11.38','v6.11.38-pro','v6.11.39','v6.11.39-pro','v6.11.40','v6.11.40-pro','v6.11.41','v6.11.41-pro','v6.11.42','v6.11.42-pro','v6.11.43','v6.11.43-pro','v6.11.44','v6.11.44-pro','v6.11.45','v6.11.45-pro','v6.11.46','v6.11.46-pro','v6.11.47','v6.11.47-pro','v6.11.48','v6.11.48-pro','v6.11.49','v6.11.49-pro','v6.11.50','v6.11.50-pro','v6.11.51','v6.11.51-pro','v6.11.52','v6.11.52-pro','v6.11.53','v6.11.53-pro','v6.11.54','v6.11.54-pro','v6.11.55','v6.11.55-pro','v6.11.56','v6.11.56-pro','v6.11.57','v6.11.57-pro','v6.11.58','v6.11.58-pro','v6.11.59','v6.11.59-pro','v6.11.60','v6.11.60-pro','v6.11.61','v6.11.61-pro','v6.11.62','v6.11.62-pro','v6.11.63','v6.11.63-pro','v6.11.64','v6.11.64-pro','v6.11.65','v6.11.65-pro','v6.11.66','v6.11.66-pro','v6.11.67','v6.11.67-pro','v6.11.68','v6.11.68-pro','v6.11.69','v6.11.69-pro','v6.11.70','v6.11.70-pro','v6.11.71','v6.11.71-pro','v6.11.72','v6.11.72-pro','v6.11.73','v6.11.73-pro','v6.11.74','v6.11.74-pro','v6.11.75','v6.11.75-pro','04-pages-77']);
 function scopeAsset(request) {
   if(request.method!=='GET'||request.headers.has('authorization')||request.headers.has('range'))return null;
   const url=new URL(request.url);
@@ -175,14 +175,15 @@ self.addEventListener('push',event=>{
       ?'Đã thu tiền chuyển khoản'
       :'Đã thu tiền QR';
     const rawTitle=sanitizePushText(d.title,'',64);
-    const title=ALLOWED_OPS_PUSH_TITLES.has(rawTitle)?rawTitle:fallbackTitle;
+    const baseTitle=ALLOWED_OPS_PUSH_TITLES.has(rawTitle)?rawTitle:fallbackTitle;
+    const title=baseTitle.startsWith('\u2705')?baseTitle:`\u2705 ${baseTitle}`;
     const body=scrubSensitivePushText(d.body,`${orderCode} · Đã ghi nhận thanh toán mới`,160);
     const tag=sanitizePushText(d.deliveryId||d.noticeId||`ops_order_${orderCode}`,`ops_order_${orderCode}`,128);
     event.waitUntil(Promise.all([
       self.registration.showNotification(title,{
         body,
         tag,
-        renotify:false,
+        renotify:true,
         icon:iconUrl,
         badge:iconUrl,
         data:{
@@ -206,7 +207,8 @@ self.addEventListener('push',event=>{
     const defaultBody=CTV_REQ_EVENT_DEFAULT_BODIES[eventType]||CTV_REQ_EVENT_DEFAULT_BODIES.created;
     const cleanTitle=scrubSensitivePushText(d?.title,'',96);
     const titleValid=isValidCtvPushTitle(cleanTitle);
-    const title=titleValid?cleanTitle:defaultTitle;
+    const baseTitle=titleValid?cleanTitle:defaultTitle;
+    const title=baseTitle.startsWith('\uD83D\uDD14')?baseTitle:`\uD83D\uDD14 ${baseTitle}`;
     const body=titleValid?scrubSensitivePushText(d?.body,defaultBody,140):defaultBody;
     const targetUrl=requestId
       ?`/KLV?tab=ctv_requests&requestId=${encodeURIComponent(requestId)}`
@@ -220,7 +222,7 @@ self.addEventListener('push',event=>{
       self.registration.showNotification(title,{
         body,
         tag,
-        renotify:false,
+        renotify:true,
         icon:iconUrl,
         badge:iconUrl,
         data:{
@@ -235,6 +237,23 @@ self.addEventListener('push',event=>{
       }),
       broadcastPushArrived({ttView:'ctv_request',eventType,requestId,requestCode,orderCode:''})
     ]));
+    return;
+  }
+  if(d?.ttPush==='1'&&d?.ttView==='self_test'){
+    const tag=sanitizePushText(d.deliveryId||'tt-self-test','tt-self-test',128);
+    const body=scrubSensitivePushText(
+      d?.body,
+      'Thông báo đẩy Times Travel đang hoạt động bình thường trên máy này.',
+      160
+    );
+    event.waitUntil(self.registration.showNotification('\u2705 Kiểm tra thông báo điện thoại',{
+      body,
+      tag,
+      renotify:true,
+      icon:iconUrl,
+      badge:iconUrl,
+      data:{ttView:'self_test',url:'/KLV'}
+    }));
     return;
   }
   if(d?.ttPush==='1'&&(d.ttView==='vouchers'||isRequestId(d.requestId))&&isNoticeId(d.noticeId)){
@@ -274,6 +293,8 @@ self.addEventListener('notificationclick',event=>{
     url=new URL('./',SCOPE);
     url.searchParams.set('view',d.ttView==='vouchers'?'vouchers':'request');
     if(d.ttView!=='vouchers')url.searchParams.set('id',d.requestId);
+  }else if(d.ttView==='self_test'){
+    url=new URL('./KLV',SCOPE);
   }else if(d.ttView==='home'){
     url=new URL('./',SCOPE);
   }
