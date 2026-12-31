@@ -1,7 +1,7 @@
 {
-  "version": "6.11.81",
-  "releasedAt": "2026-12-31T16:05:00Z",
-  "build": "v6.11.81-pro-1",
-  "notes": "v6.11.81: Sửa lỗi gốc sw.js không cài được trên Cloudflare Pages (do Cloudflare 308-redirect /index.html -> / và /catalog.html -> /catalog làm safeResponse trả false và ném lỗi PWA shell incomplete khiến navigator.serviceWorker.ready treo vĩnh viễn và chặn đăng ký Web Push trên mọi máy Android/iPhone/Desktop).",
-  "updatedAt": "2026-12-31T23:05:00+07:00"
+  "version": "6.11.82",
+  "releasedAt": "2026-12-31T16:15:00Z",
+  "build": "v6.11.82-pro-1",
+  "notes": "v6.11.82 (Thẻ 36 Rev2): Đồng bộ tuyệt đối số liệu NET & Lợi nhuận giữa Dashboard, Danh sách đơn, Chi tiết đơn, Báo cáo nhanh và file Excel 23/14 cột (TIMESBK4326 = 1,200,000đ, Tổng NET 32,948,000đ, LN dự kiến 3,880,000đ); gỡ hoàn toàn nhãn LIVE và thanh Chế độ Chỉ xem thừa trên KLV; nâng cấp trọn bộ 8 màn hình Tài chính (Tổng quan, Công nợ, 3 tab KPI/Lương & Bảo hiểm/Hoa hồng, Phân bổ chi phí) đúng bố cục mẫu; bổ sung giao diện Tết Đinh Mùi 2027 Cổng CTV ở chế độ xem trước an toàn (?tet_preview=1, tắt mặc định trên Live); hoàn thiện đủ 4 điểm thông báo Web/Chuông/Push/Email CTV-Sales & NCC.",
+  "updatedAt": "2026-12-31T23:15:00+07:00"
 }

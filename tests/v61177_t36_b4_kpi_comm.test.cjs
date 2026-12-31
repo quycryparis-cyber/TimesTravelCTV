@@ -277,8 +277,10 @@ test('v6.11.77 [TC01] M10 UI Period-Scoped kpiTargetDrafts (${ym}::${compositeKe
   monthInp.dispatchEvent(new env.win.Event('change', { bubbles: true }));
   await settle(60);
 
-  // 2. Open Thiết lập -> Chỉ tiêu KPI: 01/2027 inputs MUST BE EMPTY (ZERO leak of 70 / 25 from 12/2026!)
-  env.host.querySelector('[data-comm-main-tab="setup"]').click();
+  // 2. Open Hoa hồng -> Thiết lập -> Chỉ tiêu KPI: 01/2027 inputs MUST BE EMPTY (ZERO leak of 70 / 25 from 12/2026!)
+  env.host.querySelector('[data-comm-main-tab="commission"]').click();
+  await settle(60);
+  env.host.querySelector('[data-comm-subview="setup"]').click();
   await settle(60);
 
   const inp19 = env.host.querySelector('[data-kpi-target-input="NV019"]');
@@ -348,9 +350,9 @@ test('v6.11.77 [TC02] M10 RBAC: Lan Anh (NV005) can edit/copy/save KPI targets w
   }, { ym: '2027-01' });
   await settle(60);
 
-  // 1. NV005 keeps strictly 2 main tabs [KPI | Hoa hồng] — NO Founder-only Thiết lập tab!
+  // 1. NV005 keeps strictly 3 main tabs [KPI | Lương & Bảo hiểm | Hoa hồng] — NO Founder-only Thiết lập top-level tab!
   const tabs = Array.from(env.host.querySelectorAll('[data-comm-main-tab]')).map((b) => b.textContent.trim());
-  assert.deepEqual(tabs, ['KPI', 'Hoa hồng']);
+  assert.deepEqual(tabs, ['KPI', 'Lương & Bảo hiểm', 'Hoa hồng']);
   assert.equal(env.host.querySelector('[data-comm-main-tab="setup"]'), null);
 
   // 2. NV005 opens inline KPI target editor on KPI tab, types 30 (trđ), and saves!
@@ -562,12 +564,12 @@ test('v6.11.77 [TC04] M11 UI & Excel Export: Desktop table, Mobile cards, Person
   assert.ok(env.host.querySelector('[data-kpi-waiting-service-badge="true"]').textContent.includes('Đã thu đủ / chờ dịch vụ (1)'));
   assert.ok(env.host.querySelector('[data-kpi-prior-retro="true"]').textContent.includes('Truy lĩnh kỳ cũ'));
 
-  // Mobile cards include LN dự kiến & LN thực tế
+  // Mobile compact row includes staff name, LN dự kiến & LN thực tế (per Rev2 TaiChinh-Mobile-KPI-BaMuc.png)
   const mobCard = env.host.querySelector('[data-kpi-mobile-staff="NV016"]');
   assert.ok(mobCard);
-  assert.ok(mobCard.querySelector('[data-kpi-mobile-col="expectedProfit"]').textContent.includes('35 trđ'));
-  assert.ok(mobCard.querySelector('[data-kpi-mobile-col="actualProfit"]').textContent.includes('20 trđ'));
-  assert.ok(mobCard.textContent.includes('Đã thu đủ / chờ dịch vụ'));
+  assert.ok(mobCard.textContent.includes('Võ Tấn Hà Tiên'));
+  assert.ok(mobCard.querySelector('[data-kpi-mobile-col="expectedProfit"]').textContent.includes('35'));
+  assert.ok(mobCard.querySelector('[data-kpi-mobile-col="actualProfit"]').textContent.includes('20'));
 
   // Excel 3-sheet export builder + OpsXlsxBuilder verification
   const sheets = buildCommissionKpiExportSheets({ periodYm: '2027-01', kpiRows, monthlyRows: kpiRows });

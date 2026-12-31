@@ -790,9 +790,8 @@ test('v6.11.65 [TC04] Item #6 & #12: OpsFinanceHubView 1-row top nav, AGM lands 
   }, { section: 'reports', periodType: 'month', periodKey: '2026-11' });
   await settle(60);
 
-  // Unified 1-row bar with role label & NO 2-col subBar
+  // Unified 1-row bar with NO 2-col subBar (Rev2 removed redundant role badge per Founder mockup)
   assert.ok(hostRep.querySelector('[data-finance-topbar="unified-1row"]'));
-  assert.equal(hostRep.querySelector('[data-finance-role-label="true"]').textContent.trim(), 'Kế toán tổng hợp');
   assert.equal(hostRep.querySelector('[data-zone-subtabs="reports"]'), null, 'Reports zone has no bulky 2-col subBar');
 
   // B01 Desktop Thực tế: 4 KPI cards, 7 groups I..VII, [Báo cáo tổng hợp | Quỹ dự phòng] toggle
