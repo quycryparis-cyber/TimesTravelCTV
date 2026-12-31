@@ -706,3 +706,156 @@
   font-size: 12.5px;
   font-weight: 700;
 }
+
+/* ============================================================================
+ * v6.11.64 — Desktop (>= 1024px) 1:1 Pixel-Exact Quick & Detailed Order Forms
+ * Strictly scoped inside @media (min-width: 1024px) — ZERO impact on Mobile <= 767px.
+ * Zero Unicode Emoji, Zero External CDN.
+ * ============================================================================ */
+@media (min-width: 1024px) {
+  .ops-view-host.is-wide-order-form,
+  .ops-view-host:has(.ops-quick-wrap),
+  .ops-view-host:has(.ops-detailed-wrap),
+  .ops-view-host:has(.ops-qv10-shell),
+  .ops-view-host:has(.ops-do-wrap) {
+    max-width: 1360px !important;
+  }
+
+  .ops-quick-wrap,
+  .ops-qv10-shell.ops-v58-quick,
+  .ops-detailed-wrap,
+  .ops-do-wrap.ops-detailed-wrap {
+    max-width: 1340px !important;
+    width: 100%;
+  }
+
+  /* Customer 8-column horizontal row with >= 112px Pax steppers on both Quick & Detailed */
+  .ops-quick-wrap .ops-v58-cust-row {
+    display: grid;
+    grid-template-columns: minmax(96px, 0.88fr) minmax(126px, 1.2fr) minmax(136px, 1.32fr) minmax(104px, 0.96fr) minmax(130px, 1.22fr) minmax(114px, 0.92fr) minmax(114px, 0.92fr) minmax(114px, 0.92fr);
+    gap: 10px;
+    align-items: end;
+  }
+
+  .ops-quick-wrap .ops-v58-cust-row .ops-qv10-stepper,
+  .ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-stepper {
+    min-width: 112px;
+    height: 38px;
+    min-height: 38px;
+  }
+
+  .ops-quick-wrap .ops-v58-cust-row .ops-qv10-step-btn,
+  .ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-step-btn {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    min-width: 32px;
+    height: 36px;
+    min-height: 36px;
+    font-size: 16px;
+    font-weight: 700;
+    padding: 0;
+  }
+
+  /* Detailed Order Desktop: Order Name Row 1 + Khách hàng Header Row 2 + 8-col Customer Row 3 */
+  .ops-do-wrap.ops-detailed-wrap .ops-do-guest-card {
+    display: grid;
+    grid-template-columns: minmax(96px, 0.88fr) minmax(126px, 1.2fr) minmax(136px, 1.32fr) minmax(104px, 0.96fr) minmax(130px, 1.22fr) minmax(114px, 0.92fr) minmax(114px, 0.92fr) minmax(114px, 0.92fr);
+    column-gap: 10px;
+    row-gap: 10px;
+    align-items: end;
+  }
+
+  .ops-do-wrap.ops-detailed-wrap .ops-do-guest-card > .ops-do-guest-editor,
+  .ops-do-wrap.ops-detailed-wrap .ops-do-guest-pax-wrap,
+  .ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row,
+  .ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row > .ops-do-guest-row1,
+  .ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row > .ops-do-guest-row2,
+  .ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-guest-pax-row {
+    display: contents !important;
+  }
+
+  /* Full-width Forest Green + Thêm dịch vụ button */
+  .ops-quick-wrap .ops-v58-add-service-btn,
+  .ops-do-wrap.ops-detailed-wrap .ops-do-add-svc-btn {
+    width: 100%;
+    background: #134e3a;
+    border-color: #134e3a;
+    color: #ffffff;
+    border-radius: 10px;
+    min-height: 42px;
+    font-weight: 700;
+  }
+
+  .ops-quick-wrap .ops-v58-add-service-btn:hover:not(:disabled),
+  .ops-do-wrap.ops-detailed-wrap .ops-do-add-svc-btn:hover:not(:disabled) {
+    background: #0e3b2c;
+    border-color: #0e3b2c;
+  }
+
+  /* 3-Column Horizontal Email NCC + Ghi chú NCC + Ghi chú nội bộ card (ZERO empty rows/cols) */
+  .ops-quick-wrap .ops-v58-email-note-row,
+  .ops-do-wrap.ops-detailed-wrap .ops-do-v64-comm-card {
+    display: grid;
+    grid-template-columns: minmax(420px, 1.9fr) minmax(240px, 1fr) minmax(240px, 1fr);
+    gap: 16px;
+    align-items: stretch;
+  }
+
+  .ops-do-wrap.ops-detailed-wrap .ops-do-v64-email-col .ops-do-email-inline-bar {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 8px;
+    padding-top: 0;
+    margin-top: 0;
+  }
+
+  .ops-do-wrap.ops-detailed-wrap .ops-do-v64-email-col .ops-do-email-head-row {
+    display: flex !important;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .ops-do-wrap.ops-detailed-wrap .ops-do-v64-email-col .ops-do-email-fields-grid {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 8px;
+  }
+
+  .ops-do-wrap.ops-detailed-wrap .ops-do-v64-email-col .ops-do-email-field {
+    display: grid !important;
+    grid-template-columns: 42px minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* 7-Column Summary Bar + Mint Lợi nhuận Box + Prominent Forest Green Tạo QR Button */
+  .ops-quick-wrap .ops-v58-summary-metrics,
+  .ops-do-wrap.ops-detailed-wrap .ops-do-summary-card .ops-do-sum-rows {
+    display: grid;
+    grid-template-columns: minmax(115px, 1fr) minmax(85px, 0.78fr) minmax(135px, 1.15fr) minmax(125px, 1.1fr) minmax(120px, 1.05fr) minmax(150px, 1.25fr) minmax(145px, 1.15fr);
+    gap: 14px;
+    align-items: center;
+  }
+
+  .ops-quick-wrap .ops-v58-metric-profit-box,
+  .ops-do-wrap.ops-detailed-wrap .ops-do-summary-card .ops-do-profit-box {
+    background: #e6f4ec !important;
+    border: 1px solid #c5e2d2 !important;
+    border-radius: 10px !important;
+    padding: 8px 14px !important;
+  }
+
+  .ops-quick-wrap .ops-v64-qr-col .ops-qv10-inline-qr-trigger,
+  .ops-do-wrap.ops-detailed-wrap .ops-do-summary-card [data-summary-row="remaining-receivable"] .ops-do-inline-qr-trigger {
+    width: 100%;
+    min-height: 48px;
+    background: #134e3a;
+    border-color: #134e3a;
+    color: #ffffff;
+    font-size: 14.5px;
+    font-weight: 800;
+    border-radius: 10px;
+  }
+}

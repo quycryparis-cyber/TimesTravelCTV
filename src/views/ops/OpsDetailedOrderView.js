@@ -1231,6 +1231,13 @@ function createChevronDownSvg(doc) {
 
 function ensureDetailedV10Styles(doc) {
   if (!doc || !doc.head) return;
+  if (!doc.head.querySelector('link[data-tt-ops-css="ops-quick-v9"]') && !doc.head.querySelector('link[href="./assets/ops-quick-v9.css"]')) {
+    const linkV9 = doc.createElement('link');
+    linkV9.rel = 'stylesheet';
+    linkV9.href = './assets/ops-quick-v9.css';
+    linkV9.setAttribute('data-tt-ops-css', 'ops-quick-v9');
+    doc.head.appendChild(linkV9);
+  }
   if (doc.head.querySelector('style[data-tt-ops-inline-style="ops-detailed-v10"]')) return;
   const st = doc.createElement('style');
   st.setAttribute('data-tt-ops-inline-style', 'ops-detailed-v10');
@@ -1257,8 +1264,8 @@ function ensureDetailedV10Styles(doc) {
     '.ops-do-stepper input{border:0!important;box-shadow:none!important;text-align:center;width:100%;min-width:0;padding:4px 2px!important;min-height:36px;height:36px!important;font-weight:700;background:transparent}',
     '.ops-do-age-slots-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:6px}',
     '.ops-do-add-svc-wrap{display:flex;flex-direction:column;gap:10px;width:100%}',
-    '.ops-do-add-svc-btn{width:100%;border:1px solid #1B4D3E;background:#1B4D3E;color:#FFFFFF;padding:11px 16px;border-radius:12px;font-weight:700;font-size:14px;cursor:pointer;text-align:center}',
-    '.ops-do-add-svc-btn:hover:not(:disabled){background:#133A2E;border-color:#133A2E}',
+    '.ops-do-add-svc-btn{width:100%;border:1px solid #134E3A;background:#134E3A;color:#FFFFFF;padding:11px 16px;border-radius:10px;font-weight:700;font-size:14px;cursor:pointer;text-align:center}',
+    '.ops-do-add-svc-btn:hover:not(:disabled){background:#0E3B2C;border-color:#0E3B2C}',
     '.ops-do-svc-picker{background:#FFFFFF;border:1px solid #D1D5DB;border-radius:14px;padding:14px 16px;box-shadow:0 8px 24px rgba(15,23,42,.08);display:flex;flex-direction:column;gap:12px}',
     '.ops-do-svc-picker-head{display:flex;align-items:center;justify-content:space-between;gap:8px}',
     '.ops-do-svc-picker-groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}',
@@ -1381,44 +1388,57 @@ function ensureDetailedDesktopT30Styles(doc) {
     '.ops-do-svc-more-item:hover{background:#F8FAFC;color:#A3164B}',
     '.ops-do-svc-more-item.is-danger{color:#B91C1C}',
     '.ops-do-svc-more-item.is-danger:hover{background:#FEF2F2}',
+    '.ops-do-order-name-req{display:none}',
+    '.ops-do-v64-comm-card{display:flex;flex-direction:column;gap:12px}',
+    '.ops-do-v64-email-col,.ops-do-v64-sup-note-col,.ops-do-v64-int-note-col{display:flex;flex-direction:column;gap:6px;min-width:0}',
+    '.ops-do-v64-comm-card .ops-do-email-inline-bar{margin-top:0;padding-top:0;border-top:0}',
+    '.ops-do-v64-int-note-col{background:transparent;border:0;padding:0;box-shadow:none}',
+    '.ops-do-sched-footer-btn{display:none}',
     '@media (min-width:1024px){',
-    '.ops-do-wrap{max-width:1360px;gap:10px}',
+    '.ops-view-host.is-wide-order-form,.ops-view-host:has(.ops-detailed-wrap),.ops-view-host:has(.ops-do-wrap){max-width:1360px!important}',
+    '.ops-do-wrap,.ops-detailed-wrap{max-width:1340px!important;width:100%;gap:10px}',
     '.ops-do-topbar .ops-eyebrow,.ops-do-topbar .ops-do-quick-btn{display:none!important}',
-    '.ops-do-topbar .ops-do-title{font-size:22px;line-height:1.2;margin:0;white-space:nowrap;color:#0F3D2E}',
+    '.ops-do-topbar .ops-do-title{font-size:24px;line-height:1.2;margin:0;white-space:nowrap;color:#134E3A;font-weight:800}',
     '.ops-do-controls-bar{flex-direction:row;align-items:center;justify-content:space-between;gap:12px}',
-    '.ops-do-topbar .ops-do-v10-tabs{min-width:290px;flex:0 0 auto;padding:3px;border-radius:10px;gap:3px}',
-    '.ops-do-topbar .ops-do-v10-tab{padding:6px 14px;font-size:13px;min-height:34px;border-radius:8px}',
+    '.ops-do-topbar .ops-do-v10-tabs{min-width:290px;flex:0 0 auto;padding:3px;border-radius:10px;gap:6px;background:transparent}',
+    '.ops-do-topbar .ops-do-v10-tab{padding:6px 14px;font-size:13px;min-height:36px;border-radius:9px;border:1px solid #DCDAD4;background:#FFFFFF;color:#1F2937}',
+    '.ops-do-topbar .ops-do-v10-tab.is-active{background:#134E3A;border-color:#134E3A;color:#FFFFFF}',
     '.ops-do-topbar .ops-do-internal-code-card{flex:1 1 auto;width:auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:6px 10px}',
     '.ops-do-topbar .ops-do-internal-code-card>[data-existing-order-box="true"]{display:contents}',
     '.ops-do-topbar .ops-do-v10-code-row{width:auto;flex:1 1 auto;justify-content:flex-end;gap:8px}',
     '.ops-do-topbar .ops-do-code-pill{flex:1 1 210px;max-width:340px}',
-    '.ops-do-topbar .ops-do-code-pill .ops-input{height:34px;min-height:34px;padding:4px 10px;font-size:13px;border-radius:8px}',
-    '.ops-do-topbar [data-action="lookup-unified-code"]{height:34px!important;padding:0 14px;border-radius:8px}',
+    '.ops-do-topbar .ops-do-code-pill .ops-input{height:36px;min-height:36px;padding:4px 10px;font-size:13px;border-radius:9px}',
+    '.ops-do-topbar [data-action="lookup-unified-code"]{height:36px!important;padding:0 16px;border-radius:9px;background:#9B1D3D;border-color:#9B1D3D}',
     '.ops-do-topbar [data-existing-feedback="true"],.ops-do-topbar [data-saved-success="true"],.ops-do-topbar [data-quote-lookup-box="true"]{flex:1 0 100%;width:100%;margin-top:4px!important}',
     '.ops-do-grid{grid-template-columns:minmax(0,1fr);gap:10px;align-items:stretch}',
     '.ops-do-main{gap:10px}',
-    '.ops-do-card{padding:12px 16px;border-radius:14px;border-color:#E5DFD7;box-shadow:0 1px 2px rgba(15,23,42,.03)}',
+    '.ops-do-card{padding:14px 16px;border-radius:14px;border-color:#E5DFD7;box-shadow:0 1px 2px rgba(15,23,42,.03)}',
     '.ops-do-sec-head{display:none}',
     '.ops-do-card .ops-field{margin:0;gap:0}',
     '.ops-do-card .ops-label{font-size:11.5px;font-weight:600;color:#475569;margin:0 0 4px;line-height:1.25}',
-    '.ops-do-card .ops-input,.ops-do-card .ops-select{height:36px;min-height:36px;padding:4px 10px;font-size:13px;border-radius:9px;border-color:#DDD7CE;background:#F5F2EE}',
+    '.ops-do-card .ops-input,.ops-do-card .ops-select{height:38px;min-height:38px;padding:4px 10px;font-size:13px;border-radius:9px;border-color:#DDD7CE;background:#F5F2EE}',
     '.ops-do-card .ops-input:focus,.ops-do-card .ops-select:focus{background:#FFFFFF}',
-    '.ops-do-guest-summary-row{gap:10px;align-items:center}',
-    '.ops-do-guest-card [data-action="quick-create-customer"]{color:#A91D3A;font-size:12.5px;font-weight:700;padding:2px 4px}',
-    '.ops-do-guest-editor{margin-top:8px;gap:8px}',
-    '.ops-do-guest-desktop-row{display:grid;grid-template-columns:minmax(90px,.84fr) minmax(116px,1.1fr) minmax(124px,1.18fr) minmax(96px,.9fr) minmax(136px,1.25fr) 54px 52px 52px minmax(136px,1.35fr);gap:8px;align-items:end}',
-    '.ops-do-guest-desktop-row>.ops-do-guest-row1,.ops-do-guest-desktop-row>.ops-do-guest-row2,.ops-do-guest-desktop-row .ops-do-guest-pax-row{display:contents}',
-    '.ops-do-guest-row1 [data-guest-rep-field="true"]{grid-column:auto}',
-    '.ops-do-order-name-field{order:0}',
-    '.ops-do-guest-desktop-row .ops-do-stepper{min-height:36px;height:36px;border-color:#DDD7CE;background:#F5F2EE;border-radius:9px}',
-    '.ops-do-guest-desktop-row .ops-do-step-btn{display:none}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-card{display:grid;grid-template-columns:minmax(96px,.88fr) minmax(126px,1.2fr) minmax(136px,1.32fr) minmax(104px,.96fr) minmax(130px,1.22fr) minmax(114px,.92fr) minmax(114px,.92fr) minmax(114px,.92fr);column-gap:10px;row-gap:10px;align-items:end}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-card>.ops-do-guest-editor,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-pax-wrap,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row>.ops-do-guest-row1,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row>.ops-do-guest-row2,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-guest-pax-row{display:contents!important}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-order-name-field{grid-column:1 / -1;grid-row:1;order:0;display:grid!important;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:14px;padding-bottom:10px;border-bottom:1px solid #ECEAE4}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-order-name-field .ops-label{margin:0;font-size:13px;font-weight:700;color:#475569;white-space:nowrap}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-order-name-req{display:inline-flex;font-size:12px;font-weight:700;color:#9B1D3D;white-space:nowrap}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-summary-row{grid-column:1 / -1;grid-row:2;gap:10px;align-items:center;margin:0}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-title{color:#134E3A;font-size:16px}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-card [data-action="quick-create-customer"]{color:#9B1D3D;font-size:13px;font-weight:700;padding:2px 4px}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-row1 [data-guest-rep-field="true"]{grid-column:auto}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-stepper{min-width:112px;min-height:38px;height:38px;border-color:#D1D5DB;background:#FFFFFF;border-radius:9px}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-step-btn{display:inline-flex!important;align-items:center;justify-content:center;width:32px;min-width:32px;min-height:36px;height:36px;font-size:16px;font-weight:700;padding:0}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-stepper input{min-width:36px;font-size:14px;font-weight:700;-moz-appearance:textfield}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-stepper input::-webkit-inner-spin-button,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-stepper input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-age-slots-grid,.ops-do-wrap.ops-detailed-wrap [data-retail-create-panel="true"],.ops-do-wrap.ops-detailed-wrap [data-partner-create-panel="true"]{grid-column:1 / -1}',
     '.ops-do-age-slots-grid{grid-template-columns:repeat(4,minmax(0,1fr))}',
     '.ops-do-svc-card{gap:8px}',
     '.ops-do-svc-head{align-items:center;gap:10px}',
     '.ops-do-svc-head-left{flex-direction:row!important;align-items:center;gap:10px;flex-wrap:wrap}',
     '.ops-do-svc-card.is-expanded .ops-do-svc-title-btn{display:none}',
     '.ops-do-svc-pax-inline{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:#64748B;white-space:nowrap}',
-    '.ops-do-svc-head-acts [data-action="toggle-service-pax"],.ops-do-svc-head-acts [data-action="toggle-service-email"]{background:transparent;border:0;color:#A3164B;padding:4px 8px;font-size:12.5px;font-weight:700}',
+    '.ops-do-svc-head-acts [data-action="toggle-service-pax"],.ops-do-svc-head-acts [data-action="toggle-service-email"]{background:transparent;border:0;color:#9B1D3D;padding:4px 8px;font-size:13px;font-weight:700}',
     '.ops-do-svc-head-acts [data-action="toggle-service-pax"]:hover,.ops-do-svc-head-acts [data-action="toggle-service-email"]:hover{background:#FDF2F6}',
     '.ops-do-svc-head-acts [data-action="toggle-service-edit"],.ops-do-svc-head-acts [data-action="remove-service"]{display:none}',
     '.ops-do-svc-more-wrap{display:inline-flex;position:relative}',
@@ -1434,9 +1454,9 @@ function ensureDetailedDesktopT30Styles(doc) {
     '.ops-do-svc-card:not(.is-pax-override-open) .ops-do-pax-grid{display:none}',
     '.ops-do-svc-card.is-pax-override-open .ops-do-pax-grid{grid-column:1 / -1;max-width:420px;margin-top:4px}',
     '.ops-do-svc-card .ops-sup-picker-meta{font-size:11px;margin-top:2px;line-height:1.25}',
-    '.ops-do-svc-card .tt-drp-trigger{min-height:36px;height:36px;padding:4px 10px;font-size:13px;border-radius:9px;background:#F5F2EE;border-color:#DDD7CE}',
+    '.ops-do-svc-card .tt-drp-trigger{min-height:38px;height:38px;padding:4px 10px;font-size:13px;border-radius:9px;background:#F5F2EE;border-color:#DDD7CE}',
     '.ops-do-rooms-subsec>.ops-do-subsec-head{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0}',
-    '.ops-do-room-table-head{display:grid;grid-template-columns:minmax(185px,2.25fr) 70px 70px minmax(92px,.95fr) minmax(112px,1.15fr) minmax(105px,1.05fr) minmax(105px,1.05fr) minmax(98px,.95fr) 28px;column-gap:8px;align-items:center;padding:5px 8px;background:#F6F3EE;border-radius:8px;font-size:11.5px;font-weight:700;color:#475569}',
+    '.ops-do-room-table-head{display:grid;grid-template-columns:minmax(185px,2.25fr) 70px 70px minmax(92px,.95fr) minmax(112px,1.15fr) minmax(105px,1.05fr) minmax(105px,1.05fr) minmax(98px,.95fr) 28px;column-gap:8px;align-items:center;padding:7px 10px;background:#F4F3EF;border-radius:8px;font-size:12px;font-weight:700;color:#475569}',
     '.ops-do-room-table-head .is-right{text-align:right}',
     '.ops-do-room-row{background:transparent;border:0;padding:0;border-radius:0;gap:5px}',
     '.ops-do-room-row+.ops-do-room-row{padding-top:6px}',
@@ -1450,7 +1470,7 @@ function ensureDetailedDesktopT30Styles(doc) {
     '.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-extrabed-col{grid-column:5}',
     '.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-sell-col{grid-column:6}',
     '.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-net-col{grid-column:7}',
-    '.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-room-total-col{display:flex;grid-column:8;justify-content:flex-end;align-items:center;font-size:13.5px;font-weight:800;color:#0F172A;white-space:nowrap;font-variant-numeric:tabular-nums}',
+    '.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-room-total-col{display:flex;grid-column:8;justify-content:flex-end;align-items:center;font-size:14px;font-weight:800;color:#0F172A;white-space:nowrap;font-variant-numeric:tabular-nums}',
     '.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-room-del-col{display:inline-flex;grid-column:9;align-items:center;justify-content:center;width:28px;height:32px;border:0;background:transparent;color:#64748B;font-size:16px;font-weight:700;border-radius:7px;cursor:pointer;padding:0}',
     '.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-room-del-col:hover:not(:disabled){background:#FEF2F2;color:#B91C1C}',
     '.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-room-del-col:disabled{opacity:.3;cursor:default}',
@@ -1459,22 +1479,33 @@ function ensureDetailedDesktopT30Styles(doc) {
     '.ops-do-room-row.is-hotel-row .ops-do-room-calc-pill,.ops-do-room-row.is-hotel-row .ops-do-line-sub{display:none}',
     '.ops-do-rooms-total-inline{margin-left:auto;font-size:13px;color:#475569}',
     '.ops-do-rooms-total-inline strong{font-size:14.5px;color:#0F172A}',
-    '.ops-do-email-inline-bar{flex-direction:column;align-items:stretch;gap:8px;padding-top:10px;margin-top:4px}',
-    '.ops-do-email-head-row{display:flex;align-items:center;justify-content:space-between;gap:8px}',
-    '.ops-do-email-title-desktop{display:inline-flex;align-items:center;min-width:74px}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-comm-card{display:grid;grid-template-columns:minmax(420px,1.9fr) minmax(240px,1fr) minmax(240px,1fr);gap:16px;align-items:stretch;padding:15px 16px}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-comm-card.is-no-primary-email{grid-template-columns:minmax(0,1fr)}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-email-col .ops-do-email-inline-bar,.ops-do-email-inline-bar{flex-direction:column!important;align-items:stretch!important;gap:8px;padding-top:0;margin-top:0}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-email-head-row{display:flex!important;align-items:center;justify-content:space-between;gap:8px}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-email-title-desktop{display:inline-flex;align-items:center;font-size:15px;font-weight:800;color:#134E3A;order:0}',
     '.ops-do-email-title-mobile,.ops-do-email-to-sub{display:none}',
-    '.ops-do-email-fields-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;align-items:center;width:100%}',
-    '.ops-do-email-field{display:grid;grid-template-columns:52px minmax(0,1fr);align-items:center;gap:8px}',
-    '.ops-do-email-field .ops-label{margin:0;white-space:nowrap;flex-shrink:0}',
-    '.ops-do-email-urgent-lbl{flex-shrink:0;margin-left:auto}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-email-fields-grid{display:grid!important;grid-template-columns:minmax(0,1fr)!important;gap:8px;align-items:center;width:100%;order:0}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-email-field{display:grid!important;grid-template-columns:42px minmax(0,1fr);align-items:center;gap:8px}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-email-field .ops-label{margin:0;white-space:nowrap;flex-shrink:0}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-email-urgent-lbl{flex-shrink:0;margin-left:auto;order:0;color:#9B1D3D}',
     '.ops-do-email-mobile-act-row{display:none!important}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-sup-note-col,.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col{display:flex;flex-direction:column;gap:8px;min-width:0}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-sup-note-title,.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col .ops-do-util-title{font-size:14.5px;font-weight:800;color:#134E3A;line-height:1.35}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col [data-action="toggle-internal-note"]{display:none}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col .ops-field[hidden]{display:flex!important}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col .ops-field>.ops-label{display:none}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-sup-note-col textarea,.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col textarea{flex:1 1 auto;min-height:86px;height:100%;box-sizing:border-box;resize:vertical;border-radius:9px;padding:8px 10px;font-size:13px}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-sup-note-col textarea{border:1px solid #EED4DC;background:#FDFBFC}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col textarea{border:1px solid #E2E5E9;background:#F9FAFB}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-sched-card.is-desktop-collapsed{display:none}',
     '.ops-do-svc-collapsed-bar{grid-template-columns:minmax(180px,1.5fr) minmax(0,3.2fr) auto;gap:16px}',
     '.ops-do-svc-collapsed-meta{grid-template-columns:minmax(140px,1.35fr) minmax(105px,1fr) minmax(82px,.75fr) minmax(110px,1fr);gap:12px;align-items:center}',
     '.ops-do-sc-empty-bar{display:none}',
     '[data-surcharges-section="true"]{border-top:1px solid #EEF2F4;padding-top:8px;margin-top:2px;gap:6px}',
     '[data-surcharges-section="true"] .ops-do-subsec-title{text-transform:none;letter-spacing:0;font-size:13.5px;font-weight:800;color:#0F172A}',
     '.ops-do-sc-head-left{display:inline-flex;align-items:center;gap:12px}',
-    '.ops-do-sc-head-left [data-action="add-surcharge"]{background:transparent;border:0;color:#A91D3A;padding:2px 0;font-size:12.5px;font-weight:700;cursor:pointer}',
+    '.ops-do-sc-head-left [data-action="add-surcharge"]{background:transparent;border:0;color:#9B1D3D;padding:2px 0;font-size:12.5px;font-weight:700;cursor:pointer}',
     '.ops-do-sc-total-val{font-size:14px;font-weight:800;color:#0F5132}',
     '.ops-do-sc-row{display:grid;grid-template-columns:minmax(215px,2.3fr) 62px 62px minmax(96px,1fr) minmax(96px,1fr) 32px;column-gap:8px;row-gap:4px;align-items:end;background:transparent;border:0;padding:0}',
     '.ops-do-sc-row>.ops-do-room-top,.ops-do-sc-row>.ops-do-sc-grid{display:contents}',
@@ -1486,30 +1517,45 @@ function ensureDetailedDesktopT30Styles(doc) {
     '.ops-do-sc-row .ops-do-del-rm-btn{order:6;margin-top:0;width:32px;height:36px;border:1px solid #D8E0E8;background:#FFFFFF;color:#475569;border-radius:8px;font-size:15px}',
     '.ops-do-sc-row .ops-do-del-rm-btn:hover{background:#FEF2F2;border-color:#FECACA;color:#B91C1C}',
     '.ops-do-sc-row .ops-do-line-sub{display:none}',
-    '.ops-do-utility-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}',
+    '.ops-do-utility-row{grid-template-columns:minmax(0,1fr);gap:10px}',
     '.ops-do-summary-col{position:static;gap:10px}',
-    '.ops-do-summary-card{padding:12px 16px}',
+    '.ops-do-summary-card{padding:14px 16px}',
     '.ops-do-summary-card .ops-do-sum-head,.ops-do-summary-card .ops-do-sum-divider{display:none}',
-    '.ops-do-summary-card .ops-do-sum-rows{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:10px;align-items:center}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card .ops-do-sum-rows{display:grid;grid-template-columns:minmax(115px,1fr) minmax(85px,.78fr) minmax(135px,1.15fr) minmax(125px,1.1fr) minmax(120px,1.05fr) minmax(150px,1.25fr) minmax(145px,1.15fr);gap:14px;align-items:center}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card .ops-do-sum-rows.is-no-payable{grid-template-columns:minmax(115px,1fr) minmax(85px,.78fr) minmax(135px,1.15fr) minmax(125px,1.1fr) minmax(150px,1.25fr) minmax(145px,1.15fr)}',
     '.ops-do-summary-card .ops-do-sum-details{display:contents}',
     '.ops-do-summary-card [data-summary-row="room-service-total"],.ops-do-summary-card [data-summary-row="initial-quick-receivable"][hidden],.ops-do-summary-card [data-summary-row="quoted-client-selling"][hidden],.ops-do-summary-card [data-summary-row="group-commission-cost"][hidden]{display:none}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card.is-zero-received [data-summary-row="actual-received"]{display:none}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card.is-zero-received [data-summary-row="remaining-receivable"] .ops-do-remaining-qr-left{display:none}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card [data-summary-row="services-total"]{order:1}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card [data-summary-row="surcharge-total"]{order:2}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card [data-summary-row="adjustment"]{order:3}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card [data-summary-row="total-receivable"]{order:4}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card [data-summary-row="total-payable"]{order:5}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card [data-summary-row="order-profit"]{order:6}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card [data-summary-row="remaining-receivable"]{order:7;background:transparent!important;border:0!important;padding:0!important;margin:0!important;align-items:stretch!important}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card [data-summary-row="remaining-receivable"] .ops-do-inline-qr-trigger{width:100%;min-height:48px;background:#134E3A;border-color:#134E3A;color:#FFFFFF;font-size:14.5px;font-weight:800;border-radius:10px;padding:10px 20px}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card [data-summary-row="remaining-receivable"] .ops-do-inline-qr-trigger:hover:not(:disabled){background:#0E3B2C;border-color:#0E3B2C}',
     '.ops-do-summary-card .ops-do-sum-row{flex-direction:column;align-items:flex-start;justify-content:center;gap:3px;font-size:12px;min-width:0}',
-    '.ops-do-summary-card .ops-do-sum-lbl{font-size:11.5px;color:#64748B;font-weight:500;white-space:nowrap}',
-    '.ops-do-summary-card .ops-do-sum-val{font-size:15.5px;font-weight:800;color:#0F172A;text-align:left;font-variant-numeric:tabular-nums}',
-    '.ops-do-summary-card [data-summary-row="total-receivable"] .ops-do-sum-val,.ops-do-summary-card [data-summary-row="remaining-receivable"] .ops-do-sum-val{color:#A3164B;font-size:16px}',
-    '.ops-do-summary-card .ops-do-profit-box{background:transparent;border:0;border-radius:0;padding:0;margin:0}',
-    '.ops-do-summary-card .ops-do-profit-box .ops-do-sum-lbl{color:#64748B;font-weight:500;font-size:11.5px}',
-    '.ops-do-summary-card .ops-do-profit-box .ops-do-sum-val{color:#0F5132;font-size:16px}',
-    '.ops-do-summary-card .ops-do-sum-discount-wrap{width:100%;max-width:110px;padding:1px 6px;height:26px;background:#F5F2EE;border-color:#DDD7CE}',
+    '.ops-do-summary-card .ops-do-sum-lbl{font-size:11.5px;color:#64748B;font-weight:600;white-space:nowrap}',
+    '.ops-do-summary-card .ops-do-sum-val{font-size:16px;font-weight:800;color:#111827;text-align:left;font-variant-numeric:tabular-nums}',
+    '.ops-do-summary-card [data-summary-row="total-receivable"] .ops-do-sum-val,.ops-do-summary-card [data-summary-row="remaining-receivable"] .ops-do-sum-val{color:#9B1D3D;font-size:16.5px}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card .ops-do-profit-box{background:#E6F4EC!important;border:1px solid #C5E2D2!important;border-radius:10px!important;padding:8px 14px!important;margin:0!important;width:100%;box-sizing:border-box}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card .ops-do-profit-box .ops-do-sum-lbl{color:#475569;font-weight:600;font-size:11.5px}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card .ops-do-profit-box .ops-do-sum-val{color:#134E3A;font-size:16.5px}',
+    '.ops-do-summary-card .ops-do-sum-discount-wrap{width:100%;max-width:120px;padding:1px 6px;height:28px;background:#F5F2EE;border-color:#DDD7CE}',
     '.ops-do-summary-card .ops-do-sum-discount-input{text-align:left;font-size:14px;font-weight:800}',
     '.ops-do-summary-card .ops-do-inline-qr-slot{grid-column:1 / -1;order:99;max-width:460px;width:100%}',
     '.ops-do-inline-qr-slot[hidden]{display:none!important}',
     '.ops-do-act-row{display:inline-flex;flex-direction:row;align-items:center;gap:10px}',
-    '.ops-do-act-row .ops-do-save-btn{width:auto;min-width:128px;background:#0F5132;border-color:#0F5132;color:#FFFFFF;padding:10px 22px;border-radius:10px;font-size:14px;font-weight:800;order:2}',
-    '.ops-do-act-row .ops-do-save-btn:hover:not(:disabled){background:#0B3D26;border-color:#0B3D26}',
-    '.ops-do-act-row .ops-do-cancel-btn{width:auto;min-width:92px;background:#FFFFFF;border:1px solid #D1D5DB;color:#1E293B;padding:10px 18px;border-radius:10px;font-size:14px;font-weight:700;order:1}',
+    '.ops-do-sched-footer-btn{display:inline-flex;align-items:center;justify-content:center;width:auto;min-width:116px;min-height:40px;background:#FFFFFF;border:1px solid #D1D5DB;color:#111827;padding:8px 16px;border-radius:10px;font-size:13.5px;font-weight:700;cursor:pointer;order:0}',
+    '.ops-do-sched-footer-btn:hover:not(:disabled){background:#F8FAFC;border-color:#94A3B8}',
+    '.ops-do-sched-footer-btn.is-active{border-color:#134E3A;background:#E6F4EC;color:#134E3A}',
+    '.ops-do-act-row .ops-do-save-btn{width:auto;min-width:120px;min-height:40px;background:#134E3A;border-color:#134E3A;color:#FFFFFF;padding:8px 22px;border-radius:10px;font-size:14px;font-weight:800;order:2}',
+    '.ops-do-act-row .ops-do-save-btn:hover:not(:disabled){background:#0E3B2C;border-color:#0E3B2C}',
+    '.ops-do-act-row .ops-do-cancel-btn{width:auto;min-width:92px;min-height:40px;background:#FFFFFF;border:1px solid #D1D5DB;color:#111827;padding:8px 18px;border-radius:10px;font-size:14px;font-weight:700;order:1}',
     '.ops-do-act-row .ops-do-cancel-btn:hover:not(:disabled){background:#F8FAFC;border-color:#94A3B8}',
-    '.ops-do-save-hint{font-size:12px;color:#64748B;margin:0}',
+    '.ops-do-save-hint{font-size:12.5px;color:#64748B;margin:0}',
     '}'
   ].join('\n');
   doc.head.appendChild(st);
@@ -2113,6 +2159,7 @@ function getFallbackCatalogHotels(ctx) {
 export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   const doc = ctx.doc || hostEl.ownerDocument || document;
   hostEl.innerHTML = '';
+  if (hostEl?.classList) hostEl.classList.add('is-wide-order-form');
   ensureDetailedV10Styles(doc);
   ensureDetailedDesktopT30Styles(doc);
 
@@ -2396,7 +2443,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
 
   // Root scaffold
   const wrap = doc.createElement('div');
-  wrap.className = 'ops-do-wrap';
+  wrap.className = 'ops-do-wrap ops-detailed-wrap';
   wrap.setAttribute('data-ops-view', 'create-order');
 
   // Header M09-A & M09-C (IMG_16 Mobile & IMG_17 Desktop):
@@ -3496,7 +3543,10 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     resetSubmissionKey();
   });
   orderNameWrap.append(orderNameInputRef, clearOrderNameBtn);
-  orderNameField.append(orderNameLbl, orderNameWrap);
+  const orderNameReqSpan = doc.createElement('span');
+  orderNameReqSpan.className = 'ops-do-order-name-req';
+  orderNameReqSpan.textContent = '* Thông tin bắt buộc';
+  orderNameField.append(orderNameLbl, orderNameWrap, orderNameReqSpan);
 
   // Optional internal note
   const noteField = doc.createElement('div');
@@ -3504,12 +3554,13 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   const noteLbl = doc.createElement('label');
   noteLbl.className = 'ops-label';
   noteLbl.textContent = 'Ghi chú nội bộ';
-  const noteInput = doc.createElement('input');
-  noteInput.type = 'text';
-  noteInput.className = 'ops-input';
+  const noteInput = doc.createElement('textarea');
+  noteInput.className = 'ops-textarea';
+  noteInput.rows = 3;
   noteInput.setAttribute('data-field', 'internalNote');
-  noteInput.placeholder = 'Ghi chú nội bộ...';
+  noteInput.placeholder = 'Nhập ghi chú nội bộ...';
   noteInput.value = state.internalNote;
+  noteInput.disabled = readOnly;
   noteInput.addEventListener('input', () => {
     state.internalNote = noteInput.value;
     resetSubmissionKey();
@@ -4515,10 +4566,22 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   addServiceWrap.append(addServiceBtn, servicePickerPanel);
   leftCol.append(guestCard, svcSecHead, servicesHost, addServiceWrap);
 
-  // 3. Bottom Utility Row (Lịch thanh toán NCC + Ghi chú nội bộ) & Horizontal Financial Summary Bar (1:1 Desktop Mockup)
+  // 3. Unified 3-Col Communication Card (Email NCC + Ghi chú NCC + Ghi chú nội bộ), Payment Schedule & Horizontal Financial Summary Bar
   const rightCol = doc.createElement('aside');
   rightCol.className = 'ops-do-summary-col';
   rightCol.setAttribute('aria-label', 'Tài chính và thông tin đơn hàng');
+
+  const primaryCommCard = doc.createElement('div');
+  primaryCommCard.className = 'ops-do-card ops-do-v64-comm-card';
+  primaryCommCard.setAttribute('data-detailed-comm-card', 'true');
+
+  const primaryEmailSlot = doc.createElement('div');
+  primaryEmailSlot.className = 'ops-do-v64-email-col';
+  primaryEmailSlot.setAttribute('data-detailed-email-col', 'true');
+
+  const primarySupNoteSlot = doc.createElement('div');
+  primarySupNoteSlot.className = 'ops-do-v64-sup-note-col';
+  primarySupNoteSlot.setAttribute('data-detailed-sup-note-col', 'true');
 
   const utilityRow = doc.createElement('div');
   utilityRow.className = 'ops-do-utility-row';
@@ -4621,6 +4684,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   }
 
   const schedWidgetCleanups = [];
+  let schedFooterBtnRef = null;
   function renderPaymentSchedules() {
     clearMountedWidgets(schedWidgetCleanups);
     schedRowsHost.innerHTML = '';
@@ -4630,6 +4694,12 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       ? 'Thu gọn'
       : (count > 0 ? `Sửa lịch (${count})` : '+ Đặt lịch thanh toán');
     schedPanel.hidden = !state.paymentScheduleOpen;
+    paymentSchedCard.classList.toggle('is-desktop-collapsed', !state.paymentScheduleOpen && count === 0);
+    if (schedFooterBtnRef) {
+      schedFooterBtnRef.textContent = count > 0 ? `Đặt lịch NCC (${count})` : 'Đặt lịch NCC';
+      schedFooterBtnRef.classList.toggle('is-active', state.paymentScheduleOpen || count > 0);
+      schedFooterBtnRef.setAttribute('aria-expanded', state.paymentScheduleOpen ? 'true' : 'false');
+    }
     syncPaymentScheduleValidationUi();
     if (!state.paymentScheduleOpen) return;
     if (!state.paymentSchedules.length) {
@@ -4741,10 +4811,11 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   paymentSchedCard.append(schedHead, schedPanel);
   renderPaymentSchedules();
 
-  // Right utility card: Ghi chú nội bộ
+  // Col 3 of Unified Comm Card: Ghi chú nội bộ
   const metaCard = doc.createElement('div');
-  metaCard.className = 'ops-do-card ops-do-meta-card';
+  metaCard.className = 'ops-do-v64-int-note-col';
   metaCard.setAttribute('data-sidebar-meta-card', 'true');
+  metaCard.setAttribute('data-detailed-int-note-col', 'true');
 
   const metaHead = doc.createElement('div');
   metaHead.className = 'ops-do-util-head';
@@ -4767,10 +4838,11 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     if (state.internalNoteOpen) noteInput.focus();
   });
   metaCard.append(metaHead, noteField);
-  utilityRow.append(paymentSchedCard, metaCard);
+  primaryCommCard.append(primaryEmailSlot, primarySupNoteSlot, metaCard);
+  utilityRow.append(paymentSchedCard);
 
   const summaryCard = doc.createElement('div');
-  summaryCard.className = 'ops-do-card ops-do-summary-card';
+  summaryCard.className = `ops-do-card ops-do-summary-card${state.actualReceived === 0 ? ' is-zero-received' : ''}`;
   summaryCard.setAttribute('data-section', 'finance-summary');
 
   const summaryHead = doc.createElement('div');
@@ -4824,7 +4896,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   discountRow.setAttribute('data-summary-row', 'adjustment');
   const discountLbl = doc.createElement('label');
   discountLbl.className = 'ops-do-sum-lbl';
-  discountLbl.textContent = 'Điều chỉnh';
+  discountLbl.textContent = 'Giảm giá / điều chỉnh';
   const discountInpWrap = doc.createElement('div');
   discountInpWrap.className = 'ops-do-sum-discount-wrap';
   const discountInput = doc.createElement('input');
@@ -4861,7 +4933,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   rClientSellingRef.row.hidden = !(state.quotedClientSellingTotal > 0);
   rClientSellingRef.val.textContent = formatVnd(state.quotedClientSellingTotal);
 
-  const rReceivable = makeSummaryRow('Phải thu', { strong: true, accent: true });
+  const rReceivable = makeSummaryRow('Tổng phải thu', { strong: true, accent: true });
   rReceivable.row.setAttribute('data-summary-row', 'total-receivable');
   const rActualReceived = makeSummaryRow('Đã thu');
   rActualReceived.row.setAttribute('data-summary-row', 'actual-received');
@@ -4980,11 +5052,15 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   inlineQrTriggerBtn.addEventListener('click', () => {
     openOrToggleDetailedInlineQr({ forceOpen: false });
   });
+  const actorObj = ctx?.bootstrap?.actor || ctx?.actor || {};
+  const canViewDetailedNet = actorObj.canViewNet !== false && actorObj.permissions?.canViewNet !== false;
   const rGroupComm = makeSummaryRow('Hoa hồng cho đoàn (khoản chi)');
   rGroupComm.row.setAttribute('data-summary-row', 'group-commission-cost');
   rGroupComm.row.hidden = true;
-  const rPayable = makeSummaryRow('Phải chi');
+  const rPayable = makeSummaryRow('Tổng phải chi');
   rPayable.row.setAttribute('data-summary-row', 'total-payable');
+  rPayable.row.hidden = !canViewDetailedNet;
+  summaryRows.classList.toggle('is-no-payable', !canViewDetailedNet);
   const rProfit = makeSummaryRow('Lợi nhuận', { strong: true, accent: true });
   rProfit.row.classList.add('ops-do-profit-box');
   rProfit.row.setAttribute('data-summary-row', 'order-profit');
@@ -5019,10 +5095,24 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
 
   const saveHint = doc.createElement('p');
   saveHint.className = 'ops-do-save-hint';
-  saveHint.textContent = 'Mã đơn tự cấp khi lưu \u00b7 Lưu đơn không tự gửi email.';
+  saveHint.textContent = 'CODE và NET có thể bổ sung sau';
 
   const desktopActRow = doc.createElement('div');
   desktopActRow.className = 'ops-do-act-row';
+
+  const schedFooterBtn = doc.createElement('button');
+  schedFooterBtn.type = 'button';
+  schedFooterBtn.className = 'ops-do-soft-btn ops-do-sched-footer-btn';
+  schedFooterBtn.setAttribute('data-action', 'toggle-payment-schedule-footer');
+  schedFooterBtn.setAttribute('aria-expanded', state.paymentScheduleOpen ? 'true' : 'false');
+  schedFooterBtn.textContent = state.paymentSchedules.length > 0
+    ? `Đặt lịch NCC (${state.paymentSchedules.length})`
+    : 'Đặt lịch NCC';
+  schedFooterBtn.disabled = readOnly;
+  schedFooterBtn.addEventListener('click', () => {
+    toggleSchedBtn.click();
+  });
+  schedFooterBtnRef = schedFooterBtn;
 
   const cancelBtnDesktop = doc.createElement('button');
   cancelBtnDesktop.type = 'button';
@@ -5041,10 +5131,10 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   saveBtnDesktop.disabled = readOnly;
   saveBtnDesktop.addEventListener('click', () => handleSubmitOrder({ openEmailForIndex: -1 }));
 
-  desktopActRow.append(cancelBtnDesktop, saveBtnDesktop);
+  desktopActRow.append(schedFooterBtn, cancelBtnDesktop, saveBtnDesktop);
   bottomFooter.append(saveHint, desktopActRow);
 
-  rightCol.append(utilityRow, summaryCard, bottomFooter);
+  rightCol.append(primaryCommCard, utilityRow, summaryCard, bottomFooter);
 
   grid.append(leftCol, rightCol);
   wrap.appendChild(grid);
@@ -5244,6 +5334,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       : formatVnd(t.totalReceivable);
     rActualReceived.val.textContent = formatVnd(t.actualReceived);
     rRemaining.val.textContent = formatVnd(t.remainingReceivable);
+    summaryCard.classList.toggle('is-zero-received', !(Number(t.actualReceived) > 0));
 
     rGroupComm.row.hidden = !(t.groupCommissionCostVnd > 0);
     if (t.groupCommissionCostVnd > 0) {
@@ -5911,6 +6002,8 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     clearMountedWidgets(serviceWidgetCleanups);
     serviceDomRefs.clear();
     servicesHost.innerHTML = '';
+    primaryEmailSlot.innerHTML = '';
+    primarySupNoteSlot.innerHTML = '';
 
     state.services.forEach((svc, svcIdx) => {
       const svcMeta = getDetailedServiceTypeMeta(svc.serviceType);
@@ -9032,7 +9125,26 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         mobileEmailActRow.appendChild(mobileSendEmailBtn);
 
         emailInlineBar.append(emailHeadRow, emailFieldsGrid, mobileEmailActRow);
-        editor.appendChild(emailInlineBar);
+        if (svcIdx === 0) {
+          primaryEmailSlot.appendChild(emailInlineBar);
+          const supNoteHead = doc.createElement('span');
+          supNoteHead.className = 'ops-do-v64-sup-note-title';
+          supNoteHead.textContent = 'Ghi chú cho nhà cung cấp';
+          const primarySupNoteTa = doc.createElement('textarea');
+          primarySupNoteTa.className = 'ops-textarea ops-note-box';
+          primarySupNoteTa.rows = 3;
+          primarySupNoteTa.setAttribute('data-field', 'supplierNote');
+          primarySupNoteTa.placeholder = 'Nhập ghi chú cho NCC...';
+          primarySupNoteTa.value = svc.supplierNote;
+          primarySupNoteTa.disabled = isLockedOrder;
+          primarySupNoteTa.addEventListener('input', () => {
+            svc.supplierNote = primarySupNoteTa.value;
+            resetSubmissionKey();
+          });
+          primarySupNoteSlot.append(supNoteHead, primarySupNoteTa);
+        } else {
+          editor.appendChild(emailInlineBar);
+        }
 
         // Optional extra email drawer (#Note + "Lưu & xem trước email dịch vụ này"), toggled via header "Gửi email"
         const emailPanel = doc.createElement('div');
@@ -9041,23 +9153,25 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         emailPanel.hidden = !svc.emailPanelOpen;
         emailPanel.style.marginTop = '4px';
 
-        const supNoteField = doc.createElement('div');
-        supNoteField.className = 'ops-field';
-        const supNoteLbl = doc.createElement('label');
-        supNoteLbl.className = 'ops-label';
-        supNoteLbl.textContent = 'Ghi chú gửi NCC (#Note)';
-        const supNoteInput = doc.createElement('input');
-        supNoteInput.type = 'text';
-        supNoteInput.className = 'ops-input ops-note-box';
-        supNoteInput.setAttribute('data-field', 'supplierNote');
-        supNoteInput.placeholder = 'VD: Yêu cầu tầng cao, ghép giường, sinh nhật khách...';
-        supNoteInput.value = svc.supplierNote;
-        supNoteInput.addEventListener('input', () => {
-          svc.supplierNote = supNoteInput.value;
-          resetSubmissionKey();
-        });
-        supNoteField.append(supNoteLbl, supNoteInput);
-        emailPanel.appendChild(supNoteField);
+        if (svcIdx > 0) {
+          const supNoteField = doc.createElement('div');
+          supNoteField.className = 'ops-field';
+          const supNoteLbl = doc.createElement('label');
+          supNoteLbl.className = 'ops-label';
+          supNoteLbl.textContent = 'Ghi chú gửi NCC (#Note)';
+          const supNoteInput = doc.createElement('input');
+          supNoteInput.type = 'text';
+          supNoteInput.className = 'ops-input ops-note-box';
+          supNoteInput.setAttribute('data-field', 'supplierNote');
+          supNoteInput.placeholder = 'VD: Yêu cầu tầng cao, ghép giường, sinh nhật khách...';
+          supNoteInput.value = svc.supplierNote;
+          supNoteInput.addEventListener('input', () => {
+            svc.supplierNote = supNoteInput.value;
+            resetSubmissionKey();
+          });
+          supNoteField.append(supNoteLbl, supNoteInput);
+          emailPanel.appendChild(supNoteField);
+        }
 
         const voucherEmailLineTxt = buildSupplierVoucherEmailLineV10(svc.selectedVouchers);
         if (voucherEmailLineTxt) {
@@ -9093,6 +9207,10 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       servicesHost.appendChild(card);
       updateServiceLiveUi(svc);
     });
+    const hasPrimaryCommEmail = primaryEmailSlot.childElementCount > 0;
+    primaryEmailSlot.hidden = !hasPrimaryCommEmail;
+    primarySupNoteSlot.hidden = !hasPrimaryCommEmail;
+    primaryCommCard.classList.toggle('is-no-primary-email', !hasPrimaryCommEmail);
   }
 
   function buildSubmitPayload() {
@@ -9775,6 +9893,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   return {
     destroy() {
       destroyed = true;
+      if (hostEl?.classList) hostEl.classList.remove('is-wide-order-form');
       collapseDetailedInlineQr();
       if (activeCreateCustomerModal) {
         activeCreateCustomerModal.close();
