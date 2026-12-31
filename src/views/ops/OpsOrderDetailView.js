@@ -1812,12 +1812,12 @@ function ensureOrderDetailV688Styles(doc) {
     }
     :where(#tt-ops-root) .ops-od-v62-cust-grid.is-desktop {
       display: grid;
-      grid-template-columns: minmax(115px, 0.9fr) minmax(150px, 1.25fr) minmax(150px, 1.25fr) minmax(115px, 0.95fr) minmax(150px, 1.15fr);
-      gap: 10px 12px;
+      grid-template-columns: minmax(104px, 0.78fr) minmax(240px, 2fr) minmax(150px, 1.18fr) minmax(112px, 0.84fr) minmax(145px, 1.05fr);
+      gap: 6px 10px;
       align-items: start;
     }
     :where(#tt-ops-root) .ops-od-v62-cust-grid.is-desktop.is-has-assignee {
-      grid-template-columns: minmax(112px, 0.85fr) minmax(150px, 1.15fr) minmax(155px, 1.2fr) minmax(112px, 0.85fr) minmax(152px, 1.15fr) minmax(220px, 1.65fr);
+      grid-template-columns: minmax(98px, 0.72fr) minmax(230px, 1.95fr) minmax(135px, 1.1fr) minmax(105px, 0.78fr) minmax(135px, 0.95fr) minmax(200px, 1.3fr);
     }
     :where(#tt-ops-root) .ops-od-v62-cust-grid.is-mobile {
       display: grid;
@@ -2143,7 +2143,8 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     mstLookupBusy: false,
     mstLookupState: '',
     mstLookupMessage: '',
-    lastLookedUpMst: ''
+    lastLookedUpMst: '',
+    verifiedGdt: false
   };
   let inlineVatInputsRef = [];
   let supplierPayPanelOpen = false;
@@ -3105,6 +3106,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     if (res.found) {
       if (res.companyName) inlineVatState.companyName = res.companyName;
       if (res.companyAddress) inlineVatState.companyAddress = res.companyAddress;
+      inlineVatState.verifiedGdt = Boolean(res.verifiedGdt !== false);
+    } else {
+      inlineVatState.verifiedGdt = false;
     }
     renderAll();
   }
@@ -4764,25 +4768,77 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         renderAll();
       };
 
-      const showDuplicateMatch = (existingCust) => {
+      const showDuplicateMatch = (existingOrList, headline = '') => {
+        const list = Array.isArray(existingOrList)
+          ? existingOrList.filter((x) => x && typeof x === 'object')
+          : (existingOrList && typeof existingOrList === 'object' ? [existingOrList] : []);
+        if (!list.length) return;
         dupBox.innerHTML = '';
-        const exName = String(existingCust.aliasName || existingCust.displayName || existingCust.officialName || existingCust.name || existingCust.ctvName || 'Khách đã có').trim();
-        const exCode = String(existingCust.profileCode || existingCust.customerCode || '').trim();
-        const exPhone = String(existingCust.phone || inpPhone.value).trim();
-        const msg = doc.createElement('div');
-        msg.textContent = `Số điện thoại ${exPhone} đã tồn tại hồ sơ: ${exName}${exCode ? ` (${exCode})` : ''}. Không tạo trùng hồ sơ.`;
-        const useBtn = doc.createElement('button');
-        useBtn.type = 'button';
-        useBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
-        useBtn.style.marginTop = '6px';
-        useBtn.setAttribute('data-action', 'use-existing-duplicate-customer');
-        useBtn.textContent = 'Dùng hồ sơ khách đã có';
-        useBtn.addEventListener('click', () => {
-          applySelectedCustomerToOrder(existingCust);
-          ctx.onToast?.(`Đã chọn hồ sơ khách "${exName}" vào đơn.`, 'success');
-        });
-        dupBox.append(msg, useBtn);
+        if (list.length === 1) {
+          const existingCust = list[0];
+          const exName = String(existingCust.aliasName || existingCust.displayName || existingCust.officialName || existingCust.name || existingCust.ctvName || 'Khách đã có').trim();
+          const exCode = String(existingCust.profileCode || existingCust.customerCode || '').trim();
+          const exPhone = String(existingCust.phone || inpPhone.value).trim();
+          const msg = doc.createElement('div');
+          msg.textContent = headline || `Số điện thoại ${exPhone} đã tồn tại hồ sơ: ${exName}${exCode ? ` (${exCode})` : ''}. Không tạo trùng hồ sơ.`;
+          const useBtn = doc.createElement('button');
+          useBtn.type = 'button';
+          useBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+          useBtn.style.marginTop = '6px';
+          useBtn.setAttribute('data-action', 'use-existing-duplicate-customer');
+          useBtn.textContent = 'Dùng hồ sơ này';
+          useBtn.addEventListener('click', () => {
+            applySelectedCustomerToOrder(existingCust);
+            ctx.onToast?.(`Đã chọn hồ sơ khách "${exName}" vào đơn.`, 'success');
+          });
+          dupBox.append(msg, useBtn);
+        } else {
+          const titleMsg = doc.createElement('div');
+          titleMsg.style.fontWeight = '700';
+          titleMsg.textContent = headline || `Số điện thoại ${inpPhone.value.trim()} đã tồn tại trong danh sách — chọn dùng hồ sơ cũ:`;
+          dupBox.appendChild(titleMsg);
+          for (const existingCust of list) {
+            const row = doc.createElement('div');
+            row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;';
+            const exName = String(existingCust.aliasName || existingCust.displayName || existingCust.officialName || existingCust.name || existingCust.ctvName || 'Khách đã có').trim();
+            const exCode = String(existingCust.profileCode || existingCust.customerCode || '').trim();
+            const exPhone = String(existingCust.phone || inpPhone.value).trim();
+            const info = doc.createElement('span');
+            info.style.fontSize = '12.5px';
+            info.textContent = `${exName}${exCode ? ` (${exCode})` : ''} · ${exPhone}`;
+            const useBtn = doc.createElement('button');
+            useBtn.type = 'button';
+            useBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+            useBtn.setAttribute('data-action', 'use-existing-duplicate-customer');
+            useBtn.textContent = 'Dùng hồ sơ này';
+            useBtn.addEventListener('click', () => {
+              applySelectedCustomerToOrder(existingCust);
+              ctx.onToast?.(`Đã chọn hồ sơ khách "${exName}" vào đơn.`, 'success');
+            });
+            row.append(info, useBtn);
+            dupBox.appendChild(row);
+          }
+        }
         dupBox.hidden = false;
+      };
+
+      const extractDuplicateMatches = (obj) => {
+        if (!obj || typeof obj !== 'object') return [];
+        const pl = obj.payload && typeof obj.payload === 'object' ? obj.payload : obj;
+        if (Array.isArray(pl.existingCustomers) && pl.existingCustomers.length) return pl.existingCustomers;
+        if (Array.isArray(obj.existingCustomers) && obj.existingCustomers.length) return obj.existingCustomers;
+        if (Array.isArray(pl.matches) && pl.matches.length) return pl.matches;
+        if (Array.isArray(obj.matches) && obj.matches.length) return obj.matches;
+        const single = pl.existingCustomer || obj.existingCustomer || null;
+        return single && typeof single === 'object' ? [single] : [];
+      };
+
+      const isNetworkOr5xxError = (e) => {
+        const st = Number(e?.status || e?.statusCode || e?.payload?.status || 0);
+        if (st >= 500) return true;
+        if (st > 0 && st < 500) return false;
+        const msg = String(e?.message || '');
+        return /failed to fetch|networkerror|network request failed|load failed|timeout|timed out|econnrefused|offline/i.test(msg);
       };
 
       const actions = doc.createElement('div');
@@ -4799,9 +4855,11 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       submitBtn.textContent = 'Tạo khách';
       actions.append(cancelBtn, submitBtn);
 
+      let saving = false;
       form.append(grid, reqHint, dupHint, dupBox, errBox, actions);
       form.addEventListener('submit', async (ev) => {
         ev.preventDefault();
+        if (saving || destroyed) return;
         errBox.hidden = true;
         dupBox.hidden = true;
 
@@ -4840,7 +4898,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           return;
         }
 
+        saving = true;
         submitBtn.disabled = true;
+        submitBtn.textContent = 'Đang tạo...';
         try {
           // 1. Pre-check duplicate phone in CRM
           const checkDupFn = typeof ctx.client?.searchCustomers === 'function'
@@ -4849,26 +4909,53 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
               ? () => ctx.client.listCustomers({ q: phoneDigits, limit: 20 })
               : null);
           if (checkDupFn) {
-            const dupRes = await checkDupFn();
-            const dupRows = Array.isArray(dupRes)
-              ? dupRes
-              : (Array.isArray(dupRes?.customers) ? dupRes.customers : (Array.isArray(dupRes?.items) ? dupRes.items : []));
-            const normTail = phoneDigits.length >= 9 ? phoneDigits.slice(-9) : phoneDigits;
-            const hit = dupRows.find((row) => {
-              if (!row || typeof row !== 'object') return false;
-              const phones = [
-                String(row.phone || ''),
-                ...(Array.isArray(row.phones) ? row.phones.map((p) => (typeof p === 'string' ? p : `${p?.raw || ''} ${p?.digits || ''}`)) : [])
-              ];
-              return phones.some((ph) => {
-                const d = String(ph || '').replace(/\D+/g, '');
-                return d.length >= 8 && (d === phoneDigits || (normTail.length >= 9 && d.endsWith(normTail)));
-              });
-            });
-            if (hit) {
-              showDuplicateMatch(hit);
-              submitBtn.disabled = false;
+            let dupRes = null;
+            try {
+              dupRes = await checkDupFn();
+            } catch (searchErr) {
+              if (destroyed) return;
+              const searchMatches = extractDuplicateMatches(searchErr);
+              if (searchMatches.length) {
+                showDuplicateMatch(searchMatches, searchErr?.message || '');
+                return;
+              }
+              if (!isNetworkOr5xxError(searchErr)) {
+                errBox.textContent = searchErr?.message || searchErr?.payload?.message || searchErr?.payload?.error || 'Không thể kiểm tra trùng số điện thoại khách hàng.';
+                errBox.hidden = false;
+                return;
+              }
+            }
+            if (destroyed) return;
+            if (dupRes && dupRes.ok === false) {
+              const dupErrMatches = extractDuplicateMatches(dupRes);
+              if (dupErrMatches.length) {
+                showDuplicateMatch(dupErrMatches, dupRes?.message || '');
+                return;
+              }
+              errBox.textContent = dupRes?.message || dupRes?.error || 'Không thể kiểm tra trùng số điện thoại khách hàng.';
+              errBox.hidden = false;
               return;
+            }
+            if (dupRes) {
+              const dupRows = Array.isArray(dupRes)
+                ? dupRes
+                : (Array.isArray(dupRes?.customers) ? dupRes.customers : (Array.isArray(dupRes?.items) ? dupRes.items : []));
+              const normTail = phoneDigits.length >= 9 ? phoneDigits.slice(-9) : phoneDigits;
+              const hit = dupRows.find((row) => {
+                if (!row || typeof row !== 'object') return false;
+                const phones = [
+                  String(row.phone || ''),
+                  ...(Array.isArray(row.phones) ? row.phones.map((p) => (typeof p === 'string' ? p : `${p?.raw || ''} ${p?.digits || ''}`)) : [])
+                ];
+                return phones.some((ph) => {
+                  const d = String(ph || '').replace(/\D+/g, '');
+                  return d.length >= 8 && (d === phoneDigits || (normTail.length >= 9 && d.endsWith(normTail)));
+                });
+              });
+              if (hit) {
+                showDuplicateMatch(hit);
+                return;
+              }
             }
           }
 
@@ -4897,23 +4984,38 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           };
           const res = await createFn(payload);
           if (destroyed) return;
-          if (res?.duplicate === true && res?.existingCustomer) {
-            showDuplicateMatch(res.existingCustomer);
-            submitBtn.disabled = false;
+          const resMatches = extractDuplicateMatches(res);
+          if (res?.duplicate === true || resMatches.length > 0) {
+            if (resMatches.length) {
+              showDuplicateMatch(resMatches, res?.message || '');
+            } else {
+              errBox.textContent = res?.message || 'Số điện thoại đã tồn tại trong danh sách khách hàng.';
+              errBox.hidden = false;
+            }
             return;
           }
-          const created = res?.customer || res?.profile || {
+          const rawCreated = res?.customer || res?.profile || res?.data || {};
+          const created = {
             ...payload,
-            customerId: res?.customerId || `cus_${Date.now()}`
+            ...rawCreated,
+            customerId: rawCreated?.customerId || rawCreated?.id || res?.customerId || `cus_${Date.now()}`,
+            customerSource: normalizeOrderCustomerSourceKey(rawCreated?.customerSource || rawCreated?.sourceChannel || cSrcKey) || cSrcKey
           };
           applySelectedCustomerToOrder(created);
           ctx.onToast?.(`Đã tạo khách mới "${cName}" và chọn vào đơn.`, 'success');
         } catch (err) {
           if (destroyed) return;
-          const dupCust = err?.payload?.existingCustomer || err?.existingCustomer || null;
-          if (dupCust || String(err?.code || err?.payload?.error || '').toUpperCase().includes('DUPLICATE')) {
-            if (dupCust) {
-              showDuplicateMatch(dupCust);
+          const errCode = String(err?.code || err?.payload?.code || err?.payload?.error || '').toUpperCase();
+          const dupMatches = extractDuplicateMatches(err);
+          const isDup = (
+            err?.status === 409
+            || errCode === 'CUSTOMER_ALREADY_IN_YOUR_LIST'
+            || errCode.includes('DUPLICATE')
+            || dupMatches.length > 0
+          );
+          if (isDup) {
+            if (dupMatches.length) {
+              showDuplicateMatch(dupMatches, err?.message || '');
             } else {
               errBox.textContent = err?.message || 'Số điện thoại đã tồn tại trong danh sách khách hàng.';
               errBox.hidden = false;
@@ -4922,7 +5024,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
             errBox.textContent = err?.message || 'Không thể tạo khách hàng mới.';
             errBox.hidden = false;
           }
-          submitBtn.disabled = false;
+        } finally {
+          saving = false;
+          if (!destroyed) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Tạo khách';
+          }
         }
       });
 
@@ -6874,9 +6981,25 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         value: activeBuyerType,
         disabled: isVatLocked,
         onChange: (nextType) => {
-          inlineVatState.buyerType = normalizeVatBuyerType(nextType);
-          if (inlineVatState.buyerType === VAT_BUYER_TYPES.INDIVIDUAL && inlineVatState.mstLookupState === 'failed' && !String(inlineVatState.taxCode || '').trim()) {
-            inlineVatState.mstLookupState = '';
+          const prevType = normalizeVatBuyerType(inlineVatState.buyerType);
+          const resolvedType = normalizeVatBuyerType(nextType);
+          inlineVatState.buyerType = resolvedType;
+          if (prevType === VAT_BUYER_TYPES.BUSINESS && resolvedType === VAT_BUYER_TYPES.INDIVIDUAL) {
+            inlineVatState.taxCode = '';
+            inlineVatState.companyName = '';
+            inlineVatState.companyAddress = '';
+            inlineVatState.mstLookupState = 'idle';
+            inlineVatState.mstLookupMessage = '';
+            inlineVatState.lastLookedUpMst = '';
+            inlineVatState.verifiedGdt = false;
+            for (const inp of inlineVatInputsRef) {
+              const fld = inp?.getAttribute?.('data-vat-field');
+              if (fld === 'taxCode' || fld === 'companyName' || fld === 'companyAddress') {
+                inp.value = '';
+              }
+            }
+          } else if (resolvedType === VAT_BUYER_TYPES.INDIVIDUAL && inlineVatState.mstLookupState === 'failed' && !String(inlineVatState.taxCode || '').trim()) {
+            inlineVatState.mstLookupState = 'idle';
             inlineVatState.mstLookupMessage = '';
           }
           renderAll();

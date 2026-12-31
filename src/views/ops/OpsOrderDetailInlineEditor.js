@@ -745,6 +745,7 @@ export function mountScopedCustomerPickerM02(doc, client, draft, opts = {}) {
   retailInput.value = draft.customerMode === 'RETAIL' && draft.retailCustomerName
     ? (draft.retailProfileCode ? `${draft.retailCustomerName} (${draft.retailProfileCode})` : draft.retailCustomerName)
     : '';
+  retailInput.title = retailInput.value;
   const retailDropdown = doc.createElement('div');
   retailDropdown.className = 'tt-m02-combo-dd';
   retailDropdown.setAttribute('data-retail-crm-dropdown', 'true');
@@ -771,6 +772,7 @@ export function mountScopedCustomerPickerM02(doc, client, draft, opts = {}) {
   partnerInput.value = draft.customerMode === 'CTV_AGENCY' && draft.ctvName
     ? (draft.ctvProfileCode ? `${draft.ctvName} (${draft.ctvProfileCode})` : draft.ctvName)
     : '';
+  partnerInput.title = partnerInput.value;
   const partnerDropdown = doc.createElement('div');
   partnerDropdown.className = 'tt-m02-combo-dd';
   partnerDropdown.setAttribute('data-partner-crm-dropdown', 'true');
@@ -869,6 +871,8 @@ export function mountScopedCustomerPickerM02(doc, client, draft, opts = {}) {
         partnerChip.removeAttribute('data-selected-customer-id');
       }
     }
+    retailInput.title = retailInput.value || '';
+    partnerInput.title = partnerInput.value || '';
   }
 
   function syncDraftCustomerSourceFromProfile(c) {
@@ -899,6 +903,7 @@ export function mountScopedCustomerPickerM02(doc, client, draft, opts = {}) {
     draft.retailProfileCode = cCode;
     syncDraftCustomerSourceFromProfile(c);
     retailInput.value = cCode ? `${cName} (${cCode})` : cName;
+    retailInput.title = retailInput.value;
     retailDropdown.hidden = true;
     syncModeUi();
     onChange('retailCustomer', c);
@@ -923,6 +928,7 @@ export function mountScopedCustomerPickerM02(doc, client, draft, opts = {}) {
     draft.ctvProfileCode = cCode;
     syncDraftCustomerSourceFromProfile(c);
     partnerInput.value = cCode ? `${cName} (${cCode})` : cName;
+    partnerInput.title = partnerInput.value;
     partnerDropdown.hidden = true;
     syncModeUi();
     onChange('partnerCustomer', c);
@@ -2839,7 +2845,24 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
         value: activeBuyerType,
         disabled: vatLocked,
         onChange: (nextType) => {
-          vatDraft.buyerType = normalizeVatBuyerType(nextType);
+          const prevType = normalizeVatBuyerType(vatDraft.buyerType);
+          const resolvedType = normalizeVatBuyerType(nextType);
+          vatDraft.buyerType = resolvedType;
+          if (prevType === VAT_BUYER_TYPES.BUSINESS && resolvedType === VAT_BUYER_TYPES.INDIVIDUAL) {
+            vatDraft.taxCode = '';
+            vatDraft.companyName = '';
+            vatDraft.companyAddress = '';
+            vatDraft.mstLookupState = 'idle';
+            vatDraft.mstLookupMessage = '';
+            vatDraft.lastLookedUpMst = '';
+            vatDraft.verifiedGdt = false;
+            for (const inp of liveRefs.allVatInputs) {
+              const fld = inp?.getAttribute?.('data-vat-field');
+              if (fld === 'taxCode' || fld === 'companyName' || fld === 'companyAddress') {
+                inp.value = '';
+              }
+            }
+          }
           render();
         }
       });

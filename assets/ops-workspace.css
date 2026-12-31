@@ -9035,14 +9035,14 @@ body.tt-ops-modal-open,
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  min-height: 38px;
+  min-height: 36px;
   text-align: left;
   background: #FFFFFF;
   color: #111827;
   font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 
 :where(#tt-ops-root) .ops-od-v59-cust-select-trigger {
@@ -9050,15 +9050,18 @@ body.tt-ops-modal-open,
 }
 
 :where(#tt-ops-root) .ops-od-v59-cust-select-trigger > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
   min-width: 0;
 }
 
 :where(#tt-ops-root) .ops-od-v59-cust-readonly-pill {
   background: #F8FAF9;
   color: #1F2937;
+  white-space: normal;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 
 :where(#tt-ops-root) .ops-od-v32-cust-grid.is-no-assignee {
@@ -10699,10 +10702,20 @@ body.tt-ops-modal-open,
 }
 
 @media (min-width: 1024px) {
+  /* v6.11.65 — Desktop (>= 1024px) compact outer padding & full-width finance hubs (ZERO impact on Mobile <= 767px) */
+  .ops-main:has(.ops-quick-wrap, .ops-detailed-wrap, .ops-detail-wrap),
+  #tt-ops-root main.ops-main:has(.ops-quick-wrap, .ops-detailed-wrap, .ops-detail-wrap) {
+    padding: 6px 16px 10px;
+  }
+
+  .ops-view-host:has(.ops-fin-hub-v696, .ops-reconcile-wrap, .ops-fin-wrap, [data-finance-hub-root], .ops-r696-wrap) {
+    max-width: 1360px;
+  }
+
   /* 1. Single-row Order Header on Desktop >= 1024px */
   :where(#tt-ops-root) .ops-od-v32-header.is-desktop-v64 {
-    margin-bottom: 10px;
-    gap: 6px;
+    margin-bottom: 6px;
+    gap: 4px;
   }
 
   :where(#tt-ops-root) .ops-od-v32-subhead.is-desktop-single-row {
@@ -10711,8 +10724,13 @@ body.tt-ops-modal-open,
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 2px 0 6px;
+    padding: 0 0 4px;
     min-width: 0;
+  }
+
+  :where(#tt-ops-root) .ops-od-v32-main-col,
+  :where(#tt-ops-root) .ops-od-m01-main-col {
+    gap: 6px;
   }
 
   :where(#tt-ops-root) .ops-od-v32-subhead.is-desktop-single-row .ops-od-v32-subhead-left {
@@ -10786,13 +10804,13 @@ body.tt-ops-modal-open,
     font-size: 12.5px;
   }
 
-  /* 2. Customer Card 6-col wide desktop layout */
+  /* 2. Customer Card 6-col wide desktop layout (expanded col 2 for long CTV names, compact vertical spacing) */
   :where(#tt-ops-root) .ops-od-v59-cust-card .ops-od-v32-card-head {
-    padding: 12px 18px 6px;
+    padding: 8px 14px 4px;
   }
 
   :where(#tt-ops-root) .ops-od-v59-cust-card .ops-od-v32-card-body {
-    padding: 2px 18px 14px;
+    padding: 2px 14px 8px;
   }
 
   :where(#tt-ops-root) .ops-od-v62-cust-head-right {
@@ -10801,34 +10819,47 @@ body.tt-ops-modal-open,
     flex-wrap: nowrap;
     gap: 8px;
     margin-left: auto;
-    font-size: 12.5px;
+    font-size: 13px;
   }
 
   :where(#tt-ops-root) .ops-od-v62-create-cust-link {
     color: #134E3A;
-    font-size: 12.5px;
+    font-size: 13px;
     font-weight: 700;
   }
 
   :where(#tt-ops-root) .ops-od-v62-cust-grid.is-desktop {
-    grid-template-columns: minmax(120px, 0.9fr) minmax(165px, 1.25fr) minmax(165px, 1.25fr) minmax(125px, 0.95fr) minmax(165px, 1.2fr);
-    gap: 10px 12px;
+    grid-template-columns: minmax(104px, 0.78fr) minmax(240px, 2fr) minmax(150px, 1.18fr) minmax(112px, 0.84fr) minmax(145px, 1.05fr);
+    gap: 6px 10px;
     align-items: start;
   }
 
   :where(#tt-ops-root) .ops-od-v62-cust-grid.is-desktop.is-has-assignee {
-    grid-template-columns: minmax(112px, 0.85fr) minmax(150px, 1.15fr) minmax(155px, 1.2fr) minmax(112px, 0.85fr) minmax(152px, 1.15fr) minmax(220px, 1.65fr);
+    grid-template-columns: minmax(98px, 0.72fr) minmax(230px, 1.95fr) minmax(135px, 1.1fr) minmax(105px, 0.78fr) minmax(135px, 0.95fr) minmax(200px, 1.3fr);
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-cust-card .ops-od-v32-input,
+  :where(#tt-ops-root) .ops-od-v32-svc-card .ops-od-v32-input,
+  :where(#tt-ops-root) .ops-od-v32-svc-card .tt-drp-trigger {
+    min-height: 34px;
+    padding: 5px 10px;
+    font-size: 13px;
   }
 
   /* 3. Service Card Header: Left-aligned Title | Center Handover Pill | Right ... */
   :where(#tt-ops-root) .ops-od-v32-svc-card .ops-od-v32-svc-head {
     background: #FFFFFF;
     border-bottom: 0;
-    padding: 14px 18px 6px;
+    padding: 8px 14px 4px;
   }
 
   :where(#tt-ops-root) .ops-od-v32-svc-card .ops-od-v32-svc-body {
-    padding: 6px 18px 14px;
+    padding: 4px 14px 8px;
+    gap: 6px;
+  }
+
+  :where(#tt-ops-root) .ops-od-v32-subtotal-bar {
+    padding: 6px 12px;
   }
 
   :where(#tt-ops-root) .ops-od-v32-svc-head-top.is-desktop-v64 {
@@ -10984,20 +11015,20 @@ body.tt-ops-modal-open,
     display: none;
   }
 
-  /* 6. Card Tổng đơn 1 horizontal 7-item row */
+  /* 6. Card Tổng đơn 1 horizontal 7-item row (compact Desktop 1366x768) */
   :where(#tt-ops-root) .ops-od-v59-fin-card.is-desktop {
-    padding: 12px 18px 14px;
-    gap: 8px;
+    padding: 8px 14px;
+    gap: 6px;
   }
 
   :where(#tt-ops-root) .ops-od-v59-fin-head {
-    padding-bottom: 2px;
+    padding-bottom: 0;
   }
 
   :where(#tt-ops-root) .ops-od-v59-fin-strip {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 2.75fr);
-    gap: 10px;
+    gap: 8px;
     align-items: stretch;
   }
 
@@ -11006,8 +11037,8 @@ body.tt-ops-modal-open,
   }
 
   :where(#tt-ops-root) .ops-od-v59-fin-box {
-    min-height: 60px;
-    padding: 8px 12px;
+    min-height: 44px;
+    padding: 6px 10px;
     border-radius: 10px;
     border: 1px solid #E3E7E4;
     background: #FAFBFA;
@@ -11021,7 +11052,7 @@ body.tt-ops-modal-open,
   :where(#tt-ops-root) .ops-od-v59-fin-actions {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
-    gap: 10px;
+    gap: 8px;
     align-items: stretch;
   }
 
@@ -11032,8 +11063,8 @@ body.tt-ops-modal-open,
 
   :where(#tt-ops-root) .ops-od-v59-fin-act-btn {
     width: 100%;
-    min-height: 60px;
-    padding: 8px 12px;
+    min-height: 44px;
+    padding: 6px 10px;
     border-radius: 10px;
     font-size: 13.5px;
     font-weight: 700;
@@ -11056,11 +11087,11 @@ body.tt-ops-modal-open,
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-    gap: 18px;
+    gap: 14px;
     background: #FFFFFF;
     border: 1px solid #E3E7E4;
     border-radius: 12px;
-    padding: 10px 18px;
+    padding: 6px 14px;
     flex-wrap: wrap;
   }
 
@@ -11070,7 +11101,7 @@ body.tt-ops-modal-open,
     flex-direction: row;
     align-items: center;
     flex-wrap: nowrap;
-    gap: 12px;
+    gap: 10px;
     border: 0;
     padding: 0;
     margin: 0;
@@ -11084,12 +11115,12 @@ body.tt-ops-modal-open,
 
   :where(#tt-ops-root) .ops-od-v59-util-strip.is-desktop .ops-od-v59-note-card textarea {
     flex: 1 1 260px;
-    min-height: 36px;
-    height: 36px;
+    min-height: 34px;
+    height: 34px;
     background: #F7F8F7;
     border: 1px solid #E2E6E3;
     border-radius: 9px;
-    padding: 7px 12px;
+    padding: 6px 12px;
     font-size: 13px;
     resize: none;
   }
@@ -11192,8 +11223,8 @@ body.tt-ops-modal-open,
   :where(#tt-ops-root) .ops-od-m01-sticky-bar,
   :where(#tt-ops-root) .ops-od-v32-sticky-bar {
     bottom: 0;
-    margin: 12px 0 0;
-    padding: 10px 18px;
+    margin: 6px 0 0;
+    padding: 6px 14px;
     border-radius: 12px;
     border: 1px solid #E5E7EB;
     box-sizing: border-box;
@@ -11204,8 +11235,8 @@ body.tt-ops-modal-open,
     background: #9B1D3D;
     border-color: #9B1D3D;
     color: #FFFFFF;
-    min-width: 240px;
-    min-height: 40px;
+    min-width: 220px;
+    min-height: 36px;
     border-radius: 10px;
     font-size: 14px;
     font-weight: 800;
