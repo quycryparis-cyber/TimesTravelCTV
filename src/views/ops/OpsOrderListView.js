@@ -878,9 +878,19 @@ export function buildSalesExport14WorkbookSpec(rawRows = [], { tabName = 'EXPORT
     ).trim();
     const buyerDisplayName = /^RETAIL$/i.test(rawBuyerDisplay) ? 'Khách lẻ' : rawBuyerDisplay;
     const resolvedSrc = resolveOrderCustomerSourceDisplay(r);
+    const rawSupplierSummary = String(r.supplierSummary || r.serviceName || r.serviceNames || r.primaryServiceName || '').trim();
+    const rowStatus = String(r.status ?? r.orderStatus ?? '').trim().toLowerCase();
+    const isCancelled = r.isCancelled === true
+      || r.isDeleted === true
+      || rowStatus === 'cancelled'
+      || rowStatus === 'deleted'
+      || /\[ĐÃ HỦY\]/i.test(rawSupplierSummary);
+    const supplierSummary = isCancelled && !/\[ĐÃ HỦY\]/i.test(rawSupplierSummary)
+      ? (rawSupplierSummary ? `[ĐÃ HỦY] ${rawSupplierSummary}` : '[ĐÃ HỦY]')
+      : rawSupplierSummary;
     return {
       orderCode: String(r.orderCode || '').trim(),
-      supplierSummary: String(r.supplierSummary || r.serviceName || r.serviceNames || r.primaryServiceName || '').trim(),
+      supplierSummary,
       supplierCodeRef: String(r.supplierCodeRef || r.primarySupplierCodeRef || r.code || '').trim(),
       guestRepName: String(r.guestRepName || r.guestName || '').trim(),
       checkIn: String(r.checkIn || '').slice(0, 10),
@@ -896,17 +906,20 @@ export function buildSalesExport14WorkbookSpec(rawRows = [], { tabName = 'EXPORT
     };
   });
 
-  const sumRec = rows.reduce((s, r) => s + (typeof r.totalReceivableVnd === 'number' ? r.totalReceivableVnd : 0), 0);
-  const sumPay = rows.reduce((s, r) => s + (typeof r.totalPayableVnd === 'number' ? r.totalPayableVnd : 0), 0);
-  const sumProf = rows.reduce((s, r) => s + (typeof r.profitVnd === 'number' ? r.profitVnd : 0), 0);
-  const sumRem = rows.reduce((s, r) => s + (typeof r.remainingReceivableVnd === 'number' ? r.remainingReceivableVnd : 0), 0);
+  const activeRows = rows.filter((r) => !/\[ĐÃ HỦY\]/i.test(String(r.supplierSummary || '')));
+  const sumRec = activeRows.reduce((s, r) => s + (typeof r.totalReceivableVnd === 'number' ? r.totalReceivableVnd : 0), 0);
+  const sumPay = activeRows.reduce((s, r) => s + (typeof r.totalPayableVnd === 'number' ? r.totalPayableVnd : 0), 0);
+  const sumProf = activeRows.reduce((s, r) => s + (typeof r.profitVnd === 'number' ? r.profitVnd : 0), 0);
+  const sumRem = activeRows.reduce((s, r) => s + (typeof r.remainingReceivableVnd === 'number' ? r.remainingReceivableVnd : 0), 0);
   const lastRow = rows.length + 2;
   const summaryTopRow = {
-    orderCode: `TỔNG (${rows.length} đơn)`,
-    totalReceivableVnd: rows.length > 0 ? { formula: `SUM(G3:G${lastRow})`, value: sumRec } : 0,
-    totalPayableVnd: rows.length > 0 ? { formula: `SUM(H3:H${lastRow})`, value: sumPay } : 0,
-    profitVnd: rows.length > 0 ? { formula: `SUM(I3:I${lastRow})`, value: sumProf } : 0,
-    remainingReceivableVnd: rows.length > 0 ? { formula: `SUM(K3:K${lastRow})`, value: sumRem } : 0
+    orderCode: activeRows.length === rows.length
+      ? `TỔNG (${rows.length} đơn)`
+      : `TỔNG (${activeRows.length}/${rows.length} đơn hiệu lực)`,
+    totalReceivableVnd: rows.length > 0 ? { formula: `SUMIF(B3:B${lastRow},"<>*[ĐÃ HỦY]*",G3:G${lastRow})`, value: sumRec } : 0,
+    totalPayableVnd: rows.length > 0 ? { formula: `SUMIF(B3:B${lastRow},"<>*[ĐÃ HỦY]*",H3:H${lastRow})`, value: sumPay } : 0,
+    profitVnd: rows.length > 0 ? { formula: `SUMIF(B3:B${lastRow},"<>*[ĐÃ HỦY]*",I3:I${lastRow})`, value: sumProf } : 0,
+    remainingReceivableVnd: rows.length > 0 ? { formula: `SUMIF(B3:B${lastRow},"<>*[ĐÃ HỦY]*",K3:K${lastRow})`, value: sumRem } : 0
   };
 
   return {

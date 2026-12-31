@@ -2227,6 +2227,18 @@ export class OpsClient {
       body: { action: 'sync_commission_policies_2027', ...p }
     });
   }
+  runPilot7StepAcceptance(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-commissions', {
+      method: 'POST',
+      body: {
+        action: 'run_pilot_7step_acceptance',
+        dataEnv: 'pilot',
+        testMode: true,
+        ...p
+      }
+    });
+  }
   syncReconcile2027Sheet(payload = {}) {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/ops-reconcile', {
