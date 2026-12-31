@@ -726,7 +726,7 @@ test('v6.11.65 [TC04] Item #6 & #12: OpsFinanceHubView 1-row top nav, AGM lands 
         advances: []
       })
     }
-  }, { section: 'hub' });
+  }, { section: 'payment' });
   await settle(60);
 
   assert.ok(hostAgm.querySelector('[data-finance-topbar="unified-1row"]'), 'Must render 1-row unified top nav');

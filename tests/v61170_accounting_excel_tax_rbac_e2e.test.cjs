@@ -1747,8 +1747,15 @@ test('v6.11.70 [TC05] Go-Live Honest Audit (G2-G5 unmet, 0 fake sign-off, 0 data
     });
     assert.equal(blockedPromote.status, 403, `${nonAcctEmail} MUST be blocked 403 from promote_pilot_to_live`);
   }
-  // Even Founder / Accountant roles CANNOT flip to live (412 Precondition Failed) while G2-G5 remain honestly unmet!
-  for (const email of ['agm.timestravel@gmail.com', 'ktthue@timestravel.vn', 'book.timestravel@gmail.com']) {
+  // AGM & KT Thuế are strictly 403 blocked from promote_pilot_to_live (never allowed to flip env)
+  for (const email of ['agm.timestravel@gmail.com', 'ktthue@timestravel.vn']) {
+    const switchBlocked = await callApi(cfgMod, db, '/api/ops-config', email, {
+      action: 'promote_pilot_to_live'
+    });
+    assert.equal(switchBlocked.status, 403, `${email} promote_pilot_to_live MUST be rejected 403`);
+  }
+  // Founder & KT Tổng hợp CANNOT flip to live (412 Precondition Failed) while G2-G5 remain honestly unmet!
+  for (const email of ['book.timestravel@gmail.com', 'dieuhanh.timestravel@gmail.com']) {
     const switchBlocked = await callApi(cfgMod, db, '/api/ops-config', email, {
       action: 'promote_pilot_to_live'
     });

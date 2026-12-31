@@ -921,7 +921,13 @@ async function handleRebuildOrderIndex(env, saToken, actor, body, fetcher, corsH
 }
 
 function canManageFinanceConfig(actor) {
-  return Boolean(actor && !isPilotPersonaReadOnly(actor) && !actor.pilotPersonaActive && (actor.isSuperAdmin || actor.isAccountant));
+  if (!actor || isPilotPersonaReadOnly(actor) || actor.pilotPersonaActive) return false;
+  if (actor.isSuperAdmin) return true;
+  const sub = String(actor.accountingSubrole || '').trim().toLowerCase();
+  if (sub === 'accountant_payment' || sub === 'accountant_tax' || actor.isPaymentAccountant === true || actor.isTaxAccountant === true) {
+    return false;
+  }
+  return Boolean(actor.isAccountant);
 }
 
 function canViewFinanceConfig(actor) {

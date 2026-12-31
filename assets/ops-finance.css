@@ -5019,6 +5019,13 @@
   text-decoration: underline;
 }
 
+@media (max-width: 1023.98px) {
+  #tt-ops-root .ops-fin-unified-topbar,
+  #tt-ops-root [data-finance-topbar="unified-1row"] {
+    display: none;
+  }
+}
+
 @media (max-width: 420px) {
   #tt-ops-root .ops-ov-actions.is-4 {
     gap: 5px;
@@ -5030,17 +5037,27 @@
   }
 
   #tt-ops-root .ops-ov-zone-card {
-    padding: 11px 11px;
+    padding: 10px 9px;
+  }
+
+  #tt-ops-root .ops-ov-zone-top {
+    gap: 4px;
+  }
+
+  #tt-ops-root .ops-ov-zone-head-left {
+    gap: 6px;
   }
 
   #tt-ops-root .ops-ov-zone-icon {
-    width: 30px;
-    height: 30px;
-    font-size: 13.5px;
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    font-size: 12px;
   }
 
   #tt-ops-root .ops-ov-zone-title {
-    font-size: 13.5px;
+    font-size: 12.5px;
+    letter-spacing: -0.02em;
   }
 }
 

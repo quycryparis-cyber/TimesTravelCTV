@@ -1,6 +1,6 @@
 {
-  "version": "6.11.69",
-  "releasedAt": "2026-12-31T13:30:00+07:00",
-  "build": "v6.11.69-pro-1",
-  "notes": "v6.11.69: Sửa xuất Excel Báo cáo So sánh/Thực tế/Dự kiến đọc đủ 7 dòng con (không biến 0 thành —); nâng Xuất Excel VAT 2 tab Kế toán thuế chuẩn 19 cột A:S (cột M Đơn vị chuyển tiền thật từ Đối soát 2027) + hiện Người chuyển dưới Đã thu cho Sales; sửa tab Chờ gắn đơn Desktop không cắt & mobile danh sách đơn/bộ lọc 2 cột; đồng bộ bộ menu Tài chính mobile 8 mục + So sánh mobile 7 nhóm + bỏ Báo cáo 2027 lặp trong Quỹ dự phòng + chuẩn hóa PC0002 Chi nội bộ; nâng luồng CODE NCC tự điền Gợi ý + chuông Sales + modal Phản hồi NCC (Reply All + 3 CC bắt buộc) + 2 mẫu email HTML Xác nhận phòng / Thanh toán CHỐT (640px responsive) + đính kèm tệp ảnh/PDF & lưu nghiệm thu 4 vai trò Go-Live."
+  "version": "6.11.70",
+  "releasedAt": "2026-12-31T07:36:00Z",
+  "build": "v6.11.70-pro-1",
+  "notes": "v6.11.70: Tổng quan Tài chính chuẩn 8 ảnh chốt (Founder Desktop/Mobile + 3 vai trò Kế toán Tổng hợp, Thanh toán AGM, Thuế, bỏ mô tả & Chỉ xem, số liệu dùng chung Báo cáo tổng hợp); sửa lỗi TIMESBK5126 (669766) đọc đúng CODE từng dịch vụ & chặn Reply All giả khi chưa có chuỗi Gmail; mở rộng Chỉnh sửa toàn bộ 12 trường Email gửi khách + nút sao chép số TK/nội dung CK + Sao chép ảnh/Tải PNG gửi Zalo; siết chặt cột M Excel VAT lấy đúng sao kê đã đối soát (H/O) & phân quyền 5 vai trò (Sales/ADOS/AGM/KT Thuế/KT Tổng hợp)."
 }
