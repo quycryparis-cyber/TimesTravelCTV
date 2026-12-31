@@ -1000,6 +1000,7 @@ function ensureOrderListSummaryBarStyles(doc) {
   const style = doc.createElement('style');
   style.id = SUMMARY_BAR_STYLE_ID;
   style.textContent = [
+    '.ops-main:has(.tt-ol-summary-bar-slot){padding-bottom:0 !important;}',
     '.tt-ol-summary-bar-slot{position:sticky;bottom:0;z-index:40;margin-top:10px;padding:6px 0 8px;background:#F5F6F4;}',
     '@media (max-width:767.98px){.tt-ol-summary-bar-slot{position:sticky;bottom:0;z-index:9995;margin-top:8px;padding:4px 0 6px;background:#F5F6F4;}}',
     '.tt-ol-summary-bar{background:#FFFFFF;border:1px solid #E2E8F0;border-radius:14px;box-shadow:0 -6px 24px rgba(15,23,42,0.08);box-sizing:border-box;font-family:"Inter","Be Vietnam Pro",system-ui,-apple-system,sans-serif;}',
