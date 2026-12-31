@@ -210,8 +210,25 @@ const V6110_SCOPED_CSS = `
 .ops-comm-conflict-row { border:1px solid #E2E7E4; border-radius:12px; padding:11px 12px; background:#FAFBF9; display:flex; flex-direction:column; gap:8px; }
 .ops-comm-conflict-vals { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; font-size:12.5px; }
 .ops-comm-conflict-choice { display:flex; flex-wrap:wrap; gap:8px; }
+.ops-comm-6states-wrap { background:#FFFFFF; border:1px solid #DCE5E0; border-radius:14px; padding:12px 14px; display:flex; flex-direction:column; gap:10px; }
+.ops-comm-6states-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
+.ops-comm-6states-title { margin:0; font-size:13.5px; font-weight:800; color:#113B2B; }
+.ops-comm-6states-badge { display:inline-flex; align-items:center; padding:3px 10px; border-radius:999px; font-size:11.5px; font-weight:700; background:#FEF3C7; color:#92400E; border:1px solid #FDE68A; }
+.ops-comm-6states-badge.is-live { background:#EAF4EE; color:#113B2B; border-color:#B7DEC9; }
+.ops-comm-6states-grid { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:8px; }
+.ops-comm-6state-card { background:#F8FAF9; border:1px solid #E2E8E5; border-radius:11px; padding:10px 11px; display:flex; flex-direction:column; gap:4px; }
+.ops-comm-6state-card.is-mint { background:#EAF4EE; border-color:#C6E0D1; }
+.ops-comm-6state-card.is-amber { background:#FFFBEB; border-color:#FDE68A; }
+.ops-comm-6state-lbl { font-size:11.5px; font-weight:700; color:#475569; line-height:1.3; }
+.ops-comm-6state-val { font-size:15.5px; font-weight:800; color:#113B2B; font-variant-numeric:tabular-nums; line-height:1.2; }
+.ops-comm-6state-val.is-amber { color:#B45309; font-size:13px; }
+.ops-comm-6state-sub { font-size:11px; color:#64748B; line-height:1.3; }
+@media (max-width: 1100px) {
+  .ops-comm-6states-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
 @media (max-width: 900px) {
   .ops-comm-kpi-grid-4 { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .ops-comm-6states-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .ops-comm-policy-grid { grid-template-columns:1fr; }
   .ops-comm-policy-cards-3 { grid-template-columns:1fr; }
   .ops-comm-policy-tier-row { grid-template-columns:1fr 1fr; }
@@ -3762,6 +3779,141 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     return sec;
   }
 
+  /* ==================== 6-STATE COMMISSION STRIP (v6.11.65 Item #6) ==================== */
+  function buildCommission6StatesStrip(monthlyData, { allPendingFormula = false, isLockedPeriod = false, isPersonal = false } = {}) {
+    const raw6 = monthlyData?.sixStatesSummary || monthlyData?.summary?.sixStatesSummary || null;
+    const rowsList = Array.isArray(monthlyData?.rows) ? monthlyData.rows : [];
+    const liveEnabled = isCommission2027LiveEnabled();
+
+    const deriveFallbackAmount = (key) => {
+      if (allPendingFormula) return null;
+      let sum = 0;
+      for (const r of rowsList) {
+        const s6 = r?.sixStates;
+        if (s6 && s6[key] !== undefined && s6[key] !== null) {
+          sum += Number(s6[key]) || 0;
+          continue;
+        }
+        if (key === 'projected') sum += Number(r?.projectedCommission ?? r?.eligibleCommission ?? 0) || 0;
+        else if (key === 'ineligible_unpaid_or_missing_net') {
+          sum += Math.max(0, (Number(r?.projectedCommission ?? 0) || 0) - (Number(r?.eligibleCommission ?? 0) || 0));
+        } else if (key === 'eligible_pending_close') {
+          sum += isLockedPeriod ? 0 : (Number(r?.netPayableThisPeriodVnd ?? r?.netPayout ?? 0) || 0);
+        } else if (key === 'closed_payable') {
+          const paid = Number(r?.paidCommission ?? 0) || 0;
+          sum += isLockedPeriod ? Math.max(0, (Number(r?.netPayableThisPeriodVnd ?? r?.netPayout ?? 0) || 0) - paid) : 0;
+        } else if (key === 'held_5pct_reserve') {
+          sum += Number(r?.retained5PctVnd ?? r?.retentionAmount ?? 0) || 0;
+        } else if (key === 'paid_reconciled') {
+          sum += Number(r?.paidCommission ?? 0) || 0;
+        }
+      }
+      return Math.round(sum);
+    };
+
+    const getStateVal = (key) => {
+      if (allPendingFormula) return null;
+      const obj = raw6?.states?.[key] || raw6?.[key];
+      if (obj && obj.amountVnd !== undefined) return obj.amountVnd;
+      return deriveFallbackAmount(key);
+    };
+
+    const ineligMeta = raw6?.states?.ineligible_unpaid_or_missing_net || raw6?.ineligible_unpaid_or_missing_net || {};
+    const heldMeta = raw6?.states?.held_5pct_reserve || raw6?.held_5pct_reserve || {};
+    const qrExempt = Math.max(0, Number(heldMeta.retentionExemptQrVnd ?? raw6?.retentionExemptQrVnd ?? monthlyData?.totalQrTingeeRewardVnd ?? 0) || 0);
+    const unpaidCnt = Number(ineligMeta.unpaidOrderCount || 0);
+    const missNetCnt = Number(ineligMeta.missingNetOrderCount || 0);
+
+    const wrap = el(doc, 'section', 'ops-comm-6states-wrap');
+    wrap.setAttribute('data-commission-6states-strip', 'true');
+    wrap.setAttribute('data-commission-scope', isPersonal ? 'self' : 'company');
+
+    const head = el(doc, 'div', 'ops-comm-6states-head');
+    head.appendChild(el(
+      doc,
+      'h4',
+      'ops-comm-6states-title',
+      isPersonal ? '6 trạng thái hoa hồng cá nhân' : 'Theo dõi 6 trạng thái hoa hồng'
+    ));
+    const lockBadge = el(
+      doc,
+      'span',
+      `ops-comm-6states-badge${liveEnabled ? ' is-live' : ''}`,
+      liveEnabled
+        ? 'Chốt/chi thật (Live): ĐÃ BẬT'
+        : 'Chốt/chi thật (Live): ĐANG KHÓA (chờ Founder duyệt)'
+    );
+    lockBadge.setAttribute('data-commission-live-lock-badge', String(liveEnabled));
+    head.appendChild(lockBadge);
+    wrap.appendChild(head);
+
+    const grid = el(doc, 'div', 'ops-comm-6states-grid');
+    const specs = [
+      {
+        key: 'projected',
+        label: '1. HH dự kiến',
+        sub: 'Ước tính toàn bộ đơn trong kỳ',
+        tone: ''
+      },
+      {
+        key: 'ineligible_unpaid_or_missing_net',
+        label: '2. Chưa thu đủ / thiếu NET',
+        sub: (unpaidCnt > 0 || missNetCnt > 0)
+          ? `${unpaidCnt} chưa thu đủ · ${missNetCnt} thiếu NET`
+          : 'Đơn chưa đủ điều kiện tính HH',
+        tone: 'is-amber'
+      },
+      {
+        key: 'eligible_pending_close',
+        label: '3. Đủ điều kiện chờ chốt',
+        sub: isLockedPeriod ? 'Kỳ đã chốt khóa' : 'Đã thu đủ 100% & đủ NET',
+        tone: ''
+      },
+      {
+        key: 'closed_payable',
+        label: '4. Đã chốt còn phải trả',
+        sub: isLockedPeriod ? 'Chờ chuyển khoản theo sao kê' : 'Chưa chốt kỳ',
+        tone: ''
+      },
+      {
+        key: 'held_5pct_reserve',
+        label: '5. HH 5% giữ lại',
+        sub: qrExempt > 0
+          ? `Cuối năm · Miễn 5% QR (${formatVnd(qrExempt)})`
+          : 'Tích lũy cuối năm · Miễn 5% QR Tingee',
+        tone: ''
+      },
+      {
+        key: 'paid_reconciled',
+        label: '6. HH đã chi',
+        sub: 'Chỉ xác nhận khi khớp sao kê',
+        tone: 'is-mint'
+      }
+    ];
+
+    for (const sp of specs) {
+      const val = getStateVal(sp.key);
+      const isPending = allPendingFormula || val === null;
+      const card = el(doc, 'div', `ops-comm-6state-card${sp.tone ? ` ${sp.tone}` : ''}`);
+      card.setAttribute('data-comm-state-card', sp.key);
+      if (isPending) card.setAttribute('data-pending-formula', 'true');
+      card.append(
+        el(doc, 'div', 'ops-comm-6state-lbl', sp.label),
+        el(
+          doc,
+          'div',
+          `ops-comm-6state-val${isPending ? ' is-amber' : ''}`,
+          isPending ? 'Chưa có công thức' : formatVnd(val)
+        ),
+        el(doc, 'div', 'ops-comm-6state-sub', isPending ? 'Chờ công thức hiệu lực' : sp.sub)
+      );
+      grid.appendChild(card);
+    }
+
+    wrap.appendChild(grid);
+    return wrap;
+  }
+
   /* ==================== TAB 2: HOA HỒNG — PERSONAL (Sales & Manager — M03-08) ==================== */
   function buildPersonalCommissionSection(monthlyData) {
     const wrap = el(doc, 'div', 'ops-comm-personal-wrap');
@@ -3815,6 +3967,13 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     ));
     heroCard.appendChild(pillRow);
     wrap.appendChild(heroCard);
+
+    // 6-State Commission Strip (strictly self-scoped for Sales)
+    wrap.appendChild(buildCommission6StatesStrip(monthlyData, {
+      allPendingFormula: pendingFormula,
+      isLockedPeriod: String(monthlyData?.periodStatus || '').toUpperCase() === 'LOCKED',
+      isPersonal: true
+    }));
 
     // Breakdown Card (M03-08 + separate Thưởng điểm QR Tingee line)
     const bd = el(doc, 'section', 'ops-comm-breakdown-card');
@@ -4051,6 +4210,13 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       makeKpi('estimatedPayout', 'Dự kiến chi', rawEstimated, 'Sau giữ lại & gồm QR Tingee', true)
     );
     sec.appendChild(kpi4);
+
+    // 6-State Commission Strip (v6.11.65 Item #6: 6 canonical states)
+    sec.appendChild(buildCommission6StatesStrip(monthlyData, {
+      allPendingFormula,
+      isLockedPeriod,
+      isPersonal: false
+    }));
 
     if (allPendingFormula || monthlyData.formulaEffectiveNote) {
       const effText = monthlyData.formulaEffectiveNote
