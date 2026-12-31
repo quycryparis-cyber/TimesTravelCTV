@@ -79,6 +79,41 @@ import {
   validatePaymentScheduleAgainstRemaining,
   parseVndDots
 } from '../../utils/OpsVatShared.js';
+import {
+  openSupplierReplyModal,
+  openCustomerEmailModal
+} from './OpsEmailPreviewView.js';
+
+function formatSupplierReplyHm(rawIso) {
+  const s = String(rawIso || '').trim();
+  if (!s) return '';
+  if (/^\d{2}:\d{2}$/.test(s)) return s;
+  const hmMatch = /(\d{2}:\d{2})/.exec(s);
+  const dt = new Date(s);
+  if (Number.isNaN(dt.getTime())) return hmMatch ? hmMatch[1] : '';
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).formatToParts(dt);
+    const hh = parts.find((p) => p.type === 'hour')?.value || '';
+    const mm = parts.find((p) => p.type === 'minute')?.value || '';
+    return hh && mm ? `${hh}:${mm}` : '';
+  } catch (_) {
+    return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+  }
+}
+
+function resolveOrderPayerNamesLabel(ord = {}) {
+  const explicit = String(ord?.payerNamesLabel || ord?.payerEntityDisplay || '').trim();
+  if (explicit) return explicit;
+  if (Array.isArray(ord?.payerNames) && ord.payerNames.length) {
+    return ord.payerNames.map((x) => String(x || '').trim()).filter(Boolean).join(', ');
+  }
+  return '';
+}
 
 function appendReqStar(doc, parentEl) {
   if (!doc || !parentEl) return;
@@ -7580,7 +7615,16 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       // Collapsible Chi tiết thu/chi tray (keeps Đã thu, Tổng NET, & authorized Đã chi / Còn phải chi live in DOM!)
       const deskDetailsBody = doc.createElement('div');
       deskDetailsBody.className = 'ops-od-v59-fin-details-grid';
-      addM01RowTo(deskDetailsBody, 'actual_received', 'Đã thu', formatVnd(actualReceivedInit));
+      const deskActualRecRow = addM01RowTo(deskDetailsBody, 'actual_received', 'Đã thu', formatVnd(actualReceivedInit));
+      const deskPayerLabel = actualReceivedInit > 0 ? resolveOrderPayerNamesLabel(order) : '';
+      if (deskPayerLabel) {
+        deskActualRecRow.row.classList.add('has-payer-subline');
+        const payerSub = doc.createElement('div');
+        payerSub.className = 'ops-od-v69-payer-subline';
+        payerSub.setAttribute('data-m01-fin-payer', 'desktop');
+        payerSub.textContent = `Người chuyển: ${deskPayerLabel}`;
+        deskActualRecRow.row.appendChild(payerSub);
+      }
       if (showNet) {
         m01TotalNetVal = addM01RowTo(
           deskDetailsBody,
@@ -7707,7 +7751,16 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       const recEditEl = buildRecEditRowEl();
       if (recEditEl) mobFinBody.appendChild(recEditEl);
 
-      addM01RowTo(mobFinBody, 'actual_received', 'Đã thu', formatVnd(actualReceivedInit));
+      const mobActualRecRow = addM01RowTo(mobFinBody, 'actual_received', 'Đã thu', formatVnd(actualReceivedInit));
+      const mobPayerLabel = actualReceivedInit > 0 ? resolveOrderPayerNamesLabel(order) : '';
+      if (mobPayerLabel) {
+        mobActualRecRow.row.classList.add('has-payer-subline');
+        const payerSubMob = doc.createElement('div');
+        payerSubMob.className = 'ops-od-v69-payer-subline';
+        payerSubMob.setAttribute('data-m01-fin-payer', 'mobile');
+        payerSubMob.textContent = `Người chuyển: ${mobPayerLabel}`;
+        mobActualRecRow.row.appendChild(payerSubMob);
+      }
 
       if (showNet) {
         m01TotalNetVal = addM01RowTo(
@@ -8050,6 +8103,54 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       Array.isArray(item.supplierCodes) && item.supplierCodes.length > 0 ? item.supplierCodes : item.supplierCodeRef
     );
     const itemCodeDisplay = formatSupplierCodesDisplayLocal(itemCodesList) || String(item.supplierCodeRef || '').trim();
+    const codeUi = resolveItemCodeUi(item);
+    const itemCodeOrSuggestedDisplay = itemCodeDisplay || (codeUi.suggested ? codeUi.suggestedValue : '');
+    const isCodeSuggestedBadgeActive = Boolean(
+      (
+        String(item.supplierCodeSource || '').trim().toLowerCase() === 'email_suggested'
+        || String(item.codeSuggestionBadge || '').trim() === 'Gợi ý'
+        || codeUi.suggested
+      )
+      && itemCodeOrSuggestedDisplay
+      && !dismissedAiIds.has(item.itemId)
+    );
+    const hasSupplierReplyMeta = Boolean(
+      item.lastSupplierReplyAt
+      || item.supplierReplyAt
+      || item.hasSupplierReply === true
+      || String(item.replyCheckStatus || '').trim() === 'confirmed_with_code'
+      || String(item.replyCheckStatus || '').trim() === 'code_needs_review'
+      || isCodeSuggestedBadgeActive
+    );
+    const supplierReplyHm = formatSupplierReplyHm(
+      item.lastSupplierReplyAt
+      || item.supplierReplyAt
+      || item.emailCodeSuggestion?.receivedAt
+      || ''
+    );
+    const openItemSupplierReplyModal = () => {
+      openSupplierReplyModal(ctx, {
+        orderCode: order.orderCode,
+        itemId: item.itemId,
+        order,
+        item,
+        items,
+        onUpdated: () => fetchDetail()
+      });
+    };
+    const openItemCustomerEmailModal = (defaultModeOverride = '') => {
+      const resolvedDefault = defaultModeOverride
+        || (itemCodeOrSuggestedDisplay ? 'confirm' : 'initial');
+      openCustomerEmailModal(ctx, {
+        orderCode: order.orderCode,
+        itemId: item.itemId,
+        order,
+        item,
+        items,
+        defaultMode: resolvedDefault,
+        onSent: () => fetchDetail()
+      });
+    };
 
     // v6.8.33 (Thẻ 20 Mục 17.2): Handover CODE callback (inFlight lock, never auto-marked by Copy/Zalo)
     const runMarkCodeReturned = async (extraPayload = {}) => {
@@ -8119,6 +8220,31 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       desktopCenterSlot.className = 'ops-od-v64-svc-head-center';
     }
 
+    if (hasSupplierReplyMeta && st !== 'cancelled') {
+      const replyParent = desktopCenterSlot || titleRowSvc;
+      const replyPill = doc.createElement('div');
+      replyPill.className = 'ops-od-v69-reply-pill';
+      replyPill.setAttribute('data-supplier-reply-pill', item.itemId);
+
+      const replyTxt = doc.createElement('span');
+      replyTxt.className = 'ops-od-v69-reply-pill-txt';
+      replyTxt.textContent = `NCC đã phản hồi${supplierReplyHm ? ` · ${supplierReplyHm}` : ''}`;
+
+      const viewMailBtn = doc.createElement('button');
+      viewMailBtn.type = 'button';
+      viewMailBtn.className = 'ops-od-v69-reply-view-btn';
+      viewMailBtn.setAttribute('data-action', 'open-supplier-reply-modal');
+      viewMailBtn.setAttribute('data-item-id', item.itemId);
+      viewMailBtn.textContent = 'Xem mail \u203a';
+      viewMailBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openItemSupplierReplyModal();
+      });
+
+      replyPill.append(replyTxt, viewMailBtn);
+      replyParent.appendChild(replyPill);
+    }
+
     if (itemCodeDisplay && st !== 'cancelled') {
       const returnedOnBar = item.codeReturnedToCtv === true;
       const busyOnBar = busyCodeReturnItemIds.has(item.itemId);
@@ -8131,7 +8257,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         retInfo.setAttribute('data-code-handed-over', item.itemId);
         retInfo.textContent = `Đã bàn giao CODE${who ? ` · ${who}` : ''}${when ? ` · ${when}` : ''}`;
         handoverParent.appendChild(retInfo);
-      } else if (!isCardReadOnly) {
+      } else if (!isCardReadOnly && !hasSupplierReplyMeta) {
         const quickReturnBtn = doc.createElement('button');
         quickReturnBtn.type = 'button';
         quickReturnBtn.className = `ops-btn ops-btn-outline ops-btn-sm${desktopCenterSlot ? ' ops-od-v64-handover-btn' : ''}`;
@@ -8151,6 +8277,13 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
     const barRight = doc.createElement('div');
     barRight.className = 'ops-od-svc-bar-right';
+
+    if (hasSupplierReplyMeta && (item.hasUnreadSupplierReply === true || isCodeSuggestedBadgeActive) && st !== 'cancelled') {
+      const freshReplyTag = doc.createElement('span');
+      freshReplyTag.className = 'ops-od-v69-fresh-reply-tag';
+      freshReplyTag.textContent = 'Phản hồi mới';
+      barRight.appendChild(freshReplyTag);
+    }
 
     if (isRangeDateService) {
       const nightsPill = doc.createElement('span');
@@ -8201,6 +8334,20 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         });
       });
       menu.appendChild(mailItemBtn);
+
+      // 1b. Xem mail / Phản hồi NCC (in-place modal)
+      if (st !== 'cancelled') {
+        const replyModalMenuBtn = doc.createElement('button');
+        replyModalMenuBtn.type = 'button';
+        replyModalMenuBtn.className = 'tt-ol-action-item';
+        replyModalMenuBtn.setAttribute('data-action', 'menu-open-supplier-reply-modal');
+        replyModalMenuBtn.textContent = 'Xem mail / Phản hồi NCC';
+        replyModalMenuBtn.addEventListener('click', () => {
+          closeCardMenu();
+          openItemSupplierReplyModal();
+        });
+        menu.appendChild(replyModalMenuBtn);
+      }
 
       if (!isCardReadOnly) {
         // 2. Đổi NCC
@@ -8288,7 +8435,6 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     const bannersWrap = doc.createElement('div');
     bannersWrap.className = 'ops-od-svc-banners';
 
-    const codeUi = resolveItemCodeUi(item);
     if (!isCardReadOnly && codeUi.suggested && codeUi.suggestedValue) {
       const suggestPill = doc.createElement('div');
       suggestPill.className = 'ops-ai-code-pill';
@@ -8604,6 +8750,17 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       });
       crActs.appendChild(markRetBtn);
 
+      const sendCodeEmailBtn = doc.createElement('button');
+      sendCodeEmailBtn.type = 'button';
+      sendCodeEmailBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+      sendCodeEmailBtn.setAttribute('data-action', 'open-customer-email-from-handover');
+      sendCodeEmailBtn.setAttribute('data-item-id', item.itemId);
+      sendCodeEmailBtn.textContent = 'Gửi email CODE cho khách';
+      sendCodeEmailBtn.addEventListener('click', () => {
+        openItemCustomerEmailModal('confirm');
+      });
+      crActs.appendChild(sendCodeEmailBtn);
+
       codeReturnBox.append(crHead, dlRow, tplArea, crActs);
       crDetails.appendChild(codeReturnBox);
       containerEl.appendChild(crDetails);
@@ -8807,16 +8964,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       sendCustBtn.textContent = 'Gửi khách';
       sendCustBtn.addEventListener('click', () => {
         if (st === 'cancelled') return;
-        ctx.onOpenEmailPreview?.({
-          orderCode: order.orderCode,
-          itemId: item.itemId,
-          items,
-          itemStatus: st,
-          mode: 'compose',
-          initialTab: 'customer',
-          customNote: buildSupplierEmailNoteWithBedConfigs(item),
-          bedConfigsSummary: formatSupplierEmailRoomSummary(item)
-        });
+        openItemCustomerEmailModal();
       });
 
       sfRight.append(sendSupBtn, sendCustBtn);
@@ -8894,17 +9042,27 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       const codeLbl = doc.createElement('label');
       codeLbl.className = 'ops-od-v32-lbl';
       codeLbl.textContent = 'CODE';
+      const roCodeWrap = doc.createElement('div');
+      roCodeWrap.className = `ops-od-v69-code-input-wrap${isCodeSuggestedBadgeActive ? ' is-suggested' : ''}`;
       const codeInp = doc.createElement('input');
       codeInp.type = 'text';
-      codeInp.className = `ops-od-v32-input${!itemCodeDisplay ? ' is-warm' : ''}`;
+      codeInp.className = `ops-od-v32-input${!itemCodeOrSuggestedDisplay ? ' is-warm' : ''}`;
       codeInp.placeholder = 'Nhập CODE';
       codeInp.setAttribute('data-inline-field', 'supplierCodeRef');
       codeInp.setAttribute('data-ops-item-code', item.itemId);
       codeInp.setAttribute('data-item-id', item.itemId);
-      codeInp.value = itemCodeDisplay;
+      codeInp.value = itemCodeOrSuggestedDisplay;
       codeInp.readOnly = true;
       if (isLocked) codeInp.title = LOCKED_TOOLTIP;
-      codeBox.append(codeLbl, codeInp);
+      roCodeWrap.appendChild(codeInp);
+      if (isCodeSuggestedBadgeActive) {
+        const roBadge = doc.createElement('span');
+        roBadge.className = 'ops-od-v69-code-suggest-badge';
+        roBadge.setAttribute('data-code-suggestion-badge', 'true');
+        roBadge.textContent = 'Gợi ý';
+        roCodeWrap.appendChild(roBadge);
+      }
+      codeBox.append(codeLbl, roCodeWrap);
       r1.appendChild(codeBox);
       svcBody.appendChild(r1);
 
@@ -9236,23 +9394,38 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       const codeLbl = doc.createElement('label');
       codeLbl.className = 'ops-od-v32-lbl';
       codeLbl.textContent = 'CODE';
+      const codeWrap = doc.createElement('div');
+      codeWrap.className = `ops-od-v69-code-input-wrap${isCodeSuggestedBadgeActive ? ' is-suggested' : ''}`;
       const codeInp = doc.createElement('input');
       codeInp.type = 'text';
-      codeInp.className = `ops-od-v32-input${!itemCodeDisplay ? ' is-warm' : ''}`;
+      codeInp.className = `ops-od-v32-input${!itemCodeOrSuggestedDisplay ? ' is-warm' : ''}`;
       codeInp.placeholder = 'Nhập CODE';
       codeInp.setAttribute('data-inline-field', 'supplierCodeRef');
       codeInp.setAttribute('data-ops-item-code', item.itemId);
       codeInp.setAttribute('data-item-id', item.itemId);
-      codeInp.value = itemCodeDisplay;
+      codeInp.value = itemCodeOrSuggestedDisplay;
+      let codeSuggestBadgeEl = null;
+      if (isCodeSuggestedBadgeActive) {
+        codeSuggestBadgeEl = doc.createElement('span');
+        codeSuggestBadgeEl.className = 'ops-od-v69-code-suggest-badge';
+        codeSuggestBadgeEl.setAttribute('data-code-suggestion-badge', 'true');
+        codeSuggestBadgeEl.textContent = 'Gợi ý';
+      }
       codeInp.addEventListener('input', () => {
         const raw = codeInp.value.trim();
         item.supplierCodeRef = raw;
         item.supplierCodes = normalizeSupplierCodesListLocal(raw);
+        item.supplierCodeSource = raw ? 'manual' : '';
+        item.codeSuggestionBadge = '';
         codeInp.classList.toggle('is-warm', !raw);
+        codeWrap.classList.remove('is-suggested');
+        if (codeSuggestBadgeEl) codeSuggestBadgeEl.hidden = true;
         markDirty(item.itemId);
         refreshLiveNumbers();
       });
-      codeBox.append(codeLbl, codeInp);
+      codeWrap.appendChild(codeInp);
+      if (codeSuggestBadgeEl) codeWrap.appendChild(codeSuggestBadgeEl);
+      codeBox.append(codeLbl, codeWrap);
       r1Direct.appendChild(codeBox);
 
       if (isRangeDateService) {
