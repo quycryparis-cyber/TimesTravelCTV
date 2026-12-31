@@ -1372,6 +1372,7 @@ const V10_STYLE_TEXT = `
   .ops-qv10-shell.ops-v58-quick .ops-v58-internal-note-card [data-action="toggle-internal-note"] {
     display: none;
   }
+  #tt-ops-root .ops-qv10-shell.ops-v58-quick .ops-v58-internal-note-card textarea[data-field="internalNote"][hidden],
   .ops-qv10-shell.ops-v58-quick .ops-v58-internal-note-card textarea[data-field="internalNote"][hidden] {
     display: block !important;
   }

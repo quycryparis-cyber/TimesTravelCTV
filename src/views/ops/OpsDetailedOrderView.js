@@ -1493,7 +1493,7 @@ function ensureDetailedDesktopT30Styles(doc) {
     '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-sup-note-col,.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col{display:flex;flex-direction:column;gap:8px;min-width:0}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-sup-note-title,.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col .ops-do-util-title{font-size:14.5px;font-weight:800;color:#134E3A;line-height:1.35}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col [data-action="toggle-internal-note"]{display:none}',
-    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col .ops-field[hidden]{display:flex!important}',
+    '#tt-ops-root .ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col .ops-field[hidden],.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col .ops-field[hidden]{display:flex!important;flex:1 1 auto}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col .ops-field>.ops-label{display:none}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-sup-note-col textarea,.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col textarea{flex:1 1 auto;min-height:86px;height:100%;box-sizing:border-box;resize:vertical;border-radius:9px;padding:8px 10px;font-size:13px}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-sup-note-col textarea{border:1px solid #EED4DC;background:#FDFBFC}',

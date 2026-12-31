@@ -11188,7 +11188,18 @@ body.tt-ops-modal-open,
     text-decoration: underline;
   }
 
-  /* 8. Sticky bottom bar burgundy CTA #9B1D3D */
+  /* 8. Sticky bottom bar burgundy CTA #9B1D3D (flush width on 1366px Desktop, 0 horizontal overflow) */
+  :where(#tt-ops-root) .ops-od-m01-sticky-bar,
+  :where(#tt-ops-root) .ops-od-v32-sticky-bar {
+    bottom: 0;
+    margin: 12px 0 0;
+    padding: 10px 18px;
+    border-radius: 12px;
+    border: 1px solid #E5E7EB;
+    box-sizing: border-box;
+    max-width: 100%;
+  }
+
   :where(#tt-ops-root) .ops-od-v32-sticky-bar .ops-od-v55-save-btn:not(.is-mobile) {
     background: #9B1D3D;
     border-color: #9B1D3D;
