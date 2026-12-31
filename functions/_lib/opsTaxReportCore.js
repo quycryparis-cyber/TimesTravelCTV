@@ -159,7 +159,7 @@ function resolvePaymentSourceLabel(voucher) {
   return '';
 }
 
-function isConfirmedReceiptForTax(v) {
+export function isConfirmedReceiptForTax(v) {
   if (!v || typeof v !== 'object') return false;
   if (v.isDeleted === true || v.isVerified === false || v.waitingBankStatement === true || v.isFundTransfer === true) {
     return false;
@@ -183,6 +183,153 @@ function isConfirmedReceiptForTax(v) {
   if (acctNorm === 'SUPPLIER_FUND_OFFSET' || acctNorm === 'BU_TRU_QUY') return false;
 
   return true;
+}
+
+function isReceiptVoucherRecordForOrder(v) {
+  if (!v || typeof v !== 'object') return false;
+  const dir = String(v.direction || '').trim().toUpperCase();
+  if (dir === 'OUT') return false;
+  const voucherNo = String(v.voucherNo || v.voucherId || '').trim().toUpperCase();
+  if (/^(?:CQ|DNC|PC|PAYREQ|ADV)/i.test(voucherNo)) return false;
+  const vt = normalizeVoucherType(v.voucherType);
+  if (vt === VOUCHER_TYPES.PAYMENT) return false;
+  return Boolean(
+    vt === VOUCHER_TYPES.RECEIPT
+    || /^PTC/i.test(voucherNo)
+    || dir === 'IN'
+    || String(v.voucherType || '').trim().toUpperCase() === 'PTC'
+    || String(v.voucherType || '').trim().toUpperCase() === 'PENDING_RECEIPT'
+  );
+}
+
+function hasOrderReconciledReceiptSignal(ord) {
+  if (!ord || typeof ord !== 'object') return false;
+  if (Number(ord.confirmedAccountMask) > 0) return true;
+  if (ord.paymentReconciled === true || ord.isReconciled === true || ord.receiptVerified === true || ord.actualReceivedConfirmed === true) {
+    return true;
+  }
+  if (Number(ord.confirmedReceiptCount || ord.verifiedReceiptCount || 0) > 0) return true;
+  if (Boolean(ord.lastReconciledAt || ord.reconciledAt || ord.lastReceiptVerifiedAt)) return true;
+  const ps = String(ord.paymentStatus || '').trim().toLowerCase();
+  if (ps === 'paid' || ps === 'partial_paid' || ps === 'reconciled') return true;
+  return false;
+}
+
+function extractOrderServiceSummary(ord, items) {
+  const explicitSummary = sanitizeOpsText(ord.serviceSummary || '', 240);
+  if (explicitSummary) return explicitSummary;
+
+  const itemLabels = [];
+  const seen = new Set();
+  for (const it of items) {
+    const lbl = sanitizeOpsText(
+      it.supplierName || it.serviceName || it.hotelName || it.title || it.productName || '',
+      140
+    );
+    if (!lbl) continue;
+    const key = foldSearchText(lbl);
+    if (!seen.has(key)) {
+      seen.add(key);
+      itemLabels.push(lbl);
+    }
+  }
+  if (itemLabels.length > 1) {
+    return sanitizeOpsText(itemLabels.join('; '), 240);
+  }
+
+  const firstItem = items.length > 0 ? items[0] : null;
+  return sanitizeOpsText(
+    ord.primaryServiceName
+    || ord.primarySupplierName
+    || ord.orderName
+    || ord.serviceName
+    || ord.hotelName
+    || firstItem?.supplierName
+    || firstItem?.serviceName
+    || firstItem?.hotelName
+    || firstItem?.title
+    || itemLabels[0]
+    || '',
+    240
+  );
+}
+
+function extractOrderRoomSummary(ord, items) {
+  const explicitRoom = sanitizeOpsText(ord.roomSummary || ord.roomName || ord.roomTypeName || '', 240);
+  if (explicitRoom) return explicitRoom;
+
+  const roomLabels = [];
+  const seen = new Set();
+  const pushLabel = (raw) => {
+    const lbl = sanitizeOpsText(raw || '', 140);
+    if (!lbl) return;
+    const key = foldSearchText(lbl);
+    if (!seen.has(key)) {
+      seen.add(key);
+      roomLabels.push(lbl);
+    }
+  };
+
+  for (const it of items) {
+    if (it.roomSummary) {
+      pushLabel(it.roomSummary);
+      continue;
+    }
+    if (it.roomName || it.roomTypeName) {
+      pushLabel(it.roomName || it.roomTypeName);
+    }
+    if (Array.isArray(it.roomLines) && it.roomLines.length > 0) {
+      for (const rl of it.roomLines) {
+        if (!rl || typeof rl !== 'object') continue;
+        pushLabel(rl.roomName || rl.roomTypeName || rl.roomType || rl.name || '');
+      }
+    }
+  }
+  return sanitizeOpsText(roomLabels.join('; '), 240);
+}
+
+function extractOrderRoomCountDisplay(ord, items, orderServiceType) {
+  const isHotelType = (t) => !t || t === 'hotel' || t === 'room' || t === 'resort' || t === 'villa' || t === 'homestay' || t === 'accommodation';
+  const hasHotelItem = items.some((it) => {
+    const t = String(it?.serviceType || '').trim().toLowerCase();
+    return (!NON_HOTEL_SERVICE_TYPES.has(t) && isHotelType(t))
+      || (Array.isArray(it?.roomLines) && it.roomLines.length > 0)
+      || toOptionalFiniteNumber(it?.roomQty) !== null;
+  });
+
+  if (NON_HOTEL_SERVICE_TYPES.has(orderServiceType) && !hasHotelItem) {
+    return '';
+  }
+
+  const ordRooms = toOptionalFiniteNumber(ord.totalRooms ?? ord.roomsCount ?? ord.roomCount ?? null);
+  if (ordRooms !== null && Math.floor(ordRooms) > 0 && (isHotelType(orderServiceType) || hasHotelItem)) {
+    return Math.floor(ordRooms);
+  }
+
+  let summedRooms = 0;
+  for (const it of items) {
+    const itType = String(it?.serviceType || orderServiceType || '').trim().toLowerCase();
+    const hasLines = Array.isArray(it?.roomLines) && it.roomLines.length > 0;
+    if (NON_HOTEL_SERVICE_TYPES.has(itType) && !hasLines && toOptionalFiniteNumber(it?.roomQty) === null) {
+      continue;
+    }
+    if (hasLines) {
+      for (const rl of it.roomLines) {
+        if (!rl || typeof rl !== 'object') continue;
+        const q = toOptionalFiniteNumber(rl.qty ?? rl.roomQty ?? rl.roomsCount ?? rl.roomCount ?? null);
+        if (q !== null && q > 0) summedRooms += Math.floor(q);
+      }
+      continue;
+    }
+    const itemRooms = toOptionalFiniteNumber(
+      it?.roomQty ?? it?.roomsCount ?? it?.roomCount ?? it?.totalRooms ?? (isHotelType(itType) ? it?.qty : null)
+    );
+    if (itemRooms !== null && itemRooms > 0) {
+      summedRooms += Math.floor(itemRooms);
+    }
+  }
+
+  return summedRooms > 0 ? Math.floor(summedRooms) : '';
 }
 
 function isOrderActiveForTax(order, includeTestData = false) {
@@ -282,22 +429,35 @@ export function resolveEffectiveInternalDeadline(req, order = null, opts = {}) {
  * 3. Project a single order into the strict Tax-Safe Allowlist shape.
  * Guarantees 0 NET, 0 supplier cost/payable/paid, 0 profit, 0 commission, 0 CRM/bank-raw leakage.
  */
-export function projectTaxSafeOrderRow(order, { vatRequest = null, confirmedReceipts = [], vnTodayIso = '' } = {}) {
+export function projectTaxSafeOrderRow(
+  order,
+  { vatRequest = null, confirmedReceipts = [], hasAnyReceiptRecord = false, vnTodayIso = '' } = {}
+) {
   const ord = order && typeof order === 'object' ? order : {};
   const req = vatRequest && typeof vatRequest === 'object' ? vatRequest : null;
   const orderCode = sanitizeOpsText(ord.orderCode || ord.id || '', 64);
 
-  const firstItem = Array.isArray(ord.items) && ord.items.length > 0 && ord.items[0] && typeof ord.items[0] === 'object'
-    ? ord.items[0]
-    : null;
+  const items = Array.isArray(ord.items)
+    ? ord.items.filter((it) => it && typeof it === 'object')
+    : [];
+  const firstItem = items.length > 0 ? items[0] : null;
   const serviceType = String(ord.serviceType || firstItem?.serviceType || '').trim().toLowerCase();
 
-  let roomCountDisplay = '';
-  if (!NON_HOTEL_SERVICE_TYPES.has(serviceType)) {
-    const rawRooms = ord.roomsCount ?? ord.roomCount ?? firstItem?.roomsCount ?? firstItem?.roomCount ?? null;
-    const rc = toOptionalFiniteNumber(rawRooms);
-    if (rc !== null && Math.floor(rc) > 0 && (serviceType === 'hotel' || !serviceType)) {
-      roomCountDisplay = Math.floor(rc);
+  const serviceSummary = extractOrderServiceSummary(ord, items);
+  const roomSummary = extractOrderRoomSummary(ord, items);
+  const roomCountDisplay = extractOrderRoomCountDisplay(ord, items, serviceType);
+
+  let derivedCheckIn = normalizeIsoDateOnly(ord.checkIn || firstItem?.checkIn || '');
+  let derivedCheckOut = normalizeIsoDateOnly(ord.checkOut || firstItem?.checkOut || '');
+  let derivedServiceDate = normalizeIsoDateOnly(ord.serviceDate || firstItem?.serviceDate || '');
+  if ((!derivedCheckIn || !derivedCheckOut || !derivedServiceDate) && items.length > 0) {
+    for (const it of items) {
+      const ci = normalizeIsoDateOnly(it.checkIn || '');
+      const co = normalizeIsoDateOnly(it.checkOut || '');
+      const sd = normalizeIsoDateOnly(it.serviceDate || '');
+      if (ci && (!derivedCheckIn || ci < derivedCheckIn)) derivedCheckIn = ci;
+      if (co && (!derivedCheckOut || co > derivedCheckOut)) derivedCheckOut = co;
+      if (sd && (!derivedServiceDate || sd < derivedServiceDate)) derivedServiceDate = sd;
     }
   }
 
@@ -308,10 +468,24 @@ export function projectTaxSafeOrderRow(order, { vatRequest = null, confirmedRece
   const payerNames = [];
   const payerNameSet = new Set();
 
-  for (const v of (Array.isArray(confirmedReceipts) ? confirmedReceipts : [])) {
-    if (!isConfirmedReceiptForTax(v)) continue;
+  const voucherList = Array.isArray(confirmedReceipts) ? confirmedReceipts : [];
+  let sawAnyOrderReceiptVoucher = Boolean(hasAnyReceiptRecord);
+  let confirmedReceiptCount = 0;
+  let confirmedReceiptSum = 0;
+
+  for (const v of voucherList) {
+    if (!v || typeof v !== 'object') continue;
     const vOrderCode = String(v.orderCode || '').trim();
     if (vOrderCode && orderCode && vOrderCode.toUpperCase() !== orderCode.toUpperCase()) continue;
+    if (isReceiptVoucherRecordForOrder(v)) {
+      sawAnyOrderReceiptVoucher = true;
+    }
+    if (!isConfirmedReceiptForTax(v)) continue;
+    confirmedReceiptCount += 1;
+    const vAmt = toOptionalFiniteNumber(v.amount ?? v.allocatedAmount ?? v.amountVnd);
+    if (vAmt !== null && vAmt > 0) {
+      confirmedReceiptSum += Math.round(vAmt);
+    }
     const srcLabel = resolvePaymentSourceLabel(v);
     if (srcLabel && !paymentSourceSet.has(srcLabel)) {
       paymentSourceSet.add(srcLabel);
@@ -327,6 +501,17 @@ export function projectTaxSafeOrderRow(order, { vatRequest = null, confirmedRece
     }
   }
 
+  // Strictly sum confirmed receipts ONLY; fallback to ord.actualReceived ONLY when no voucher records exist AND reconciled signal is present
+  let actualReceived = 0;
+  if (confirmedReceiptCount > 0) {
+    actualReceived = Math.max(0, confirmedReceiptSum);
+  } else if (!sawAnyOrderReceiptVoucher && hasOrderReconciledReceiptSignal(ord)) {
+    const fallbackRec = toOptionalFiniteNumber(ord.actualReceived);
+    if (fallbackRec !== null && fallbackRec > 0) {
+      actualReceived = Math.round(fallbackRec);
+    }
+  }
+
   const reqStatus = req ? String(req.status || req.vatStatus || '').trim().toLowerCase() : '';
   const hasVatRequest = Boolean(
     req
@@ -336,7 +521,7 @@ export function projectTaxSafeOrderRow(order, { vatRequest = null, confirmedRece
   const vatRequestLabel = hasVatRequest ? 'Có' : 'Không';
 
   const rawRequestedAmt = hasVatRequest
-    ? toOptionalFiniteNumber(req.requestedAmount ?? req.invoiceAmount ?? req.totalAmount ?? req.amount)
+    ? toOptionalFiniteNumber(req.requestedInvoiceAmount ?? req.requestedAmount ?? req.invoiceAmount ?? req.totalAmount ?? req.amount)
     : null;
   const requestedInvoiceAmount = rawRequestedAmt !== null && rawRequestedAmt >= 0
     ? Math.round(rawRequestedAmt)
@@ -374,20 +559,15 @@ export function projectTaxSafeOrderRow(order, { vatRequest = null, confirmedRece
     ),
     branchCode: sanitizeOpsText(ord.branchCode || ord.branch || '', 40),
     bookedDate: normalizeIsoDateOnly(ord.bookedDate || ord.bookingDate || ord.createdAt || ''),
-    checkIn: normalizeIsoDateOnly(ord.checkIn || firstItem?.checkIn || ''),
-    checkOut: normalizeIsoDateOnly(ord.checkOut || firstItem?.checkOut || ''),
-    serviceDate: normalizeIsoDateOnly(ord.serviceDate || firstItem?.serviceDate || ''),
+    checkIn: derivedCheckIn,
+    checkOut: derivedCheckOut,
+    serviceDate: derivedServiceDate,
     serviceType,
-    serviceSummary: sanitizeOpsText(
-      ord.serviceSummary || ord.serviceName || ord.hotelName || firstItem?.supplierName || firstItem?.title || '',
-      240
-    ),
-    roomSummary: sanitizeOpsText(
-      ord.roomSummary || ord.roomName || firstItem?.roomSummary || firstItem?.roomName || '',
-      240
-    ),
+    serviceSummary,
+    roomSummary,
     roomCountDisplay,
     totalReceivable,
+    actualReceived,
     paymentSources,
     paymentSourcesLabel: paymentSources.join(', '),
     payerNames,
@@ -441,15 +621,21 @@ function indexInvoiceRequestsByOrder(invoiceRequests = []) {
 }
 
 function indexConfirmedReceiptsByOrder(confirmedVouchers = []) {
-  const map = new Map();
+  const confirmedMap = new Map();
+  const anyReceiptOrderSet = new Set();
   for (const v of (Array.isArray(confirmedVouchers) ? confirmedVouchers : [])) {
-    if (!isConfirmedReceiptForTax(v)) continue;
+    if (!v || typeof v !== 'object') continue;
     const code = String(v.orderCode || '').trim().toUpperCase();
     if (!code) continue;
-    if (!map.has(code)) map.set(code, []);
-    map.get(code).push(v);
+    if (isReceiptVoucherRecordForOrder(v)) {
+      anyReceiptOrderSet.add(code);
+    }
+    if (!isConfirmedReceiptForTax(v)) continue;
+    if (!confirmedMap.has(code)) confirmedMap.set(code, []);
+    confirmedMap.get(code).push(v);
   }
-  return map;
+  confirmedMap._anyReceiptOrderSet = anyReceiptOrderSet;
+  return confirmedMap;
 }
 
 function matchesTaxRowFilters(row, filters = {}) {
@@ -535,6 +721,7 @@ export function buildTaxOrderStatus1TabPayload({
   const includeTestData = f.includeTestData === true;
   const reqMap = indexInvoiceRequestsByOrder(invoiceRequests);
   const receiptMap = indexConfirmedReceiptsByOrder(confirmedVouchers);
+  const anyReceiptOrderSet = receiptMap._anyReceiptOrderSet || new Set();
 
   const rows = [];
   for (const order of (Array.isArray(orders) ? orders : [])) {
@@ -543,6 +730,7 @@ export function buildTaxOrderStatus1TabPayload({
     const row = projectTaxSafeOrderRow(order, {
       vatRequest: reqMap.get(codeKey) || null,
       confirmedReceipts: receiptMap.get(codeKey) || [],
+      hasAnyReceiptRecord: anyReceiptOrderSet.has(codeKey),
       vnTodayIso
     });
     if (onlyVatRequested === true && !row.hasVatRequest) continue;
@@ -816,6 +1004,7 @@ export function buildTaxDashboardOverview({
 
   const reqMap = indexInvoiceRequestsByOrder(invoiceRequests);
   const receiptMap = indexConfirmedReceiptsByOrder(confirmedVouchers);
+  const anyReceiptOrderSet = receiptMap._anyReceiptOrderSet || new Set();
 
   const allProjected = [];
   for (const order of (Array.isArray(orders) ? orders : [])) {
@@ -825,6 +1014,7 @@ export function buildTaxDashboardOverview({
     const row = projectTaxSafeOrderRow(order, {
       vatRequest: req,
       confirmedReceipts: receiptMap.get(codeKey) || [],
+      hasAnyReceiptRecord: anyReceiptOrderSet.has(codeKey),
       vnTodayIso: todayIso
     });
     allProjected.push({ row, req });

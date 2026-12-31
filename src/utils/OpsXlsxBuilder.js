@@ -1364,7 +1364,11 @@ const TAX_STYLE = Object.freeze({
   PCT_ZEBRA: 18,
   TOTAL_TEXT: 19,
   TOTAL_NUM: 20,
-  NOTE_ITALIC: 21
+  NOTE_ITALIC: 21,
+  GROUP_TEXT: 22,
+  GROUP_NUM: 23,
+  GROUP_CENTER: 24,
+  TOTAL_CENTER: 25
 });
 
 function xmlEscapeFormula(expr) {
@@ -1465,7 +1469,7 @@ function buildTaxStylesXml() {
     + `</border>`
     + `</borders>`
     + `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>`
-    + `<cellXfs count="22">`
+    + `<cellXfs count="26">`
     + `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>`
     + `<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>`
     + `<xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>`
@@ -1488,6 +1492,10 @@ function buildTaxStylesXml() {
     + `<xf numFmtId="0" fontId="2" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>`
     + `<xf numFmtId="164" fontId="2" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
     + `<xf numFmtId="0" fontId="5" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>`
+    + `<xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>`
+    + `<xf numFmtId="164" fontId="2" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
+    + `<xf numFmtId="0" fontId="2" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
     + `</cellXfs></styleSheet>`;
 }
 
@@ -1501,6 +1509,7 @@ const TAX_TAB1_HEADERS = Object.freeze([
   'Hạng phòng',
   'Số phòng',
   'Tổng thu khách',
+  'Đã thu',
   'Nguồn thu',
   'Tên khách / đơn vị',
   'Tên người chuyển',
@@ -1511,7 +1520,7 @@ const TAX_TAB1_HEADERS = Object.freeze([
 ]);
 
 const TAX_TAB1_WIDTHS = Object.freeze([
-  3, 16, 20, 12, 12, 12, 26, 18, 10, 16, 16, 24, 22, 13, 16, 28, 16
+  3, 16, 20, 12, 12, 12, 26, 18, 10, 16, 16, 16, 24, 22, 13, 16, 28, 16
 ]);
 
 function buildTaxTab1WorksheetXml(rows = [], { periodLabel = '', subtitle = 'Tình trạng đơn', isFirstSheet = true } = {}) {
@@ -1529,7 +1538,7 @@ function buildTaxTab1WorksheetXml(rows = [], { periodLabel = '', subtitle = 'Tì
   xmlRows.push(
     `<row r="5" ht="22" customHeight="1">`
     + buildTaxTextCell('B5', bannerText, TAX_STYLE.BANNER)
-    + Array.from({ length: 15 }, (_, idx) => `<c r="${colIndexToLetter(idx + 2)}5" s="${TAX_STYLE.BANNER}"/>`).join('')
+    + Array.from({ length: 16 }, (_, idx) => `<c r="${colIndexToLetter(idx + 2)}5" s="${TAX_STYLE.BANNER}"/>`).join('')
     + `</row>`
   );
   xmlRows.push('<row r="6" ht="8" customHeight="1"/>');
@@ -1571,13 +1580,14 @@ function buildTaxTab1WorksheetXml(rows = [], { periodLabel = '', subtitle = 'Tì
       buildTaxTextCell(`H${rowNum}`, r.roomSummary || r.roomName || '', sText),
       roomCell,
       buildTaxNumCell(`J${rowNum}`, r.totalReceivable ?? 0, sNumBold),
-      buildTaxTextCell(`K${rowNum}`, paymentSrcLabel, sText),
-      buildTaxTextCell(`L${rowNum}`, r.customerOrCompanyName || r.companyName || r.guestRepName || '', sText),
-      buildTaxTextCell(`M${rowNum}`, payerLabel, sText),
-      buildTaxTextCell(`N${rowNum}`, vatReqLabel, sCenter),
-      buildTaxNumCell(`O${rowNum}`, r.requestedInvoiceAmount, sNum),
-      buildTaxTextCell(`P${rowNum}`, r.effectiveNote ?? r.note ?? '', sText),
-      buildTaxTextCell(`Q${rowNum}`, r.vatStatusLabel || 'Chưa yêu cầu', sCenter)
+      buildTaxNumCell(`K${rowNum}`, r.actualReceived ?? 0, sNum),
+      buildTaxTextCell(`L${rowNum}`, paymentSrcLabel, sText),
+      buildTaxTextCell(`M${rowNum}`, r.customerOrCompanyName || r.companyName || r.guestRepName || '', sText),
+      buildTaxTextCell(`N${rowNum}`, payerLabel, sText),
+      buildTaxTextCell(`O${rowNum}`, vatReqLabel, sCenter),
+      buildTaxNumCell(`P${rowNum}`, r.requestedInvoiceAmount, sNum),
+      buildTaxTextCell(`Q${rowNum}`, r.effectiveNote ?? r.note ?? '', sText),
+      buildTaxTextCell(`R${rowNum}`, r.vatStatusLabel || 'Chưa yêu cầu', sCenter)
     ].join('');
     xmlRows.push(`<row r="${rowNum}" ht="22" customHeight="1">${cells}</row>`);
   });
@@ -1591,8 +1601,8 @@ function buildTaxTab1WorksheetXml(rows = [], { periodLabel = '', subtitle = 'Tì
     + `<sheetViews><sheetView${isFirstSheet ? ' tabSelected="1"' : ''} workbookViewId="0"><pane ySplit="7" topLeftCell="A8" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
     + `<cols>${colsXml}</cols>`
     + `<sheetData>${xmlRows.join('')}</sheetData>`
-    + `<autoFilter ref="B7:Q${lastRow}"/>`
-    + `<mergeCells count="2"><mergeCell ref="B2:Q2"/><mergeCell ref="B5:Q5"/></mergeCells>`
+    + `<autoFilter ref="B7:R${lastRow}"/>`
+    + `<mergeCells count="2"><mergeCell ref="B2:R2"/><mergeCell ref="B5:R5"/></mergeCells>`
     + `</worksheet>`;
 }
 
@@ -1858,7 +1868,7 @@ function buildTaxTab2SummaryWorksheetXml({
     const eCell = spec.includeVatReq
       ? buildTaxFormulaNumCell(
         `E${spec.row}`,
-        `SUMIFS('Tình trạng đơn'!O8:O${lastOrderRow},'Tình trạng đơn'!Q8:Q${lastOrderRow},"${spec.status}")`,
+        `SUMIFS('Tình trạng đơn'!P8:P${lastOrderRow},'Tình trạng đơn'!R8:R${lastOrderRow},"${spec.status}")`,
         vatReq,
         TAX_STYLE.NUM
       )
@@ -1866,8 +1876,8 @@ function buildTaxTab2SummaryWorksheetXml({
 
     return `<row r="${spec.row}" ht="22" customHeight="1">`
       + buildTaxTextCell(`B${spec.row}`, spec.label, TAX_STYLE.TEXT)
-      + buildTaxFormulaNumCell(`C${spec.row}`, `COUNTIFS('Tình trạng đơn'!Q8:Q${lastOrderRow},"${spec.status}")`, cnt, TAX_STYLE.NUM)
-      + buildTaxFormulaNumCell(`D${spec.row}`, `SUMIFS('Tình trạng đơn'!J8:J${lastOrderRow},'Tình trạng đơn'!Q8:Q${lastOrderRow},"${spec.status}")`, recv, TAX_STYLE.NUM)
+      + buildTaxFormulaNumCell(`C${spec.row}`, `COUNTIFS('Tình trạng đơn'!R8:R${lastOrderRow},"${spec.status}")`, cnt, TAX_STYLE.NUM)
+      + buildTaxFormulaNumCell(`D${spec.row}`, `SUMIFS('Tình trạng đơn'!J8:J${lastOrderRow},'Tình trạng đơn'!R8:R${lastOrderRow},"${spec.status}")`, recv, TAX_STYLE.NUM)
       + eCell
       + buildTaxTextCell(`F${spec.row}`, spec.note, TAX_STYLE.TEXT)
       + `</row>`;
@@ -2055,4 +2065,379 @@ export function buildTaxReport4TabsXlsx({
       xml: buildTaxTab4OutputWorksheetXml(outputInvoiceRows, { periodLabel })
     }
   ]);
+}
+
+/* ============================================================================
+ * v6.11.65 (Item #6 — Lan Anh 7-Group Unified Summary Report Excel Builder)
+ * Supports:
+ *   - 7 canonical groups (I..VII) + sub-items x 5 unit columns (VP Phú Thọ, VP Đà Nẵng, VP Hà Nội, Trụ sở, Tổng cộng)
+ *   - Modes: 'actual' (1 col/unit), 'projected' (1 col/unit), 'compare' (2 adjacent cols 'Dự kiến' | 'Thực tế' per unit)
+ *   - null/missing cells rendered as '—' (NEVER coerced to 0); numeric cells formatted with [$-409]#,##0;-[$-409]#,##0;0
+ * ============================================================================ */
+
+const UNIFIED_SUMMARY_DEFAULT_UNITS = Object.freeze([
+  Object.freeze({ key: 'VPPT', label: 'VP Phú Thọ' }),
+  Object.freeze({ key: 'VPDN', label: 'VP Đà Nẵng' }),
+  Object.freeze({ key: 'VPHN', label: 'VP Hà Nội' }),
+  Object.freeze({ key: 'HQ', label: 'Trụ sở' }),
+  Object.freeze({ key: 'TOTAL', label: 'Tổng cộng' })
+]);
+
+const UNIFIED_SUMMARY_DEFAULT_GROUPS = Object.freeze([
+  Object.freeze({
+    id: 'GROUP_I_REVENUE',
+    roman: 'I',
+    key: 'revenue',
+    label: 'I. Thu',
+    unit: 'VND',
+    subItems: Object.freeze([
+      Object.freeze({ key: 'booking_received', label: 'Thu booking' }),
+      Object.freeze({ key: 'office_income', label: 'Thu văn phòng' }),
+      Object.freeze({ key: 'other_income', label: 'Thu khác' })
+    ])
+  }),
+  Object.freeze({
+    id: 'GROUP_II_COSTS',
+    roman: 'II',
+    key: 'costs',
+    label: 'II. Chi phí',
+    unit: 'VND',
+    subItems: Object.freeze([
+      Object.freeze({ key: 'paid', label: 'Đã chi' }),
+      Object.freeze({ key: 'remaining_payable', label: 'Còn phải chi' })
+    ])
+  }),
+  Object.freeze({
+    id: 'GROUP_III_BOOKING_PROFIT',
+    roman: 'III',
+    key: 'booking_profit',
+    label: 'III. Lợi nhuận booking',
+    unit: 'VND',
+    subItems: Object.freeze([
+      Object.freeze({ key: 'prior_period_booking_profit', label: 'Lợi nhuận booking kỳ trước' }),
+      Object.freeze({ key: 'profit_after_cost_before_other', label: 'Lợi nhuận sau chi phí (trước chi phí khác)' })
+    ])
+  }),
+  Object.freeze({
+    id: 'GROUP_IV_REMAINING_RECEIVABLE',
+    roman: 'IV',
+    key: 'remaining_receivable',
+    label: 'IV. Còn phải thu',
+    unit: 'VND',
+    subItems: Object.freeze([])
+  }),
+  Object.freeze({
+    id: 'GROUP_V_TOTAL_ORDERS',
+    roman: 'V',
+    key: 'total_orders',
+    label: 'V. Tổng số đơn trong kỳ',
+    unit: 'COUNT',
+    subItems: Object.freeze([])
+  }),
+  Object.freeze({
+    id: 'GROUP_VI_OTHER_COSTS',
+    roman: 'VI',
+    key: 'other_costs',
+    label: 'VI. Chi phí khác',
+    unit: 'VND',
+    subItems: Object.freeze([])
+  }),
+  Object.freeze({
+    id: 'GROUP_VII_COMPANY_NET_PL',
+    roman: 'VII',
+    key: 'company_net_profit_loss',
+    label: 'VII. Lỗ / Lãi công ty',
+    unit: 'VND',
+    subItems: Object.freeze([])
+  })
+]);
+
+function pickUnifiedUnitValue(entry, unitKey, bucketName = '') {
+  if (!entry || typeof entry !== 'object') return null;
+  const aliases = unitKey === 'VPDN' ? ['VPDN', 'VPĐN'] : [unitKey];
+  const readFromMap = (obj) => {
+    if (!obj || typeof obj !== 'object') return undefined;
+    for (const k of aliases) {
+      if (Object.prototype.hasOwnProperty.call(obj, k)) return obj[k];
+    }
+    return undefined;
+  };
+
+  if (bucketName) {
+    const fromBucket = readFromMap(entry[bucketName]);
+    if (fromBucket !== undefined) return fromBucket;
+    const fromValues = readFromMap(entry.values);
+    if (fromValues && typeof fromValues === 'object' && Object.prototype.hasOwnProperty.call(fromValues, bucketName)) {
+      return fromValues[bucketName];
+    }
+    const fromCompare = readFromMap(entry.compare);
+    if (fromCompare && typeof fromCompare === 'object' && Object.prototype.hasOwnProperty.call(fromCompare, bucketName)) {
+      return fromCompare[bucketName];
+    }
+    return null;
+  }
+
+  const fromValues = readFromMap(entry.values);
+  if (fromValues !== undefined) {
+    if (fromValues && typeof fromValues === 'object') {
+      return fromValues.actual ?? fromValues.projected ?? fromValues.value ?? null;
+    }
+    return fromValues;
+  }
+  const direct = readFromMap(entry);
+  if (direct !== undefined) return direct;
+  return null;
+}
+
+function buildUnifiedSummaryCellXml(ref, rawVal, { numStyle, nullStyle }) {
+  if (rawVal === null || rawVal === undefined || rawVal === '') {
+    return buildTaxTextCell(ref, '\u2014', nullStyle);
+  }
+  const num = coerceAccountingNumberCell(rawVal);
+  if (num === null) {
+    return buildTaxTextCell(ref, '\u2014', nullStyle);
+  }
+  return `<c r="${ref}" s="${numStyle}"><v>${num}</v></c>`;
+}
+
+function normalizeUnifiedSummaryRows(reportData = {}, mode = 'actual') {
+  const rd = reportData && typeof reportData === 'object' ? reportData : {};
+
+  if (Array.isArray(rd.rows) && rd.rows.length > 0 && !Array.isArray(rd.groups)) {
+    return rd.rows.map((r, idx) => ({
+      key: r?.key || `row_${idx}`,
+      label: String(r?.label || r?.name || ''),
+      isGroup: r?.isGroup === true || r?.level === 0 || /^[IVX]+\.\s/.test(String(r?.label || '')),
+      isNetPl: r?.key === 'company_net_profit_loss' || r?.id === 'GROUP_VII_COMPANY_NET_PL' || /^VII\./.test(String(r?.label || '')),
+      entry: r || {},
+      projEntry: null,
+      actEntry: null
+    }));
+  }
+
+  const inputGroups = Array.isArray(rd.groups) && rd.groups.length > 0
+    ? rd.groups
+    : UNIFIED_SUMMARY_DEFAULT_GROUPS;
+  const projGroups = Array.isArray(rd.projected?.groups) ? rd.projected.groups : null;
+  const actGroups = Array.isArray(rd.actual?.groups) ? rd.actual.groups : null;
+  const byGroup = rd.byGroup && typeof rd.byGroup === 'object' ? rd.byGroup : null;
+
+  const findMatchingGroup = (list, g, idx) => {
+    if (!Array.isArray(list)) return null;
+    return list.find((x) => (g.id && x?.id === g.id) || (g.key && x?.key === g.key)) || list[idx] || null;
+  };
+  const findMatchingSub = (groupObj, sub, sIdx) => {
+    const subs = Array.isArray(groupObj?.subItems)
+      ? groupObj.subItems
+      : (Array.isArray(groupObj?.children) ? groupObj.children : (Array.isArray(groupObj?.rows) ? groupObj.rows : []));
+    if (!subs.length) return null;
+    return subs.find((x) => sub.key && x?.key === sub.key) || subs[sIdx] || null;
+  };
+
+  const flatRows = [];
+  inputGroups.forEach((g, gIdx) => {
+    const resolvedEntry = g?.values || g?.actual || g?.projected
+      ? g
+      : ((byGroup && (byGroup[g.key] || byGroup[g.id])) || g || {});
+    const pGroup = findMatchingGroup(projGroups, g, gIdx);
+    const aGroup = findMatchingGroup(actGroups, g, gIdx);
+    const isNetPl = g?.key === 'company_net_profit_loss' || g?.id === 'GROUP_VII_COMPANY_NET_PL' || g?.roman === 'VII';
+
+    flatRows.push({
+      key: g?.key || g?.id || `group_${gIdx}`,
+      label: String(g?.label || ''),
+      isGroup: true,
+      isNetPl,
+      entry: resolvedEntry,
+      projEntry: pGroup,
+      actEntry: aGroup
+    });
+
+    const subList = Array.isArray(resolvedEntry?.subItems)
+      ? resolvedEntry.subItems
+      : (Array.isArray(resolvedEntry?.children)
+        ? resolvedEntry.children
+        : (Array.isArray(resolvedEntry?.rows) ? resolvedEntry.rows : []));
+
+    subList.forEach((sub, sIdx) => {
+      flatRows.push({
+        key: sub?.key || `sub_${gIdx}_${sIdx}`,
+        label: `   ${String(sub?.label || sub?.name || '')}`,
+        isGroup: false,
+        isNetPl: false,
+        entry: sub || {},
+        projEntry: findMatchingSub(pGroup, sub, sIdx),
+        actEntry: findMatchingSub(aGroup, sub, sIdx)
+      });
+    });
+  });
+
+  return flatRows;
+}
+
+/**
+ * Build Lan Anh 7-Group Unified Summary Report .xlsx Uint8Array (Item #6).
+ * @param {object} reportData
+ * @param {object} opts { mode?: 'actual' | 'projected' | 'compare', periodLabel?: string, sheetName?: string, unitColumns?: Array }
+ * @returns {Uint8Array}
+ */
+export function buildUnifiedSummaryReportXlsx(reportData = {}, opts = {}) {
+  const rd = reportData && typeof reportData === 'object' ? reportData : {};
+  const rawMode = String(opts?.mode || rd.mode || rd.viewMode || 'actual').trim().toLowerCase();
+  const mode = (rawMode === 'compare' || rawMode === 'projected') ? rawMode : 'actual';
+  const isCompare = mode === 'compare';
+
+  const rawUnits = Array.isArray(opts?.unitColumns) && opts.unitColumns.length
+    ? opts.unitColumns
+    : (Array.isArray(rd.unitColumns) && rd.unitColumns.length ? rd.unitColumns : UNIFIED_SUMMARY_DEFAULT_UNITS);
+  const unitColumns = rawUnits.map((u) => ({
+    key: String(u?.key || u?.code || '').trim().toUpperCase(),
+    label: String(u?.label || u?.key || '').trim()
+  }));
+
+  const periodLabel = String(opts?.periodLabel || rd.periodLabel || rd.ym || '').trim();
+  const modeLabelVi = mode === 'compare'
+    ? 'So sánh Dự kiến & Thực tế'
+    : (mode === 'projected' ? 'Dự kiến (Booking trong kỳ)' : 'Thực tế (Dòng tiền đã đối soát)');
+  const sheetName = sanitizeSheetName(opts?.sheetName || rd.sheetName || 'Báo cáo tổng hợp', 1);
+
+  const flatRows = normalizeUnifiedSummaryRows(rd, mode);
+
+  // Column B = Chỉ tiêu; Columns C.. = unitColumns (1 col each for actual/projected, 2 cols each for compare)
+  const dataColCount = unitColumns.length * (isCompare ? 2 : 1);
+  const lastColIdx = 1 + dataColCount; // 0-based index of last column (A=0, B=1, C=2...)
+  const lastColLetter = colIndexToLetter(lastColIdx);
+
+  const bannerText = periodLabel
+    ? `Kỳ ${periodLabel} (VND) - ${modeLabelVi}`
+    : `Báo cáo tổng hợp 7 nhóm (VND) - ${modeLabelVi}`;
+
+  const xmlRows = [];
+  const merges = [];
+  xmlRows.push('<row r="1" ht="10" customHeight="1"/>');
+  xmlRows.push(`<row r="2" ht="26" customHeight="1">${buildTaxTextCell('B2', 'TIMES TRAVEL - Báo cáo tổng hợp (7 nhóm)', TAX_STYLE.TITLE)}</row>`);
+  xmlRows.push(`<row r="3" ht="20" customHeight="1">${buildTaxTextCell('B3', modeLabelVi, TAX_STYLE.SUBTITLE)}</row>`);
+  xmlRows.push('<row r="4" ht="8" customHeight="1"/>');
+  xmlRows.push(
+    `<row r="5" ht="22" customHeight="1">`
+    + buildTaxTextCell('B5', bannerText, TAX_STYLE.BANNER)
+    + Array.from({ length: dataColCount }, (_, idx) => `<c r="${colIndexToLetter(idx + 2)}5" s="${TAX_STYLE.BANNER}"/>`).join('')
+    + `</row>`
+  );
+  xmlRows.push('<row r="6" ht="8" customHeight="1"/>');
+  merges.push(`B2:${lastColLetter}2`, `B5:${lastColLetter}5`);
+
+  let dataStartRow = 8;
+  if (isCompare) {
+    // 2-tier header: Row 7 = Chỉ tiêu + 5 merged unit headers; Row 8 = Dự kiến | Thực tế per unit
+    const row7Cells = [buildTaxTextCell('B7', 'Chỉ tiêu', TAX_STYLE.HEADER)];
+    const row8Cells = [`<c r="B8" s="${TAX_STYLE.HEADER}"/>`];
+    merges.push('B7:B8');
+    unitColumns.forEach((u, uIdx) => {
+      const cProjIdx = 2 + uIdx * 2;
+      const cActIdx = cProjIdx + 1;
+      const projCol = colIndexToLetter(cProjIdx);
+      const actCol = colIndexToLetter(cActIdx);
+      row7Cells.push(
+        buildTaxTextCell(`${projCol}7`, u.label, TAX_STYLE.HEADER),
+        `<c r="${actCol}7" s="${TAX_STYLE.HEADER}"/>`
+      );
+      merges.push(`${projCol}7:${actCol}7`);
+      row8Cells.push(
+        buildTaxTextCell(`${projCol}8`, 'Dự kiến', TAX_STYLE.HEADER),
+        buildTaxTextCell(`${actCol}8`, 'Thực tế', TAX_STYLE.HEADER)
+      );
+    });
+    xmlRows.push(`<row r="7" ht="24" customHeight="1">${row7Cells.join('')}</row>`);
+    xmlRows.push(`<row r="8" ht="22" customHeight="1">${row8Cells.join('')}</row>`);
+    dataStartRow = 9;
+  } else {
+    const row7Cells = [buildTaxTextCell('B7', 'Chỉ tiêu', TAX_STYLE.HEADER)];
+    unitColumns.forEach((u, uIdx) => {
+      const colLtr = colIndexToLetter(2 + uIdx);
+      row7Cells.push(buildTaxTextCell(`${colLtr}7`, u.label, TAX_STYLE.HEADER));
+    });
+    xmlRows.push(`<row r="7" ht="28" customHeight="1">${row7Cells.join('')}</row>`);
+    dataStartRow = 8;
+  }
+
+  flatRows.forEach((rowDef, rIdx) => {
+    const rowNum = dataStartRow + rIdx;
+    const isNetPl = rowDef.isNetPl === true;
+    const isGroup = rowDef.isGroup === true;
+    const labelStyle = isNetPl
+      ? TAX_STYLE.TOTAL_TEXT
+      : (isGroup ? TAX_STYLE.GROUP_TEXT : (rIdx % 2 === 0 ? TAX_STYLE.TEXT : TAX_STYLE.TEXT_ZEBRA));
+    const numStyle = isNetPl
+      ? TAX_STYLE.TOTAL_NUM
+      : (isGroup ? TAX_STYLE.GROUP_NUM : (rIdx % 2 === 0 ? TAX_STYLE.NUM : TAX_STYLE.NUM_ZEBRA));
+    const nullStyle = isNetPl
+      ? TAX_STYLE.TOTAL_CENTER
+      : (isGroup ? TAX_STYLE.GROUP_CENTER : (rIdx % 2 === 0 ? TAX_STYLE.CENTER : TAX_STYLE.CENTER_ZEBRA));
+
+    const cells = [buildTaxTextCell(`B${rowNum}`, rowDef.label, labelStyle)];
+
+    if (isCompare) {
+      unitColumns.forEach((u, uIdx) => {
+        const projCol = colIndexToLetter(2 + uIdx * 2);
+        const actCol = colIndexToLetter(2 + uIdx * 2 + 1);
+        const projVal = rowDef.projEntry
+          ? pickUnifiedUnitValue(rowDef.projEntry, u.key, '')
+          : pickUnifiedUnitValue(rowDef.entry, u.key, 'projected');
+        const actVal = rowDef.actEntry
+          ? pickUnifiedUnitValue(rowDef.actEntry, u.key, '')
+          : pickUnifiedUnitValue(rowDef.entry, u.key, 'actual');
+        cells.push(
+          buildUnifiedSummaryCellXml(`${projCol}${rowNum}`, projVal, { numStyle, nullStyle }),
+          buildUnifiedSummaryCellXml(`${actCol}${rowNum}`, actVal, { numStyle, nullStyle })
+        );
+      });
+    } else {
+      unitColumns.forEach((u, uIdx) => {
+        const colLtr = colIndexToLetter(2 + uIdx);
+        let rawVal = pickUnifiedUnitValue(rowDef.entry, u.key, mode);
+        if (rawVal === null) {
+          rawVal = pickUnifiedUnitValue(rowDef.entry, u.key, '');
+        }
+        if (rawVal === null && mode === 'projected' && rowDef.projEntry) {
+          rawVal = pickUnifiedUnitValue(rowDef.projEntry, u.key, '');
+        }
+        if (rawVal === null && mode === 'actual' && rowDef.actEntry) {
+          rawVal = pickUnifiedUnitValue(rowDef.actEntry, u.key, '');
+        }
+        cells.push(buildUnifiedSummaryCellXml(`${colLtr}${rowNum}`, rawVal, { numStyle, nullStyle }));
+      });
+    }
+
+    xmlRows.push(`<row r="${rowNum}" ht="${isGroup ? 24 : 21}" customHeight="1">${cells.join('')}</row>`);
+  });
+
+  const noteRowNum = dataStartRow + flatRows.length + 1;
+  xmlRows.push(`<row r="${noteRowNum - 1}" ht="10" customHeight="1"/>`);
+  xmlRows.push(
+    `<row r="${noteRowNum}" ht="20" customHeight="1">`
+    + buildTaxTextCell(`B${noteRowNum}`, 'Ghi chú: Ô hiển thị "\u2014" nghĩa là chưa có số liệu (null), không tự chuyển thành 0.', TAX_STYLE.NOTE_ITALIC)
+    + `</row>`
+  );
+
+  const colsXmlParts = [
+    '<col min="1" max="1" width="3" customWidth="1"/>',
+    '<col min="2" max="2" width="42" customWidth="1"/>'
+  ];
+  for (let i = 0; i < dataColCount; i += 1) {
+    colsXmlParts.push(`<col min="${3 + i}" max="${3 + i}" width="${isCompare ? 16 : 18}" customWidth="1"/>`);
+  }
+
+  const freezeY = isCompare ? 8 : 7;
+  const mergeXml = `<mergeCells count="${merges.length}">${merges.map((ref) => `<mergeCell ref="${ref}"/>`).join('')}</mergeCells>`;
+
+  const wsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+    + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
+    + `<sheetViews><sheetView tabSelected="1" workbookViewId="0"><pane ySplit="${freezeY}" topLeftCell="A${freezeY + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
+    + `<cols>${colsXmlParts.join('')}</cols>`
+    + `<sheetData>${xmlRows.join('')}</sheetData>`
+    + mergeXml
+    + `</worksheet>`;
+
+  return buildTaxWorkbookZip([{ name: sheetName, xml: wsXml }]);
 }
