@@ -1875,6 +1875,7 @@ function proposalStatusLabel(status) {
     draft: 'Nháp',
     pending_approval: 'Chờ duyệt',
     returned: 'Bị trả lại',
+    pending_transfer: 'Chờ chuyển',
     approved_pending_transfer: 'Chờ chuyển',
     waiting_reconcile: 'Chờ đối soát',
     partial_paid: 'Chi một phần',
@@ -4626,7 +4627,7 @@ export function openPaymentVoucherDetailModal(ctx = {}, voucherOrProposalOrNo = 
 
     const metaGrid = m07El(doc, 'div', 'ops-v65-grid2-meta');
     const cells = [
-      ['Người nhận / Đích chi', record.supplierName || '—', false],
+      ['Người nhận / Đích chi', record.supplierName || record.beneficiaryName || record.recipientName || '—', false],
       ['Nguồn chi', formatM07FundLabel(record.fundAccountGroup), false],
       ['Hạn thanh toán', record.dueAt ? formatDateVi(record.dueAt.slice(0, 10)) : 'Chưa đặt hạn', true],
       ['Nội dung chi', record.content || '—', false]

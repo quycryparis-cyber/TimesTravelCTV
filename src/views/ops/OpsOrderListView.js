@@ -1032,7 +1032,7 @@ function ensureOrderListSummaryBarStyles(doc) {
     '.tt-ol-sum-mob-cell{display:flex;flex-direction:column;gap:2px;min-width:0;padding:4px;}',
     '.tt-ol-sum-mob-cell.is-highlight{background:#E6F4EC;border-radius:10px;padding:5px 8px;}',
     '.tt-ol-sum-mob-k{font-size:11px;font-weight:500;color:#64748B;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
-    '.tt-ol-sum-mob-v{font-size:13.5px;font-weight:800;color:#0F172A;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;}',
+    '.tt-ol-sum-mob-v{font-size:12.5px;letter-spacing:-0.35px;font-weight:800;color:#0F172A;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;}',
     '.tt-ol-sum-mob-cell.is-highlight .tt-ol-sum-mob-k{color:#134E3A;font-weight:600;}',
     '.tt-ol-sum-mob-cell.is-highlight .tt-ol-sum-mob-v{color:#134E3A;}',
     '.tt-ol-sum-mob-v.is-pending{color:#B45309;font-size:12px;font-weight:700;}',

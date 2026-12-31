@@ -10702,14 +10702,69 @@ body.tt-ops-modal-open,
 }
 
 @media (min-width: 1024px) {
-  /* v6.11.65 — Desktop (>= 1024px) compact outer padding & full-width finance hubs (ZERO impact on Mobile <= 767px) */
+  /* v6.11.66 — Desktop (>= 1024px) compact outer padding & full-width finance/dashboard hubs (ZERO impact on Mobile <= 767px) */
   .ops-main:has(.ops-quick-wrap, .ops-detailed-wrap, .ops-detail-wrap),
   #tt-ops-root main.ops-main:has(.ops-quick-wrap, .ops-detailed-wrap, .ops-detail-wrap) {
-    padding: 6px 16px 10px;
+    padding: 4px 16px 6px;
   }
 
-  .ops-view-host:has(.ops-fin-hub-v696, .ops-reconcile-wrap, .ops-fin-wrap, [data-finance-hub-root], .ops-r696-wrap) {
+  .ops-main:has(.ops-fin-hub-v696, .ops-reconcile-wrap, .ops-fin-wrap, [data-finance-hub-root], [data-finance-topbar], [data-ops-payment-hub], .ops-r696-page, .ops-r696-wrap, [data-unified-summary-report]),
+  #tt-ops-root main.ops-main:has(.ops-fin-hub-v696, .ops-reconcile-wrap, .ops-fin-wrap, [data-finance-hub-root], [data-finance-topbar], [data-ops-payment-hub], .ops-r696-page, .ops-r696-wrap, [data-unified-summary-report]) {
+    padding: 8px 16px 14px;
+  }
+
+  .ops-view-host:has(.ops-fin-hub-v696, .ops-reconcile-wrap, .ops-fin-wrap, [data-finance-hub-root], [data-finance-topbar], [data-ops-payment-hub], .ops-r696-page, .ops-r696-wrap, [data-unified-summary-report]) {
     max-width: 1360px;
+  }
+
+  /* Compact Edit Order Desktop (>= 1024px) so 1-service order shows Tổng đơn + QR/VAT/Lịch NCC + Ghi chú kế toán + Lưu thay đổi inside 1366x768 */
+  :where(#tt-ops-root) .ops-detail-wrap .ops-od-v59-cust-card,
+  :where(#tt-ops-root) .ops-detail-wrap .ops-od-v32-svc-card {
+    padding: 7px 14px;
+  }
+
+  :where(#tt-ops-root) .ops-detail-wrap .ops-od-v32-svc-card {
+    gap: 5px;
+  }
+
+  :where(#tt-ops-root) .ops-detail-wrap .ops-input,
+  :where(#tt-ops-root) .ops-detail-wrap .ops-select,
+  :where(#tt-ops-root) .ops-detail-wrap .tt-drp-trigger {
+    height: 32px;
+    min-height: 32px;
+    padding: 3px 10px;
+    line-height: 1.25;
+    box-sizing: border-box;
+  }
+
+  :where(#tt-ops-root) .ops-detail-wrap .ops-od-v32-subtotal-bar {
+    padding: 4px 10px;
+    margin: 2px 0;
+  }
+
+  :where(#tt-ops-root) .ops-detail-wrap .ops-od-v59-fin-card.is-desktop {
+    padding: 7px 14px;
+  }
+
+  :where(#tt-ops-root) .ops-detail-wrap .ops-od-v59-fin-box,
+  :where(#tt-ops-root) .ops-detail-wrap .ops-od-v59-fin-act-btn {
+    min-height: 40px;
+    padding: 4px 10px;
+  }
+
+  :where(#tt-ops-root) .ops-detail-wrap .ops-od-v59-util-strip.is-desktop {
+    padding: 5px 14px;
+  }
+
+  :where(#tt-ops-root) .ops-detail-wrap .ops-od-m01-sticky-bar,
+  :where(#tt-ops-root) .ops-detail-wrap .ops-od-v32-sticky-bar {
+    margin: 4px 0 0;
+    padding: 5px 14px;
+  }
+
+  :where(#tt-ops-root) .ops-detail-wrap .ops-od-v32-sticky-bar .ops-od-v55-save-btn:not(.is-mobile) {
+    min-height: 34px;
+    padding: 6px 18px;
   }
 
   /* 1. Single-row Order Header on Desktop >= 1024px */

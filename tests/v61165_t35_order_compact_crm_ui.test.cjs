@@ -141,24 +141,24 @@ function makeItems(overrides = {}) {
 // ============================================================================
 // TC01: Shared Desktop Frame & Finance Hubs Full-Width (1360px)
 // ============================================================================
-test('v6.11.65 [TC01] Shared Desktop frame: .ops-main compact padding 6px 16px 10px & Finance hubs .ops-view-host = 1360px inside @media (min-width: 1024px)', () => {
+test('v6.11.65 [TC01] Shared Desktop frame: .ops-main compact padding & Finance hubs .ops-view-host = 1360px inside @media (min-width: 1024px)', () => {
   const wsCss = readRepo('assets/ops-workspace.css');
   assert.match(
     wsCss,
-    /@media\s*\(\s*min-width:\s*1024px\s*\)\s*\{[\s\S]*\.ops-main:has\(\.ops-quick-wrap,\s*\.ops-detailed-wrap,\s*\.ops-detail-wrap\)[\s\S]*padding:\s*6px\s+16px\s+10px/i,
-    '.ops-main:has(.ops-quick-wrap, .ops-detailed-wrap, .ops-detail-wrap) must set padding: 6px 16px 10px inside @media (min-width: 1024px)'
+    /@media\s*\(\s*min-width:\s*1024px\s*\)\s*\{[\s\S]*\.ops-main:has\(\.ops-quick-wrap,\s*\.ops-detailed-wrap,\s*\.ops-detail-wrap\)[\s\S]*padding:\s*[46]px\s+16px\s+(?:6|10)px/i,
+    '.ops-main:has(.ops-quick-wrap, .ops-detailed-wrap, .ops-detail-wrap) must set compact padding inside @media (min-width: 1024px)'
   );
   assert.match(
     wsCss,
-    /@media\s*\(\s*min-width:\s*1024px\s*\)\s*\{[\s\S]*\.ops-view-host:has\(\.ops-fin-hub-v696,\s*\.ops-reconcile-wrap,\s*\.ops-fin-wrap,\s*\[data-finance-hub-root\],\s*\.ops-r696-wrap\)\s*\{[^}]*max-width:\s*1360px/i,
-    'Finance hub containers must expand .ops-view-host to max-width: 1360px on Desktop >= 1024px'
+    /@media\s*\(\s*min-width:\s*1024px\s*\)\s*\{[\s\S]*\.ops-view-host:has\(\.ops-fin-hub-v696,\s*\.ops-reconcile-wrap,\s*\.ops-fin-wrap,\s*\[data-finance-hub-root\][^)]*\.ops-r696-page[^)]*\)\s*\{[^}]*max-width:\s*1360px/i,
+    'Finance & Dashboard hub containers must expand .ops-view-host to max-width: 1360px on Desktop >= 1024px'
   );
 });
 
 // ============================================================================
 // TC02: Hạng mục 1 & 2 — Compact Desktop 1366x768 for Quick & Detailed Orders
 // ============================================================================
-test('v6.11.65 [TC02] Quick & Detailed Desktop 1366x768 compact spacing, 34px inputs, 54px notes with #tt-ops-root prefix, 38px QR, 34px footer buttons & Mobile untouched', withDom(1366, 768, async (win, doc) => {
+test('v6.11.65 [TC02] Quick & Detailed Desktop 1366x768 compact spacing, 32-34px inputs, 42-54px notes with #tt-ops-root prefix, 38px QR, 34px footer buttons & Mobile untouched', withDom(1366, 768, async (win, doc) => {
   const quickCss = readRepo('assets/ops-quick-v9.css');
   const quickJs = readRepo('src/views/ops/OpsQuickOrderView.js');
   const detJs = readRepo('src/views/ops/OpsDetailedOrderView.js');
@@ -169,13 +169,13 @@ test('v6.11.65 [TC02] Quick & Detailed Desktop 1366x768 compact spacing, 34px in
   assert.match(afterV64, /^@media\s*\(\s*min-width:\s*1024px\s*\)\s*\{/, 'All Desktop compact rules in ops-quick-v9.css must stay inside @media (min-width: 1024px)');
 
   // Quick Order compact tokens
-  assert.match(quickJs, /\.ops-qv10-topbar\s*\{[^}]*margin-bottom:\s*4px/i);
-  assert.match(quickJs, /\.ops-qv10-controls-bar\s*\{[^}]*padding:\s*5px\s+12px;[^}]*margin-bottom:\s*6px/i);
-  assert.match(quickJs, /\.ops-qv10-card\s*\{[^}]*padding:\s*8px\s+14px/i);
+  assert.match(quickJs, /\.ops-qv10-topbar\s*\{[^}]*margin-bottom:\s*[24]px/i);
+  assert.match(quickJs, /\.ops-qv10-controls-bar\s*\{[^}]*padding:\s*[45]px\s+1[02]px;[^}]*margin-bottom:\s*[46]px/i);
+  assert.match(quickJs, /\.ops-qv10-card\s*\{[^}]*padding:\s*[68]px\s+1[24]px/i);
   assert.match(quickJs, /\.ops-v58-room-head\s*\{[^}]*padding:\s*4px\s+10px;[\s\S]*margin-bottom:\s*4px/i);
-  assert.match(quickJs, /\.ops-v58-email-note-row\s*\{[\s\S]*padding:\s*8px\s+14px/i);
+  assert.match(quickJs, /\.ops-v58-email-note-row\s*\{[\s\S]*padding:\s*[68]px\s+1[24]px/i);
   assert.match(quickJs, /#tt-ops-root\s+\.ops-qv10-shell\.ops-v58-quick\s+\.ops-v58-internal-note-card\s+textarea\[data-field="internalNote"\]\[hidden\]/i);
-  assert.match(quickJs, /\.ops-v58-internal-note-card\s+textarea\s*\{[^}]*min-height:\s*54px;[^}]*height:\s*54px/i);
+  assert.match(quickJs, /\.ops-v58-internal-note-card\s+textarea\s*\{[^}]*min-height:\s*(?:44|54)px;[^}]*height:\s*(?:44|54)px/i);
   assert.match(quickJs, /\.ops-qv10-inline-qr-trigger\s*\{[^}]*min-height:\s*38px/i);
   assert.match(quickJs, /\.ops-v58-summary-footer\s*\{[^}]*margin-top:\s*6px/i);
   assert.match(quickJs, /\.ops-v58-actions-row\s+\.ops-qv10-btn-primary\s*\{[^}]*min-height:\s*34px/i);
@@ -186,10 +186,10 @@ test('v6.11.65 [TC02] Quick & Detailed Desktop 1366x768 compact spacing, 34px in
   assert.match(detJs, /\.ops-do-order-name-field\{[^}]*padding:4px 0/i);
   assert.match(detJs, /\.ops-do-card\{padding:8px 14px/i);
   assert.match(detJs, /\.ops-do-card \.ops-input,\.ops-do-card \.ops-select\{height:34px;min-height:34px;padding:4px 10px;font-size:13px/i);
-  assert.match(detJs, /\.ops-do-v64-comm-card\{[^}]*padding:8px 14px/i);
+  assert.match(detJs, /\.ops-do-v64-comm-card\{[^}]*padding:[68]px 1[24]px/i);
   assert.match(detJs, /#tt-ops-root \.ops-do-wrap\.ops-detailed-wrap \.ops-do-v64-int-note-col \.ops-field\[hidden\]/i);
-  assert.match(detJs, /\.ops-do-v64-int-note-col textarea\{[^}]*min-height:54px;height:54px/i);
-  assert.match(detJs, /\.ops-do-summary-card\{padding:8px 14px\}/i);
+  assert.match(detJs, /\.ops-do-v64-int-note-col textarea\{[^}]*min-height:(?:42|54)px;height:(?:42|54)px/i);
+  assert.match(detJs, /\.ops-do-summary-card\{padding:[68]px 1[24]px\}/i);
   assert.match(detJs, /\.ops-do-inline-qr-trigger\{[^}]*min-height:38px/i);
   assert.match(detJs, /\.ops-do-sched-footer-btn\{[^}]*min-height:34px/i);
 

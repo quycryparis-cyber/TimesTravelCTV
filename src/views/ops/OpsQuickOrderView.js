@@ -1095,15 +1095,16 @@ const V10_STYLE_TEXT = `
   .ops-quick-wrap {
     max-width: 1340px !important;
     width: 100%;
-    padding: 0 0 6px;
+    padding: 0 0 4px;
   }
   .ops-qv10-shell.ops-v58-quick .ops-qv10-topbar {
-    margin-bottom: 4px;
+    margin-bottom: 2px;
   }
   .ops-qv10-shell.ops-v58-quick .ops-qv9-title {
     color: #134E3A;
-    font-size: 22px;
+    font-size: 19px;
     font-weight: 800;
+    line-height: 1.2;
   }
   .ops-qv10-shell.ops-v58-quick > .ops-card {
     background: transparent !important;
@@ -1114,27 +1115,30 @@ const V10_STYLE_TEXT = `
   .ops-qv10-shell.ops-v58-quick .ops-qv10-controls-bar {
     background: #FFFFFF;
     border: 1px solid #E5E4DF;
-    border-radius: 12px;
-    padding: 5px 12px;
-    margin-bottom: 6px;
+    border-radius: 10px;
+    padding: 4px 10px;
+    margin-bottom: 4px;
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
   }
   .ops-qv10-shell.ops-v58-quick .ops-qv10-layout,
   .ops-qv10-shell.ops-v58-quick .ops-v58-services-list {
-    gap: 6px;
+    gap: 5px;
   }
   .ops-qv10-shell.ops-v58-quick .ops-qv10-card {
-    padding: 8px 14px;
-    border-radius: 14px;
+    padding: 6px 12px;
+    border-radius: 12px;
   }
   .ops-qv10-shell.ops-v58-quick .ops-qv10-card-head {
-    margin-bottom: 6px;
+    margin-bottom: 4px;
   }
   .ops-qv10-shell.ops-v58-quick .ops-input,
   .ops-qv10-shell.ops-v58-quick .ops-select,
   .ops-qv10-shell.ops-v58-quick .tt-drp-trigger {
-    height: 34px;
-    min-height: 34px;
+    height: 32px;
+    min-height: 32px;
+    padding: 3px 10px;
+    line-height: 1.25;
+    box-sizing: border-box;
     font-size: 13px;
   }
   .ops-qv10-shell.ops-v58-quick .ops-qv10-tabs {
@@ -1330,12 +1334,12 @@ const V10_STYLE_TEXT = `
     width: 100%;
     display: grid;
     grid-template-columns: minmax(420px, 1.9fr) minmax(240px, 1fr) minmax(240px, 1fr);
-    gap: 12px;
+    gap: 10px;
     align-items: stretch;
     background: #FFFFFF;
     border: 1px solid #E5E4DF;
-    border-radius: 14px;
-    padding: 8px 14px;
+    border-radius: 12px;
+    padding: 6px 12px;
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
     box-sizing: border-box;
   }
@@ -1369,8 +1373,9 @@ const V10_STYLE_TEXT = `
   }
   .ops-qv10-shell.ops-v58-quick .ops-v64-supplier-note-col textarea {
     flex: 1 1 auto;
-    min-height: 54px;
-    height: 54px;
+    min-height: 44px;
+    height: 44px;
+    padding: 5px 10px;
     font-size: 13px;
     border-color: #EED4DC;
     background: #FDFBFC;
@@ -1406,8 +1411,9 @@ const V10_STYLE_TEXT = `
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-internal-note-card textarea {
     flex: 1 1 auto;
-    min-height: 54px;
-    height: 54px;
+    min-height: 44px;
+    height: 44px;
+    padding: 5px 10px;
     font-size: 13px;
     background: #F9FAFB;
     border-color: #E2E5E9;
