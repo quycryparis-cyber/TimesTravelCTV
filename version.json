@@ -1,6 +1,6 @@
 {
-  "version": "6.11.66",
-  "releasedAt": "2026-12-31T10:42:00+07:00",
-  "build": "v6.11.66-pro-1",
-  "notes": "v6.11.66 (Trọn bộ 15 hạng mục phản hồi sáng 31/12/2026 của Chị Linh + 25 ảnh mẫu): (1-3) Nén khoảng trắng dọc Desktop 1366x768 cho Tạo nhanh/Tạo chi tiết/Sửa đơn + sửa cắt tên CTV dài; (4) Sửa z-index & bàn phím Mobile Bình luận danh sách + mở quyền bình luận 0 comment; (5) Gom header Phiếu thu chờ/Phiếu thu/Phiếu chi 3 hàng gọn C01-C03; (6) Báo cáo tổng hợp 1 màn B01-B08 (7 nhóm Lan Anh, Tháng/Quý/Năm, Dự kiến/Thực tế/So sánh 2 cột, Carryover kỳ trước, Hoa hồng 6 trạng thái giữ 5% miễn Tingee, Xuất Excel); (7) Bổ sung 4 loại Thu văn phòng 2 chiều Sheet Đối soát 2027; (8) Tạo đề nghị chi mặc định Chi nội bộ, autocomplete Mã đơn & NCC, sửa lỗi số tiền giả E05; (9) Thanh tổng nổi cuối Danh sách đơn D01-D02 (Desktop 8 số + phân trang thật, Mobile 3 số 0 chữ Trang); (10) Xóa dữ liệu công ty cũ khi đổi VAT Cá nhân & sửa tên Top Sales Nguyễn Thị Ngọc đủ chữ c; (11-12) Hàng Chờ chị duyệt trên Dashboard Founder + modal D05-D06, Chuông Duyệt chi mở thẳng DNC/PC, AGM mở thẳng Chờ chuyển E01-E04 & checkbox Đã gửi ủy nhiệm chi chỉ theo dõi; (13) Tách cứng quyền 2 email Phương Linh (AGM KTTT vs ADOS Sales own-only); (14) Mở Sales tạo khách mới scope self không mở toàn CRM; (15) Xuất Excel VAT Kế toán thuế đủ Dịch vụ/NCC/Hạng phòng/Số phòng + cột Đã thu đối soát ngay cạnh Tổng thu."
+  "version": "6.11.67",
+  "releasedAt": "2026-12-31T11:02:00+07:00",
+  "build": "v6.11.67-pro-1",
+  "notes": "v6.11.67: Khắc phục hoàn toàn lỗi hiển thị (Ngày loại trừ khuyến mãi) khi tra cứu ngày Lễ/Tết trên chương trình có cặp cột GIÁ HỢP ĐỒNG (trừ ngày lễ) + GIÁ LỄ/TẾT (CtvTools.js không còn dùng blackout cấp cột khác để ghi đè đêm đã khớp GIÁ LỄ/TẾT, giữ nguyên 100% bảo vệ blackout khuyến mãi thật) và mở rộng giới hạn colLabel GAS lên 240 ký tự tránh cụt danh sách ngày lễ dài."
 }

@@ -945,7 +945,7 @@ function extractBlackoutWindowsFromText(text, defaultYear = null) {
   return out;
 }
 
-function detectBlackoutNightsForRoomOption(ro, fromDate, toDate, stayEval = null) {
+export function detectBlackoutNightsForRoomOption(ro, fromDate, toDate, stayEval = null) {
   if (Array.isArray(stayEval?.blackoutNights) && stayEval.blackoutNights.length > 0) {
     return stayEval.blackoutNights;
   }
@@ -959,13 +959,26 @@ function detectBlackoutNightsForRoomOption(ro, fromDate, toDate, stayEval = null
   const nights = listStayNightIsos(fromDate, toDate);
   if (!nights.length) return [];
 
-  const blackoutSpans = [];
+  // Nights already matched cleanly by an active rate column (e.g. sibling GIÁ LỄ/TẾT when GIÁ HỢP ĐỒNG says "trừ ngày lễ")
+  // MUST NOT be falsely flagged as blackout by another column's exclusion.
+  const matchedNightSet = new Set(
+    (Array.isArray(stayEval?.nights) ? stayEval.nights : [])
+      .filter((n) => n && n.matched === true && n.date)
+      .map((n) => n.date)
+  );
+  const matchedHolidayNightSet = new Set(
+    (Array.isArray(stayEval?.nights) ? stayEval.nights : [])
+      .filter((n) => n && n.matched === true && n.date && /\b(?:CAC\s*NGAY\s*LE|NGAY\s*LE|LE[\s/&-]*TET|GIA\s*LE|HOLIDAYS?|FESTIVE)\b/.test(normFold(n.colLabel || '')))
+      .map((n) => n.date)
+  );
+
+  const colBlackoutSpans = [];
   for (const r of (ro?.rates || [])) {
     for (const bo of (r?.period?.blackouts || [])) {
-      if (bo?.from && bo?.to) blackoutSpans.push({ from: bo.from, to: bo.to });
+      if (bo?.from && bo?.to) colBlackoutSpans.push({ from: bo.from, to: bo.to });
     }
     if (r?.colLabel) {
-      blackoutSpans.push(...extractBlackoutWindowsFromText(r.colLabel, 2027));
+      colBlackoutSpans.push(...extractBlackoutWindowsFromText(r.colLabel, 2027));
     }
   }
   const progText = [
@@ -973,10 +986,15 @@ function detectBlackoutNightsForRoomOption(ro, fromDate, toDate, stayEval = null
     ...(ro?.prog?.conditions || []).map(lineText),
     ...(ro?.prog?.notes || []).map(lineText)
   ].filter(Boolean).join('\n');
-  blackoutSpans.push(...extractBlackoutWindowsFromText(progText, 2027));
+  const progBlackoutSpans = extractBlackoutWindowsFromText(progText, 2027);
 
-  if (!blackoutSpans.length) return [];
-  return nights.filter((d) => blackoutSpans.some((sp) => d >= sp.from && d <= sp.to));
+  if (!colBlackoutSpans.length && !progBlackoutSpans.length) return [];
+  return nights.filter((d) => {
+    const hitProg = progBlackoutSpans.some((sp) => d >= sp.from && d <= sp.to);
+    if (hitProg && !matchedHolidayNightSet.has(d)) return true;
+    if (matchedNightSet.has(d)) return false;
+    return colBlackoutSpans.some((sp) => d >= sp.from && d <= sp.to);
+  });
 }
 
 /**

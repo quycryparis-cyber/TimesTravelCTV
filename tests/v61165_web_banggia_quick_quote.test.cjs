@@ -880,3 +880,62 @@ test('v6.11.65 [7/7]: sheetMirrorRenderer preserves multi-line banners & never m
   assert.equal(tables[1].isRoomRateTable, false);
   assert.equal(tables[2].rows.length, 2);
 });
+
+test('v6.11.67 [8/8]: CtvTools detectBlackoutNightsForRoomOption does NOT override EXACT sibling GIÁ LỄ/TẾT nights while preserving true program blackouts (Bliss)', async () => {
+  await loadModules();
+  const { detectBlackoutNightsForRoomOption } = await import(pathToFileURL(path.join(ROOT, 'src', 'views', 'CtvTools.js')).href);
+  const contractRo = {
+    program: 'BẢNG GIÁ KHÁCH SẠN — HỢP ĐỒNG WHOLESALE 2027 · FIT ALL MARKETS',
+    room: 'Premier Suite City View (DBL/TWN) · 45 m²',
+    rates: [
+      {
+        amount: 2450000,
+        colLabel: 'GIÁ HỢP ĐỒNG (VND/phòng/đêm) · 01/01–31/12/2027 (trừ ngày lễ)',
+        period: {
+          periods: [{ from: '2027-01-01', to: '2027-12-31', conflict: false }],
+          blackouts: [{ from: '2027-02-05', to: '2027-02-09', conflict: false }]
+        }
+      },
+      {
+        amount: 2900000,
+        colLabel: 'GIÁ LỄ/TẾT (VND/phòng/đêm) · 01/01; 05–09/02; 30/04–01/05; 31/12/2027',
+        period: {
+          periods: [{ from: '2027-02-05', to: '2027-02-09', conflict: false }],
+          blackouts: []
+        }
+      }
+    ]
+  };
+  const exactEval = Pricing.resolveRoomRatesForStay(contractRo.rates, '2027-02-06', '2027-02-08', {
+    programTitle: contractRo.program,
+    stayPeriodText: '01/01–31/12/2027',
+    rooms: 1,
+    adults: 2,
+    children: 0
+  });
+  assert.equal(exactEval.status, 'EXACT');
+  assert.equal(exactEval.baseTotalPerRoom, 5800000);
+  const hitsContract = detectBlackoutNightsForRoomOption(contractRo, '2027-02-06', '2027-02-08', exactEval);
+  assert.deepEqual(hitsContract, [], 'Matched sibling GIÁ LỄ/TẾT nights MUST NOT be flagged as BLACKOUT_DATES');
+
+  // True blackout promo without holiday column MUST still flag BLACKOUT_DATES
+  const blissPromoRo = {
+    program: 'WINTER PROMOTION 2027',
+    prog: { conditions: [{ text: 'Không áp dụng giai đoạn 04/02 - 11/02/2027' }] },
+    rates: [
+      {
+        amount: 2780000,
+        colLabel: '01/01/2027 - 31/03/2027',
+        period: { periods: [{ from: '2027-01-01', to: '2027-03-31', conflict: false }], blackouts: [] }
+      }
+    ]
+  };
+  const hitsBliss = detectBlackoutNightsForRoomOption(blissPromoRo, '2027-02-06', '2027-02-08', {
+    status: 'EXACT',
+    nights: [
+      { date: '2027-02-06', matched: true, colLabel: '01/01/2027 - 31/03/2027' },
+      { date: '2027-02-07', matched: true, colLabel: '01/01/2027 - 31/03/2027' }
+    ]
+  });
+  assert.deepEqual(hitsBliss, ['2027-02-06', '2027-02-07'], 'True program blackout without dedicated GIÁ LỄ/TẾT column MUST stay blocked');
+});
