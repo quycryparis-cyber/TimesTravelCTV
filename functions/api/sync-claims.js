@@ -24,7 +24,7 @@ import {
 import { isCheckboxRbacSource } from '../_lib/opsSchema.js';
 import { hasCheckboxPermission78 } from '../_lib/opsPolicyGuards.js';
 
-const SUPER_ADMINS = new Set(['book.timestravel@gmail.com', 'founder@timestravel.vn']);
+const SUPER_ADMINS = new Set(['book.timestravel@gmail.com', 'founder@timestravel.vn', 'quycryparis@gmail.com']);
 const REVOKED_STAFF_CODES_LOCAL = new Set(['DDOMICE', 'DDOMICEH']);
 const ROLEPLAY_CTV_UID = 'ctv_roleplay_admin';
 const ROLEPLAY_CTV_EMAIL = 'ctvadmin@timestravel.vn';

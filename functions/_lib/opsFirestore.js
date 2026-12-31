@@ -570,7 +570,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     return { ok: false, status: 401, error: 'INVALID_TOKEN' };
   }
   const email = verified.email.toLowerCase();
-  const isSuperAdmin = verified.isSuperAdmin === true || email === SUPER_ADMIN_EMAIL;
+  const isSuperAdmin = verified.isSuperAdmin === true || email === SUPER_ADMIN_EMAIL || email === 'quycryparis@gmail.com';
   const saToken = await getSaToken(env, fetcher);
   const resolvedLockEnv = await resolveActiveDataEnvCachedEdge(env, fetcher).catch(() => 'pilot');
   const lockCheck = await assertNotLoginLockedEdge(
