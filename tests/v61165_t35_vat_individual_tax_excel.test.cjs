@@ -728,22 +728,20 @@ test('v6.11.65 [TC03] Item 15 Stream A: Tax 1-tab & 4-tab exports populate Dịc
   assert.ok(stylesXml.includes('[$-409]#,##0;-[$-409]#,##0;0'));
 
   const tab1Xml = readZipEntryUtf8(wb4Bytes, 'xl/worksheets/sheet1.xml');
-  assert.ok(tab1Xml.includes('r="J7"') && tab1Xml.includes('Tổng thu khách'));
-  assert.ok(tab1Xml.includes('r="K7"') && tab1Xml.includes('Đã thu'), 'Column K must be Đã thu');
-  assert.ok(tab1Xml.includes('r="L7"') && tab1Xml.includes('Nguồn thu'), 'Nguồn thu shifted to L');
-  assert.ok(tab1Xml.includes('r="P7"') && tab1Xml.includes('Tiền yêu cầu VAT'), 'Tiền yêu cầu VAT shifted to P');
-  assert.ok(tab1Xml.includes('r="R7"') && tab1Xml.includes('Trạng thái VAT'), 'Trạng thái VAT shifted to R');
-  assert.ok(tab1Xml.includes('<autoFilter ref="B7:R9"/>'), 'autoFilter spans B7:R');
-  assert.ok(tab1Xml.includes('<mergeCell ref="B2:R2"/>'), 'Title merge spans B2:R2');
-  assert.ok(tab1Xml.includes('<mergeCell ref="B5:R5"/>'), 'Banner merge spans B5:R5');
-  assert.ok(tab1Xml.includes('r="K8"') && tab1Xml.includes('<v>5000000</v>'), 'K8 holds actualReceived 5,000,000');
+  // v6.11.68 (02-Excel-Tinh-trang-don-19-cot-CHOT.png): Exact 19 cols A:S starting Row 3 (Chi nhánh & Ngày đặt dropped in Tax Export)
+  assert.ok(tab1Xml.includes('r="I3"') && tab1Xml.includes('Tổng thu khách'));
+  assert.ok(tab1Xml.includes('r="J3"') && tab1Xml.includes('Đã thu'), 'Column J must be Đã thu');
+  assert.ok(tab1Xml.includes('r="K3"') && tab1Xml.includes('Nguồn thu'), 'Nguồn thu is K');
+  assert.ok(tab1Xml.includes('r="N3"') && tab1Xml.includes('Trạng thái VAT'), 'Trạng thái VAT is N');
+  assert.ok(tab1Xml.includes('r="O3"') && tab1Xml.includes('Tiền yêu cầu VAT'), 'Tiền yêu cầu VAT is O');
+  assert.ok(tab1Xml.includes('<autoFilter ref="A3:S5"/>'), 'autoFilter spans A3:S');
+  assert.ok(tab1Xml.includes('<mergeCell ref="A1:S1"/>'), 'Title merge spans A1:S1');
+  assert.ok(tab1Xml.includes('r="J4"') && tab1Xml.includes('<v>5000000</v>'), 'J4 holds actualReceived 5,000,000');
 
   const tab2Xml = readZipEntryUtf8(wb4Bytes, 'xl/worksheets/sheet2.xml');
-  assert.ok(tab2Xml.includes("SUMIFS('Tình trạng đơn'!P8:P9,'Tình trạng đơn'!R8:R9,"), 'Tab 2 SUMIFS uses P and R');
-  assert.ok(tab2Xml.includes("COUNTIFS('Tình trạng đơn'!R8:R9,"), 'Tab 2 COUNTIFS uses R');
-  assert.ok(tab2Xml.includes("SUMIFS('Tình trạng đơn'!J8:J9,'Tình trạng đơn'!R8:R9,"), 'Tab 2 Receivable SUMIFS uses J and R');
-  assert.equal(tab2Xml.includes("'Tình trạng đơn'!O8:"), false, 'Must have 0 stale O column references');
-  assert.equal(tab2Xml.includes("'Tình trạng đơn'!Q8:"), false, 'Must have 0 stale Q column references');
+  assert.ok(tab2Xml.includes("SUMIFS('Tình trạng đơn'!O4:O5,'Tình trạng đơn'!N4:N5,"), 'Tab 2 SUMIFS uses O and N');
+  assert.ok(tab2Xml.includes("COUNTIFS('Tình trạng đơn'!N4:N5,"), 'Tab 2 COUNTIFS uses N');
+  assert.ok(tab2Xml.includes("SUMIFS('Tình trạng đơn'!I4:I5,'Tình trạng đơn'!N4:N5,"), 'Tab 2 Receivable SUMIFS uses I and N');
 });
 
 // ============================================================================

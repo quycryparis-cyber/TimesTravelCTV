@@ -404,9 +404,10 @@ test('TC03: M35.15 KTTH Mobile 4x2 grid (IMG_08) & Menu ... Hủy đơn <-> Hoà
   );
 
   // IMG_09 Menu on ACTIVE order TIMESBK0127: Yêu cầu xuất VAT, Phiếu thu, Phiếu chi, Tạo QR, Hủy đơn (NO Hoàn hủy)
+  // v6.11.68 Addendum 11:22: menu portals to #tt-ops-root / doc.body so it floats above floating summary bar
   card1.querySelector('.tt-ol-more-btn').click();
   await tick(20);
-  const menuActive = env.host.querySelector('.tt-ol-action-menu.is-ktth-t35[data-menu-order="TIMESBK0127"]');
+  const menuActive = env.doc.querySelector('.tt-ol-action-menu.is-ktth-t35[data-menu-order="TIMESBK0127"]');
   assert.ok(menuActive);
   const activeMenuLabels = Array.from(menuActive.querySelectorAll('.tt-ol-action-item')).map((b) => b.textContent.trim());
   assert.deepEqual(activeMenuLabels, ['Yêu cầu xuất VAT', 'Phiếu thu', 'Phiếu chi', 'Tạo QR', 'Hủy đơn']);
@@ -418,7 +419,7 @@ test('TC03: M35.15 KTTH Mobile 4x2 grid (IMG_08) & Menu ... Hủy đơn <-> Hoà
   assert.equal(card3.querySelector('.tt-ol-src-pill'), null, 'Legacy empty source has no pill on mobile');
   card3.querySelector('.tt-ol-more-btn').click();
   await tick(20);
-  const menuCancelled = env.host.querySelector('.tt-ol-action-menu.is-ktth-t35[data-menu-order="TIMESBK0327"]');
+  const menuCancelled = env.doc.querySelector('.tt-ol-action-menu.is-ktth-t35[data-menu-order="TIMESBK0327"]');
   assert.ok(menuCancelled);
   assert.equal(menuCancelled.querySelector('[data-menu-action="cancel-order"]'), null);
   const uncancelBtn = menuCancelled.querySelector('[data-menu-action="uncancel-order"]');
@@ -486,7 +487,8 @@ test('TC04: M35.17 Sales Approved mode preserves 100% Desktop/Mobile columns, ad
 
   const root = env.host.querySelector('.tt-ol-root');
   assert.equal(root.getAttribute('data-layout-mode'), 'sales_approved');
-  assert.equal(env.host.querySelector('select[data-action="quick-customer-source-filter"]'), null, 'Sales toolbar untouched (no extra quick dropdown)');
+  // v6.11.68 Addendum 11:28 (03-Loc-gon-tat-ca-truong.png): Nguồn khách stays outside in toolbar for ALL roles
+  assert.ok(env.host.querySelector('select[data-action="quick-customer-source-filter"]'), 'Nguồn khách dropdown sits outside filter drawer for all roles');
 
   // Exact 7 preserved Sales columns & widths (256|192|242|184|184|214|44 = 1316px)
   const table = env.host.querySelector('table.tt-ol-table');
@@ -513,23 +515,22 @@ test('TC04: M35.17 Sales Approved mode preserves 100% Desktop/Mobile columns, ad
   assert.equal(mobCard1.querySelector('.tt-ol-ktth-mfin-grid'), null);
   assert.equal(mobCard1.querySelector('.tt-ol-src-pill').textContent.trim(), 'Nguồn công ty');
 
-  // Sales '...' menu on cancelled order has NO Hoàn hủy / Hủy đơn
+  // Sales '...' menu on cancelled order has NO Hoàn hủy / Hủy đơn (portaled to #tt-ops-root / doc)
   const mobCard3 = env.host.querySelector('.tt-ol-card[data-order-code="TIMESBK0327"]');
   mobCard3.querySelector('.tt-ol-more-btn').click();
   await tick(20);
-  const salesMenu3 = env.host.querySelector('.tt-ol-action-menu[data-menu-order="TIMESBK0327"]');
-  assert.equal(salesMenu3?.querySelector('[data-menu-action="uncancel-order"]'), null, 'Sales NEVER sees Hoàn hủy');
-  assert.equal(salesMenu3?.querySelector('[data-menu-action="cancel-order"]'), null, 'Sales NEVER sees direct Hủy đơn');
+  const salesMenu3 = env.doc.querySelector('.tt-ol-action-menu[data-menu-order="TIMESBK0327"]');
+  assert.ok(salesMenu3, 'Sales action menu renders in portal');
+  assert.equal(salesMenu3.querySelector('[data-menu-action="uncancel-order"]'), null, 'Sales NEVER sees Hoàn hủy');
+  assert.equal(salesMenu3.querySelector('[data-menu-action="cancel-order"]'), null, 'Sales NEVER sees direct Hủy đơn');
 
-  // Bộ lọc includes Nguồn khách with Tất cả + 6 canonical sources & filters Sales list cleanly
-  env.host.querySelector('[data-action="toggle-order-filter"]').click();
-  await tick(20);
-  const srcSel = env.host.querySelector('select[data-filter="customerSource"]');
-  assert.ok(srcSel, 'Sales Bộ lọc includes Nguồn khách select');
+  // Addendum 11:28 (03-Loc-gon-tat-ca-truong.png): Nguồn khách sits outside filter drawer with Tất cả + 6 canonical sources & filters Sales list cleanly
+  const srcSel = env.host.querySelector('select[data-action="quick-customer-source-filter"]');
+  assert.ok(srcSel, 'Sales toolbar includes outside Nguồn khách select');
   assert.deepEqual(
     Array.from(srcSel.options).map((o) => [o.value, o.textContent.trim()]),
     [
-      ['', 'Tất cả'],
+      ['', 'Nguồn khách'],
       ['company', 'Nguồn công ty'],
       ['personal', 'Nguồn cá nhân'],
       ['online_web', 'Nguồn online (từ Web)'],
@@ -539,7 +540,7 @@ test('TC04: M35.17 Sales Approved mode preserves 100% Desktop/Mobile columns, ad
     ]
   );
   srcSel.value = 'online_web';
-  env.host.querySelector('[data-action="apply-order-filter"]').click();
+  srcSel.dispatchEvent(new env.win.Event('change', { bubbles: true }));
   await tick(55);
   assert.deepEqual(
     Array.from(env.host.querySelectorAll('table.tt-ol-table tbody tr')).map((r) => r.getAttribute('data-order-code')),

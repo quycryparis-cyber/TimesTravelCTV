@@ -435,15 +435,20 @@ for (const mode of ['quick', 'detailed']) {
       assert.ok(modal, 'In-place modal must mount on same screen');
       assert.equal(modal.getAttribute('role'), 'dialog');
 
-      // Exact 4 required labels with * and 2 optional labels without *
+      // v6.11.68 (01/02-Tao-khach-moi mockup): 4 required * + optional Email/Ngày sinh/Địa chỉ + 4 VAT fields
       const labels = Array.from(modal.querySelectorAll('.ops-cm-label')).map((l) => l.textContent.trim());
       assert.deepEqual(labels, [
         'Loại khách *',
-        'Tên khách *',
-        'Điện thoại *',
         'Nguồn khách *',
+        'Tên khách / đại lý *',
+        'Điện thoại *',
         'Email',
-        'Ngày sinh'
+        'Ngày sinh',
+        'Địa chỉ',
+        'Tên đơn vị',
+        'Mã số thuế',
+        'Địa chỉ hóa đơn',
+        'Email nhận hóa đơn'
       ]);
 
       // Modal Nguồn khách * has placeholder Chọn nguồn khách + exact 6 canonical sources (no Tất cả) and defaults empty '' (never 'company')

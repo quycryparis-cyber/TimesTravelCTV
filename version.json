@@ -1,6 +1,6 @@
 {
-  "version": "6.11.67",
-  "releasedAt": "2026-12-31T11:02:00+07:00",
-  "build": "v6.11.67-pro-1",
-  "notes": "v6.11.67: Khắc phục hoàn toàn lỗi hiển thị (Ngày loại trừ khuyến mãi) khi tra cứu ngày Lễ/Tết trên chương trình có cặp cột GIÁ HỢP ĐỒNG (trừ ngày lễ) + GIÁ LỄ/TẾT (CtvTools.js không còn dùng blackout cấp cột khác để ghi đè đêm đã khớp GIÁ LỄ/TẾT, giữ nguyên 100% bảo vệ blackout khuyến mãi thật) và mở rộng giới hạn colLabel GAS lên 240 ký tự tránh cụt danh sách ngày lễ dài."
+  "version": "6.11.68",
+  "releasedAt": "2026-12-31T12:08:00+07:00",
+  "build": "v6.11.68-pro-1",
+  "notes": "v6.11.68: Khóa chặt Phiếu chi chưa khớp sao kê không cộng Thực chi/Đã chi/Lỗ-Lãi thực tế; sửa modal + Tạo khách mới nổi đúng lớp z-index + mở quyền Live cho Sales/ADOS; tách ADOS yêu cầu VAT đúng luồng; nâng menu ... dòng cuối tự lật lên trên thanh tổng; chuẩn hóa Excel 19 cột A:S (Đơn vị chuyển tiền, chặn xuất đơn hủy, số HĐ, NƯỚC NGOÀI) + lịch sử VAT đại lý; gom gọn bộ lọc 2 hàng không Nâng cao, Nhà cung cấp & toàn bộ Tài chính Desktop 1366x768."
 }
