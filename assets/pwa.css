@@ -32,7 +32,12 @@
 }
 @media (max-width:1023px){
   body:has(#tt-ops-root) .tt-app-version-badge{
-    bottom:calc(66px + env(safe-area-inset-bottom,0px));
+    bottom:calc(2px + env(safe-area-inset-bottom,0px));
+    left:4px;
+    padding:1px 5px;
+    font-size:9px;
+    line-height:1.15;
+    opacity:.72;
   }
 }
 @media print{.tt-app-version-badge{display:none!important}}

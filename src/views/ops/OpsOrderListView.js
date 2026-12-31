@@ -660,8 +660,6 @@ function ensureV6104HeaderStyles(doc) {
     '.tt-ops-ls-wrap .tt-ol-count-pill{display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;background:#E6F4EC;border:1px solid #B8DFCA;color:#134E3A;font-size:12px;font-weight:700;white-space:nowrap;flex-shrink:0;}',
     '.tt-ops-ls-wrap .tt-ol-live-pill-slot{display:inline-flex;align-items:center;flex-shrink:0;}',
     '.tt-ops-ls-wrap .tt-ol-live-pill-slot:empty{display:none;}',
-    '.tt-ops-ls-wrap .tt-ol-tet-greeting-slot{display:inline-flex;align-items:center;min-width:0;}',
-    '.tt-ops-ls-wrap .tt-ol-tet-greeting-slot:empty{display:none;}',
     '.tt-ops-ls-wrap .tt-ol-head-actions{display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:nowrap;}',
     '.tt-ops-ls-wrap .tt-ol-btn-reload{width:36px;min-width:36px;height:36px;min-height:36px;padding:0;border-radius:10px;border:1px solid #D1D5DB;background:#FFFFFF;color:#111827;}',
     '.tt-ops-ls-wrap .tt-ol-btn-reload:hover:not(:disabled){background:#F9FAFB;border-color:#9CA3AF;}',
@@ -1067,8 +1065,8 @@ function ensureOrderListSummaryBarStyles(doc) {
     '.tt-ol-sum-mob-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.08fr) 24px;align-items:center;gap:4px;}',
     '.tt-ol-sum-mob-cell{display:flex;flex-direction:column;gap:2px;min-width:0;padding:4px 3px;}',
     '.tt-ol-sum-mob-cell.is-highlight{background:#E6F4EC;border-radius:10px;padding:4px 6px;}',
-    '.tt-ol-sum-mob-k{font-size:10.5px;font-weight:500;color:#64748B;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
-    '.tt-ol-sum-mob-v{font-size:11.5px;letter-spacing:-0.45px;font-weight:800;color:#0F172A;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;}',
+    '.tt-ol-sum-mob-k{font-size:10.5px;font-weight:500;color:#64748B;white-space:normal;word-break:break-word;overflow-wrap:anywhere;line-height:1.2;}',
+    '.tt-ol-sum-mob-v{font-size:11.5px;letter-spacing:-0.45px;font-weight:800;color:#0F172A;white-space:normal;word-break:break-word;overflow-wrap:anywhere;line-height:1.2;font-variant-numeric:tabular-nums;}',
     '.tt-ol-sum-mob-cell.is-highlight .tt-ol-sum-mob-k{color:#134E3A;font-weight:600;}',
     '.tt-ol-sum-mob-cell.is-highlight .tt-ol-sum-mob-v{color:#134E3A;}',
     '.tt-ol-sum-mob-v.is-pending{color:#B45309;font-size:12px;font-weight:700;}',
@@ -4339,9 +4337,6 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     headCountPillEl.setAttribute('data-ktth-order-count', '0');
   }
   titleRow.appendChild(headCountPillEl);
-  const tetGreetingSlot = el(doc, 'span', 'tt-ol-tet-greeting-slot');
-  tetGreetingSlot.setAttribute('data-tet-greeting-slot', '');
-  titleRow.appendChild(tetGreetingSlot);
   const livePillSlot = el(doc, 'span', 'tt-ol-live-pill-slot');
   livePillSlot.setAttribute('data-ops-live-pill-slot', '1');
   if (typeof ctx.renderLiveStatusPill === 'function') {

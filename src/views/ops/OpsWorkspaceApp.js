@@ -43,7 +43,7 @@ import {
   getOpsTetState,
   toggleTetAnimationPaused,
   toggleTetThemeEnabled,
-  mountTetGreetingSlot,
+  buildTetWelcomeBannerMarkup,
   buildTetCornerBlossomSvg
 } from '../../utils/OpsTetTheme.js';
 
@@ -2481,6 +2481,15 @@ export async function openOpsWorkspace({
   // 3. Main scrollable host
   const mainEl = doc.createElement('main');
   mainEl.className = 'ops-main';
+
+  // M24 (v6.11.78 Rev 1): Dedicated centered serif ruby-red welcome banner right below header & above page title
+  // Shown ONLY on dashboard and orders (incl. Yêu cầu CTV tab); hidden with 0px height on all other routes
+  const tetWelcomeBanner = doc.createElement('div');
+  tetWelcomeBanner.className = 'tt-tet-welcome-banner';
+  tetWelcomeBanner.setAttribute('data-tet-banner', '1');
+  tetWelcomeBanner.innerHTML = buildTetWelcomeBannerMarkup();
+  tetWelcomeBanner.hidden = true;
+
   const viewHost = doc.createElement('div');
   viewHost.className = 'ops-view-host';
 
@@ -2496,7 +2505,7 @@ export async function openOpsWorkspace({
   tetUtilityPauseBtn.textContent = 'Tạm dừng hiệu ứng';
   tetUtilityBar.appendChild(tetUtilityPauseBtn);
 
-  mainEl.append(viewHost, tetUtilityBar);
+  mainEl.append(tetWelcomeBanner, viewHost, tetUtilityBar);
 
   // 4. Primary Mobile Bottom Navigation (5 items standard / 4 for KTTH & KTTT / 3 dedicated for Tax Accountant)
   const bottomNav = doc.createElement('nav');
@@ -2556,62 +2565,16 @@ export async function openOpsWorkspace({
   rootEl.append(topbar, pilotBanner, personaBar, livePillFallbackBar, mainEl, bottomNav, toastStack);
   doc.body.appendChild(rootEl);
 
-  // M24 (v6.11.77): Initialize strictly scoped #tt-ops-root.tt-tet-2027 GPU theme controller
+  // M24 (v6.11.78 Rev 1): Initialize strictly scoped #tt-ops-root.tt-tet-2027 theme & canvas fireworks controller
   let lastTetConfigEnabled = resolveTetThemeConfigEnabled(bootstrapData);
   let tetThemeHandle = initOpsTetTheme(rootEl, { enabled: lastTetConfigEnabled });
-  const mountedTetGreetingHandles = new Map();
-  let tetGreetingSyncing = false;
   let tetMotionMediaCleanup = null;
 
-  function destroyTetGreetingHandles() {
-    for (const h of mountedTetGreetingHandles.values()) {
-      try { h.destroy(); } catch (_) {}
-    }
-    mountedTetGreetingHandles.clear();
-  }
-
-  function syncTetGreetingSlots() {
-    if (isClosed || tetGreetingSyncing) return;
-    tetGreetingSyncing = true;
-    try {
-      for (const [slotEl, h] of mountedTetGreetingHandles.entries()) {
-        if (!viewHost.contains(slotEl)) {
-          try { h.destroy(); } catch (_) {}
-          mountedTetGreetingHandles.delete(slotEl);
-        }
-      }
-
-      const slots = Array.from(viewHost.querySelectorAll('[data-tet-greeting-slot]'));
-      if (slots.length === 0 && currentRoute === 'orders') {
-        const titleRow = viewHost.querySelector('.tt-ol-head .tt-ol-title-row');
-        if (titleRow) {
-          const autoSlot = doc.createElement('span');
-          autoSlot.className = 'tt-tet-greeting-slot';
-          autoSlot.setAttribute('data-tet-greeting-slot', '1');
-          autoSlot.setAttribute('data-tet-auto-slot', '1');
-          const liveSlot = titleRow.querySelector('[data-ops-live-pill-slot="1"]');
-          if (liveSlot && liveSlot.parentNode === titleRow) {
-            titleRow.insertBefore(autoSlot, liveSlot);
-          } else {
-            titleRow.appendChild(autoSlot);
-          }
-          slots.push(autoSlot);
-        }
-      }
-
-      for (const slotEl of slots) {
-        if (topbar.contains(slotEl)) continue;
-        const existing = mountedTetGreetingHandles.get(slotEl);
-        if (!existing || !slotEl.querySelector('[data-tet-greeting-badge]')) {
-          const h = mountTetGreetingSlot(slotEl, { includePauseButton: false });
-          mountedTetGreetingHandles.set(slotEl, h);
-        } else {
-          existing.update();
-        }
-      }
-    } finally {
-      tetGreetingSyncing = false;
-    }
+  function syncTetWelcomeBannerVisibility() {
+    if (isClosed) return;
+    const st = getOpsTetState();
+    const isBannerRoute = currentRoute === 'dashboard' || currentRoute === 'orders';
+    tetWelcomeBanner.hidden = !(st.enabled && isBannerRoute);
   }
 
   function syncTetUiControls() {
@@ -2647,7 +2610,7 @@ export async function openOpsWorkspace({
       manageTetStatusBadge.className = 'ops-manage-tet-status is-on';
     }
 
-    syncTetGreetingSlots();
+    syncTetWelcomeBannerVisibility();
   }
 
   function syncTetThemeConfig() {
@@ -2697,27 +2660,6 @@ export async function openOpsWorkspace({
         tetMotionMq.addListener(onTetMotionChange);
         tetMotionMediaCleanup = () => tetMotionMq.removeListener(onTetMotionChange);
       }
-    }
-  } catch (_) {}
-
-  let tetSlotObserver = null;
-  try {
-    if (typeof globalThis.MutationObserver === 'function') {
-      tetSlotObserver = new globalThis.MutationObserver(() => {
-        if (isClosed || tetGreetingSyncing) return;
-        const slots = viewHost.querySelectorAll('[data-tet-greeting-slot]');
-        if (slots.length > 0) {
-          for (const s of slots) {
-            if (!s.querySelector('[data-tet-greeting-badge]')) {
-              syncTetGreetingSlots();
-              return;
-            }
-          }
-        } else if (currentRoute === 'orders' && viewHost.querySelector('.tt-ol-head .tt-ol-title-row')) {
-          syncTetGreetingSlots();
-        }
-      });
-      tetSlotObserver.observe(viewHost, { childList: true, subtree: true });
     }
   } catch (_) {}
 
@@ -4593,6 +4535,7 @@ export async function openOpsWorkspace({
     syncBackButtonState();
     ensureBottomNavIntegrity();
     updateActiveNav(currentRoute);
+    syncTetWelcomeBannerVisibility();
 
     if (currentRoute === 'finance') {
       const isTaxNav = isTaxAccountantShellActor(effectiveActor);
@@ -4635,6 +4578,7 @@ export async function openOpsWorkspace({
         }
         currentRoute = 'invoices';
         updateActiveNav('invoices');
+        syncTetWelcomeBannerVisibility();
       } else if (isPaymentUncDefault && !currentRouteParams.subTab && !currentRouteParams.section) {
         currentRouteParams = { ...currentRouteParams, section: 'payment', subTab: 'pending_transfer' };
       }
@@ -4982,7 +4926,7 @@ export async function openOpsWorkspace({
       currentCleanup = cleanupFn;
       ensureBottomNavIntegrity();
       syncLiveStatusPill();
-      syncTetGreetingSlots();
+      syncTetWelcomeBannerVisibility();
 
       const targetScroll = navOpts?.isBack && Number.isFinite(Number(navOpts.restoreScrollTop))
         ? Math.max(0, Number(navOpts.restoreScrollTop))
@@ -5102,15 +5046,10 @@ export async function openOpsWorkspace({
       }
     } catch (_) {}
     runCleanup();
-    if (tetSlotObserver) {
-      try { tetSlotObserver.disconnect(); } catch (_) {}
-      tetSlotObserver = null;
-    }
     if (typeof tetMotionMediaCleanup === 'function') {
       try { tetMotionMediaCleanup(); } catch (_) {}
       tetMotionMediaCleanup = null;
     }
-    destroyTetGreetingHandles();
     if (tetThemeHandle && typeof tetThemeHandle.destroy === 'function') {
       try { tetThemeHandle.destroy(); } catch (_) {}
       tetThemeHandle = null;
@@ -5191,8 +5130,7 @@ export async function openOpsWorkspace({
     syncLiveStatusPill: () => syncLiveStatusPill(),
     getTetThemeState: () => getOpsTetState(),
     toggleTetAnimationPaused: (forceState) => handleToggleTetPaused(forceState),
-    toggleTetThemeEnabled: (forceState) => handleToggleTetEnabled(forceState),
-    syncTetGreetingSlots: () => syncTetGreetingSlots()
+    toggleTetThemeEnabled: (forceState) => handleToggleTetEnabled(forceState)
   };
 
   updateHeaderAndBanner();
