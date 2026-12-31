@@ -1225,15 +1225,25 @@ export function resolveV696DashboardRoleKey(actor = {}, serverRoleKey = '') {
   if (persona === 'manager') return V696_DASHBOARD_ROLES.MANAGER;
   if (persona === 'founder' || persona === 'ceo') return V696_DASHBOARD_ROLES.FOUNDER;
 
-  const explicitSub = String(a.accountingSubrole || '').trim().toLowerCase();
-  if (explicitSub === 'accountant_tax') return V696_DASHBOARD_ROLES.ACCOUNTANT_TAX;
-  if (explicitSub === 'accountant_payment') return V696_DASHBOARD_ROLES.ACCOUNTANT_PAYMENT;
-  if (explicitSub === 'accountant_general') return V696_DASHBOARD_ROLES.ACCOUNTANT_GENERAL;
-
   const role = String(a.staffRole || a.role || a.opsRole || '').trim().toLowerCase();
   const staffId = String(a.staffId || '').trim().toUpperCase();
   const email = String(a.email || '').trim().toLowerCase();
   const perms = a.permissions && typeof a.permissions === 'object' ? a.permissions : {};
+
+  // Item 8 (v6.11.68): ADOS (ados@timestravel.vn) ALWAYS gets SALES dashboard (never ACCOUNTANT_PAYMENT)
+  if (!persona && email === 'ados@timestravel.vn') {
+    return V696_DASHBOARD_ROLES.SALES;
+  }
+
+  // Item 6 (v6.11.68): AGM (agm.timestravel@gmail.com / role=agm) ALWAYS gets ACCOUNTANT_PAYMENT dashboard directly
+  if (!persona && (email === 'agm.timestravel@gmail.com' || role === 'agm')) {
+    return V696_DASHBOARD_ROLES.ACCOUNTANT_PAYMENT;
+  }
+
+  const explicitSub = String(a.accountingSubrole || '').trim().toLowerCase();
+  if (explicitSub === 'accountant_tax') return V696_DASHBOARD_ROLES.ACCOUNTANT_TAX;
+  if (explicitSub === 'accountant_payment') return V696_DASHBOARD_ROLES.ACCOUNTANT_PAYMENT;
+  if (explicitSub === 'accountant_general') return V696_DASHBOARD_ROLES.ACCOUNTANT_GENERAL;
 
   // T29-M02: Verified CEO Phạm Quang Huy (NV002) renders exact Founder dashboard layout
   if (
@@ -1263,6 +1273,7 @@ export function resolveV696DashboardRoleKey(actor = {}, serverRoleKey = '') {
     || role === 'accountant_payment'
     || role === 'ops_payment_only'
     || role === 'payment_accountant'
+    || role === 'agm'
     || perms.ops_payment_only === true
     || perms.col_BL === true
     || perms.payment_only === true
@@ -1277,7 +1288,7 @@ export function resolveV696DashboardRoleKey(actor = {}, serverRoleKey = '') {
   ) {
     return V696_DASHBOARD_ROLES.ACCOUNTANT_GENERAL;
   }
-  if (a.isManager === true || ['manager', 'ops_manager', 'admin', 'agm'].includes(role)) {
+  if (a.isManager === true || ['manager', 'ops_manager', 'admin'].includes(role)) {
     return V696_DASHBOARD_ROLES.MANAGER;
   }
   const srv = String(serverRoleKey || '').trim().toLowerCase();

@@ -742,6 +742,12 @@ export const PILOT_PERSONA_SPECS = Object.freeze([
   { value: 'ctv', label: 'CTV', testRoleKey: 'ctv', staffId: '' }
 ]);
 
+export function isAdosSalesActorUi(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  const email = String(actor.email || '').trim().toLowerCase();
+  return email === 'ados@timestravel.vn';
+}
+
 export function resolveUiAccountingSubrole(actor) {
   if (!actor || typeof actor !== 'object') return '';
   const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
@@ -749,6 +755,14 @@ export function resolveUiAccountingSubrole(actor) {
   if (persona === 'accountant_payment') return 'accountant_payment';
   if (persona === 'accountant') return 'accountant_general';
   if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return '';
+  // Item 8 (v6.11.68): ADOS (ados@timestravel.vn) is NEVER classified as payment/tax/general accountant
+  if (!persona && isAdosSalesActorUi(actor)) return '';
+
+  const email = String(actor.email || '').trim().toLowerCase();
+  const roleEarly = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (!persona && (email === 'agm.timestravel@gmail.com' || roleEarly === 'agm')) {
+    return 'accountant_payment';
+  }
 
   // 76-col checkbox RBAC drives accounting subrole strictly from Sheet capability flags (0 staffId hardcode)
   if (!persona && isCheckboxRbacSourceUi(actor.rbacSource)) {
@@ -760,7 +774,7 @@ export function resolveUiAccountingSubrole(actor) {
     );
     if (isGen) return 'accountant_general';
     if (actor.canManageVatInvoice === true && actor.canCreateEditOrder !== true) return 'accountant_tax';
-    if (actor.canManagePaymentUnc === true) return 'accountant_payment';
+    if (actor.canManagePaymentUnc === true && !isAdosSalesActorUi(actor)) return 'accountant_payment';
     return '';
   }
 
@@ -776,14 +790,18 @@ export function resolveUiAccountingSubrole(actor) {
     return 'accountant_tax';
   }
   if (
-    actor.isPaymentAccountant === true
-    || actor.canManagePaymentUnc === true
-    || role === 'accountant_payment'
-    || role === 'ops_payment_only'
-    || role === 'payment_accountant'
-    || perms.ops_payment_only === true
-    || perms.col_BL === true
-    || perms.payment_only === true
+    !isAdosSalesActorUi(actor)
+    && (
+      actor.isPaymentAccountant === true
+      || actor.canManagePaymentUnc === true
+      || role === 'accountant_payment'
+      || role === 'ops_payment_only'
+      || role === 'payment_accountant'
+      || role === 'agm'
+      || perms.ops_payment_only === true
+      || perms.col_BL === true
+      || perms.payment_only === true
+    )
   ) {
     return 'accountant_payment';
   }
@@ -948,7 +966,7 @@ export function resolveFinanceDeepLink(route, routeParams = {}) {
   const sec = String(p.section || '').trim().toLowerCase();
 
   if (r === 'invoices' || r === 'vat') {
-    if (p.standalone === true) {
+    if (p.standalone === true || p.mode === 'sales_form' || p.forceSalesForm === true) {
       return { kind: 'standalone_subview', subTab: 'invoices', params: { ...p } };
     }
     return {
@@ -1627,13 +1645,17 @@ function normalizeNotificationList(raw) {
   return { items, unreadCount };
 }
 
-function getOpsNotificationTagMeta(kind) {
+export function getOpsNotificationTagMeta(kind) {
   const k = String(kind || 'comment').trim().toLowerCase();
+  if (k === 'disbursement_proposal_submitted') {
+    return { label: 'Đề nghị chi', cls: ' is-disbursement' };
+  }
+  if (k === 'disbursement_pc_issued') {
+    return { label: 'Phiếu chi chờ chuyển', cls: ' is-disbursement' };
+  }
   if (
-    k === 'disbursement_proposal_submitted'
-    || k === 'disbursement_proposal_approved'
+    k === 'disbursement_proposal_approved'
     || k === 'disbursement_proposal_returned'
-    || k === 'disbursement_pc_issued'
     || k.startsWith('disbursement_')
   ) {
     return { label: 'Duyệt chi', cls: ' is-disbursement' };
@@ -2559,28 +2581,40 @@ export async function openOpsWorkspace({
         return;
       }
       if (kindLower === 'disbursement_pc_issued' || kindLower === 'disbursement_proposal_approved') {
-        import('./OpsOutsideVoucherModal.js').then((mod) => {
-          if (typeof mod?.openPaymentVoucherDetailModal === 'function') {
-            mod.openPaymentVoucherDetailModal(modalCtx, {
-              voucherNo,
-              linkedPcVoucherNo: voucherNo,
-              proposalNo,
-              dncNo: proposalNo,
-              orderCode: item.orderCode || '',
-              amountVnd: item.amountVnd || 0,
-              transferCopyText: item.transferCopyText || '',
-              approvedByName: item.authorName || 'Founder',
-              status: 'approved_pending_transfer'
-            }, {
-              fromNotification: true,
-              onUpdated: () => {
-                if (typeof win?.dispatchEvent === 'function') {
-                  win.dispatchEvent(new win.CustomEvent('tt-ops-disbursement-updated', { detail: { proposalNo, voucherNo } }));
+        const navPromise = navigate('finance', {
+          section: 'payment',
+          subTab: 'pending_transfer',
+          voucherNo,
+          pcNo: voucherNo,
+          proposalNo,
+          autoOpenPcModal: false
+        });
+        Promise.resolve(navPromise).catch(() => {}).finally(() => {
+          if (isClosed) return;
+          import('./OpsOutsideVoucherModal.js').then((mod) => {
+            if (isClosed) return;
+            if (typeof mod?.openPaymentVoucherDetailModal === 'function') {
+              mod.openPaymentVoucherDetailModal(modalCtx, {
+                voucherNo,
+                linkedPcVoucherNo: voucherNo,
+                proposalNo,
+                dncNo: proposalNo,
+                orderCode: item.orderCode || '',
+                amountVnd: item.amountVnd || 0,
+                transferCopyText: item.transferCopyText || '',
+                approvedByName: item.authorName || 'Founder',
+                status: 'approved_pending_transfer'
+              }, {
+                fromNotification: true,
+                onUpdated: () => {
+                  if (typeof win?.dispatchEvent === 'function') {
+                    win.dispatchEvent(new win.CustomEvent('tt-ops-disbursement-updated', { detail: { proposalNo, voucherNo } }));
+                  }
                 }
-              }
-            });
-          }
-        }).catch(() => {});
+              });
+            }
+          }).catch(() => {});
+        });
         return;
       }
       navigate('finance', {
@@ -3594,16 +3628,15 @@ export async function openOpsWorkspace({
       refreshOpsNotifications();
       refreshUnifiedCtvReqBadge();
       const accSub = resolveUiAccountingSubrole(effectiveActor);
-      const isPaymentOnlyLanding = (accSub === 'accountant_payment' || effectiveActor?.canManagePaymentUnc === true)
+      const isPaymentOnlyLanding = !isAdosSalesActorUi(effectiveActor)
+        && (accSub === 'accountant_payment' || effectiveActor?.canManagePaymentUnc === true)
         && effectiveActor?.canCreateEditOrder !== true
         && effectiveActor?.canCreateReceiptVoucher !== true;
-      const fallbackRoute = accSub === 'accountant_tax'
-        ? 'invoices'
-        : (isPaymentOnlyLanding ? 'finance' : 'dashboard');
+      const fallbackRoute = accSub === 'accountant_tax' ? 'invoices' : 'dashboard';
       const targetRoute = canAccessOpsRoute(currentRoute, effectiveActor, bootstrapData?.config) ? currentRoute : fallbackRoute;
       await navigate(
         targetRoute,
-        isPaymentOnlyLanding && targetRoute === 'finance' ? { subTab: 'vouchers' } : {},
+        isPaymentOnlyLanding && targetRoute === 'finance' ? { section: 'payment', subTab: 'pending_transfer' } : {},
         { replaceHistory: true }
       );
     } catch (err) {
@@ -4217,7 +4250,10 @@ export async function openOpsWorkspace({
       const accSub = resolveUiAccountingSubrole(effectiveActor);
       const reqSub = String(currentRouteParams.subTab || '').trim().toLowerCase();
       const reqSec = String(currentRouteParams.section || '').trim().toLowerCase();
-      const isPaymentUncDefault = (accSub === 'accountant_payment' || effectiveActor?.canManagePaymentUnc === true)
+      const isAgmActor = String(effectiveActor?.email || '').trim().toLowerCase() === 'agm.timestravel@gmail.com'
+        || String(effectiveActor?.staffRole || effectiveActor?.role || '').trim().toLowerCase() === 'agm';
+      const isPaymentUncDefault = !isAdosSalesActorUi(effectiveActor)
+        && (accSub === 'accountant_payment' || effectiveActor?.canManagePaymentUnc === true || isAgmActor)
         && effectiveActor?.canCreateReceiptVoucher !== true
         && effectiveActor?.canCollectReconcile !== true;
       if (isTaxNav) {
@@ -4251,7 +4287,7 @@ export async function openOpsWorkspace({
         currentRoute = 'invoices';
         updateActiveNav('invoices');
       } else if (isPaymentUncDefault && !currentRouteParams.subTab && !currentRouteParams.section) {
-        currentRouteParams = { ...currentRouteParams, section: 'vouchers', subTab: 'vouchers' };
+        currentRouteParams = { ...currentRouteParams, section: 'payment', subTab: 'pending_transfer' };
       }
     }
 
@@ -4428,7 +4464,16 @@ export async function openOpsWorkspace({
         const mod = await import('./OpsSuppliersView.js');
         if (seq !== routeSeq || isClosed) return;
         maybeCleanup = await mod.renderOpsSuppliersView(viewHost, ctx, { ...currentRouteParams });
-      } else if ((currentRoute === 'invoices' || currentRoute === 'vat') && isTaxAccountantShellActor(effectiveActor)) {
+      } else if (
+        (currentRoute === 'invoices' || currentRoute === 'vat')
+        && (
+          isTaxAccountantShellActor(effectiveActor)
+          || isAdosSalesActorUi(effectiveActor)
+          || currentRouteParams?.mode === 'sales_form'
+          || currentRouteParams?.forceSalesForm === true
+          || currentRouteParams?.standalone === true
+        )
+      ) {
         const mod = await import('./OpsInvoiceView.js');
         if (seq !== routeSeq || isClosed) return;
         maybeCleanup = await mod.renderOpsInvoiceView(viewHost, ctx, { ...currentRouteParams });
@@ -4924,6 +4969,16 @@ export async function openOpsWorkspace({
             ? hashTarget
             : initialRoute;
           await navigate(resolvedInitialRoute, params);
+          if (!isClosed && params?.openDisbursementModal === 'approval' && params?.proposalNo) {
+            routeNotificationDeepLink({
+              kind: 'disbursement_proposal_submitted',
+              proposalNo: params.proposalNo,
+              orderCode: params.orderCode || '',
+              amountVnd: params.amountVnd || 0,
+              authorName: params.authorName || '',
+              createdAt: params.createdAt || ''
+            });
+          }
         }
       }
     }

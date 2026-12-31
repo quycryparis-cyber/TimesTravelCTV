@@ -3428,7 +3428,7 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
     });
     pcCard.appendChild(copyBtn);
 
-    // Right Card: Theo dõi thanh toán (IMG_07/08)
+    // Right Card: Theo dõi thanh toán (IMG_07/08) + tracking-only checkbox "Đã gửi UNC" (Item 6 v6.11.68)
     const trackCard = m07El(doc, 'section', 'ops-m07-card');
     trackCard.setAttribute('data-dnc-payment-tracking', 'true');
     trackCard.appendChild(m07El(doc, 'h2', 'ops-m07-card-title', 'Theo dõi thanh toán'));
@@ -3440,6 +3440,46 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
     );
     tkv.appendChild(trRow);
     trackCard.appendChild(tkv);
+
+    const mau3UncWrap = m07El(doc, 'label', 'ops-v65-unc-card');
+    mau3UncWrap.setAttribute('data-mau3-unc-checkbox-wrap', 'true');
+    const mau3UncChk = doc.createElement('input');
+    mau3UncChk.type = 'checkbox';
+    mau3UncChk.checked = Boolean(active.uncSent === true);
+    mau3UncChk.disabled = isReadOnlyPilot || active.status === 'paid';
+    mau3UncChk.setAttribute('data-action', 'mau3-pc-toggle-unc');
+    mau3UncChk.setAttribute('data-pc-voucher-no', pcCode);
+    mau3UncChk.addEventListener('change', async () => {
+      const desired = Boolean(mau3UncChk.checked);
+      if (!client || typeof client.togglePcUncSent !== 'function') {
+        mau3UncChk.checked = !desired;
+        toast('Chưa kết nối API lưu trạng thái Đã gửi UNC.', 'warn');
+        return;
+      }
+      mau3UncChk.disabled = true;
+      try {
+        const res = await client.togglePcUncSent({
+          voucherNo: pcCode,
+          proposalNo: active.dncNo,
+          uncSent: desired
+        });
+        active.uncSent = Boolean(res?.uncSent ?? desired);
+        toast(
+          active.uncSent
+            ? `Đã đánh dấu theo dõi Đã gửi UNC cho ${pcCode} (vẫn Chờ chuyển cho tới khi sao kê khớp).`
+            : `Đã bỏ đánh dấu theo dõi Đã gửi UNC cho ${pcCode}.`,
+          'success'
+        );
+        render();
+      } catch (err) {
+        mau3UncChk.checked = !desired;
+        toast(err?.message || 'Không thể cập nhật trạng thái Đã gửi UNC.', 'error');
+        render();
+      }
+    });
+    mau3UncWrap.append(mau3UncChk, m07El(doc, 'span', 'ops-v65-unc-label', 'Đã gửi UNC (chỉ theo dõi)'));
+    trackCard.appendChild(mau3UncWrap);
+
     trackCard.appendChild(m07El(
       doc,
       'div',
@@ -4508,13 +4548,27 @@ export function openPaymentVoucherDetailModal(ctx = {}, voucherOrProposalOrNo = 
     ? String(voucherOrProposalOrNo.proposalNo || voucherOrProposalOrNo.dncNo || voucherOrProposalOrNo.proposalId || '').trim().toUpperCase()
     : (/^DNC/i.test(String(voucherOrProposalOrNo || '').trim()) ? String(voucherOrProposalOrNo).trim().toUpperCase() : '');
 
+  const rawSupplierName = isObj
+    ? String(voucherOrProposalOrNo.supplierName || voucherOrProposalOrNo.supplierShortName || voucherOrProposalOrNo.beneficiaryName || voucherOrProposalOrNo.recipientName || '').trim()
+    : '';
+  const rawContent = isObj
+    ? String(voucherOrProposalOrNo.content || voucherOrProposalOrNo.reason || voucherOrProposalOrNo.description || '').trim()
+    : '';
+  const hasRawUncSent = isObj && typeof voucherOrProposalOrNo.uncSent === 'boolean';
+
   let record = isObj ? normalizeProposalRecord({
     ...voucherOrProposalOrNo,
     linkedPcVoucherNo: targetPcNo || voucherOrProposalOrNo.linkedPcVoucherNo || voucherOrProposalOrNo.voucherNo || '',
     proposalNo: targetDncNo || voucherOrProposalOrNo.proposalNo || voucherOrProposalOrNo.dncNo || ''
   }) : null;
   let closed = false;
-  let loading = Boolean(!record || (!record.amountVnd && !record.supplierName && (targetPcNo || targetDncNo)));
+  let loading = Boolean(
+    !record
+    || (
+      (targetPcNo || targetDncNo)
+      && (!rawSupplierName || !rawContent || !hasRawUncSent || !record.supplierName || !record.content || typeof record.uncSent !== 'boolean')
+    )
+  );
   let togglingUnc = false;
   let uncError = '';
   let copiedWhich = '';
