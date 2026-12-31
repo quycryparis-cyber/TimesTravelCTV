@@ -25,6 +25,7 @@ import {mountDateRangePicker,diffCalendarNights} from '../src/utils/DateRangePic
 import {formatVndDot,MARKUP_PRESETS_ROOM,mountCurrencyMarkupInput} from '../src/utils/CurrencyMarkupInput.js';
 import {collectDesignFontTokens,ensureFontsLoaded} from '../src/utils/FontRegistry.js';
 import {parseChildAgesAndBirthdates,CHILD_AGE_INPUT_PLACEHOLDER,CHILD_AGE_INPUT_HINT} from '../src/utils/ChildAgeBirthdateParser.js';
+import {initCtvTetTheme,syncCtvTetConfig,isCtvTetThemeActive} from '../src/utils/CtvTetTheme.js';
 
 const __bootDeepLink=parseDeepLinkHash(location.hash);
 if(__bootDeepLink)savePendingDeepLink(__bootDeepLink);
@@ -721,6 +722,7 @@ const localIsoDate=(offsetDays=0)=>{
 function syncDateLabels(){}
 function applyDesignHeader(){
  const d=siteContent?.design||{};
+ if(!isKlvEntryMode())syncCtvTetConfig(d);
  ensureFontsLoaded(collectDesignFontTokens(d),document);
  mountCompiledLayerCss(d.layerOverrides||{});
  const th={...DEFAULT_THEME,...(d.theme||{})};
@@ -730,7 +732,10 @@ function applyDesignHeader(){
  if(/^#[0-9a-f]{6}$/i.test(th.copperAccent||''))rootStyle.setProperty('--tt-copper',th.copperAccent);
  if(/^#[0-9a-f]{6}$/i.test(th.ctaBg||''))rootStyle.setProperty('--tt-cta',th.ctaBg);
  const metaTheme=document.querySelector('meta[name="theme-color"]');
- if(metaTheme&&/^#[0-9a-f]{6}$/i.test(th.bannerBg||''))metaTheme.setAttribute('content',th.bannerBg);
+ if(metaTheme){
+  if(isCtvTetThemeActive())metaTheme.setAttribute('content','#7D142C');
+  else if(/^#[0-9a-f]{6}$/i.test(th.bannerBg||''))metaTheme.setAttribute('content',th.bannerBg);
+ }
  const wm=$('tt-brand-wordmark');
  if(wm&&th.brandWordmark){
   const clean=String(th.brandWordmark).trim();
@@ -5006,7 +5011,17 @@ if(typeof window!=='undefined'){
   loadDetail:id=>(typeof source?.detail==='function'?source.detail(id):null)
  };
 }
-if(!isKlvEntryMode())start();
+if(!isKlvEntryMode()){
+ initCtvTetTheme({
+  config:siteContent?.design||{},
+  onChange:(_st,reason)=>{
+   if(reason==='toggle-enabled'||reason==='config-sync'){
+    benchmarkHub?.refreshTetSlide?.();
+   }
+  }
+ });
+ start();
+}
 import('./pilot5.js?v=v3.3').then(m=>m.initP5({readGuest:()=>mode==='live'&&!stale?source?.code:null,priceStatus:()=>mode==='live'&&!stale?'Đang đọc được nguồn giá đã duyệt trong phiên này.':'Không có nguồn giá đã xác minh cho phiên này.',onDraft:async d=>{
  if(d.hotelPublicId&&list.some(x=>x.id===d.hotelPublicId))go('stay',d.hotelPublicId);
  else go('stay');

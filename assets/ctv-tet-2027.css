@@ -1,0 +1,416 @@
+/* Times Travel CTV — Tết Đinh Mùi 2027 Theme Stylesheet (Section IV / M37.01–M37.04)
+ * Strictly scoped to `body.tt-ctv-tet-2027` — ZERO rules apply when default-OFF on Live!
+ * NEVER touches KLV workspace or `catalog.html`.
+ * Matches Founder's 2 approved reference images:
+ *   - Desktop (1366x768): Tet-2027-Banner-Chot-Desktop-Mai-Hai-Goc.png (2-corner apricot blossoms)
+ *   - Mobile (390x844): IMG_4810.jpg (right-only diagonal apricot blossom tucked between logo & bell/Menu)
+ * Hygiene: Zero Unicode Emoji, Zero external CDN.
+ */
+
+/* ============================================================================
+ * 1. M37.03 Warm Champagne Page Backdrop (while keeping all cards/inputs crisp #FFFFFF)
+ * ============================================================================ */
+body.tt-ctv-tet-2027,
+body.tt-ctv-tet-2027.prompt4,
+body.tt-ctv-tet-2027.tt-quiet-luxury {
+  --tt-ctv-tet-ruby-deep: #7D142C;
+  --tt-ctv-tet-ruby-mid: #9B1C36;
+  --tt-ctv-tet-gold: #D4AF37;
+  --tt-ctv-tet-gold-soft: #E8C97A;
+  --tt-ctv-tet-champagne: #FBF4E4;
+  background: #FBF4E4 !important;
+}
+
+body.tt-ctv-tet-2027 main.wrap {
+  position: relative;
+  z-index: 2;
+}
+
+/* Keep navigation, search, cards, hotel badges, and Stop Sales crisp white/high-contrast */
+body.tt-ctv-tet-2027 .p4nav,
+body.tt-ctv-tet-2027 .tt-left-card,
+body.tt-ctv-tet-2027 .tt-deal-card,
+body.tt-ctv-tet-2027 .tt-hot-section,
+body.tt-ctv-tet-2027 .tt-home-banners,
+body.tt-ctv-tet-2027 .p4block {
+  background-color: #FFFFFF;
+}
+
+body.tt-ctv-tet-2027 .tt-stop-strip,
+body.tt-ctv-tet-2027 .tt-ss-banner {
+  background-color: #FFFDFB;
+  border-color: rgba(155, 28, 54, 0.22);
+  border-left-color: #9B1C36;
+}
+
+/* ============================================================================
+ * 2. M37.01 / M37.02 Ruby / Wine-Red Header (#7D142C -> #9B1C36) + Golden Bottom Border (#D4AF37)
+ *    Logo, slogan, BẢNG GIÁ CTV TIMES TRAVEL, and all buttons stay 100% untouched & readable
+ * ============================================================================ */
+body.tt-ctv-tet-2027 .mast.tt-mast-ql,
+body.tt-ctv-tet-2027.tt-quiet-luxury .mast.tt-mast-ql {
+  position: sticky;
+  background: linear-gradient(100deg, #6E1025 0%, #7D142C 26%, #9B1C36 58%, #85162F 84%, #6D0F24 100%) !important;
+  border-top: 0 !important;
+  border-bottom: 1.5px solid #D4AF37 !important;
+  box-shadow: 0 4px 16px rgba(109, 15, 36, 0.22);
+  color: #FFF9EE;
+}
+
+body.tt-ctv-tet-2027 .mast.tt-mast-ql .wrap.mast-inner {
+  position: relative;
+  z-index: 2;
+}
+
+body.tt-ctv-tet-2027 .mast.tt-mast-ql .tt-wordmark-light span {
+  color: #F4C860;
+}
+
+body.tt-ctv-tet-2027 .mast.tt-mast-ql .tt-wordmark-slogan {
+  color: rgba(255, 245, 224, 0.86);
+}
+
+body.tt-ctv-tet-2027 .mast.tt-mast-ql .tt-brand-meta-ql {
+  border-left-color: rgba(244, 200, 96, 0.36);
+}
+
+body.tt-ctv-tet-2027 .mast.tt-mast-ql .tt-hdr-chip,
+body.tt-ctv-tet-2027 .mast.tt-mast-ql .tt-icon-btn {
+  background: rgba(255, 248, 232, 0.12) !important;
+  border: 1px solid rgba(244, 212, 134, 0.32) !important;
+  color: #FFF9EE !important;
+}
+
+body.tt-ctv-tet-2027 .mast.tt-mast-ql .tt-hdr-chip:hover,
+body.tt-ctv-tet-2027 .mast.tt-mast-ql .tt-icon-btn:hover {
+  background: rgba(255, 248, 232, 0.22) !important;
+  border-color: rgba(244, 212, 134, 0.54) !important;
+}
+
+/* Company contact strip below ruby top bar: warm champagne with crisp golden top hairline */
+body.tt-ctv-tet-2027 #tt-company-strip[data-tt-strip-layout="v6105"],
+body.tt-ctv-tet-2027 .tt-company-strip,
+body.tt-ctv-tet-2027.tt-quiet-luxury .tt-company-strip {
+  position: relative;
+  z-index: 2;
+  background: #FBF4E4 !important;
+  border-top: 1.5px solid #D4AF37 !important;
+  border-bottom: 1px solid rgba(196, 155, 65, 0.28) !important;
+}
+
+/* ============================================================================
+ * 3. Header Apricot Blossoms (`cành mai vàng`) — Desktop 2-Corner vs Mobile Right-Only
+ * ============================================================================ */
+body.tt-ctv-tet-2027 .tt-ctv-tet-header-decor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--tt-ctv-tet-bar-h, 68px);
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 1;
+}
+
+body.tt-ctv-tet-2027 .tt-ctv-tet-blossom {
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+  height: 100%;
+  width: auto;
+  filter: drop-shadow(0 2px 5px rgba(48, 4, 14, 0.36));
+}
+
+/* Desktop (>= 769px): BOTH outer left & outer right corners outside logo & menu */
+@media (min-width: 769px) {
+  body.tt-ctv-tet-2027 .tt-ctv-tet-blossom--left {
+    display: block;
+    left: 0;
+    top: 0;
+    max-width: clamp(92px, 11vw, 172px);
+  }
+
+  body.tt-ctv-tet-2027 .tt-ctv-tet-blossom--right {
+    display: block;
+    right: 0;
+    top: 0;
+    max-width: clamp(112px, 14.5vw, 218px);
+  }
+
+  body.tt-ctv-tet-2027 .tt-ctv-tet-blossom--mobile-right {
+    display: none !important;
+  }
+}
+
+/* Narrow desktop (769px–1200px): taper widths cleanly so logo and Menu stay 100% uncovered */
+@media (min-width: 769px) and (max-width: 1200px) {
+  body.tt-ctv-tet-2027 .tt-ctv-tet-blossom--left {
+    max-width: 76px;
+    opacity: 0.84;
+  }
+
+  body.tt-ctv-tet-2027 .tt-ctv-tet-blossom--right {
+    max-width: 96px;
+    opacity: 0.88;
+  }
+}
+
+/* Mobile (<= 768px, matching IMG_4810.jpg): ONLY graceful right-side branch between logo & bell/Menu.
+ * NEVER force the left desktop branch onto mobile! */
+@media (max-width: 768px) {
+  body.tt-ctv-tet-2027 .tt-ctv-tet-header-decor {
+    height: var(--tt-ctv-tet-bar-h, 58px);
+  }
+
+  body.tt-ctv-tet-2027 .tt-ctv-tet-blossom--left {
+    display: none !important;
+  }
+
+  body.tt-ctv-tet-2027 .tt-ctv-tet-blossom--right {
+    display: none !important;
+  }
+
+  body.tt-ctv-tet-2027 .tt-ctv-tet-blossom--mobile-right {
+    display: block;
+    right: clamp(92px, 27vw, 132px);
+    top: 0;
+    height: 100%;
+    max-width: clamp(116px, 37vw, 168px);
+    opacity: 0.96;
+  }
+}
+
+/* ============================================================================
+ * 4. Tết Đinh Mùi 2027 Hero Carousel Slide (inside existing `.tt-slider`)
+ * ============================================================================ */
+body.tt-ctv-tet-2027 .tt-slider .tt-slide.tt-ctv-tet-hero-slide {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  min-height: 248px;
+  background: linear-gradient(125deg, #5E0613 0%, #8A0E22 52%, #48040F 100%);
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+body.tt-ctv-tet-2027 .tt-ctv-tet-hero-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+body.tt-ctv-tet-2027 .tt-ctv-tet-hero-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+body.tt-ctv-tet-2027 .tt-ctv-tet-hero-copy {
+  position: relative;
+  z-index: 2;
+  width: 68%;
+  max-width: 68%;
+  padding: clamp(1.2rem, 3vw, 2rem) clamp(0.75rem, 2vw, 1.5rem) clamp(1.4rem, 3vw, 2.2rem) clamp(2.85rem, 5.2vw, 4rem);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 0.34rem;
+  box-sizing: border-box;
+}
+
+body.tt-ctv-tet-2027 .tt-ctv-tet-hero-eyebrow {
+  margin: 0;
+  font-family: var(--tt-sans, 'Be Vietnam Pro', system-ui, sans-serif);
+  font-size: clamp(0.62rem, 1.25vw, 0.84rem);
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  line-height: 1.3;
+  color: #F6D88E !important;
+  text-transform: uppercase;
+  text-shadow: 0 1px 6px rgba(48, 3, 10, 0.65);
+}
+
+body.tt-ctv-tet-2027 .tt-ctv-tet-hero-title {
+  margin: 0.08rem 0 0;
+  font-family: Georgia, 'Times New Roman', serif !important;
+  font-size: clamp(1.52rem, 3.85vw, 3.05rem);
+  font-weight: 700;
+  line-height: 1.12;
+  letter-spacing: -0.01em;
+  color: #FFF7E2 !important;
+  text-shadow: 0 3px 16px rgba(56, 3, 12, 0.56);
+}
+
+body.tt-ctv-tet-2027 .tt-ctv-tet-hero-sub {
+  margin: 0.1rem 0 0;
+  font-family: Georgia, 'Times New Roman', serif !important;
+  font-size: clamp(1.02rem, 2.15vw, 1.56rem);
+  font-weight: 700;
+  line-height: 1.22;
+  color: #FCEAC0 !important;
+  text-shadow: 0 2px 10px rgba(56, 3, 12, 0.52);
+}
+
+@media (max-width: 768px) {
+  body.tt-ctv-tet-2027 .tt-slider .tt-slide.tt-ctv-tet-hero-slide {
+    min-height: 218px;
+  }
+
+  body.tt-ctv-tet-2027 .tt-ctv-tet-hero-copy {
+    width: 74%;
+    max-width: 74%;
+    padding: 1.15rem 0.5rem 1.45rem 2.75rem;
+    gap: 0.24rem;
+  }
+
+  body.tt-ctv-tet-2027 .tt-ctv-tet-hero-eyebrow {
+    font-size: clamp(0.56rem, 2.4vw, 0.72rem);
+    letter-spacing: 0.11em;
+  }
+
+  body.tt-ctv-tet-2027 .tt-ctv-tet-hero-title {
+    font-size: clamp(1.42rem, 6.4vw, 2.05rem);
+    white-space: nowrap;
+  }
+
+  body.tt-ctv-tet-2027 .tt-ctv-tet-hero-sub {
+    font-size: clamp(0.95rem, 4.1vw, 1.25rem);
+  }
+}
+
+@media (max-width: 360px) {
+  body.tt-ctv-tet-2027 .tt-ctv-tet-hero-copy {
+    width: 78%;
+    max-width: 78%;
+    padding: 1rem 0.35rem 1.35rem 2.45rem;
+  }
+
+  body.tt-ctv-tet-2027 .tt-ctv-tet-hero-title {
+    font-size: 1.32rem;
+  }
+}
+
+/* Subtle lantern sway when not paused */
+@keyframes ttCtvTetLanternSway {
+  0%, 100% {
+    transform: rotate(-1.2deg);
+  }
+  50% {
+    transform: rotate(1.2deg);
+  }
+}
+
+body.tt-ctv-tet-2027:not(.tt-ctv-tet-paused) .tt-ctv-tet-lantern-main {
+  transform-box: fill-box;
+  transform-origin: top center;
+  animation: ttCtvTetLanternSway 6.5s ease-in-out infinite;
+}
+
+body.tt-ctv-tet-2027.tt-ctv-tet-paused .tt-ctv-tet-lantern-main {
+  animation: none !important;
+}
+
+/* ============================================================================
+ * 5. M37.03 Real Edge Canvas Fireworks (`position: fixed; inset: 0; pointer-events: none; z-index: 40;`)
+ * ============================================================================ */
+body.tt-ctv-tet-2027 .tt-ctv-tet-fireworks-layer {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none !important;
+  z-index: 40;
+  overflow: hidden;
+}
+
+body.tt-ctv-tet-2027 .tt-ctv-tet-fireworks-canvas {
+  display: block;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none !important;
+  z-index: 40;
+}
+
+body.tt-ctv-tet-2027.tt-ctv-tet-paused .tt-ctv-tet-fireworks-canvas,
+body.tt-ctv-tet-2027.tt-ctv-tet-paused .tt-ctv-tet-fireworks-layer {
+  opacity: 0;
+  visibility: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.tt-ctv-tet-2027 .tt-ctv-tet-fireworks-canvas,
+  body.tt-ctv-tet-2027 .tt-ctv-tet-fireworks-layer {
+    display: none !important;
+  }
+
+  body.tt-ctv-tet-2027 .tt-ctv-tet-lantern-main {
+    animation: none !important;
+  }
+}
+
+/* ============================================================================
+ * 6. Subtle Footer Pause Button (matching IMG_4810.jpg bottom-right) & Side Drawer Controls
+ * ============================================================================ */
+body.tt-ctv-tet-2027 .tt-ctv-tet-footer-bar {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  margin: 0.9rem 0 0.35rem;
+  padding: 0;
+}
+
+body.tt-ctv-tet-2027 .tt-ctv-tet-pause-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 0.45rem 0.95rem;
+  border-radius: 11px;
+  border: 1.5px solid #D5B675;
+  background: #FFFDF8;
+  color: #3D2B1F;
+  font-family: var(--tt-sans, 'Be Vietnam Pro', system-ui, sans-serif);
+  font-size: 0.84rem;
+  font-weight: 700;
+  line-height: 1.2;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(125, 20, 44, 0.08);
+  transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+}
+
+body.tt-ctv-tet-2027 .tt-ctv-tet-pause-btn:hover {
+  background: #FFF6E3;
+  border-color: #B88A2C;
+}
+
+body.tt-ctv-tet-2027 .tt-ctv-tet-pause-btn[aria-pressed="true"] {
+  background: #F6ECD4;
+  border-color: #9B1C36;
+  color: #7D142C;
+}
+
+.tt-ctv-tet-drawer-acc .tt-drawer-acc-head {
+  color: #7D142C;
+}
+
+.tt-ctv-tet-drawer-btn[aria-pressed="true"] {
+  border-color: rgba(155, 28, 54, 0.36);
+  background: #FFF6E9;
+  color: #7D142C;
+  font-weight: 700;
+}
+
+@media print {
+  body.tt-ctv-tet-2027 .tt-ctv-tet-fireworks-layer,
+  body.tt-ctv-tet-2027 .tt-ctv-tet-fireworks-canvas,
+  body.tt-ctv-tet-2027 .tt-ctv-tet-footer-bar,
+  body.tt-ctv-tet-2027 .tt-ctv-tet-header-decor {
+    display: none !important;
+  }
+}
