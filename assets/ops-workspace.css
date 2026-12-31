@@ -11989,6 +11989,111 @@ body.tt-ops-modal-open,
   max-height: 400px;
   flex-shrink: 0;
   overflow-y: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+:where(#tt-ops-root) .ops-v69-html-preview-frame * {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* v6.11.70 — Multi-service switcher pills, No-Gmail-Thread warning, Full-Field Editor & Zalo PNG Quick Actions */
+:where(#tt-ops-root) .ops-v69-item-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+:where(#tt-ops-root) .ops-v69-item-pill {
+  border: 1px solid #DDD6D1;
+  background: #FFFFFF;
+  color: #1F2937;
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+:where(#tt-ops-root) .ops-v69-item-pill.is-active {
+  background: #134E3A;
+  border-color: #134E3A;
+  color: #FFFFFF;
+}
+
+:where(#tt-ops-root) .ops-v69-no-thread-box {
+  background: #FFFBEB;
+  border: 1px solid #FDE68A;
+  border-radius: 12px;
+  padding: 11px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+:where(#tt-ops-root) .ops-v69-no-thread-msg {
+  font-size: 13px;
+  font-weight: 600;
+  color: #92400E;
+  line-height: 1.45;
+  flex: 1 1 260px;
+}
+
+:where(#tt-ops-root) .ops-v69-editor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+
+:where(#tt-ops-root) .ops-v69-editor-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+:where(#tt-ops-root) .ops-v69-editor-field.is-full {
+  grid-column: 1 / -1;
+}
+
+:where(#tt-ops-root) .ops-v69-quick-actions-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+:where(#tt-ops-root) .ops-v69-quick-action-btn {
+  border: 1px solid #D5CEC8;
+  background: #FFFFFF;
+  color: #1F2937;
+  border-radius: 9px;
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+:where(#tt-ops-root) .ops-v69-quick-action-btn:hover:not(:disabled) {
+  background: #F4FBF7;
+  border-color: #134E3A;
+  color: #134E3A;
+}
+
+:where(#tt-ops-root) .ops-v69-quick-action-btn.is-accent {
+  border-color: #C6E3D2;
+  background: #E8F5EE;
+  color: #134E3A;
+}
+
+:where(#tt-ops-root) .ops-v69-quick-action-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 /* QR Bar & Stale Notice */
@@ -12302,6 +12407,10 @@ body.tt-ops-modal-open,
 
   :where(#tt-ops-root) .ops-v69-pay-summary-bar {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  :where(#tt-ops-root) .ops-v69-editor-grid {
+    grid-template-columns: 1fr;
   }
 
   :where(#tt-ops-root) .ops-v69-modal-foot {
