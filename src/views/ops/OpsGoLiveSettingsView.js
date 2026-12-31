@@ -345,6 +345,7 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
     payment_accountant_lan_anh: false,
     branch_manager: false
   };
+  let savingRoleSignoffKey = '';
   let killSwitchReasonDraft = '';
   let promoting = false;
   let seedingThe14 = false;
@@ -465,6 +466,15 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
       if (!preserveForm || !killSwitchReasonDraft) {
         killSwitchReasonDraft = String(ksFromServer.killSwitchReason || cfg.killSwitchReason || '');
       }
+      const serverRoleSignoffs = statusData?.roleSignoffs || cfg?.roleSignoffs || boot?.roleSignoffs || null;
+      if (serverRoleSignoffs && typeof serverRoleSignoffs === 'object') {
+        for (const rSpec of BATCH4_ROLE_CHECKLIST_SPECS) {
+          const rawVal = serverRoleSignoffs[rSpec.key];
+          roleChecklistState[rSpec.key] = typeof rawVal === 'object' && rawVal !== null
+            ? rawVal.checked === true
+            : rawVal === true;
+        }
+      }
       if (!preserveForm || !formState) {
         hydrateFormState(cfg);
       }
@@ -530,6 +540,52 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
       });
     }
     throw new Error('OPS_CONFIG_CLIENT_UNAVAILABLE');
+  }
+
+  async function handleToggleRoleSignoff(roleKey, nextChecked) {
+    if (!canEdit || savingRoleSignoffKey) return;
+    const prevVal = roleChecklistState[roleKey] === true;
+    const nextVal = Boolean(nextChecked);
+    roleChecklistState[roleKey] = nextVal;
+    const hasRemoteClient = typeof ctx.client?.saveGoLiveRoleSignoff === 'function'
+      || typeof ctx.client?._request === 'function';
+    if (!hasRemoteClient) {
+      render();
+      return;
+    }
+    savingRoleSignoffKey = roleKey;
+    render();
+    try {
+      const payload = {
+        roleKey,
+        checked: nextVal,
+        roleSignoffs: { ...roleChecklistState }
+      };
+      const res = typeof ctx.client?.saveGoLiveRoleSignoff === 'function'
+        ? await ctx.client.saveGoLiveRoleSignoff(payload)
+        : await callOpsConfigAction('save_golive_role_signoff', payload);
+      if (destroyed) return;
+      if (res?.roleSignoffs && typeof res.roleSignoffs === 'object') {
+        for (const rSpec of BATCH4_ROLE_CHECKLIST_SPECS) {
+          const rawVal = res.roleSignoffs[rSpec.key];
+          roleChecklistState[rSpec.key] = typeof rawVal === 'object' && rawVal !== null
+            ? rawVal.checked === true
+            : rawVal === true;
+        }
+        goLiveRes = {
+          ...(goLiveRes || {}),
+          roleSignoffs: { ...roleChecklistState }
+        };
+      }
+      ctx.onToast?.('Đã lưu trạng thái nghiệm thu 4 vai trò Go-Live.', 'success');
+    } catch (err) {
+      if (destroyed) return;
+      roleChecklistState[roleKey] = prevVal;
+      ctx.onToast?.(`Không thể lưu nghiệm thu Go-Live: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+    } finally {
+      savingRoleSignoffKey = '';
+      if (!destroyed) render();
+    }
   }
 
   function getSelectedSandboxStaff() {
@@ -2699,11 +2755,10 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
       const chk = doc.createElement('input');
       chk.type = 'checkbox';
       chk.checked = roleChecklistState[rSpec.key] === true;
-      chk.disabled = !canEdit;
+      chk.disabled = !canEdit || savingRoleSignoffKey === rSpec.key;
       chk.setAttribute('data-golive-role-check', rSpec.key);
       chk.addEventListener('change', () => {
-        roleChecklistState[rSpec.key] = chk.checked;
-        render();
+        handleToggleRoleSignoff(rSpec.key, chk.checked);
       });
       const chkTxt = doc.createElement('span');
       chkTxt.textContent = roleChecklistState[rSpec.key] ? 'Đã nghiệm thu' : 'Chờ nghiệm thu';

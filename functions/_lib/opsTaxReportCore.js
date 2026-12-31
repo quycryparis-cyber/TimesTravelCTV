@@ -270,7 +270,7 @@ export function classifyPayerEntity({
     const refVal = sanitizeOpsText(v.bankRef || v.txRef || v.bankTxRef || '', 80);
     if (refVal && !bankRefs.includes(refVal)) bankRefs.push(refVal);
 
-    const bankPayer = sanitizeOpsText(v.bankPayerName || '', 160);
+    const bankPayer = sanitizeOpsText(v.bankPayerName || v.bankCounterpartyName || '', 160);
     if (bankPayer) {
       pushVerifiedName(bankPayer);
       continue;
@@ -280,7 +280,7 @@ export function classifyPayerEntity({
       continue;
     }
     const legacyPayer = sanitizeOpsText(
-      v.payerName || v.senderName || v.remitterName || v.counterpartyName || '',
+      v.payerName || v.senderName || v.remitterName || v.counterpartyName || v.partnerName || '',
       160
     );
     if (legacyPayer) {
@@ -318,7 +318,9 @@ export function classifyPayerEntity({
   const formattedLines = verifiedNames.map((nm) => {
     const isComp = isCompanyPayerName(nm);
     if (isComp) anyCompany = true;
-    return `${isComp ? 'Công ty' : 'Cá nhân'}\n${nm}`;
+    return verifiedNames.length > 1
+      ? `${isComp ? 'Công ty' : 'Cá nhân'}: ${nm}`
+      : `${isComp ? 'Công ty' : 'Cá nhân'}\n${nm}`;
   });
 
   return {
@@ -453,6 +455,44 @@ function extractOrderMultilineSummaries(ord = {}, items = []) {
     serviceSummaryMultiline: serviceLines.length > 0 ? serviceLines.join('\n') : extractOrderServiceSummary(ord, items),
     roomSummaryMultiline: roomLinesOut.length > 0 ? roomLinesOut.join('\n') : extractOrderRoomSummary(ord, items)
   };
+}
+
+function expandVoucherReceiptAllocations(v, targetOrderCode = '') {
+  if (!v || typeof v !== 'object') return [];
+  const want = String(targetOrderCode || '').trim().toUpperCase();
+  const allocList = Array.isArray(v.allocations)
+    ? v.allocations
+    : (Array.isArray(v.orderAllocations)
+      ? v.orderAllocations
+      : (Array.isArray(v.matchedOrders) ? v.matchedOrders : null));
+  if (allocList && allocList.length > 0) {
+    const { allocations: _a, orderAllocations: _oa, matchedOrders: _mo, ...baseV } = v;
+    const out = [];
+    for (const a of allocList) {
+      if (!a || typeof a !== 'object') continue;
+      const aSt = String(a.status || '').trim().toLowerCase();
+      if (aSt === 'void' || aSt === 'voided' || aSt === 'cancelled' || aSt === 'canceled' || aSt === 'deleted' || aSt === 'reversed' || aSt === 'rejected') {
+        continue;
+      }
+      const aCode = String(a.orderCode || '').trim().toUpperCase();
+      if (!aCode) continue;
+      if (want && aCode !== want) continue;
+      out.push({
+        ...baseV,
+        orderCode: aCode,
+        amount: a.amount ?? a.allocatedAmount ?? a.amountVnd ?? baseV.amount,
+        bankPayerName: a.bankPayerName || baseV.bankPayerName || baseV.bankCounterpartyName || '',
+        payerVerificationStatus: a.payerVerificationStatus || baseV.payerVerificationStatus || ''
+      });
+    }
+    return out;
+  }
+  const directCode = String(v.orderCode || '').trim().toUpperCase();
+  if (!directCode) {
+    return want ? [] : [];
+  }
+  if (want && directCode !== want) return [];
+  return [v];
 }
 
 export function isConfirmedReceiptForTax(v) {
@@ -791,36 +831,40 @@ export function projectTaxSafeOrderRow(
   let confirmedReceiptCount = 0;
   let confirmedReceiptSum = 0;
 
-  for (const v of voucherList) {
-    if (!v || typeof v !== 'object') continue;
-    const vOrderCode = String(v.orderCode || '').trim();
-    if (vOrderCode && orderCode && vOrderCode.toUpperCase() !== orderCode.toUpperCase()) continue;
-    if (isReceiptVoucherRecordForOrder(v)) {
-      sawAnyOrderReceiptVoucher = true;
-    }
-    if (!isConfirmedReceiptForTax(v)) continue;
-    matchedConfirmedReceipts.push(v);
-    confirmedReceiptCount += 1;
-    const vAmt = toOptionalFiniteNumber(v.amount ?? v.allocatedAmount ?? v.amountVnd);
-    if (vAmt !== null && vAmt > 0) {
-      confirmedReceiptSum += Math.round(vAmt);
-    }
-    const srcLabel = resolvePaymentSourceLabel(v);
-    if (srcLabel && !paymentSourceSet.has(srcLabel)) {
-      paymentSourceSet.add(srcLabel);
-      paymentSources.push(srcLabel);
-    }
-    const verSt = String(v.payerVerificationStatus || '').trim().toLowerCase();
-    const payer = sanitizeOpsText(
-      v.bankPayerName
-        || (verSt === 'unverified_qr' || verSt === 'unverified_statement'
-          ? ''
-          : (v.payerName || v.senderName || v.remitterName || v.counterpartyName || '')),
-      140
-    );
-    if (payer && !payerNameSet.has(payer)) {
-      payerNameSet.add(payer);
-      payerNames.push(payer);
+  for (const rawV of voucherList) {
+    if (!rawV || typeof rawV !== 'object') continue;
+    const expandedList = (rawV.orderCode || Array.isArray(rawV.allocations) || Array.isArray(rawV.orderAllocations) || Array.isArray(rawV.matchedOrders))
+      ? expandVoucherReceiptAllocations(rawV, orderCode)
+      : [rawV];
+    for (const v of expandedList) {
+      if (isReceiptVoucherRecordForOrder(v)) {
+        sawAnyOrderReceiptVoucher = true;
+      }
+      if (!isConfirmedReceiptForTax(v)) continue;
+      matchedConfirmedReceipts.push(v);
+      confirmedReceiptCount += 1;
+      const vAmt = toOptionalFiniteNumber(v.amount ?? v.allocatedAmount ?? v.amountVnd);
+      if (vAmt !== null && vAmt > 0) {
+        confirmedReceiptSum += Math.round(vAmt);
+      }
+      const srcLabel = resolvePaymentSourceLabel(v);
+      if (srcLabel && !paymentSourceSet.has(srcLabel)) {
+        paymentSourceSet.add(srcLabel);
+        paymentSources.push(srcLabel);
+      }
+      const verSt = String(v.payerVerificationStatus || '').trim().toLowerCase();
+      const payer = sanitizeOpsText(
+        v.bankPayerName
+          || v.bankCounterpartyName
+          || (verSt === 'unverified_qr' || verSt === 'unverified_statement'
+            ? ''
+            : (v.payerName || v.senderName || v.remitterName || v.counterpartyName || v.partnerName || '')),
+        140
+      );
+      if (payer && !payerNameSet.has(payer)) {
+        payerNameSet.add(payer);
+        payerNames.push(payer);
+      }
     }
   }
 
@@ -912,6 +956,8 @@ export function projectTaxSafeOrderRow(
 
   const deadline = resolveEffectiveInternalDeadline(req, ord, { vnTodayIso });
   const resolvedInvoiceNumber = sanitizeOpsText(req?.invoiceNumber || ord.invoiceNumber || '', 80);
+  const missingInvoiceNumber = Boolean(vatStatus === 'issued' && !resolvedInvoiceNumber);
+  const invoiceNumberDisplay = resolvedInvoiceNumber || (missingInvoiceNumber ? 'Chưa nhập số HĐ' : '');
 
   return {
     orderCode,
@@ -953,6 +999,8 @@ export function projectTaxSafeOrderRow(
     vatConfirmedAt: sanitizeOpsText(req?.vatConfirmedAt || req?.issuedAt || ord.vatConfirmedAt || '', 64),
     vatConfirmedByName: sanitizeOpsText(req?.vatConfirmedByName || req?.issuedByName || ord.vatConfirmedByName || '', 120),
     invoiceNumber: resolvedInvoiceNumber,
+    invoiceNumberDisplay,
+    missingInvoiceNumber,
     taxCode: sanitizeOpsText(req?.taxCode || req?.mst || ord.taxCode || '', 32),
     isInternational,
     orderDisplayName,
@@ -1000,16 +1048,19 @@ function indexInvoiceRequestsByOrder(invoiceRequests = []) {
 function indexConfirmedReceiptsByOrder(confirmedVouchers = []) {
   const confirmedMap = new Map();
   const anyReceiptOrderSet = new Set();
-  for (const v of (Array.isArray(confirmedVouchers) ? confirmedVouchers : [])) {
-    if (!v || typeof v !== 'object') continue;
-    const code = String(v.orderCode || '').trim().toUpperCase();
-    if (!code) continue;
-    if (isReceiptVoucherRecordForOrder(v)) {
-      anyReceiptOrderSet.add(code);
+  for (const rawV of (Array.isArray(confirmedVouchers) ? confirmedVouchers : [])) {
+    if (!rawV || typeof rawV !== 'object') continue;
+    const expanded = expandVoucherReceiptAllocations(rawV, '');
+    for (const v of expanded) {
+      const code = String(v.orderCode || '').trim().toUpperCase();
+      if (!code) continue;
+      if (isReceiptVoucherRecordForOrder(v)) {
+        anyReceiptOrderSet.add(code);
+      }
+      if (!isConfirmedReceiptForTax(v)) continue;
+      if (!confirmedMap.has(code)) confirmedMap.set(code, []);
+      confirmedMap.get(code).push(v);
     }
-    if (!isConfirmedReceiptForTax(v)) continue;
-    if (!confirmedMap.has(code)) confirmedMap.set(code, []);
-    confirmedMap.get(code).push(v);
   }
   confirmedMap._anyReceiptOrderSet = anyReceiptOrderSet;
   return confirmedMap;

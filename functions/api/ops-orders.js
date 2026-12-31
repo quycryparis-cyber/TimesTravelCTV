@@ -112,6 +112,8 @@ import {
   deepStripRestrictedFieldsForTaxAccountant
 } from '../_lib/opsFinanceSchema.js';
 import {
+  classifyPayerEntity,
+  isConfirmedReceiptForTax,
   projectTaxSafeOrderRow,
   resolveVatOpenQueueBucket
 } from '../_lib/opsTaxReportCore.js';
@@ -710,6 +712,79 @@ function filterConfirmedReceiptsForTaxProjection(receipts = []) {
     out.push(r);
   }
   return out;
+}
+
+function extractVerifiedPayerSummaryForOrder(order, receipts = []) {
+  const ordCode = cleanOpsDocId(order?.orderCode || order?.id || '', 48).toUpperCase();
+  const scopedReceipts = [];
+  for (const rawR of (Array.isArray(receipts) ? receipts : [])) {
+    if (!rawR || typeof rawR !== 'object') continue;
+    const allocList = Array.isArray(rawR.allocations)
+      ? rawR.allocations
+      : (Array.isArray(rawR.orderAllocations) ? rawR.orderAllocations : null);
+    if (allocList && allocList.length > 0) {
+      const { allocations: _a, orderAllocations: _oa, matchedOrders: _mo, ...baseR } = rawR;
+      for (const a of allocList) {
+        if (!a || typeof a !== 'object') continue;
+        const aSt = String(a.status || '').trim().toLowerCase();
+        if (['void', 'voided', 'cancelled', 'canceled', 'deleted', 'reversed', 'rejected'].includes(aSt)) continue;
+        const aCode = cleanOpsDocId(a.orderCode || '', 48).toUpperCase();
+        if (ordCode && aCode !== ordCode) continue;
+        scopedReceipts.push({
+          ...baseR,
+          orderCode: aCode || ordCode,
+          amount: a.amount ?? a.allocatedAmount ?? a.amountVnd ?? baseR.amount,
+          bankPayerName: a.bankPayerName || baseR.bankPayerName || baseR.bankCounterpartyName || '',
+          payerVerificationStatus: a.payerVerificationStatus || baseR.payerVerificationStatus || ''
+        });
+      }
+      continue;
+    }
+    const rCode = cleanOpsDocId(rawR.orderCode || '', 48).toUpperCase();
+    if (ordCode && rCode && rCode !== ordCode) continue;
+    scopedReceipts.push(rawR);
+  }
+
+  const verifiedReceipts = scopedReceipts.filter((r) => isConfirmedReceiptForTax(r));
+  const actualReceived = Math.max(0, Math.round(Number(order?.actualReceived) || 0));
+  const confirmedSum = verifiedReceipts.reduce((s, r) => {
+    const amt = Number(r?.amount ?? r?.allocatedAmount ?? r?.amountVnd ?? 0);
+    return s + (Number.isFinite(amt) && amt > 0 ? Math.round(amt) : 0);
+  }, 0);
+  const effectiveReceived = confirmedSum > 0 ? confirmedSum : actualReceived;
+
+  const payerNames = [];
+  const seen = new Set();
+  for (const v of verifiedReceipts) {
+    const verSt = String(v.payerVerificationStatus || '').trim().toLowerCase();
+    const rawPayer = sanitizeOpsText(
+      v.bankPayerName
+        || v.bankCounterpartyName
+        || (verSt === 'unverified_qr' || verSt === 'unverified_statement'
+          ? ''
+          : (v.payerName || v.senderName || v.remitterName || v.counterpartyName || v.partnerName || '')),
+      140
+    );
+    if (!rawPayer) continue;
+    const k = rawPayer.toLowerCase();
+    if (!seen.has(k)) {
+      seen.add(k);
+      payerNames.push(rawPayer);
+    }
+  }
+
+  const payerEntity = classifyPayerEntity({
+    actualReceived: effectiveReceived,
+    confirmedReceipts: verifiedReceipts,
+    payerNames,
+    order
+  });
+
+  return {
+    payerNames,
+    payerNamesLabel: payerNames.join(', '),
+    payerEntityDisplay: payerEntity.displayText
+  };
 }
 
 function buildTaxSafeOrderProjection(order, { vatRequest = null, confirmedReceipts = [], actor = null } = {}) {
@@ -3074,6 +3149,9 @@ export function classifyConfirmedReceiptForFilter(receipt = {}) {
   if (
     receipt.isPending === true
     || receipt.pending === true
+    || receipt.isVerified === false
+    || receipt.waitingBankStatement === true
+    || receipt.isFundTransfer === true
     || receipt.appliedToOrderCash === false
     || receipt.confirmed === false
     || receipt.hasVoucher === false
@@ -3086,7 +3164,8 @@ export function classifyConfirmedReceiptForFilter(receipt = {}) {
   }
   const hasConfirmedStatus = Boolean(statusTok && CONFIRMED_RECEIPT_STATUSES.has(statusTok));
   const hasExplicitConfirmedFlag = Boolean(
-    receipt.verified === true
+    receipt.isVerified === true
+    || receipt.verified === true
     || receipt.confirmed === true
     || receipt.isVerifiedDynamicQr === true
   );
@@ -4199,39 +4278,62 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
     return matchesOrderFilterV2(o, filterWithoutPayment, { staffDirectory });
   });
 
-  // Stage 2: Strict confirmed-receipt lookup (for payment filters OR Tax Accountant projection of verified paymentSources & payerNames)
+  // Stage 2: Strict confirmed-receipt lookup (for payment filters, Tax Accountant, AND Sales/ADOS/Manager/Accountant `Đã thu` payer display)
   const needsPaymentFilter = filterV2.paymentSources.length > 0 || Boolean(filterV2.collectionMethod);
-  const needsReceiptLookup = needsPaymentFilter || isTaxAccountant;
+  const needsReceiptLookupBeforeSlice = needsPaymentFilter || isTaxAccountant;
   const receiptsByOrder = new Map();
-  if (needsReceiptLookup && orders.length > 0) {
-    let vouchersLoadedCount = 0;
-    let vouchersQuerySucceeded = false;
-    if (hydrateCtx?.env && hydrateCtx?.saToken) {
-      try {
-        const orderCodes = orders.map((o) => o.orderCode).filter(Boolean);
-        const vRes = await fsRunQuery(
-          hydrateCtx.env,
-          hydrateCtx.saToken,
-          OPS_COLLECTIONS.VOUCHERS_CASH,
-          { fieldPath: 'orderCode', op: 'IN', values: orderCodes, limit: 2000, fallbackToBounded: true, maxFallbackDocs: 2000 },
-          hydrateCtx.fetcher
-        );
-        vouchersQuerySucceeded = true;
-        for (const row of (vRes?.docs || [])) {
-          const v = row?.data || {};
-          const vEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
-          if (vEnv !== dataEnv) continue;
-          const oc = cleanOpsDocId(v.orderCode || '', 48).toUpperCase();
-          if (!oc) continue;
-          vouchersLoadedCount += 1;
-          const arr = receiptsByOrder.get(oc) || [];
-          arr.push({ voucherId: row.id || '', ...v });
-          receiptsByOrder.set(oc, arr);
-        }
-      } catch {
-        vouchersQuerySucceeded = false;
-      }
+  const loadReceiptsIntoMap = async (targetOrders) => {
+    let loadedCount = 0;
+    let querySucceeded = false;
+    if (!hydrateCtx?.env || !hydrateCtx?.saToken || !Array.isArray(targetOrders) || targetOrders.length === 0) {
+      return { loadedCount, querySucceeded };
     }
+    try {
+      const orderCodes = targetOrders.map((o) => o.orderCode).filter(Boolean);
+      const orderCodeSet = new Set(orderCodes.map((c) => String(c).toUpperCase()));
+      const vRes = await fsRunQuery(
+        hydrateCtx.env,
+        hydrateCtx.saToken,
+        OPS_COLLECTIONS.VOUCHERS_CASH,
+        { fieldPath: 'orderCode', op: 'IN', values: orderCodes, limit: 2000, fallbackToBounded: true, maxFallbackDocs: 2000 },
+        hydrateCtx.fetcher
+      );
+      querySucceeded = true;
+      for (const row of (vRes?.docs || [])) {
+        const v = row?.data || {};
+        const vEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
+        if (vEnv !== dataEnv) continue;
+        const baseVoucher = { voucherId: row.id || '', ...v };
+        const allocList = Array.isArray(v.allocations)
+          ? v.allocations
+          : (Array.isArray(v.orderAllocations) ? v.orderAllocations : null);
+        if (allocList && allocList.length > 0) {
+          for (const a of allocList) {
+            if (!a || typeof a !== 'object') continue;
+            const aOc = cleanOpsDocId(a.orderCode || '', 48).toUpperCase();
+            if (!aOc || !orderCodeSet.has(aOc)) continue;
+            loadedCount += 1;
+            const arr = receiptsByOrder.get(aOc) || [];
+            arr.push(baseVoucher);
+            receiptsByOrder.set(aOc, arr);
+          }
+          continue;
+        }
+        const oc = cleanOpsDocId(v.orderCode || '', 48).toUpperCase();
+        if (!oc || !orderCodeSet.has(oc)) continue;
+        loadedCount += 1;
+        const arr = receiptsByOrder.get(oc) || [];
+        arr.push(baseVoucher);
+        receiptsByOrder.set(oc, arr);
+      }
+    } catch {
+      querySucceeded = false;
+    }
+    return { loadedCount, querySucceeded };
+  };
+
+  if (needsReceiptLookupBeforeSlice && orders.length > 0) {
+    const { loadedCount: vouchersLoadedCount, querySucceeded: vouchersQuerySucceeded } = await loadReceiptsIntoMap(orders);
     if (needsPaymentFilter) {
       const authoritativeAll = Boolean(vouchersQuerySucceeded && vouchersLoadedCount > 0);
       orders = orders.filter((o) => {
@@ -4246,21 +4348,6 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
   // v6.11.65 (Item #9): Compute filterSummary on the ENTIRE matched order set BEFORE pagination slicing!
   const filterSummary = computeOrderListFilterSummary(orders, actor);
 
-  if (isTaxAccountant) {
-    orders = orders.map((o) => {
-      const vatRequest = vatRequestByOrder.get(o.orderCode) || o._vatRequest || null;
-      const confirmedReceipts = receiptsByOrder.has(o.orderCode)
-        ? receiptsByOrder.get(o.orderCode)
-        : (Array.isArray(o.confirmedReceipts) ? o.confirmedReceipts : (Array.isArray(o.receipts) ? o.receipts : []));
-      return buildTaxSafeOrderProjection(o, { vatRequest, confirmedReceipts, actor });
-    });
-  } else {
-    orders = orders.map((o) => {
-      const clean = { ...o };
-      if (Object.prototype.hasOwnProperty.call(clean, '_vatRequest')) delete clean._vatRequest;
-      return sanitizeOrderForActor(clean, actor);
-    });
-  }
   orders.sort((a, b) => (b.updatedAtEpoch || 0) - (a.updatedAtEpoch || 0) || b.orderCode.localeCompare(a.orderCode));
 
   const total = orders.length;
@@ -4275,6 +4362,33 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
   const page = Math.min(totalPages, Math.floor(offset / limit) + 1);
   const pageSize = limit;
   orders = orders.slice(offset, offset + limit);
+
+  if (!needsReceiptLookupBeforeSlice && orders.length > 0) {
+    await loadReceiptsIntoMap(orders);
+  }
+
+  if (isTaxAccountant) {
+    orders = orders.map((o) => {
+      const vatRequest = vatRequestByOrder.get(o.orderCode) || o._vatRequest || null;
+      const confirmedReceipts = receiptsByOrder.has(o.orderCode)
+        ? receiptsByOrder.get(o.orderCode)
+        : (Array.isArray(o.confirmedReceipts) ? o.confirmedReceipts : (Array.isArray(o.receipts) ? o.receipts : []));
+      return buildTaxSafeOrderProjection(o, { vatRequest, confirmedReceipts, actor });
+    });
+  } else {
+    orders = orders.map((o) => {
+      const clean = { ...o };
+      if (Object.prototype.hasOwnProperty.call(clean, '_vatRequest')) delete clean._vatRequest;
+      const orderReceipts = receiptsByOrder.has(o.orderCode)
+        ? receiptsByOrder.get(o.orderCode)
+        : (Array.isArray(o.confirmedReceipts) ? o.confirmedReceipts : (Array.isArray(o.receipts) ? o.receipts : []));
+      const payerSummary = extractVerifiedPayerSummaryForOrder(o, orderReceipts);
+      clean.payerNames = payerSummary.payerNames;
+      clean.payerNamesLabel = payerSummary.payerNamesLabel;
+      clean.payerEntityDisplay = payerSummary.payerEntityDisplay;
+      return sanitizeOrderForActor(clean, actor);
+    });
+  }
 
   const responsePayload = {
     ok: true,
@@ -4393,7 +4507,7 @@ async function handleOrderDetail(env, saToken, actor, body, fetcher, corsHeaders
     );
   }
 
-  const [items, staffDirectory, creditOffsetRes] = await Promise.all([
+  const [items, staffDirectory, creditOffsetRes, detailReceiptsRes] = await Promise.all([
     loadOrderItemsFromSnap(env, saToken, rawOrder, fetcher, null),
     staffDirectoryPromise,
     fsRunQuery(
@@ -4402,8 +4516,22 @@ async function handleOrderDetail(env, saToken, actor, body, fetcher, corsHeaders
       OPS_COLLECTIONS.FUND_LEDGERS,
       { fieldPath: 'targetOrderCode', op: 'EQUAL', value: orderCode, limit: 50, fallbackToBounded: true, maxFallbackDocs: 200 },
       fetcher
+    ).catch(() => ({ docs: [] })),
+    fsRunQuery(
+      env,
+      saToken,
+      OPS_COLLECTIONS.VOUCHERS_CASH,
+      { fieldPath: 'orderCode', op: 'EQUAL', value: orderCode, limit: 100, fallbackToBounded: true, maxFallbackDocs: 300 },
+      fetcher
     ).catch(() => ({ docs: [] }))
   ]);
+  const rawDetailReceipts = (detailReceiptsRes?.docs || [])
+    .map((r) => ({ voucherId: r.id, ...(r.data || {}) }))
+    .filter((v) => (v.dataEnv === 'live' ? 'live' : 'pilot') === orderDataEnv);
+  const detailReceiptsForPayer = rawDetailReceipts.length > 0
+    ? rawDetailReceipts
+    : (Array.isArray(rawOrder.confirmedReceipts) ? rawOrder.confirmedReceipts : (Array.isArray(rawOrder.receipts) ? rawOrder.receipts : []));
+  const detailPayerSummary = extractVerifiedPayerSummaryForOrder(rawOrder, detailReceiptsForPayer);
   const creditOffsetProposals = (creditOffsetRes?.docs || [])
     .map((r) => ({ id: r.id, ...(r.data || {}) }))
     .filter((d) => String(d.recordKind || '').toUpperCase() === 'SUPPLIER_CREDIT_OFFSET_PROPOSAL'
@@ -4448,7 +4576,10 @@ async function handleOrderDetail(env, saToken, actor, body, fetcher, corsHeaders
     pendingCreditOffsets,
     hasPendingCreditOffset: pendingCreditOffsets.length > 0,
     pendingCreditOffsetCount: pendingCreditOffsets.length,
-    pendingCreditOffsetTotalVnd: pendingCreditOffsets.reduce((s, p) => s + Math.max(0, Math.round(Number(p.amountVnd) || 0)), 0)
+    pendingCreditOffsetTotalVnd: pendingCreditOffsets.reduce((s, p) => s + Math.max(0, Math.round(Number(p.amountVnd) || 0)), 0),
+    payerNames: detailPayerSummary.payerNames,
+    payerNamesLabel: detailPayerSummary.payerNamesLabel,
+    payerEntityDisplay: detailPayerSummary.payerEntityDisplay
   };
   const order = sanitizeOrderForActor(hydrateOrderStaffFields(enrichedRawOrder, staffDirectory), actor);
   const safeItems = (isActorPaymentAccountantRole(actor) && canActorViewOrderProfit(actor, rawOrder))

@@ -22,6 +22,7 @@ import {
   encodeOrderIndexEntry,
   getVnDateParts,
   hashOrderCode,
+  isAutoFillEligibleSupplierEmailStatus,
   normalizeNotificationThresholds,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
@@ -275,6 +276,51 @@ export const DEFAULT_BATCH4_SAFETY_SWITCHES = Object.freeze({
   mbAutoReceiptLiveEnabled: false
 });
 
+export const GOLIVE_ROLE_SIGNOFF_KEYS = Object.freeze([
+  'ctv_real',
+  'sales',
+  'payment_accountant_lan_anh',
+  'branch_manager'
+]);
+
+export const DEFAULT_GOLIVE_ROLE_SIGNOFFS = Object.freeze({
+  ctv_real: false,
+  sales: false,
+  payment_accountant_lan_anh: false,
+  branch_manager: false
+});
+
+function normalizeGoLiveRoleSignoffs(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const out = {};
+  for (const key of GOLIVE_ROLE_SIGNOFF_KEYS) {
+    const val = src[key];
+    out[key] = typeof val === 'object' && val !== null ? val.checked === true : val === true;
+  }
+  return out;
+}
+
+function extractGoLiveRoleSignoffsFromDocs(config = {}, rawDocData = {}) {
+  const raw = rawDocData && typeof rawDocData === 'object' ? rawDocData : {};
+  const fin = config?.financeLiveConfig && typeof config.financeLiveConfig === 'object'
+    ? config.financeLiveConfig
+    : {};
+  const candidate = (raw.roleSignoffs && typeof raw.roleSignoffs === 'object')
+    ? raw.roleSignoffs
+    : ((config?.roleSignoffs && typeof config.roleSignoffs === 'object')
+      ? config.roleSignoffs
+      : ((raw.financeLiveConfig?.roleSignoffs && typeof raw.financeLiveConfig.roleSignoffs === 'object')
+        ? raw.financeLiveConfig.roleSignoffs
+        : ((fin.roleSignoffs && typeof fin.roleSignoffs === 'object') ? fin.roleSignoffs : {})));
+  const metaCandidate = (raw.roleSignoffMeta && typeof raw.roleSignoffMeta === 'object')
+    ? raw.roleSignoffMeta
+    : ((config?.roleSignoffMeta && typeof config.roleSignoffMeta === 'object') ? config.roleSignoffMeta : {});
+  return {
+    roleSignoffs: normalizeGoLiveRoleSignoffs(candidate),
+    roleSignoffMeta: metaCandidate && typeof metaCandidate === 'object' ? metaCandidate : {}
+  };
+}
+
 export function buildWebPushClientConfig(env = {}) {
   const rawKey = typeof env?.FCM_WEB_PUSH_VAPID_KEY === 'string'
     ? env.FCM_WEB_PUSH_VAPID_KEY.trim()
@@ -373,6 +419,7 @@ async function handleBootstrap(env, saToken, actor, fetcher, corsHeaders) {
   const killSwitches = extractKillSwitchesFromDocs(config, rawCfgDoc?.data || {});
   const notificationThresholds = extractNotificationThresholdsFromDocs(config, rawCfgDoc?.data || {});
   const batch4SafetySwitches = extractBatch4SafetySwitchesFromDocs(config, rawCfgDoc?.data || {});
+  const { roleSignoffs, roleSignoffMeta } = extractGoLiveRoleSignoffsFromDocs(config, rawCfgDoc?.data || {});
   const companyBrandLogo = extractCompanyBrandLogoFromDocs(config, rawCfgDoc?.data || {});
   const liveAccessPolicy = evaluateLiveAccessPolicy({ ...config, ...killSwitches });
   const webPush = buildWebPushClientConfig(env);
@@ -382,6 +429,8 @@ async function handleBootstrap(env, saToken, actor, fetcher, corsHeaders) {
     ...batch4SafetySwitches,
     killSwitches,
     batch4SafetySwitches,
+    roleSignoffs,
+    roleSignoffMeta,
     notificationThresholds,
     companyBrandLogo,
     companyBrandLogoDataUrl: companyBrandLogo.logoDataUrl,
@@ -430,6 +479,8 @@ async function handleBootstrap(env, saToken, actor, fetcher, corsHeaders) {
     killSwitches,
     ...batch4SafetySwitches,
     batch4SafetySwitches,
+    roleSignoffs,
+    roleSignoffMeta,
     notificationThresholds,
     companyBrandLogo,
     companyBrandLogoDataUrl: companyBrandLogo.logoDataUrl,
@@ -452,6 +503,7 @@ async function handleGetConfig(env, saToken, actor, fetcher, corsHeaders) {
   const killSwitches = extractKillSwitchesFromDocs(config, rawCfgDoc?.data || {});
   const notificationThresholds = extractNotificationThresholdsFromDocs(config, rawCfgDoc?.data || {});
   const batch4SafetySwitches = extractBatch4SafetySwitchesFromDocs(config, rawCfgDoc?.data || {});
+  const { roleSignoffs, roleSignoffMeta } = extractGoLiveRoleSignoffsFromDocs(config, rawCfgDoc?.data || {});
   const companyBrandLogo = extractCompanyBrandLogoFromDocs(config, rawCfgDoc?.data || {});
   const liveAccessPolicy = evaluateLiveAccessPolicy({ ...config, ...killSwitches });
   const webPush = buildWebPushClientConfig(env);
@@ -464,6 +516,8 @@ async function handleGetConfig(env, saToken, actor, fetcher, corsHeaders) {
       ...batch4SafetySwitches,
       killSwitches,
       batch4SafetySwitches,
+      roleSignoffs,
+      roleSignoffMeta,
       notificationThresholds,
       companyBrandLogo,
       companyBrandLogoDataUrl: companyBrandLogo.logoDataUrl,
@@ -475,6 +529,8 @@ async function handleGetConfig(env, saToken, actor, fetcher, corsHeaders) {
     killSwitches,
     ...batch4SafetySwitches,
     batch4SafetySwitches,
+    roleSignoffs,
+    roleSignoffMeta,
     notificationThresholds,
     companyBrandLogo,
     companyBrandLogoDataUrl: companyBrandLogo.logoDataUrl,
@@ -1506,6 +1562,7 @@ async function gatherGoLiveStatus(env, saToken, fetcher, { allowPreviewOnlyOnGoL
   const killSwitches = extractKillSwitchesFromDocs(config, rawCfgDoc?.data || {});
   const notificationThresholds = extractNotificationThresholdsFromDocs(config, rawCfgDoc?.data || {});
   const batch4SafetySwitches = extractBatch4SafetySwitchesFromDocs(config, rawCfgDoc?.data || {});
+  const { roleSignoffs, roleSignoffMeta } = extractGoLiveRoleSignoffsFromDocs(config, rawCfgDoc?.data || {});
   const liveAccessPolicy = evaluateLiveAccessPolicy({ ...config, ...killSwitches });
 
   const liveCounters = [];
@@ -1530,7 +1587,8 @@ async function gatherGoLiveStatus(env, saToken, fetcher, { allowPreviewOnlyOnGoL
   let verifiedSupplierEmailsCount = 0;
   for (const row of supplierDocs) {
     const s = row?.data || {};
-    if (s.emailVerified === true) {
+    const rawStatus = s.emailStatus || s.emailVerifiedStatus || s.bookingEmailStatus || '';
+    if (s.emailVerified === true || isAutoFillEligibleSupplierEmailStatus(rawStatus)) {
       verifiedSupplierEmailsCount += 1;
     }
   }
@@ -1574,11 +1632,15 @@ async function gatherGoLiveStatus(env, saToken, fetcher, { allowPreviewOnlyOnGoL
       ...batch4SafetySwitches,
       killSwitches,
       batch4SafetySwitches,
+      roleSignoffs,
+      roleSignoffMeta,
       notificationThresholds,
       liveAccessPolicy
     },
     killSwitches,
     batch4SafetySwitches,
+    roleSignoffs,
+    roleSignoffMeta,
     notificationThresholds,
     liveAccessPolicy,
     liveCounters,
@@ -1591,6 +1653,103 @@ async function gatherGoLiveStatus(env, saToken, fetcher, { allowPreviewOnlyOnGoL
     },
     evaluation
   };
+}
+
+async function handleSaveGoLiveRoleSignoff(env, saToken, actor, body, fetcher, corsHeaders) {
+  const personaBlock = assertNotAnyPilotPersonaForConfigWrite(actor, corsHeaders);
+  if (personaBlock) return personaBlock;
+  if (!canManageFinanceConfig(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'FINANCE_CONFIG_FORBIDDEN', message: 'Chi Ke toan hoac SuperAdmin moi co quyen xac nhan nghiem thu Go-Live.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const singleKey = String(body?.roleKey || body?.role || '').trim();
+  const hasBatchObj = Boolean(body?.roleSignoffs && typeof body.roleSignoffs === 'object' && !Array.isArray(body.roleSignoffs));
+  if (singleKey && !GOLIVE_ROLE_SIGNOFF_KEYS.includes(singleKey)) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_ROLE_SIGNOFF_KEY', allowedKeys: GOLIVE_ROLE_SIGNOFF_KEYS },
+      400,
+      corsHeaders
+    );
+  }
+  if (!singleKey && !hasBatchObj) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_ROLE_SIGNOFF', message: 'Can cung cap roleKey hoac roleSignoffs hop le.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const saved = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const cfgName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default');
+    const snapMap = await tx.batchGet([cfgName]);
+    const existing = snapMap.get(cfgName)?.data || {};
+    const prev = extractGoLiveRoleSignoffsFromDocs({}, existing);
+    const nextSignoffs = { ...prev.roleSignoffs };
+    const nextMeta = { ...(prev.roleSignoffMeta || {}) };
+
+    if (hasBatchObj) {
+      for (const key of GOLIVE_ROLE_SIGNOFF_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(body.roleSignoffs, key)) {
+          const rawVal = body.roleSignoffs[key];
+          const checkedVal = typeof rawVal === 'object' && rawVal !== null ? rawVal.checked === true : rawVal === true;
+          nextSignoffs[key] = checkedVal;
+          nextMeta[key] = {
+            checked: checkedVal,
+            updatedBy: actor.email,
+            updatedAt: nowIso
+          };
+        }
+      }
+    }
+    if (singleKey) {
+      const checkedVal = body?.checked !== undefined
+        ? Boolean(body.checked)
+        : (body?.signed !== undefined ? Boolean(body.signed) : Boolean(body?.value));
+      nextSignoffs[singleKey] = checkedVal;
+      nextMeta[singleKey] = {
+        checked: checkedVal,
+        updatedBy: actor.email,
+        updatedAt: nowIso
+      };
+    }
+
+    tx.set(
+      OPS_COLLECTIONS.SYSTEM_CONFIG,
+      'default',
+      {
+        ...existing,
+        roleSignoffs: nextSignoffs,
+        roleSignoffMeta: nextMeta,
+        updatedBy: actor.email,
+        updatedAt: nowIso
+      }
+    );
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'save_golive_role_signoff',
+      entityType: 'system_config',
+      entityId: 'default',
+      dataEnv: existing.activeDataEnv === 'live' ? 'live' : 'pilot',
+      detail: { roleKey: singleKey || 'batch', roleSignoffs: nextSignoffs }
+    });
+
+    return { roleSignoffs: nextSignoffs, roleSignoffMeta: nextMeta };
+  }, { fetcher });
+
+  const checkedCount = GOLIVE_ROLE_SIGNOFF_KEYS.filter((k) => saved.roleSignoffs[k] === true).length;
+  return jsonResponse({
+    ok: true,
+    roleSignoffs: saved.roleSignoffs,
+    roleSignoffMeta: saved.roleSignoffMeta,
+    checkedCount,
+    totalRoles: GOLIVE_ROLE_SIGNOFF_KEYS.length
+  }, 200, corsHeaders);
 }
 
 async function handleGoLiveStatus(env, saToken, actor, body, fetcher, corsHeaders) {
@@ -1614,6 +1773,8 @@ async function handleGoLiveStatus(env, saToken, actor, body, fetcher, corsHeader
     killSwitches: status.killSwitches,
     ...status.batch4SafetySwitches,
     batch4SafetySwitches: status.batch4SafetySwitches,
+    roleSignoffs: status.roleSignoffs,
+    roleSignoffMeta: status.roleSignoffMeta,
     notificationThresholds: status.notificationThresholds,
     config: status.config,
     liveAccessPolicy: status.liveAccessPolicy,
@@ -4168,8 +4329,11 @@ export async function onRequestPost(context) {
     if (action === 'update_counter_seed') {
       return await handleUpdateCounterSeed(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
-    if (action === 'golive_status') {
+    if (action === 'golive_status' || action === 'get_golive_readiness') {
       return await handleGoLiveStatus(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'save_golive_role_signoff') {
+      return await handleSaveGoLiveRoleSignoff(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'enable_soft_launch_live') {
       return await handleEnableSoftLaunchLive(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
