@@ -706,11 +706,11 @@ function ensureV6104HeaderStyles(doc) {
     '.tt-ops-ls-wrap .tt-ol-meta-right{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;margin-left:auto;max-width:100%;}',
     '.tt-ops-ls-wrap .tt-ol-branch-select,.tt-ops-ls-wrap .tt-ol-page-size-bar .ops-page-size-select{height:32px;min-height:32px;padding:0 10px;border-radius:999px;border:1px solid #D1D5DB;background:#FFFFFF;color:#374151;font-family:inherit;font-size:12.5px;font-weight:600;cursor:pointer;max-width:100%;}',
     '.tt-ops-ls-wrap .tt-ol-branch-select:focus,.tt-ops-ls-wrap .tt-ol-page-size-bar .ops-page-size-select:focus{outline:none;border-color:#A3164B;box-shadow:0 0 0 2px rgba(163,22,75,0.12);}',
-    '@media (max-width:1023.98px){.tt-ops-ls-wrap .tt-ol-toolbar{flex-wrap:wrap;}.tt-ops-ls-wrap .tt-ol-source-quick-select{order:3;flex:1 1 100%;max-width:none;height:38px;}.tt-ops-ls-wrap .tt-ol-export-popover{left:0;}}',
-    '@media (min-width:769px) and (max-width:1023.98px){.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3{grid-template-columns:repeat(6,minmax(0,1fr));}.tt-ops-ls-wrap .tt-ol-title{font-size:24px;}.tt-ops-ls-wrap .tt-ol-export-menu-wrap{flex:0 1 auto;min-width:240px;}}',
-    '@media (min-width:1024px){.tt-ops-ls-wrap .tt-ol-top-shell{background:#FFFFFF;border:1px solid #E5E7EB;border-radius:14px;padding:10px 14px;margin-bottom:10px;gap:8px;box-shadow:0 1px 3px rgba(15,23,42,0.04);}.tt-ops-ls-wrap .tt-ol-top-row-1{display:flex;align-items:center;gap:10px;flex-wrap:nowrap;min-width:0;}.tt-ops-ls-wrap .tt-ol-top-row-2{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;min-width:0;}.tt-ops-ls-wrap .tt-ol-head{display:contents;margin:0;}.tt-ops-ls-wrap .tt-ol-head-main{order:1;flex:0 0 auto;gap:8px;}.tt-ops-ls-wrap .tt-ol-title{font-size:19px;font-weight:800;color:#134E3A;}.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3{order:2;flex:1 1 auto;display:flex;align-items:center;gap:3px;padding:0;margin:0;border:0;background:transparent;border-radius:0;min-width:0;}.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3 .tt-ol-tab{flex:0 0 auto;width:auto;min-height:32px;padding:5px 10px;border-radius:9px;font-size:12.5px;font-weight:700;color:#1F2937;white-space:nowrap;}.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3 .tt-ol-tab:hover{background:#F3F4F6;color:#134E3A;}.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3 .tt-ol-tab.is-active{background:#134E3A;color:#FFFFFF;font-weight:700;}.tt-ops-ls-wrap .tt-ol-export-bar.is-v6104-compact{order:3;flex:0 0 auto;margin:0;width:auto;}.tt-ops-ls-wrap .tt-ol-export-row{width:auto;gap:6px;}.tt-ops-ls-wrap .tt-ol-month-picker-wrap{height:34px;padding:0 9px 0 11px;border-radius:9px;font-size:12.5px;}.tt-ops-ls-wrap .tt-ol-export-menu-wrap{flex:0 0 auto;min-width:0;}.tt-ops-ls-wrap .tt-ol-export-trigger{height:34px;padding:0 10px;border-radius:9px;font-size:12.5px;width:auto;gap:5px;}.tt-ops-ls-wrap .tt-ol-export-trigger-lbl-mobile{display:none;}.tt-ops-ls-wrap .tt-ol-export-trigger-lbl-desktop{display:inline;}.tt-ops-ls-wrap .tt-ol-head-actions{order:4;flex:0 0 auto;gap:6px;}.tt-ops-ls-wrap .tt-ol-btn-reload{width:34px;min-width:34px;height:34px;min-height:34px;border-radius:9px;}.tt-ops-ls-wrap .tt-ol-btn-create{height:34px;min-height:34px;padding:0 12px;border-radius:9px;font-size:12.5px;}.tt-ops-ls-wrap .tt-ol-toolbar{display:contents;margin:0;}.tt-ops-ls-wrap .tt-ol-search-wrap{order:1;flex:1 1 auto;min-width:200px;}.tt-ops-ls-wrap .tt-ol-search-input{height:36px;border-radius:10px;font-size:13px;}.tt-ops-ls-wrap .tt-ol-source-quick-select{order:2;flex:0 0 auto;height:36px;padding:0 11px;border-radius:10px;font-size:12.5px;max-width:175px;}.tt-ops-ls-wrap .tt-ol-meta-row{order:3;flex:0 0 auto;margin:0;}.tt-ops-ls-wrap .tt-ol-page-size-bar{width:auto;flex-wrap:nowrap;gap:6px;}.tt-ops-ls-wrap .tt-ol-page-size-bar .ops-page-size-count{display:none;}.tt-ops-ls-wrap .tt-ol-meta-right{margin-left:0;flex-wrap:nowrap;gap:6px;}.tt-ops-ls-wrap .tt-ol-branch-select,.tt-ops-ls-wrap .tt-ol-page-size-bar .ops-page-size-select{height:36px;min-height:36px;padding:0 11px;border-radius:10px;font-size:12.5px;font-weight:600;color:#111827;}.tt-ops-ls-wrap .tt-ol-filter-btn{order:4;flex:0 0 auto;height:36px;padding:0 13px;border-radius:10px;font-size:12.5px;font-weight:700;}.tt-ops-ls-wrap .tt-ol-active-chips-slot:empty,.tt-ops-ls-wrap .tt-ol-filter-slot:empty,.tt-ops-ls-wrap .tt-ol-export-status-slot:empty{display:none;}.tt-ops-ls-wrap .tt-ol-active-chips{margin-bottom:0;}}',
-    '@media (max-width:768px){.tt-ops-ls-wrap .tt-ol-surface{background:transparent;border:0;padding:0;border-radius:0;}.tt-ops-ls-wrap .tt-ol-title{font-size:21px;}.tt-ops-ls-wrap .tt-ol-live-pill-slot .ops-live-pill-pop{left:50%;right:auto;transform:translateX(-55%);width:min(300px,calc(100vw - 24px));}}',
-    '@media (max-width:390px){.tt-ops-ls-wrap .tt-ol-title{font-size:18.5px;}.tt-ops-ls-wrap .tt-ol-btn-reload{width:34px;min-width:34px;height:34px;min-height:34px;}.tt-ops-ls-wrap .tt-ol-btn-create{height:34px;min-height:34px;padding:0 10px;font-size:12.5px;}.tt-ops-ls-wrap .tt-ol-live-pill-slot .ops-live-pill-btn{height:27px;padding:0 8px;font-size:11px;gap:4px;}}',
+    '@media (max-width:1023.98px){.tt-ops-ls-wrap .tt-ol-title,.tt-ops-ls-wrap.has-desktop-table .tt-ol-title{display:none !important;}.tt-ops-ls-wrap .tt-ol-head{margin-bottom:8px;}.tt-ops-ls-wrap .tt-ol-toolbar{flex-wrap:nowrap;}.tt-ops-ls-wrap .tt-ol-source-quick-select{display:none !important;}.tt-ops-ls-wrap .tt-ol-export-popover{left:0;}}',
+    '@media (min-width:769px) and (max-width:1023.98px){.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3{grid-template-columns:repeat(6,minmax(0,1fr));}.tt-ops-ls-wrap .tt-ol-export-menu-wrap{flex:0 1 auto;min-width:240px;}}',
+    '@media (min-width:1024px){.tt-ops-ls-wrap .tt-ol-top-shell{background:#FFFFFF;border:1px solid #E5E7EB;border-radius:14px;padding:10px 12px;margin-bottom:10px;gap:8px;box-shadow:0 1px 3px rgba(15,23,42,0.04);}.tt-ops-ls-wrap .tt-ol-top-row-1{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;min-width:0;}.tt-ops-ls-wrap .tt-ol-top-row-2{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;min-width:0;}.tt-ops-ls-wrap .tt-ol-head{display:contents;margin:0;}.tt-ops-ls-wrap .tt-ol-head-main{order:1;flex:0 0 auto;gap:6px;}.tt-ops-ls-wrap .tt-ol-title-row{gap:6px;}.tt-ops-ls-wrap .tt-ol-title,.tt-ops-ls-wrap.has-desktop-table .tt-ol-title{display:block;font-size:18px;font-weight:800;color:#134E3A;letter-spacing:-0.02em;}.tt-ops-ls-wrap .tt-ol-count-pill{padding:3px 8px;font-size:12px;}.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3{order:2;flex:1 1 auto;display:flex;align-items:center;gap:2px;padding:0;margin:0;border:0;background:transparent;border-radius:0;min-width:0;}.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3 .tt-ol-tab{flex:0 0 auto;width:auto;min-height:32px;padding:6px 9px;border-radius:9px;font-size:12.5px;font-weight:700;color:#1F2937;white-space:nowrap;}.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3 .tt-ol-tab:hover{background:#F3F4F6;color:#134E3A;}.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3 .tt-ol-tab.is-active{background:#134E3A;color:#FFFFFF;font-weight:700;}.tt-ops-ls-wrap .tt-ol-export-bar.is-v6104-compact{order:3;flex:0 0 auto;margin:0;width:auto;}.tt-ops-ls-wrap .tt-ol-export-row{width:auto;gap:5px;}.tt-ops-ls-wrap .tt-ol-month-picker-wrap{height:34px;padding:0 8px 0 10px;border-radius:9px;font-size:12.5px;gap:4px;}.tt-ops-ls-wrap .tt-ol-export-menu-wrap{flex:0 0 auto;min-width:0;}.tt-ops-ls-wrap .tt-ol-export-trigger{height:34px;padding:0 9px;border-radius:9px;font-size:12.5px;width:auto;gap:4px;}.tt-ops-ls-wrap .tt-ol-export-trigger-lbl-mobile{display:none;}.tt-ops-ls-wrap .tt-ol-export-trigger-lbl-desktop{display:inline;}.tt-ops-ls-wrap .tt-ol-head-actions{order:4;flex:0 0 auto;gap:5px;}.tt-ops-ls-wrap .tt-ol-btn-reload{width:34px;min-width:34px;height:34px;min-height:34px;border-radius:9px;}.tt-ops-ls-wrap .tt-ol-btn-create{height:34px;min-height:34px;padding:0 10px;border-radius:9px;font-size:12.5px;}.tt-ops-ls-wrap .tt-ol-toolbar{display:contents;margin:0;}.tt-ops-ls-wrap .tt-ol-search-wrap{order:1;flex:1 1 auto;min-width:200px;}.tt-ops-ls-wrap .tt-ol-search-input{height:36px;border-radius:10px;font-size:13px;}.tt-ops-ls-wrap .tt-ol-source-quick-select{display:inline-block;order:2;flex:0 0 auto;height:36px;padding:0 11px;border-radius:10px;font-size:12.5px;max-width:175px;}.tt-ops-ls-wrap .tt-ol-meta-row{order:3;flex:0 0 auto;margin:0;}.tt-ops-ls-wrap .tt-ol-page-size-bar{width:auto;flex-wrap:nowrap;gap:6px;}.tt-ops-ls-wrap .tt-ol-page-size-bar .ops-page-size-count{display:none;}.tt-ops-ls-wrap .tt-ol-meta-right{margin-left:0;flex-wrap:nowrap;gap:6px;}.tt-ops-ls-wrap .tt-ol-branch-select,.tt-ops-ls-wrap .tt-ol-page-size-bar .ops-page-size-select{height:36px;min-height:36px;padding:0 11px;border-radius:10px;font-size:12.5px;font-weight:600;color:#111827;}.tt-ops-ls-wrap .tt-ol-filter-btn{order:4;flex:0 0 auto;height:36px;padding:0 13px;border-radius:10px;font-size:12.5px;font-weight:700;}.tt-ops-ls-wrap .tt-ol-active-chips-slot:empty,.tt-ops-ls-wrap .tt-ol-filter-slot:empty,.tt-ops-ls-wrap .tt-ol-export-status-slot:empty{display:none;}.tt-ops-ls-wrap .tt-ol-active-chips{margin-bottom:0;}}',
+    '@media (max-width:768px){.tt-ops-ls-wrap .tt-ol-surface{background:transparent;border:0;padding:0;border-radius:0;}.tt-ops-ls-wrap .tt-ol-live-pill-slot .ops-live-pill-pop{left:50%;right:auto;transform:translateX(-55%);width:min(300px,calc(100vw - 24px));}}',
+    '@media (max-width:390px){.tt-ops-ls-wrap .tt-ol-btn-reload{width:34px;min-width:34px;height:34px;min-height:34px;}.tt-ops-ls-wrap .tt-ol-btn-create{height:34px;min-height:34px;padding:0 10px;font-size:12.5px;}.tt-ops-ls-wrap .tt-ol-live-pill-slot .ops-live-pill-btn{height:27px;padding:0 8px;font-size:11px;gap:4px;}}',
     '@media (max-width:360px){.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3 .tt-ol-tab{font-size:11.5px;padding:5px 2px;min-height:34px;}.tt-ops-ls-wrap .tt-ol-export-row{gap:6px;}.tt-ops-ls-wrap .tt-ol-month-picker-wrap{height:38px;padding:0 7px 0 9px;font-size:12px;}.tt-ops-ls-wrap .tt-ol-export-trigger{height:38px;padding:0 8px;font-size:11.5px;}.tt-ops-ls-wrap .tt-ol-branch-select,.tt-ops-ls-wrap .tt-ol-page-size-bar .ops-page-size-select{font-size:12px;padding:0 8px;}}'
   ].join('\n');
   const target = doc.head || doc.documentElement || doc.body;
@@ -726,7 +726,8 @@ function ensureCompactOrderListStyles(doc) {
     '.ops-view-host.tt-ol-host-wide,.ops-view-host:has(.tt-ol-root){max-width:none !important;width:100% !important;}',
     '@media (min-width:1024px){.ops-main.tt-ol-main-wide,.ops-main:has(.tt-ol-root){padding-left:0 !important;padding-right:0 !important;}}',
     '.tt-ops-ls-wrap.has-desktop-table{font-family:"Inter","Be Vietnam Pro",system-ui,-apple-system,sans-serif;max-width:none;width:100%;}',
-    '.tt-ops-ls-wrap.has-desktop-table .tt-ol-title{font-size:25px;font-weight:800;color:#14362B;}',
+    '@media (min-width:1024px){.tt-ops-ls-wrap.has-desktop-table .tt-ol-title{font-size:18px;font-weight:800;color:#134E3A;}}',
+    '@media (max-width:1023.98px){.tt-ops-ls-wrap.has-desktop-table .tt-ol-title{display:none !important;}}',
     '.tt-ops-ls-wrap.has-desktop-table .tt-ol-table-wrap.is-v695-compact{width:100%;max-width:none;margin:0 auto;overflow-x:visible;border-radius:14px;background:#FFFFFF;border:1px solid #E5E7EB;}',
     '@media (min-width:769px) and (max-width:1023px){.tt-ops-ls-wrap.has-desktop-table{padding:16px 12px 24px;}.tt-ops-ls-wrap.has-desktop-table .tt-ol-surface{padding:0;background:transparent;border:0;}.tt-ops-ls-wrap.has-desktop-table .tt-ol-table-wrap.is-v695-compact{overflow-x:visible;}}',
     '@media (min-width:1024px) and (max-width:1365px){.tt-ops-ls-wrap.has-desktop-table{max-width:none;width:100%;margin:0 auto;padding:16px 20px 28px;}.tt-ops-ls-wrap.has-desktop-table .tt-ol-surface{padding:0;background:transparent;border:0;border-radius:0;}.tt-ops-ls-wrap.has-desktop-table .tt-ol-table-wrap.is-v695-compact{overflow-x:visible;}}',
@@ -775,6 +776,8 @@ function ensureCompactOrderListStyles(doc) {
     '.tt-ol-fin-val{font-size:14.5px;font-weight:400;color:#111827;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}',
     '.tt-ol-fin-val.is-strong{font-size:15px;font-weight:700;color:#0F6B50;}',
     '.tt-ol-fin-val.is-muted{color:#4B5563;font-size:14px;font-weight:500;}',
+    '.tt-ol-fin-payer-line{font-size:11px;line-height:1.25;color:#4B5563;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:-2px;}',
+    '.tt-ol-mfin-payer-line{font-size:11.5px;line-height:1.3;color:#4B5563;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:-1px;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-num{font-size:15px;font-weight:500;color:#111827;white-space:nowrap;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-num-alert{font-size:15.5px;font-weight:700;color:#B91C1C;white-space:nowrap;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-num-zero{font-size:15.5px;font-weight:700;color:#0F6B50;white-space:nowrap;}',
@@ -823,8 +826,10 @@ function ensureCompactOrderListStyles(doc) {
     '.tt-ol-filter-panel.is-v2 .tt-ol-filter-close-btn{color:#4B5563;font-size:20px;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-filter-close-btn:hover{background:#F3F4F6;color:#111827;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-filter-grid-v2{display:flex;flex-direction:column;gap:10px;}',
-    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px;}',
-    '.tt-ol-filter-panel.is-v2 .tt-ol-field-sources{grid-column:1 / -1;position:relative;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-row-1{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;width:100%;min-width:0;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-row-2{display:flex;flex-direction:column;gap:10px;width:100%;min-width:0;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-field-sources,.tt-ol-filter-panel.is-v2 .tt-ol-field-customer-source-mobile{width:100%;min-width:0;position:relative;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-mob-source-select{height:40px;min-height:40px;border-radius:10px;border:1px solid #B8DFCA;background:#E6F4EC;color:#134E3A;font-size:13.5px;font-weight:700;padding:0 12px;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-pay-src-trigger{display:none;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-date-icon{display:none;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-source-checks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}',
@@ -832,15 +837,15 @@ function ensureCompactOrderListStyles(doc) {
     '.tt-ol-filter-panel.is-v2 .tt-ol-source-check.is-selected{background:#EBF3F0;border-color:#0F6B50;color:#0F5132;font-weight:600;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-source-check input[type="checkbox"]{width:15px;height:15px;margin:0;accent-color:#0F5132;flex-shrink:0;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-select{height:38px;border-radius:10px;border:1px solid #D1D5DB;font-size:13px;}',
-    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-actions{grid-column:1 / -1;display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:6px;padding-top:12px;border-top:1px solid #EEF2F0;}',
-    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-actions-right{display:inline-flex;align-items:center;gap:8px;margin-left:auto;}',
-    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-clear-btn{border:0;background:transparent;color:#A3164B;font-size:13px;font-weight:700;padding:6px 10px;border-radius:8px;cursor:pointer;white-space:nowrap;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;max-width:100%;box-sizing:border-box;margin-top:6px;padding-top:12px;border-top:1px solid #EEF2F0;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-actions-right{display:inline-flex;align-items:center;gap:8px;margin-left:auto;flex-shrink:0;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-clear-btn{border:0;background:transparent;color:#A3164B;font-size:13px;font-weight:700;padding:6px 8px;border-radius:8px;cursor:pointer;white-space:nowrap;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-filter-clear-btn:hover{background:#FFF1F5;}',
-    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-cancel-btn{height:38px;min-height:38px;padding:0 16px;border-radius:10px;border:1px solid #D1D5DB;background:#FFFFFF;color:#374151;font-weight:600;}',
-    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-apply-btn{height:38px;min-height:38px;padding:0 18px;border-radius:10px;border:1px solid #A3164B;background:#A3164B;color:#FFFFFF;font-weight:700;white-space:nowrap;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-cancel-btn{height:40px;min-height:40px;padding:0 16px;border-radius:10px;border:1px solid #D1D5DB;background:#FFFFFF;color:#14362B;font-size:13.5px;font-weight:700;white-space:nowrap;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-apply-btn{height:40px;min-height:40px;padding:0 20px;border-radius:10px;border:1px solid #A3164B;background:#A3164B;color:#FFFFFF;font-size:13.5px;font-weight:700;white-space:nowrap;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-filter-apply-btn:hover{background:#88123E;border-color:#88123E;}',
     '@media (min-width:769px){.tt-ol-results-slot{padding-bottom:92px;}}',
-    '@media (min-width:1024px){.tt-ol-filter-panel.is-v2{max-width:none;width:100%;margin:2px 0 0;padding:10px 0 2px;border:0;border-top:1px solid #EEF2F0;border-radius:0;box-shadow:none;background:transparent;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-panel-head{display:none;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-grid-v2{display:flex;flex-direction:column;gap:8px;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-row{display:flex;align-items:stretch;gap:8px;flex-wrap:nowrap;width:100%;}.tt-ol-filter-panel.is-v2 .tt-ol-field{position:relative;flex:1 1 0;min-width:0;height:44px;padding:4px 10px 5px;border:1px solid #D1D5DB;border-radius:10px;background:#FFFFFF;gap:1px;justify-content:center;}.tt-ol-filter-panel.is-v2 .tt-ol-field:focus-within{border-color:#134E3A;box-shadow:0 0 0 2px rgba(19,78,58,0.12);}.tt-ol-filter-panel.is-v2 .tt-ol-field.tt-ol-date-group{flex:1.08 1 0;padding-left:30px;}.tt-ol-filter-panel.is-v2 .tt-ol-date-icon{display:inline-flex;align-items:center;justify-content:center;position:absolute;left:9px;top:50%;transform:translateY(-50%);color:#6B7280;pointer-events:none;}.tt-ol-filter-panel.is-v2 .tt-ol-date-icon svg{width:15px;height:15px;}.tt-ol-filter-panel.is-v2 .tt-ol-field[data-filter-field="staffId"]{flex:1.18 1 0;}.tt-ol-filter-panel.is-v2 .tt-ol-field[data-filter-field="vatFilter"]{flex:0.86 1 0;}.tt-ol-filter-panel.is-v2 .tt-ol-field[data-filter-field="paymentSources"]{flex:1.22 1 0;}.tt-ol-filter-panel.is-v2 .tt-ol-field[data-filter-field="collectionMethod"]{flex:1.04 1 0;}.tt-ol-filter-panel.is-v2 .tt-ol-label{font-size:10.5px;font-weight:500;color:#6B7280;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.tt-ol-filter-panel.is-v2 .tt-ol-select{height:20px;min-height:20px;padding:0 16px 0 0;border:0;border-radius:0;background:transparent;font-size:12.5px;font-weight:700;color:#111827;box-shadow:none;}.tt-ol-filter-panel.is-v2 .tt-ol-select:focus{box-shadow:none;border-color:transparent;}.tt-ol-filter-panel.is-v2 .tt-ol-drp-host .tt-drp-trigger{width:100%;height:20px;min-height:20px;padding:0;border:0;border-radius:0;background:transparent;font-size:12.5px;font-weight:700;color:#111827;box-shadow:none;display:flex;align-items:center;justify-content:space-between;text-align:left;}.tt-ol-filter-panel.is-v2 .tt-ol-drp-host .tt-drp-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}.tt-ol-filter-panel.is-v2 .tt-ol-pay-src-trigger{display:flex;align-items:center;justify-content:space-between;gap:4px;width:100%;height:20px;padding:0;border:0;background:transparent;color:#111827;font-family:inherit;font-size:12.5px;font-weight:700;cursor:pointer;text-align:left;min-width:0;}.tt-ol-filter-panel.is-v2 .tt-ol-pay-src-trigger-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}.tt-ol-filter-panel.is-v2 .tt-ol-pay-src-trigger svg{width:14px;height:14px;color:#4B5563;flex-shrink:0;}.tt-ol-filter-panel.is-v2 .tt-ol-source-checks{position:absolute;top:calc(100% + 5px);left:0;z-index:90;min-width:250px;padding:8px;border-radius:12px;background:#FFFFFF;border:1px solid #D1D5DB;box-shadow:0 12px 28px rgba(15,23,42,0.16);display:flex;flex-direction:column;gap:6px;}.tt-ol-filter-panel.is-v2 .tt-ol-source-checks[hidden]{display:none !important;}.tt-ol-filter-panel.is-v2 .tt-ol-source-check{min-height:34px;padding:0 10px;font-size:12.5px;white-space:nowrap;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-actions{flex:0 0 auto;margin:0;padding:0;border:0;gap:8px;align-items:center;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-cancel-btn{display:none;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-clear-btn{height:44px;padding:0 12px;font-size:12.5px;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-apply-btn{height:44px;min-height:44px;min-width:116px;padding:0 18px;border-radius:10px;font-size:13px;}}',
+    '@media (min-width:1024px){.tt-ol-filter-panel.is-v2{max-width:none;width:100%;margin:2px 0 0;padding:10px 0 2px;border:0;border-top:1px solid #EEF2F0;border-radius:0;box-shadow:none;background:transparent;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-panel-head{display:none;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-grid-v2{display:flex;flex-direction:column;gap:8px;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-row,.tt-ol-filter-panel.is-v2 .tt-ol-filter-row-1,.tt-ol-filter-panel.is-v2 .tt-ol-filter-row-2{display:flex;flex-direction:row;align-items:stretch;gap:8px;flex-wrap:nowrap;width:100%;}.tt-ol-filter-panel.is-v2 .tt-ol-field-customer-source-mobile{display:none !important;}.tt-ol-filter-panel.is-v2 .tt-ol-field{position:relative;flex:1 1 0;min-width:0;height:44px;padding:4px 10px 5px;border:1px solid #D1D5DB;border-radius:10px;background:#FFFFFF;gap:1px;justify-content:center;}.tt-ol-filter-panel.is-v2 .tt-ol-field:focus-within{border-color:#134E3A;box-shadow:0 0 0 2px rgba(19,78,58,0.12);}.tt-ol-filter-panel.is-v2 .tt-ol-field.tt-ol-date-group{flex:1.08 1 0;padding-left:30px;}.tt-ol-filter-panel.is-v2 .tt-ol-date-icon{display:inline-flex;align-items:center;justify-content:center;position:absolute;left:9px;top:50%;transform:translateY(-50%);color:#6B7280;pointer-events:none;}.tt-ol-filter-panel.is-v2 .tt-ol-date-icon svg{width:15px;height:15px;}.tt-ol-filter-panel.is-v2 .tt-ol-field[data-filter-field="staffId"]{flex:1.18 1 0;}.tt-ol-filter-panel.is-v2 .tt-ol-field[data-filter-field="vatFilter"]{flex:0.86 1 0;}.tt-ol-filter-panel.is-v2 .tt-ol-field[data-filter-field="paymentSources"]{flex:1.22 1 0;}.tt-ol-filter-panel.is-v2 .tt-ol-field[data-filter-field="collectionMethod"]{flex:1.04 1 0;}.tt-ol-filter-panel.is-v2 .tt-ol-label{font-size:10.5px;font-weight:500;color:#6B7280;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.tt-ol-filter-panel.is-v2 .tt-ol-select{height:20px;min-height:20px;padding:0 16px 0 0;border:0;border-radius:0;background:transparent;font-size:12.5px;font-weight:700;color:#111827;box-shadow:none;}.tt-ol-filter-panel.is-v2 .tt-ol-select:focus{box-shadow:none;border-color:transparent;}.tt-ol-filter-panel.is-v2 .tt-ol-drp-host .tt-drp-trigger{width:100%;height:20px;min-height:20px;padding:0;border:0;border-radius:0;background:transparent;font-size:12.5px;font-weight:700;color:#111827;box-shadow:none;display:flex;align-items:center;justify-content:space-between;text-align:left;}.tt-ol-filter-panel.is-v2 .tt-ol-drp-host .tt-drp-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}.tt-ol-filter-panel.is-v2 .tt-ol-pay-src-trigger{display:flex;align-items:center;justify-content:space-between;gap:4px;width:100%;height:20px;padding:0;border:0;background:transparent;color:#111827;font-family:inherit;font-size:12.5px;font-weight:700;cursor:pointer;text-align:left;min-width:0;}.tt-ol-filter-panel.is-v2 .tt-ol-pay-src-trigger-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}.tt-ol-filter-panel.is-v2 .tt-ol-pay-src-trigger svg{width:14px;height:14px;color:#4B5563;flex-shrink:0;}.tt-ol-filter-panel.is-v2 .tt-ol-source-checks{position:absolute;top:calc(100% + 5px);left:0;z-index:90;min-width:250px;padding:8px;border-radius:12px;background:#FFFFFF;border:1px solid #D1D5DB;box-shadow:0 12px 28px rgba(15,23,42,0.16);display:flex;flex-direction:column;gap:6px;}.tt-ol-filter-panel.is-v2 .tt-ol-source-checks[hidden]{display:none !important;}.tt-ol-filter-panel.is-v2 .tt-ol-source-check{min-height:34px;padding:0 10px;font-size:12.5px;white-space:nowrap;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-actions{width:auto;max-width:none;flex:0 0 auto;margin:0;padding:0;border:0;gap:8px;align-items:center;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-cancel-btn{display:none;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-clear-btn{height:44px;padding:0 12px;font-size:12.5px;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-apply-btn{height:44px;min-height:44px;min-width:116px;padding:0 18px;border-radius:10px;font-size:13px;}}',
     '.tt-ol-action-menu.tt-ol-action-menu-portal{position:fixed;z-index:99940;min-width:186px;padding:6px;border-radius:12px;background:#FFFFFF;color:#111827;border:1px solid #E5E7EB;box-shadow:0 12px 32px rgba(15,23,42,0.18);display:flex;flex-direction:column;gap:2px;box-sizing:border-box;font-family:"Inter","Be Vietnam Pro",system-ui,-apple-system,sans-serif;}',
     '.tt-ol-action-menu.tt-ol-action-menu-portal.is-ktth-t35{min-width:196px;padding:4px 0;}',
     '.tt-ol-action-menu.tt-ol-action-menu-portal .tt-ol-action-item{width:100%;text-align:left;padding:8px 10px;border:0;border-radius:8px;background:transparent;color:#111827;font-family:inherit;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;}',
@@ -2005,7 +2010,8 @@ function normalizeOrderRow(raw = {}) {
     openEditRequestCount: Math.max(0, Number(raw.openEditRequestCount ?? raw.needFixCount) || 0),
     hasPendingRefund: raw.hasPendingRefund === true,
     totalRooms: Math.max(0, Number(raw.totalRooms) || 0),
-    primarySupplierCodeRef: String(raw.primarySupplierCodeRef || '').trim(),
+    primarySupplierCodeRef: String(raw.primarySupplierCodeRef || raw.supplierCodeRef || '').trim(),
+    supplierCodeRef: String(raw.supplierCodeRef || raw.primarySupplierCodeRef || '').trim(),
     supplierCodeStatus: String(raw.supplierCodeStatus || '').trim().toLowerCase(),
     missingCodeCount: Math.max(0, Number(raw.missingCodeCount ?? raw.pendingCodeCount) || 0),
     totalReceivable,
@@ -2037,6 +2043,7 @@ function normalizeOrderRow(raw = {}) {
     paymentSourcesLabel: String(raw.paymentSourcesLabel || (Array.isArray(raw.paymentSources) ? raw.paymentSources.filter(Boolean).join(', ') : '')).trim(),
     payerNames: Array.isArray(raw.payerNames) ? raw.payerNames.map((s) => String(s || '').trim()).filter(Boolean) : [],
     payerNamesLabel: String(raw.payerNamesLabel || (Array.isArray(raw.payerNames) ? raw.payerNames.filter(Boolean).join(', ') : '')).trim(),
+    payerEntityDisplay: String(raw.payerEntityDisplay || '').trim(),
     serviceType: String(raw.serviceType || '').trim().toLowerCase(),
     vatStatusLabel: String(raw.vatStatusLabel || '').trim(),
     vatBucket: raw.vatBucket && typeof raw.vatBucket === 'object' ? raw.vatBucket : null,
@@ -3180,6 +3187,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     if (resizeTimer) clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
       if (!destroyed && state.orderType !== 'CTV_REQUESTS' && state.orderType !== 'PENDING_ATTACH') {
+        if (state.filterOpen) renderFilterPanel();
         renderResults();
       }
     }, 60);
@@ -5523,10 +5531,12 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     filterPanelSlot.innerHTML = '';
     if (!state.filterOpen) return;
 
+    const isDesktopViewportNow = Number(win?.innerWidth || 1366) >= 1024;
     const panel = el(doc, 'div', 'tt-ol-filter-panel is-v2 is-compact-2row');
     panel.setAttribute('data-filter-panel', '1');
     panel.setAttribute('data-filter-version', 'v2');
     panel.setAttribute('data-filter-layout', 'compact-2row');
+    panel.setAttribute('data-filter-viewport', isDesktopViewportNow ? 'desktop' : 'mobile');
 
     const closeFilterPanelWithoutApply = () => {
       state.filterOpen = false;
@@ -5657,10 +5667,11 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     row1.appendChild(fStatus);
 
     // Row 1.5: Nhân viên phụ trách (RBAC: hidden for Sales)
+    let fStaff = null;
     let staffSel = null;
     const staffOptLookup = new Map();
     if (roleFlags.canFilterSales) {
-      const fStaff = el(doc, 'label', 'tt-ol-field');
+      fStaff = el(doc, 'label', 'tt-ol-field');
       fStaff.setAttribute('data-filter-field', 'staffId');
       fStaff.appendChild(el(doc, 'span', 'tt-ol-label', 'Nhân viên phụ trách'));
       staffSel = doc.createElement('select');
@@ -5668,7 +5679,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       staffSel.setAttribute('data-filter', 'staffId');
       const allOpt = doc.createElement('option');
       allOpt.value = '';
-      allOpt.textContent = 'Tất cả nhân viên';
+      allOpt.textContent = isDesktopViewportNow ? 'Tất cả nhân viên' : 'Tất cả';
       staffSel.appendChild(allOpt);
 
       const staffOpts = resolveStaffFilterOptions();
@@ -5691,7 +5702,6 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         staffSel.appendChild(o);
       }
       fStaff.appendChild(staffSel);
-      row1.appendChild(fStaff);
     }
 
     // Row 1.6: VAT
@@ -5709,17 +5719,15 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       vatSel.appendChild(o);
     }
     fVat.appendChild(vatSel);
-    row1.appendChild(fVat);
-
-    grid.appendChild(row1);
 
     const row2 = el(doc, 'div', 'tt-ol-filter-row tt-ol-filter-row-2');
     row2.setAttribute('data-filter-row', '2');
 
     // Row 2.1: Duyệt hoa hồng (RBAC: hidden for KT thuế & KTTT)
+    let fComm = null;
     let commSel = null;
     if (roleFlags.canFilterCommission) {
-      const fComm = el(doc, 'label', 'tt-ol-field');
+      fComm = el(doc, 'label', 'tt-ol-field');
       fComm.setAttribute('data-filter-field', 'commissionStatus');
       fComm.appendChild(el(doc, 'span', 'tt-ol-label', 'Duyệt hoa hồng'));
       commSel = doc.createElement('select');
@@ -5733,7 +5741,6 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         commSel.appendChild(o);
       }
       fComm.appendChild(commSel);
-      row2.appendChild(fComm);
     }
 
     // Row 2.2: Thu khách
@@ -5751,12 +5758,12 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       custPaySel.appendChild(o);
     }
     fCustPay.appendChild(custPaySel);
-    row2.appendChild(fCustPay);
 
     // Row 2.3: Chi NCC (RBAC: hidden for Sales & KT thuế)
+    let fSupPay = null;
     let supPaySel = null;
     if (roleFlags.canFilterSupplierPay) {
-      const fSupPay = el(doc, 'label', 'tt-ol-field');
+      fSupPay = el(doc, 'label', 'tt-ol-field');
       fSupPay.setAttribute('data-filter-field', 'supplierPayStatus');
       fSupPay.appendChild(el(doc, 'span', 'tt-ol-label', 'Chi NCC'));
       supPaySel = doc.createElement('select');
@@ -5770,7 +5777,6 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         supPaySel.appendChild(o);
       }
       fSupPay.appendChild(supPaySel);
-      row2.appendChild(fSupPay);
     }
 
     // Row 2.4: Nguồn tiền (Compact multi-select dropdown popover on Desktop; 2x2 checkboxes on Mobile)
@@ -5800,7 +5806,6 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
     const srcChecks = el(doc, 'div', 'tt-ol-source-checks');
     srcChecks.setAttribute('data-payment-sources-group', '1');
-    const isDesktopViewportNow = Number(win?.innerWidth || 1366) >= 1024;
     if (isDesktopViewportNow) {
       srcChecks.hidden = true;
     }
@@ -5833,7 +5838,6 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       }
     });
     fSources.appendChild(srcChecks);
-    row2.appendChild(fSources);
 
     // Row 2.5: Hình thức thu
     const fColl = el(doc, 'label', 'tt-ol-field tt-ol-field-collection');
@@ -5850,7 +5854,28 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       collSel.appendChild(o);
     }
     fColl.appendChild(collSel);
-    row2.appendChild(fColl);
+
+    // Mobile-only Nguồn khách green dropdown INSIDE filter sheet (matching 05-Bo-loc-mobile-2-cot.png; Desktop >= 1024px keeps it outside)
+    let mobCustomerSourceSel = null;
+    let fMobCustomerSource = null;
+    if (!isDesktopViewportNow) {
+      fMobCustomerSource = el(doc, 'label', 'tt-ol-field tt-ol-field-customer-source-mobile');
+      fMobCustomerSource.setAttribute('data-filter-field', 'customerSource');
+      fMobCustomerSource.setAttribute('data-mobile-customer-source-filter', '1');
+      fMobCustomerSource.appendChild(el(doc, 'span', 'tt-ol-label', 'Nguồn khách'));
+      mobCustomerSourceSel = doc.createElement('select');
+      mobCustomerSourceSel.className = 'tt-ol-select tt-ol-mob-source-select';
+      mobCustomerSourceSel.setAttribute('data-filter', 'customerSource');
+      mobCustomerSourceSel.setAttribute('data-mobile-customer-source-select', '1');
+      for (const opt of ORDER_CUSTOMER_SOURCE_FILTER_OPTIONS) {
+        const o = doc.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        if ((state.customerSource || '') === opt.value) o.selected = true;
+        mobCustomerSourceSel.appendChild(o);
+      }
+      fMobCustomerSource.appendChild(mobCustomerSourceSel);
+    }
 
     // Row 2.6 & 2.7: Xóa lọc + Áp dụng (burgundy primary button; Hủy shown on Mobile only)
     const actions = el(doc, 'div', 'tt-ol-filter-actions');
@@ -5871,9 +5896,38 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
     rightBtns.append(cancelBtn, applyBtn);
     actions.append(resetBtn, rightBtns);
-    row2.appendChild(actions);
 
-    grid.appendChild(row2);
+    if (isDesktopViewportNow) {
+      if (fStaff) row1.appendChild(fStaff);
+      row1.appendChild(fVat);
+      grid.appendChild(row1);
+
+      if (fComm) row2.appendChild(fComm);
+      row2.appendChild(fCustPay);
+      if (fSupPay) row2.appendChild(fSupPay);
+      row2.appendChild(fSources);
+      row2.appendChild(fColl);
+      row2.appendChild(actions);
+      grid.appendChild(row2);
+    } else {
+      // Mobile 2-column balanced grid (05-Bo-loc-mobile-2-cot.png):
+      // Ngày đặt | Ngày check-in / Ngày check-out | Trạng thái đơn / NVPT | Duyệt hoa hồng / Thu khách | Chi NCC / VAT | Hình thức thu
+      if (fStaff) row1.appendChild(fStaff);
+      if (fComm) row1.appendChild(fComm);
+      row1.appendChild(fCustPay);
+      if (fSupPay) row1.appendChild(fSupPay);
+      row1.appendChild(fVat);
+      row1.appendChild(fColl);
+      grid.appendChild(row1);
+
+      // Full-width Nguồn tiền (2x2 checkboxes) + full-width Nguồn khách green dropdown
+      row2.appendChild(fSources);
+      if (fMobCustomerSource) row2.appendChild(fMobCustomerSource);
+      grid.appendChild(row2);
+
+      // Full-width bottom footer (Xóa lọc | Hủy | Áp dụng) fitting 100% inside 390px
+      grid.appendChild(actions);
+    }
     panel.appendChild(grid);
 
     // Additional Tax Accountant filter block (compact row when roleFlags.isTaxAccountant)
@@ -6019,7 +6073,10 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       state.customerPayStatus = custPaySel.value || '';
       if (supPaySel) state.supplierPayStatus = supPaySel.value || '';
       state.vatFilter = vatSel.value || '';
-      if (quickSourceSelEl) {
+      if (mobCustomerSourceSel) {
+        state.customerSource = getStrictOrderCustomerSourceKey(mobCustomerSourceSel.value || '');
+        if (quickSourceSelEl) quickSourceSelEl.value = state.customerSource;
+      } else if (quickSourceSelEl) {
         state.customerSource = getStrictOrderCustomerSourceKey(quickSourceSelEl.value || '');
       }
       if (taxVatStatusSel) state.vatStatus = taxVatStatusSel.value || '';
@@ -7280,6 +7337,72 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     menu.classList.toggle('is-flipped-up', pos.placement === 'up');
   }
 
+  const refreshList = () => loadData({ keepScroll: true });
+
+  async function openEmailPreviewModalAction(order, kind) {
+    try {
+      const emailMod = typeof ctx?.loadEmailPreviewModule === 'function'
+        ? await ctx.loadEmailPreviewModule()
+        : await import('./OpsEmailPreviewView.js');
+      if (kind === 'supplier-reply') {
+        if (typeof emailMod?.openSupplierReplyModal === 'function') {
+          emailMod.openSupplierReplyModal(ctx, {
+            orderCode: order.orderCode,
+            order,
+            onUpdated: () => refreshList()
+          });
+          return;
+        }
+        ctx.onToast?.('Chức năng xem mail / phản hồi NCC đang tải, vui lòng thử lại.', 'warn');
+        return;
+      }
+      if (kind === 'customer-code') {
+        if (typeof emailMod?.openCustomerEmailModal === 'function') {
+          const hasSupplierCode = Boolean(String(order.supplierCodeRef || order.primarySupplierCodeRef || '').trim());
+          emailMod.openCustomerEmailModal(ctx, {
+            orderCode: order.orderCode,
+            order,
+            defaultMode: hasSupplierCode ? 'confirm' : 'initial',
+            onSent: () => refreshList()
+          });
+          return;
+        }
+        ctx.onToast?.('Chức năng gửi CODE cho khách đang tải, vui lòng thử lại.', 'warn');
+      }
+    } catch (err) {
+      ctx.onToast?.(err?.message || 'Không thể mở hộp thoại email cho đơn này.', 'error');
+    }
+  }
+
+  function appendEmailModalMenuActions(menu, order) {
+    if (roleFlags.isTaxAccountant || roleFlags.isPersonaReadOnly || order.isDeleted || order.status === 'deleted') {
+      return;
+    }
+    const supReplyBtn = el(doc, 'button', 'tt-ol-action-item', 'Xem mail / Phản hồi NCC');
+    supReplyBtn.type = 'button';
+    supReplyBtn.setAttribute('role', 'menuitem');
+    supReplyBtn.setAttribute('data-menu-action', 'open-supplier-reply-modal');
+    supReplyBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      closeActionMenu();
+      openEmailPreviewModalAction(order, 'supplier-reply');
+    });
+    menu.appendChild(supReplyBtn);
+
+    if (order.status !== 'cancelled') {
+      const custCodeBtn = el(doc, 'button', 'tt-ol-action-item', 'Gửi CODE cho khách');
+      custCodeBtn.type = 'button';
+      custCodeBtn.setAttribute('role', 'menuitem');
+      custCodeBtn.setAttribute('data-menu-action', 'open-customer-email-modal');
+      custCodeBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        closeActionMenu();
+        openEmailPreviewModalAction(order, 'customer-code');
+      });
+      menu.appendChild(custCodeBtn);
+    }
+  }
+
   function openMorePopover(order, anchorBtn) {
     const alreadySame = openMenuEl && openMenuEl.getAttribute('data-menu-order') === order.orderCode;
     closeActionMenu();
@@ -7404,6 +7527,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         menu.appendChild(qrMenuBtn);
       }
 
+      appendEmailModalMenuActions(menu, order);
+
       if (order.status === 'cancelled' && !order.isDeleted) {
         if (roleFlags.canUncancelOrder) {
           const uncancelBtn = el(doc, 'button', 'tt-ol-action-item is-danger', 'Hoàn hủy');
@@ -7501,6 +7626,10 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       vatBtn.setAttribute('data-menu-action', 'request-vat');
       vatBtn.addEventListener('click', () => openVatForOrder(order));
       menu.appendChild(vatBtn);
+    }
+
+    if (!roleFlags.isPaymentAccountant || isKtttOwnEditableOrder) {
+      appendEmailModalMenuActions(menu, order);
     }
 
     if (roleFlags.canShowActionMenu) {
@@ -8019,6 +8148,14 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     addCell('LN dự kiến', expProfDash ? '\u2014' : formatNumberDot(profitInfo.value), { key: 'expected_profit', accent: !expProfDash, muted: expProfDash });
     addCell('LN thực tế', realizedInfo.isAvailable ? realizedInfo.display : '\u2014', { key: 'realized_profit', accent: realizedInfo.isAvailable, muted: !realizedInfo.isAvailable });
     card.appendChild(grid4x2);
+    const ktthPayerName = String(order.payerNamesLabel || order.payerEntityDisplay || '').trim();
+    if (Number(order.actualReceived || 0) > 0 && ktthPayerName) {
+      const payerLine = el(doc, 'div', 'tt-ol-mfin-payer-line', `Người chuyển: ${ktthPayerName}`);
+      payerLine.setAttribute('data-fin-payer', '1');
+      payerLine.setAttribute('data-payer-name', ktthPayerName);
+      payerLine.title = `Người chuyển: ${ktthPayerName}`;
+      card.appendChild(payerLine);
+    }
 
     // Row 7: Commission status pill + Cancel / QR badges
     const footArea = el(doc, 'div', 'tt-ol-card-foot-area tt-ol-ktth-card-foot');
@@ -8159,6 +8296,16 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     const colLeft = el(doc, 'div', 'tt-ol-mfin-col');
     const colRight = el(doc, 'div', 'tt-ol-mfin-col');
 
+    const appendMobilePayerLine = (container, ord) => {
+      const payerName = String(ord?.payerNamesLabel || ord?.payerEntityDisplay || '').trim();
+      if (!(Number(ord?.actualReceived || 0) > 0 && payerName)) return;
+      const payerLine = el(doc, 'div', 'tt-ol-mfin-payer-line', `Người chuyển: ${payerName}`);
+      payerLine.setAttribute('data-fin-payer', '1');
+      payerLine.setAttribute('data-payer-name', payerName);
+      payerLine.title = `Người chuyển: ${payerName}`;
+      container.appendChild(payerLine);
+    };
+
     const isOwnOrderPaymentAcc = Boolean(
       roleFlags.isPaymentAccountant
       && roleFlags.canPaymentAccEditOwnOrder
@@ -8193,6 +8340,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       const remPay = resolveOrderRemainingPayable(order);
       const dueInfo = resolvePaymentDueDisplay(order);
       colLeft.appendChild(buildMobileFinRow('Đã thu', formatVnd(order.actualReceived)));
+      appendMobilePayerLine(colLeft, order);
       colLeft.appendChild(buildMobileFinRow('Đã chi', formatVnd(order.actualPaid || 0)));
       colLeft.appendChild(buildMobileFinRow(
         'Còn phải trả',
@@ -8209,6 +8357,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       }
     } else if (roleFlags.roleKind === 'accountant') {
       colLeft.appendChild(buildMobileFinRow('Đã thu', formatVnd(order.actualReceived)));
+      appendMobilePayerLine(colLeft, order);
       if (roleFlags.canSeeActualPaid) {
         colLeft.appendChild(buildMobileFinRow('Đã chi', formatVnd(order.actualPaid || 0)));
       }
@@ -8231,6 +8380,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     } else if (roleFlags.roleKind === 'manager') {
       const realProfit = resolveOrderRealizedProfit(order);
       colLeft.appendChild(buildMobileFinRow('Đã thu', formatVnd(order.actualReceived)));
+      appendMobilePayerLine(colLeft, order);
       colLeft.appendChild(buildMobileFinRow('Tổng chi', formatVnd(order.totalPayable)));
       colLeft.appendChild(buildMobileFinRow('Còn thu', remDisplayText, isPendingPrice ? 'is-muted' : ''));
       colRight.appendChild(buildMobileFinRow('Phải thu', recDisplayText, isPendingPrice ? 'is-muted' : ''));
@@ -8247,6 +8397,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     } else {
       // Sales: strictly NO "Đã chi" / "Thực chi"
       colLeft.appendChild(buildMobileFinRow('Đã thu', formatVnd(order.actualReceived)));
+      appendMobilePayerLine(colLeft, order);
       colLeft.appendChild(buildMobileFinRow('Tổng chi', formatVnd(order.totalPayable)));
       colLeft.appendChild(buildMobileFinRow(
         'Còn thu',
@@ -8526,6 +8677,14 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
               formatNumberDot(order.actualReceived),
               { dataKey: 'actual_received' }
             ));
+            const deskPayerName = String(order.payerNamesLabel || order.payerEntityDisplay || '').trim();
+            if (Number(order.actualReceived || 0) > 0 && deskPayerName) {
+              const payerSub = el(doc, 'div', 'tt-ol-fin-payer-line', `Người chuyển: ${deskPayerName}`);
+              payerSub.setAttribute('data-fin-payer', '1');
+              payerSub.setAttribute('data-payer-name', deskPayerName);
+              payerSub.title = `Người chuyển: ${deskPayerName}`;
+              stack.appendChild(payerSub);
+            }
             stack.appendChild(buildFinStackLine(
               'Còn thu',
               isPendingPrice ? '\u2014' : formatNumberDot(order.remainingReceivable),
