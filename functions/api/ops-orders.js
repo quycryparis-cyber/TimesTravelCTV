@@ -609,7 +609,7 @@ function isBranchScopedManager(actor) {
   );
 }
 
-const TAX_EXTRA_RESTRICTED_KEY_RE = /^(?:commission.*|.*creditoffset.*|supplierpay.*|supplierpayment.*|nextpaymentdue.*|hascompletenet|netmissingcount|groupcommission.*|paymentschedules|uncreminders|fundledgers|crmcustomer|disbursementrequests|paymentvouchers|rawbanktransactions|bankstatement|totalnet|unitnet|netcost|actualpaid|totalpayable|supplierpaid|orderprofit|remainingpayable|salescommissionamount|companyretainedamount)$/i;
+const TAX_EXTRA_RESTRICTED_KEY_RE = /^(?:commission.*|.*creditoffset.*|supplierpay.*|supplierpayment.*|nextpaymentdue.*|hascompletenet|netmissingcount|groupcommission.*|paymentschedules|uncreminders|fundledgers|crmcustomer|disbursementrequests|paymentvouchers|rawbanktransactions|bankstatement|totalnet|unitnet|netcost|actualpaid|totalpayable|supplierpaid|orderprofit|projectedprofit|actualprofit|realizedprofit|remainingpayable|salescommissionamount|companyretainedamount)$/i;
 
 function isActorTaxAccountantRole(actor) {
   if (!actor || typeof actor !== 'object' || actor.isSuperAdmin === true || actor.isFounderViewer === true) return false;
@@ -781,10 +781,15 @@ function sanitizeOrderForActor(order, actor) {
     }
   }
   if (!canActorSeeActualPaid(actor)) {
-    if (Object.prototype.hasOwnProperty.call(clean, 'supplierPayStatus') || Object.prototype.hasOwnProperty.call(clean, 'actualPaid')) {
+    if (
+      Object.prototype.hasOwnProperty.call(clean, 'supplierPayStatus')
+      || Object.prototype.hasOwnProperty.call(clean, 'actualPaid')
+      || Object.prototype.hasOwnProperty.call(clean, 'remainingPayable')
+    ) {
       const target = ensureClone();
       delete target.supplierPayStatus;
       delete target.actualPaid;
+      delete target.remainingPayable;
     }
   }
   return clean;
@@ -2641,9 +2646,40 @@ function resolveActorFilterCapabilities(actor) {
   }
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   const subrole = resolveAccountingSubrole(actor);
+  const actorEmail = normalizeEmail(actor.email || '');
+  const actorStaffId = sanitizeOpsText(actor.staffId || '', 16).toUpperCase();
+  const actorBranchCode = formatCanonicalBranchCode(actor.branchCode || actor.branch || '');
   const isSuper = Boolean(actor.isSuperAdmin === true || actor.isFounderViewer === true || role === 'super_admin' || role === 'founder');
-  const isTax = !isSuper && isActorTaxAccountantRole(actor);
-  const isPay = !isSuper && !isTax && (isActorPaymentAccountantRole(actor) || subrole === ACCOUNTING_SUBROLES.PAYMENT);
+
+  // v6.11.65 (Item #13): Hard split of Phuong Linh's 2 emails (matches canActorViewScopedRecord 1:1):
+  // - ados@timestravel.vn: ALWAYS sales own-only (NEVER sees other Sales' orders, NEVER sees actualPaid)
+  // - agm.timestravel@gmail.com / agm.*: ALWAYS accountant_payment (NEVER sees broad order list of other Sales)
+  const isPhuongLinhAdos = !isSuper && actorEmail === 'ados@timestravel.vn';
+  const isPhuongLinhAgm = !isSuper && (actorEmail === 'agm.timestravel@gmail.com' || actorEmail.startsWith('agm.'));
+
+  if (isPhuongLinhAdos) {
+    return {
+      isSuper: false,
+      isTaxAccountant: false,
+      isPaymentAccountant: false,
+      isGeneralAccountant: false,
+      isSalesOnly: true,
+      canFilterStaff: false,
+      canFilterBranch: false,
+      canFilterSupplierPayStatus: false,
+      canFilterCommissionStatus: true,
+      canFilterNet: true,
+      canSeePaid: false,
+      enforcedScope: { mode: 'own', email: actorEmail, staffId: actorStaffId, branchCode: actorBranchCode }
+    };
+  }
+
+  const isTax = !isSuper && !isPhuongLinhAgm && isActorTaxAccountantRole(actor);
+  const isPay = !isSuper && !isTax && (
+    isPhuongLinhAgm
+    || isActorPaymentAccountantRole(actor)
+    || subrole === ACCOUNTING_SUBROLES.PAYMENT
+  );
   const isGen = !isSuper && !isTax && !isPay && Boolean(
     actor.isGeneralAccountant === true
     || actor.isStrictAccountant === true
@@ -2652,25 +2688,45 @@ function resolveActorFilterCapabilities(actor) {
     || role === 'accountant'
     || role === 'ops_accountant'
   );
-  const isCeo = !isSuper && isActorCeoRole(actor);
-  const isMgr = Boolean(
+  const isCeo = !isSuper && !isPay && isActorCeoRole(actor);
+  const isMgr = !isPay && Boolean(
     isSuper
     || isCeo
     || actor.isManager === true
     || actor.canViewAllBranches === true
-    || ['manager', 'ops_manager', 'agm', 'director', 'team_lead'].includes(role)
+    || ['manager', 'ops_manager', 'director', 'team_lead'].includes(role)
   );
-  const isAcc = Boolean(isSuper || isGen || isTax || isPay || actor.isAccountant === true);
-  const isOp = Boolean(actor.isOperator === true || role === 'operator' || role === 'ops_operator');
-  const isSalesOnly = Boolean(!isSuper && !isAcc && !isMgr && !isOp);
+  const isBroadAcc = Boolean(
+    isSuper
+    || isGen
+    || isTax
+    || (actor.isAccountant === true && !isPay && actor.canViewAllOrders !== false)
+  );
+  const isOp = !isPay && Boolean(actor.isOperator === true || role === 'operator' || role === 'ops_operator');
+  const isSalesOnly = Boolean(!isSuper && !isBroadAcc && !isPay && !isMgr && !isOp);
 
-  const actorEmail = normalizeEmail(actor.email || '');
-  const actorStaffId = sanitizeOpsText(actor.staffId || '', 16).toUpperCase();
-  const actorBranchCode = formatCanonicalBranchCode(actor.branchCode || actor.branch || '');
+  // Payment Accountant (incl. agm.timestravel@gmail.com): NEVER sees broad Sales order list; only own or payment-assigned orders
+  if (isPay) {
+    return {
+      isSuper: false,
+      isTaxAccountant: false,
+      isPaymentAccountant: true,
+      isGeneralAccountant: false,
+      isSalesOnly: false,
+      canFilterStaff: false,
+      canFilterBranch: false,
+      canFilterSupplierPayStatus: true,
+      canFilterCommissionStatus: Boolean(actor.canApproveCommission === true),
+      canFilterNet: Boolean(actor.canViewNetCost !== false),
+      canSeePaid: true,
+      enforcedScope: { mode: 'own_or_payment_assigned', email: actorEmail, staffId: actorStaffId, branchCode: actorBranchCode }
+    };
+  }
 
   if (isCheckboxRbacSource(actor.rbacSource)) {
     const scope75 = String(actor.dataScope || 'own').trim().toLowerCase();
-    const enforcedScope = isSuper || scope75 === 'all'
+    const canViewAll75 = Boolean(isSuper || (scope75 === 'all' && actor.canViewAllOrders !== false));
+    const enforcedScope = canViewAll75
       ? { mode: 'all', email: actorEmail, staffId: actorStaffId, branchCode: actorBranchCode }
       : (scope75 === 'branch'
         ? { mode: 'branch', email: actorEmail, staffId: actorStaffId, branchCode: actorBranchCode }
@@ -2679,11 +2735,11 @@ function resolveActorFilterCapabilities(actor) {
     return {
       isSuper,
       isTaxAccountant: isTax,
-      isPaymentAccountant: isPay,
+      isPaymentAccountant: false,
       isGeneralAccountant: isGen,
-      isSalesOnly: scope75 === 'own' && !isSuper && !isAcc,
-      canFilterStaff: Boolean(isSuper || scope75 === 'all' || scope75 === 'branch'),
-      canFilterBranch: Boolean(isSuper || scope75 === 'all'),
+      isSalesOnly: scope75 === 'own' && !isSuper && !isBroadAcc,
+      canFilterStaff: Boolean(canViewAll75 || scope75 === 'branch'),
+      canFilterBranch: Boolean(canViewAll75),
       canFilterSupplierPayStatus: canSeePaid75,
       canFilterCommissionStatus: Boolean(!isTax && (isSuper || actor.canViewProfitAndCommission === true || actor.canApproveCommission === true)),
       canFilterNet: Boolean(!isTax && (isSuper || actor.canViewNetCost === true)),
@@ -2692,7 +2748,14 @@ function resolveActorFilterCapabilities(actor) {
     };
   }
 
-  const canViewAll = Boolean(isSuper || isAcc || isCeo || actor.canViewAllBranches === true || isOp || role === 'agm' || role === 'director');
+  const canViewAll = Boolean(
+    isSuper
+    || isBroadAcc
+    || isCeo
+    || (actor.canViewAllBranches === true && actor.canViewAllOrders !== false)
+    || isOp
+    || role === 'director'
+  );
   const enforcedScope = canViewAll
     ? { mode: 'all', email: actorEmail, staffId: actorStaffId, branchCode: actorBranchCode }
     : (isMgr
@@ -2702,11 +2765,10 @@ function resolveActorFilterCapabilities(actor) {
   const canSeePaid = !isTax && !isSalesOnly && (
     actor.canSeeActualPaid !== undefined
       ? Boolean(actor.canSeeActualPaid)
-      : Boolean(isSuper || isGen || isPay || isMgr || isCeo)
+      : Boolean(isSuper || isGen || isMgr || isCeo)
   );
   const canFilterCommissionStatus = Boolean(
     !isTax
-    && !(isPay && actor.canViewProfitAndCommission !== true && actor.canApproveCommission !== true)
     && (actor.canViewProfitAndCommission !== false || actor.canApproveCommission === true)
   );
   const canFilterNet = Boolean(!isTax && actor.canViewNetCost !== false);
@@ -2714,11 +2776,11 @@ function resolveActorFilterCapabilities(actor) {
   return {
     isSuper,
     isTaxAccountant: isTax,
-    isPaymentAccountant: isPay,
+    isPaymentAccountant: false,
     isGeneralAccountant: isGen,
     isSalesOnly,
-    canFilterStaff: Boolean(isSuper || isAcc || isMgr || isOp),
-    canFilterBranch: Boolean(isSuper || isAcc || isCeo || actor.canViewAllBranches === true || role === 'agm' || role === 'director'),
+    canFilterStaff: Boolean(isSuper || isBroadAcc || isMgr || isOp),
+    canFilterBranch: Boolean(isSuper || isBroadAcc || isCeo || (actor.canViewAllBranches === true && actor.canViewAllOrders !== false) || role === 'director'),
     canFilterSupplierPayStatus: canSeePaid,
     canFilterCommissionStatus,
     canFilterNet,
@@ -2738,7 +2800,12 @@ export function normalizeOrderFilterV2(rawBody = {}, actor = null) {
   const caps = resolveActorFilterCapabilities(actor);
   const rbacStrippedFilters = [];
 
-  const allowIncludeDeleted = body.includeDeleted === true && Boolean(caps.isSuper || caps.isGeneralAccountant || actor?.isSuperAdmin || actor?.isAccountant);
+  const allowIncludeDeleted = body.includeDeleted === true && Boolean(
+    caps.isSuper
+    || caps.isGeneralAccountant
+    || (actor?.isSuperAdmin === true)
+    || (actor?.isAccountant === true && !caps.isPaymentAccountant && !caps.isSalesOnly)
+  );
   const orderType = body.orderType && String(body.orderType).toUpperCase() !== 'ALL'
     ? normalizeOrderType(body.orderType)
     : '';
@@ -3270,6 +3337,12 @@ export function matchesOrderFilterV2(order = {}, filterV2 = {}, opts = {}) {
     const matchByEmail = Boolean(scope.email && ordEmail && ordEmail === scope.email);
     const matchBySid = Boolean(scope.staffId && ordSid && ordSid === scope.staffId);
     if (!matchByEmail && !matchBySid) return false;
+  } else if (scope && scope.mode === 'own_or_payment_assigned') {
+    const ordEmail = normalizeEmail(order.salesEmail || order.ownerEmail || order.createdByEmail || order.createdBy || '');
+    const assignedEmail = normalizeEmail(order.paymentAssigneeEmail || order.assignedPaymentEmail || '');
+    const matchOwn = Boolean(scope.email && ordEmail && ordEmail === scope.email);
+    const matchAssigned = Boolean(scope.email && assignedEmail && assignedEmail === scope.email);
+    if (!matchOwn && !matchAssigned) return false;
   } else if (scope && scope.mode === 'branch') {
     const ordBranch = formatCanonicalBranchCode(order.branchCode || order.branch || '');
     if (!scope.branchCode || !ordBranch || ordBranch !== scope.branchCode) return false;
@@ -3657,6 +3730,191 @@ function matchesTodoFilterForList(o, todoFilter) {
   return true;
 }
 
+/**
+ * v6.11.65 (Item #9 — D01/D02): Compute full-filter summary across ALL matched orders BEFORE pagination slicing.
+ * - Excludes cancelled/deleted orders completely from sums & active count (reports activeOrderCount & cancelledExcludedCount).
+ * - Tracks pendingPriceOrNetCount / hasPendingPrice / hasPendingNet and NEVER treats pending price or missing NET as 0.
+ * - Computes all 8 financial metrics (totalReceivable, actualReceived, remainingReceivable, totalPayable, actualPaid,
+ *   remainingPayable, projectedProfit, actualProfit).
+ * - RBAC hard guard: strips actualPaid & remainingPayable when !canActorSeeActualPaid(actor); strips payable & profit for Tax Accountant.
+ */
+export function computeOrderListFilterSummary(orders = [], actor = null) {
+  const list = Array.isArray(orders) ? orders : [];
+  const canSeePaid = actor ? canActorSeeActualPaid(actor) : true;
+  const isTax = actor ? isActorTaxAccountantRole(actor) : false;
+
+  let activeOrderCount = 0;
+  let cancelledExcludedCount = 0;
+  let pendingPriceCount = 0;
+  let pendingNetCount = 0;
+  let pendingPriceOrNetCount = 0;
+
+  let completeReceivableCount = 0;
+  let completePayableCount = 0;
+  let completeProfitCount = 0;
+  let realizedProfitOrderCount = 0;
+
+  let totalReceivable = 0;
+  let actualReceived = 0;
+  let remainingReceivable = 0;
+  let totalPayable = 0;
+  let actualPaid = 0;
+  let remainingPayable = 0;
+  let projectedProfit = 0;
+  let actualProfit = 0;
+
+  for (const o of list) {
+    if (!o || typeof o !== 'object') continue;
+    const st = String(o.status || '').trim().toLowerCase();
+    const isCancelled = (
+      st === 'cancelled'
+      || st === 'canceled'
+      || st === 'deleted'
+      || o.isCancelled === true
+      || o.isDeleted === true
+    );
+    if (isCancelled) {
+      cancelledExcludedCount += 1;
+      continue;
+    }
+
+    activeOrderCount += 1;
+
+    const isPendingPrice = Boolean(
+      String(o.pricingStatus || '').trim().toUpperCase() === ORDER_PRICING_STATUSES.PENDING_PRICE
+      || o.isPendingPrice === true
+      || o.totalReceivable === null
+    );
+
+    const rawNetVal = (o.totalNet !== undefined && o.totalNet !== null && String(o.totalNet).trim() !== '')
+      ? o.totalNet
+      : o.totalPayable;
+    const hasMissingNetVal = (
+      rawNetVal === undefined
+      || rawNetVal === null
+      || String(rawNetVal).trim() === ''
+      || !Number.isFinite(Number(rawNetVal))
+      || (Number(rawNetVal) <= 0 && (o.orderProfit === null || o.orderProfit === undefined || isPendingPrice))
+    );
+    const isPendingNet = Boolean(
+      Number(o.netMissingCount || 0) > 0
+      || o.hasCompleteNet === false
+      || o.hasMissingNet === true
+      || o.totalPayable === null
+      || o.totalNet === null
+      || isOrderMissingNetForList(o)
+      || (isPendingPrice && hasMissingNetVal)
+    );
+
+    if (isPendingPrice) pendingPriceCount += 1;
+    if (isPendingNet) pendingNetCount += 1;
+    if (isPendingPrice || isPendingNet) pendingPriceOrNetCount += 1;
+
+    const ar = Math.max(0, Math.round(Number(o.actualReceived) || 0));
+    actualReceived += ar;
+
+    let tr = 0;
+    let remRec = 0;
+    if (!isPendingPrice) {
+      completeReceivableCount += 1;
+      tr = Math.max(0, Math.round(Number(o.totalReceivable) || 0));
+      remRec = (o.remainingReceivable !== undefined && o.remainingReceivable !== null && o.remainingReceivable !== '')
+        ? Math.max(0, Math.round(Number(o.remainingReceivable) || 0))
+        : Math.max(0, tr - ar);
+      totalReceivable += tr;
+      remainingReceivable += remRec;
+    }
+
+    const ap = Math.max(0, Math.round(Number(o.actualPaid) || 0));
+    const creditOffset = Math.max(
+      0,
+      Math.round(Number(o.supplierCreditOffsetApprovedVnd ?? o.supplierCreditOffsetVnd) || 0)
+    );
+    actualPaid += ap;
+
+    let tp = 0;
+    if (!isPendingNet) {
+      completePayableCount += 1;
+      tp = Math.max(0, Math.round(Number(o.totalPayable ?? o.totalNet) || 0));
+      const remPay = (o.remainingPayable !== undefined && o.remainingPayable !== null && o.remainingPayable !== '')
+        ? Math.max(0, Math.round(Number(o.remainingPayable) || 0))
+        : Math.max(0, tp - ap - creditOffset);
+      totalPayable += tp;
+      remainingPayable += remPay;
+    }
+
+    if (!isPendingPrice && !isPendingNet) {
+      completeProfitCount += 1;
+      const expProfit = (typeof o.orderProfit === 'number' && Number.isFinite(o.orderProfit))
+        ? Math.round(o.orderProfit)
+        : (tr - tp);
+      projectedProfit += expProfit;
+
+      const explicitRealized = o.realizedProfit ?? o.actualProfit ?? o.profitActual;
+      if (explicitRealized !== undefined && explicitRealized !== null && explicitRealized !== '' && Number.isFinite(Number(explicitRealized))) {
+        realizedProfitOrderCount += 1;
+        actualProfit += Math.round(Number(explicitRealized));
+      } else if (tr > 0 && remRec === 0 && ar >= tr) {
+        realizedProfitOrderCount += 1;
+        const effectiveCost = canSeePaid ? Math.max(tp, ap + creditOffset) : tp;
+        actualProfit += Math.round(ar - effectiveCost);
+      }
+    }
+  }
+
+  const hasPendingPrice = pendingPriceCount > 0;
+  const hasPendingNet = pendingNetCount > 0;
+
+  const finalTotalReceivable = (activeOrderCount > 0 && completeReceivableCount === 0 && hasPendingPrice)
+    ? null
+    : totalReceivable;
+  const finalRemainingReceivable = (activeOrderCount > 0 && completeReceivableCount === 0 && hasPendingPrice)
+    ? null
+    : remainingReceivable;
+  const finalTotalPayable = (activeOrderCount > 0 && completePayableCount === 0 && hasPendingNet)
+    ? null
+    : totalPayable;
+  const finalRemainingPayable = (activeOrderCount > 0 && completePayableCount === 0 && hasPendingNet)
+    ? null
+    : remainingPayable;
+  const finalProjectedProfit = (activeOrderCount > 0 && completeProfitCount === 0 && (hasPendingPrice || hasPendingNet))
+    ? null
+    : projectedProfit;
+  const finalActualProfit = (activeOrderCount > 0 && completeProfitCount === 0 && (hasPendingPrice || hasPendingNet))
+    ? null
+    : actualProfit;
+
+  const summary = {
+    totalMatchedCount: list.length,
+    activeOrderCount,
+    cancelledExcludedCount,
+    pendingPriceCount,
+    pendingNetCount,
+    pendingPriceOrNetCount,
+    hasPendingPrice,
+    hasPendingNet,
+    completeReceivableCount,
+    completePayableCount,
+    completeProfitCount,
+    realizedProfitOrderCount,
+    totalReceivable: finalTotalReceivable,
+    actualReceived,
+    remainingReceivable: finalRemainingReceivable
+  };
+
+  if (!isTax) {
+    summary.totalPayable = finalTotalPayable;
+    if (canSeePaid) {
+      summary.actualPaid = actualPaid;
+      summary.remainingPayable = finalRemainingPayable;
+    }
+    summary.projectedProfit = finalProjectedProfit;
+    summary.actualProfit = finalActualProfit;
+  }
+
+  return summary;
+}
+
 async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHeaders, staffDirectory = null, hydrateCtx = null) {
   const byCode = new Map();
   let indexDocsRead = 0;
@@ -3985,6 +4243,9 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
     }
   }
 
+  // v6.11.65 (Item #9): Compute filterSummary on the ENTIRE matched order set BEFORE pagination slicing!
+  const filterSummary = computeOrderListFilterSummary(orders, actor);
+
   if (isTaxAccountant) {
     orders = orders.map((o) => {
       const vatRequest = vatRequestByOrder.get(o.orderCode) || o._vatRequest || null;
@@ -4003,10 +4264,16 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
   orders.sort((a, b) => (b.updatedAtEpoch || 0) - (a.updatedAtEpoch || 0) || b.orderCode.localeCompare(a.orderCode));
 
   const total = orders.length;
-  const offset = Math.max(0, Math.floor(Number(body?.offset) || 0));
   const maxLimit = isExport ? 2000 : 500;
   const defaultLimit = isExport ? 1000 : 200;
-  const limit = Math.min(maxLimit, Math.max(1, Math.floor(Number(body?.limit) || defaultLimit)));
+  const limit = Math.min(maxLimit, Math.max(1, Math.floor(Number(body?.limit ?? body?.pageSize) || defaultLimit)));
+  const requestedPage = Number(body?.page);
+  const offset = (body?.offset !== undefined && body?.offset !== null && body?.offset !== '')
+    ? Math.max(0, Math.floor(Number(body.offset) || 0))
+    : (Number.isFinite(requestedPage) && requestedPage >= 1 ? (Math.floor(requestedPage) - 1) * limit : 0);
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const page = Math.min(totalPages, Math.floor(offset / limit) + 1);
+  const pageSize = limit;
   orders = orders.slice(offset, offset + limit);
 
   const responsePayload = {
@@ -4014,6 +4281,10 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
     dataEnv,
     orders,
     total,
+    page,
+    pageSize,
+    totalPages,
+    filterSummary,
     indexDocsRead,
     ...(isExport ? { exported: true } : {}),
     ...(isExport && exportScope ? { exportScope } : {}),
@@ -4037,7 +4308,20 @@ async function handleOrderDetail(env, saToken, actor, body, fetcher, corsHeaders
     return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404, corsHeaders);
   }
   const rawOrder = { orderCode, ...orderDoc.data };
-  const allowDeletedDetail = Boolean(actor.isSuperAdmin || actor.isAccountant);
+  const actorEmailDetail = normalizeEmail(actor.email || '');
+  const isPayOrAdosDetail = Boolean(
+    actor.isSuperAdmin !== true
+    && (
+      actorEmailDetail === 'ados@timestravel.vn'
+      || actorEmailDetail === 'agm.timestravel@gmail.com'
+      || actorEmailDetail.startsWith('agm.')
+      || isActorPaymentAccountantRole(actor)
+    )
+  );
+  const allowDeletedDetail = Boolean(
+    actor.isSuperAdmin === true
+    || (!isPayOrAdosDetail && (actor.isGeneralAccountant === true || actor.isTaxAccountant === true || actor.isAccountant === true))
+  );
   if ((rawOrder.status === 'deleted' || rawOrder.isDeleted === true) && !allowDeletedDetail) {
     return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND', message: 'Đơn hàng đã bị xóa mềm.' }, 404, corsHeaders);
   }
@@ -4262,7 +4546,7 @@ async function handleLookupOrderOrQuote(env, saToken, actor, body, config, fetch
       }
     }
     if (targetOrder) {
-      if (!canActorViewScopedRecord(actor, targetOrder)) {
+      if (!canActorViewOrder(actor, targetOrder)) {
         return jsonResponse(
           { ok: false, error: 'ORDER_ACCESS_DENIED', message: 'Bạn không có quyền xem đơn hàng gắn với mã báo giá này.' },
           403,
@@ -4288,7 +4572,7 @@ async function handleLookupOrderOrQuote(env, saToken, actor, body, config, fetch
 
   // Case 2: Existing order matched by orderCode
   if (existingOrder) {
-    if (!canActorViewScopedRecord(actor, existingOrder)) {
+    if (!canActorViewOrder(actor, existingOrder)) {
       return jsonResponse(
         { ok: false, error: 'ORDER_ACCESS_DENIED', message: 'Bạn không có quyền truy cập đơn hàng này.' },
         403,

@@ -862,11 +862,20 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
   const roBlock = await assertCrmWritable(actor, crmAccess, corsHeaders);
   if (roBlock) return roBlock;
   const src = (body?.customer && typeof body.customer === 'object') ? body.customer : body;
-  const strictRequired = Boolean(body?.strictRequired === true || src?.strictRequired === true);
+  const explicitSourceProvided = Boolean(
+    Object.prototype.hasOwnProperty.call(src || {}, 'customerSource')
+    || Object.prototype.hasOwnProperty.call(body || {}, 'customerSource')
+  );
+  const strictRequired = Boolean(
+    body?.strictRequired === true
+    || src?.strictRequired === true
+    || body?.fromOrderFlow === true
+    || crmAccess?.orderCustomerSelfOnly === true
+  );
   const rawCustomerType = sanitizeOpsText(src?.customerType ?? '', 40);
   if (strictRequired && !rawCustomerType) {
     return crmJson(
-      { ok: false, error: 'CUSTOMER_TYPE_REQUIRED', message: 'Vui lòng chọn Loại khách hàng.' },
+      { ok: false, error: 'CUSTOMER_TYPE_REQUIRED', message: 'Vui lòng chọn Loại khách hàng (Khách lẻ hoặc CTV/Đại lý).' },
       400,
       corsHeaders
     );
@@ -911,6 +920,12 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
         corsHeaders
       );
     }
+  } else if (explicitSourceProvided && !String(rawSourceInput || '').trim()) {
+    return crmJson(
+      { ok: false, error: 'CUSTOMER_SOURCE_REQUIRED', message: 'Vui lòng chọn Nguồn khách hàng (bắt buộc).' },
+      400,
+      corsHeaders
+    );
   }
 
   const normSrc = strictRequired
@@ -1014,6 +1029,7 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
 
     const matchingCustomers = [];
     let ownExistingCustomer = null;
+    let ownExistingLink = null;
     let verifiedExistingCustomer = null;
     const unverifiedOthers = [];
 
@@ -1036,7 +1052,10 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
       const isLegacyOwnCreator = Boolean(!lSnap?.exists && String(cData.createdBy || '').toLowerCase() === targetSalesEmail);
 
       if (hasOwnLink || isLegacyOwnCreator) {
-        if (!ownExistingCustomer) ownExistingCustomer = cData;
+        if (!ownExistingCustomer) {
+          ownExistingCustomer = cData;
+          ownExistingLink = hasOwnLink ? lSnap.data : null;
+        }
       } else if (hasIdMatch || isCustomerVerifiedForPhone(cData, phoneDigits)) {
         if (!verifiedExistingCustomer) verifiedExistingCustomer = cData;
       } else {
@@ -1044,12 +1063,18 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
       }
     }
 
-    // CASE 1: Already in THIS actor's own list -> 409 CUSTOMER_ALREADY_IN_YOUR_LIST
+    // CASE 1: Already in THIS actor's own list -> 409 CUSTOMER_ALREADY_IN_YOUR_LIST (+ sanitized existingCustomer for UI "Dùng hồ sơ này")
     if (ownExistingCustomer) {
+      const existingCustomer = sanitizeCustomerProfileForOutput(ownExistingCustomer, {
+        scope: 'self',
+        actorEmail: targetSalesEmail,
+        link: ownExistingLink
+      });
       return {
         conflictOwn: true,
         existingCustomerId: ownExistingCustomer.customerId,
-        existingProfileCode: String(ownExistingCustomer.profileCode || ownExistingCustomer.customerCode || '')
+        existingProfileCode: String(ownExistingCustomer.profileCode || ownExistingCustomer.customerCode || ''),
+        existingCustomer
       };
     }
 
@@ -1261,7 +1286,9 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
         error: 'CUSTOMER_ALREADY_IN_YOUR_LIST',
         message: 'Khách hàng đã có trong danh sách',
         existingCustomerId: txOutcome.existingCustomerId,
-        existingProfileCode: txOutcome.existingProfileCode
+        existingProfileCode: txOutcome.existingProfileCode,
+        existingCustomer: txOutcome.existingCustomer || null,
+        existingCustomers: txOutcome.existingCustomer ? [txOutcome.existingCustomer] : []
       },
       409,
       corsHeaders
@@ -5505,13 +5532,46 @@ export async function onRequestPost(context) {
           },
           ...(adminSnap.data.canUsePersonalCrm !== undefined ? { canUsePersonalCrm: adminSnap.data.canUsePersonalCrm } : {}),
           ...(adminSnap.data.canReadCompanyCrm !== undefined ? { canReadCompanyCrm: adminSnap.data.canReadCompanyCrm } : {}),
-          ...(adminSnap.data.canManageMasterCrm !== undefined ? { canManageMasterCrm: adminSnap.data.canManageMasterCrm } : {})
+          ...(adminSnap.data.canManageMasterCrm !== undefined ? { canManageMasterCrm: adminSnap.data.canManageMasterCrm } : {}),
+          ...(adminSnap.data.canCreateEditOrder !== undefined ? { canCreateEditOrder: adminSnap.data.canCreateEditOrder } : {})
         };
       }
     }
 
-    // Hard Live Gate first (blocks ALL actions on Live when crmEnabledLive !== true, including Founder & Sales!)
-    if (dataEnv === 'live' && config.crmEnabledLive !== true) {
+    // v6.11.65 (Item #14): On Live while crmEnabledLive !== true, allow ONLY order-flow quick customer
+    // search/create (action === 'search' || action === 'create') in strict scope='self' for active staff
+    // with canCreateEditOrder === true. NEVER opens crm_list or company-wide CRM on Live!
+    const isOrderQuickCustomerAction = action === 'search' || action === 'create';
+    const actorPerms = (crmActor.permissions && typeof crmActor.permissions === 'object') ? crmActor.permissions : {};
+    const hasExplicitOrderCreateEditPerm = Boolean(
+      crmActor.canCreateEditOrder === true
+      || (crmActor.canCreateEditOrder !== false && actorPerms.canCreateEditOrder === true)
+    );
+    const statusLowerLive = String(crmActor.status || crmActor.trangThai || '').trim().toLowerCase();
+    const isInactiveStaffLive = Boolean(
+      crmActor.active === false
+      || crmActor.departed === true
+      || crmActor.isDeleted === true
+      || crmActor.loginLocked === true
+      || ['inactive', 'departed', 'resigned', 'locked', 'deleted', 'disabled', 'nghi viec', 'nghỉ việc'].includes(statusLowerLive)
+    );
+    const roleLowerLive = String(crmActor.staffRole || crmActor.role || '').trim().toLowerCase();
+    const isNonStaffExternalLive = Boolean(
+      crmActor.isCtv === true
+      || ['ctv', 'guest', 'quick_code', 'access_code'].includes(roleLowerLive)
+      || String(crmActor.pilotPersonaActive || '').trim().toLowerCase() === 'ctv'
+    );
+    const allowOrderFlowSelfOnLive = Boolean(
+      dataEnv === 'live'
+      && config.crmEnabledLive !== true
+      && isOrderQuickCustomerAction
+      && hasExplicitOrderCreateEditPerm
+      && !isInactiveStaffLive
+      && !isNonStaffExternalLive
+    );
+
+    // Hard Live Gate first (blocks ALL company CRM actions on Live when crmEnabledLive !== true)
+    if (dataEnv === 'live' && config.crmEnabledLive !== true && !allowOrderFlowSelfOnLive) {
       return crmJson({
         ok: false,
         error: 'CRM_LIVE_DISABLED_AWAITING_FOUNDER_SIGNOFF',
@@ -5525,7 +5585,22 @@ export async function onRequestPost(context) {
       if (roBlock) return crmJson(await roBlock.json(), roBlock.status, corsHeaders);
     }
 
-    const crmAccess = canActorAccessCrm(crmActor, { dataEnv, crmEnabledLive: config.crmEnabledLive });
+    const crmAccess = allowOrderFlowSelfOnLive
+      ? {
+        allowed: true,
+        scope: 'self',
+        status: 200,
+        error: '',
+        readOnly: crmActor.isPersonaReadOnly === true,
+        crmPermissionTier: 'ORDER_CUSTOMER_SELF_ONLY',
+        canManageMasterCrm: false,
+        canExportReport: false,
+        canLockCtv: false,
+        canManageMergeQueue: false,
+        canListCrm: false,
+        orderCustomerSelfOnly: true
+      }
+      : canActorAccessCrm(crmActor, { dataEnv, crmEnabledLive: config.crmEnabledLive, action });
     if (!crmAccess.allowed) {
       return crmJson(
         { ok: false, error: crmAccess.error, message: crmAccess.message },
@@ -5541,6 +5616,13 @@ export async function onRequestPost(context) {
       return await handleCreate(env, auth.saToken, auth.actor, crmAccess, body, dataEnv, fetcher, corsHeaders);
     }
     if (action === 'crm_list') {
+      if (crmAccess.canListCrm === false || crmAccess.orderCustomerSelfOnly === true) {
+        return crmJson(
+          { ok: false, error: 'CRM_FORBIDDEN', message: 'Tài khoản chỉ được tìm/tạo khách hàng trong luồng tạo đơn, không có quyền mở danh sách CRM.' },
+          403,
+          corsHeaders
+        );
+      }
       return await handleCrmList(env, auth.saToken, auth.actor, crmAccess, body, dataEnv, fetcher, corsHeaders);
     }
     if (action === 'crm_detail') {
