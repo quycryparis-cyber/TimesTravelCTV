@@ -278,7 +278,7 @@ async function resolveFirebaseAppForPush({ firebaseApp = null, messagingSdk = nu
   if (globalThis.__TT_FCM_GSTATIC_APP__) return globalThis.__TT_FCM_GSTATIC_APP__;
   if (typeof fetcher === 'function') {
     try {
-      const res = await fetcher('./firebase-client-config.json', { cache: 'default' });
+      const res = await fetcher('/firebase-client-config.json', { cache: 'default' });
       if (res?.ok) {
         const cfg = await res.json().catch(() => null);
         if (cfg?.app?.apiKey && cfg?.app?.projectId) {
@@ -323,6 +323,12 @@ async function enableAfterPermission({
   }
   const sdk = messagingSdk ?? await import(DEFAULT_SDK);
   if (!await sdk.isSupported()) return { ok: false, reason: 'FCM_UNSUPPORTED', message: 'Thiết bị chưa hỗ trợ Firebase Messaging.' };
+  if (typeof nav.serviceWorker.getRegistration === 'function' && typeof nav.serviceWorker.register === 'function') {
+    const existingReg = await nav.serviceWorker.getRegistration('/').catch(() => null);
+    if (!existingReg) {
+      await nav.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => null);
+    }
+  }
   const serviceWorkerRegistration = await nav.serviceWorker.ready;
   const scope = new URL(serviceWorkerRegistration.scope);
   if (scope.origin !== win.location.origin || !win.location.pathname.startsWith(scope.pathname)) {
@@ -389,6 +395,22 @@ export function enablePush({
         : 'Chưa đăng ký được thiết bị. Thử lại sau.'
     };
   });
+}
+
+export async function verifyLivePushSubscription({ nav = globalThis.navigator } = {}) {
+  try {
+    if (!nav?.serviceWorker) return { checked: false, hasLiveSubscription: true };
+    const reg = typeof nav.serviceWorker.getRegistration === 'function'
+      ? await nav.serviceWorker.getRegistration('/').catch(() => null)
+      : null;
+    if (!reg || typeof reg.pushManager?.getSubscription !== 'function') {
+      return { checked: false, hasLiveSubscription: true };
+    }
+    const sub = await reg.pushManager.getSubscription().catch(() => null);
+    return { checked: true, hasLiveSubscription: Boolean(sub) };
+  } catch (_) {
+    return { checked: false, hasLiveSubscription: true };
+  }
 }
 
 export async function disablePush({ firebaseApp, messagingSdk } = {}) {

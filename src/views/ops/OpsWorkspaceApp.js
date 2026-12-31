@@ -3153,9 +3153,19 @@ export async function openOpsWorkspace({
     const uidMatches = !currentUid || !storedBoundUid || storedBoundUid === currentUid;
 
     if (sup.permission === 'granted' && storedTok && uidMatches) {
-      pushUiState = { state: 'enabled', busy: false, message: 'Thiết bị này đã bật thông báo điện thoại. Chuông Web và email vẫn hoạt động độc lập.' };
-      renderPushUiState();
-      return;
+      let liveSubOk = true;
+      if (typeof mod?.verifyLivePushSubscription === 'function') {
+        const subCheck = await mod.verifyLivePushSubscription({ nav: navRef }).catch(() => ({ checked: false, hasLiveSubscription: true }));
+        if (subCheck?.checked && subCheck.hasLiveSubscription === false) {
+          liveSubOk = false;
+          try { globalThis.localStorage?.removeItem?.(mod?.PUSH_TOKEN_STORAGE_KEY || 'tt_ops_push_token_v1'); } catch (_) {}
+        }
+      }
+      if (liveSubOk && !isClosed) {
+        pushUiState = { state: 'enabled', busy: false, testing: false, message: 'Thiết bị này đã bật thông báo điện thoại. Chuông Web và email vẫn hoạt động độc lập.' };
+        renderPushUiState();
+        return;
+      }
     }
 
     if (!explicitWebPush && typeof mod?.fetchWebPushConfig === 'function') {
@@ -3299,6 +3309,10 @@ export async function openOpsWorkspace({
       if (res?.ok === true && Number(res?.sentCount || 0) > 0) {
         showToast(res.message || 'Đã gửi thông báo thử. Kiểm tra pop-up trên điện thoại của bạn.', 'success', { durationMs: 5500 });
       } else {
+        if (res?.error === 'NO_REGISTERED_DEVICES' || Number(res?.cleanedInvalidCount || 0) > 0) {
+          try { globalThis.localStorage?.removeItem?.(mod?.PUSH_TOKEN_STORAGE_KEY || 'tt_ops_push_token_v1'); } catch (_) {}
+          pushUiState = { state: 'default', busy: false, testing: false, message: 'Thiết bị cần đăng ký lại thông báo. Hãy bấm Bật thông báo điện thoại.' };
+        }
         showToast(res?.message || 'Chưa gửi được thông báo thử. Hãy bấm bật lại thông báo trên máy này.', 'warn', { durationMs: 5500 });
       }
     } catch (_) {

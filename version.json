@@ -1,7 +1,7 @@
 {
-  "version": "6.11.82",
-  "releasedAt": "2026-12-31T16:15:00Z",
-  "build": "v6.11.82-pro-1",
-  "notes": "v6.11.82 (Thẻ 36 Rev2): Đồng bộ tuyệt đối số liệu NET & Lợi nhuận giữa Dashboard, Danh sách đơn, Chi tiết đơn, Báo cáo nhanh và file Excel 23/14 cột (TIMESBK4326 = 1,200,000đ, Tổng NET 32,948,000đ, LN dự kiến 3,880,000đ); gỡ hoàn toàn nhãn LIVE và thanh Chế độ Chỉ xem thừa trên KLV; nâng cấp trọn bộ 8 màn hình Tài chính (Tổng quan, Công nợ, 3 tab KPI/Lương & Bảo hiểm/Hoa hồng, Phân bổ chi phí) đúng bố cục mẫu; bổ sung giao diện Tết Đinh Mùi 2027 Cổng CTV ở chế độ xem trước an toàn (?tet_preview=1, tắt mặc định trên Live); hoàn thiện đủ 4 điểm thông báo Web/Chuông/Push/Email CTV-Sales & NCC.",
-  "updatedAt": "2026-12-31T23:15:00+07:00"
+  "version": "6.11.83",
+  "releasedAt": "2026-12-31T16:18:00Z",
+  "build": "v6.11.83-pro-1",
+  "notes": "v6.11.83: Sửa triệt để Thông báo đẩy trên bản PWA cài về máy (Desktop PWA, Android WebAPK, iPhone Home Screen): performHardUpdate() trong pwa.js không gọi unregister() khi có PushSubscription mà update() tại chỗ để không mất đăng ký Push khi cập nhật app; PushManager.js dùng /firebase-client-config.json tuyệt đối, tự đăng ký /sw.js nếu PWA mới mở chưa kịp đăng ký và kiểm verifyLivePushSubscription() chống báo giả Đã bật.",
+  "updatedAt": "2026-12-31T23:18:00+07:00"
 }

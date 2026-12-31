@@ -1,5 +1,5 @@
 const APP_ROOT=new URL('../',import.meta.url);
-const APP_VERSION='6.11.82';
+const APP_VERSION='6.11.83';
 const dismissedKey='ctv-pwa-install-pill-dismissed-until';
 const DISMISS_TTL_MS=14*24*3600*1000;
 const ios=/iPad|iPhone|iPod/i.test(navigator.userAgent)||(/Mac/i.test(navigator.platform||'')&&navigator.maxTouchPoints>1);
@@ -280,7 +280,19 @@ async function performHardUpdate(targetVersion,opts={}){
   try{
     if(navObj&&'serviceWorker' in navObj&&typeof navObj.serviceWorker?.getRegistrations==='function'){
       const regs=await navObj.serviceWorker.getRegistrations();
-      await Promise.all(regs.map(r=>r.unregister().catch(()=>{})));
+      await Promise.all(regs.map(async r=>{
+        try{
+          const activeSub=typeof r?.pushManager?.getSubscription==='function'
+            ? await r.pushManager.getSubscription().catch(()=>null)
+            : null;
+          if(activeSub){
+            // Preserve Web Push subscription on installed PWAs (Desktop/Android/iOS): update in-place instead of unregistering!
+            if(typeof r.update==='function')await r.update().catch(()=>{});
+            return;
+          }
+        }catch(_){}
+        await r.unregister?.().catch(()=>{});
+      }));
     }
   }catch(_){}
   const cachesObj=opts.cachesObj||(typeof caches!=='undefined'?caches:null);
