@@ -5984,7 +5984,7 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
             },
             cell: {
               userEnteredFormat: {
-                numberFormat: { type: 'NUMBER', pattern: '[$-409]#,##0;-[$-409]#,##0;0' },
+                numberFormat: { type: 'NUMBER', pattern: '#,##0;-#,##0;0' },
                 horizontalAlignment: 'RIGHT'
               }
             },

@@ -87,9 +87,64 @@ function isoDateToExcelSerial(raw) {
 
 /**
  * v6.11.62 (Thẻ 35 M35.12): Explicit US-comma integer accounting format code (`1,000,000`, `-250,000`, `0`).
- * Preserves substring `#,##0` for v6.8.6 contract compatibility while preventing vi_VN dot fallback in Excel/Sheets.
+ * Preserves substring `#,##0` for v6.8.6 contract compatibility.
  */
 export const ACCOUNTING_NUMBER_FORMAT_CODE = '[$-409]#,##0;-[$-409]#,##0;0';
+
+/**
+ * v6.11.71: Locale-independent literal-comma integer formats for Microsoft Excel (including vi-VN Windows
+ * where Regional Settings sets ThousandsSeparator='.' and ignores [$-409] on #,##0).
+ * Keeps every cell a pure IEEE-754 numeric <v>...</v> so SUM / SUMIF / sort / filter work 100%,
+ * while guaranteeing literal commas (`115,534,000`, `4,000`, `-250,000`, `1,250,000,000`, `0`) everywhere.
+ */
+export const LITERAL_COMMA_FMT_THOUSANDS = '0&quot;,&quot;000;-0&quot;,&quot;000;0';
+export const LITERAL_COMMA_FMT_MILLIONS = '0&quot;,&quot;000&quot;,&quot;000;-0&quot;,&quot;000&quot;,&quot;000;0';
+export const LITERAL_COMMA_FMT_BILLIONS = '0&quot;,&quot;000&quot;,&quot;000&quot;,&quot;000;-0&quot;,&quot;000&quot;,&quot;000&quot;,&quot;000;0';
+export const LITERAL_COMMA_FMT_UNITS = '0;-0;0';
+
+export function pickCommaMagnitudeOffset(rawNumericVal) {
+  const n = Number(rawNumericVal);
+  if (!Number.isFinite(n)) return 0;
+  const abs = Math.abs(Math.round(n));
+  if (abs >= 1000000000) return 3;
+  if (abs >= 1000000) return 2;
+  if (abs >= 1000) return 1;
+  return 0;
+}
+
+function buildLiteralCommaNumFmtsXml() {
+  return `<numFmt numFmtId="170" formatCode="${LITERAL_COMMA_FMT_THOUSANDS}"/>`
+    + `<numFmt numFmtId="171" formatCode="${LITERAL_COMMA_FMT_MILLIONS}"/>`
+    + `<numFmt numFmtId="172" formatCode="${LITERAL_COMMA_FMT_BILLIONS}"/>`
+    + `<numFmt numFmtId="173" formatCode="${LITERAL_COMMA_FMT_UNITS}"/>`;
+}
+
+function buildLiteralCommaDxfsXml() {
+  return `<dxfs count="4">`
+    + `<dxf><numFmt numFmtId="172" formatCode="${LITERAL_COMMA_FMT_BILLIONS}"/></dxf>`
+    + `<dxf><numFmt numFmtId="171" formatCode="${LITERAL_COMMA_FMT_MILLIONS}"/></dxf>`
+    + `<dxf><numFmt numFmtId="170" formatCode="${LITERAL_COMMA_FMT_THOUSANDS}"/></dxf>`
+    + `<dxf><numFmt numFmtId="173" formatCode="${LITERAL_COMMA_FMT_UNITS}"/></dxf>`
+    + `</dxfs>`;
+}
+
+function buildLiteralCommaConditionalFormattingXml(ranges = []) {
+  const valid = (Array.isArray(ranges) ? ranges : []).filter((r) => r && r.sqref && r.anchor);
+  if (!valid.length) return '';
+  let nextPriority = 1;
+  return valid.map(({ sqref, anchor }) => {
+    const p1 = nextPriority++;
+    const p2 = nextPriority++;
+    const p3 = nextPriority++;
+    const p4 = nextPriority++;
+    return `<conditionalFormatting sqref="${sqref}">`
+      + `<cfRule type="expression" dxfId="0" priority="${p1}" stopIfTrue="1"><formula>AND(ISNUMBER(${anchor}),ABS(${anchor})&gt;=1000000000)</formula></cfRule>`
+      + `<cfRule type="expression" dxfId="1" priority="${p2}" stopIfTrue="1"><formula>AND(ISNUMBER(${anchor}),ABS(${anchor})&gt;=1000000)</formula></cfRule>`
+      + `<cfRule type="expression" dxfId="2" priority="${p3}" stopIfTrue="1"><formula>AND(ISNUMBER(${anchor}),ABS(${anchor})&gt;=1000)</formula></cfRule>`
+      + `<cfRule type="expression" dxfId="3" priority="${p4}" stopIfTrue="1"><formula>AND(ISNUMBER(${anchor}),ABS(${anchor})&lt;1000)</formula></cfRule>`
+      + `</conditionalFormatting>`;
+  }).join('');
+}
 
 /**
  * v6.11.62 (Thẻ 35 M35.12): Coerce any accounting money cell (positive, 0, or negative adjustment like -250000)
@@ -154,12 +209,14 @@ function buildWorksheetXml(columns, rows, summaryTopRow = null, { freezeRows = n
         const safeF = rawVal.formula.trim().replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
         const coercedCached = coerceAccountingNumberCell(rawVal.value);
         const cached = coercedCached !== null ? `<v>${coercedCached}</v>` : '';
-        return `<c r="${ref}" s="7"><f>${safeF}</f>${cached}</c>`;
+        const sumStyle = coercedCached !== null ? (12 + pickCommaMagnitudeOffset(coercedCached)) : 7;
+        return `<c r="${ref}" s="${sumStyle}"><f>${safeF}</f>${cached}</c>`;
       }
       if (col.type === 'number') {
         const coerced = coerceAccountingNumberCell(rawVal);
         if (coerced !== null) {
-          return `<c r="${ref}" s="7"><v>${coerced}</v></c>`;
+          const sumStyle = 12 + pickCommaMagnitudeOffset(coerced);
+          return `<c r="${ref}" s="${sumStyle}"><v>${coerced}</v></c>`;
         }
       }
       const safeStr = xmlEscape(sanitizeXlsxFormulaString(rawVal ?? ''));
@@ -179,7 +236,7 @@ function buildWorksheetXml(columns, rows, summaryTopRow = null, { freezeRows = n
   xmlRows.push(`<row r="${headerRowNum}">${hdrCells}</row>`);
   nextRowNum += 1;
 
-  // Data rows (bordered cells; [$-409]#,##0 numbers; dd/mm/yyyy dates; wrapText for multiline/wrap columns)
+  // Data rows (bordered cells; literal-comma numbers across all OS locales; dd/mm/yyyy dates; wrapText for multiline/wrap columns)
   rows.forEach((row, rIdx) => {
     const rowNum = nextRowNum + rIdx;
     const cells = columns.map((col, cIdx) => {
@@ -188,7 +245,8 @@ function buildWorksheetXml(columns, rows, summaryTopRow = null, { freezeRows = n
       if (col.type === 'number') {
         const coerced = coerceAccountingNumberCell(rawVal);
         if (coerced !== null) {
-          return `<c r="${ref}" s="2"><v>${coerced}</v></c>`;
+          const numStyle = 8 + pickCommaMagnitudeOffset(coerced);
+          return `<c r="${ref}" s="${numStyle}"><v>${coerced}</v></c>`;
         }
       }
       if (col.type === 'date' && rawVal !== null && rawVal !== undefined && rawVal !== '') {
@@ -210,6 +268,16 @@ function buildWorksheetXml(columns, rows, summaryTopRow = null, { freezeRows = n
     return `<col min="${cIdx + 1}" max="${cIdx + 1}" width="${w}" customWidth="1"/>`;
   }).join('');
 
+  const cfEndRow = Math.max(nextRowNum + rows.length + 50, 200);
+  const numRanges = [];
+  columns.forEach((col, cIdx) => {
+    if (col && col.type === 'number') {
+      const ltr = colIndexToLetter(cIdx);
+      numRanges.push({ sqref: `${ltr}1:${ltr}${cfEndRow}`, anchor: `${ltr}1` });
+    }
+  });
+  const cfXml = buildLiteralCommaConditionalFormattingXml(numRanges);
+
   const effectiveFreeze = Number.isInteger(freezeRows) && freezeRows >= 0
     ? freezeRows
     : (summaryTopRow ? 2 : 1);
@@ -222,6 +290,7 @@ function buildWorksheetXml(columns, rows, summaryTopRow = null, { freezeRows = n
     + sheetViewsXml
     + `<cols>${colsXml}</cols>`
     + `<sheetData>${xmlRows.join('')}</sheetData>`
+    + cfXml
     + `</worksheet>`;
 }
 
@@ -385,9 +454,10 @@ export function buildOpsWorkbookXlsx({
 
   const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
     + `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
-    + `<numFmts count="2">`
+    + `<numFmts count="6">`
     + `<numFmt numFmtId="164" formatCode="${ACCOUNTING_NUMBER_FORMAT_CODE}"/>`
     + `<numFmt numFmtId="165" formatCode="dd/mm/yyyy"/>`
+    + buildLiteralCommaNumFmtsXml()
     + `</numFmts>`
     + `<fonts count="3">`
     + `<font><sz val="11"/><name val="Calibri"/></font>`
@@ -411,7 +481,7 @@ export function buildOpsWorkbookXlsx({
     + `</border>`
     + `</borders>`
     + `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>`
-    + `<cellXfs count="8">`
+    + `<cellXfs count="16">`
     + `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>`
     + `<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>`
     + `<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
@@ -420,7 +490,17 @@ export function buildOpsWorkbookXlsx({
     + `<xf numFmtId="165" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
     + `<xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>`
     + `<xf numFmtId="164" fontId="2" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
-    + `</cellXfs></styleSheet>`;
+    + `<xf numFmtId="173" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="170" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="171" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="172" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="173" fontId="2" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="170" fontId="2" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="171" fontId="2" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="172" fontId="2" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `</cellXfs>`
+    + buildLiteralCommaDxfsXml()
+    + `</styleSheet>`;
 
   const entries = [
     { name: '[Content_Types].xml', bytes: contentTypesXml },
@@ -605,10 +685,17 @@ function buildNetV4InlineCell(ref, val, styleIdx) {
   return `<c r="${ref}" t="inlineStr" s="${styleIdx}"><is><t xml:space="preserve">${safe}</t></is></c>`;
 }
 
+function resolveNetV4CommaStyle(styleIdx, numVal) {
+  const off = pickCommaMagnitudeOffset(numVal);
+  if (styleIdx === 7 || styleIdx === 10) return 11 + off;
+  if (styleIdx === 8) return 15 + off;
+  return styleIdx;
+}
+
 function buildNetV4NumericOrEmptyCell(ref, rawVal, styleIdx) {
   const num = toOptionalVndInt(rawVal);
   if (num !== null) {
-    return `<c r="${ref}" s="${styleIdx}"><v>${num}</v></c>`;
+    return `<c r="${ref}" s="${resolveNetV4CommaStyle(styleIdx, num)}"><v>${num}</v></c>`;
   }
   return `<c r="${ref}" s="${styleIdx}"/>`;
 }
@@ -744,17 +831,24 @@ export function buildNetV4WorkbookXlsx({
     + '<mergeCell ref="B5:F5"/>'
     + '</mergeCells>';
 
+  const netV4CfEndRow = Math.max(safeRows.length + 56, 200);
+  const netV4CfXml = buildLiteralCommaConditionalFormattingXml([
+    { sqref: `D7:E${netV4CfEndRow}`, anchor: 'D7' },
+    { sqref: `P7:P${netV4CfEndRow}`, anchor: 'P7' }
+  ]);
+
   const worksheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
     + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
     + sheetViewsXml
     + `<cols>${colsXml}</cols>`
     + `<sheetData>${xmlRows.join('')}</sheetData>`
     + mergeCellsXml
+    + netV4CfXml
     + `</worksheet>`;
 
   const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
     + `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
-    + `<numFmts count="1"><numFmt numFmtId="164" formatCode="${ACCOUNTING_NUMBER_FORMAT_CODE}"/></numFmts>`
+    + `<numFmts count="5"><numFmt numFmtId="164" formatCode="${ACCOUNTING_NUMBER_FORMAT_CODE}"/>${buildLiteralCommaNumFmtsXml()}</numFmts>`
     + `<fonts count="5">`
     + `<font><sz val="11"/><color rgb="FF111827"/><name val="Calibri"/></font>`
     + `<font><b/><sz val="14"/><color rgb="FF0D5A4D"/><name val="Calibri"/></font>`
@@ -780,7 +874,7 @@ export function buildNetV4WorkbookXlsx({
     + `</border>`
     + `</borders>`
     + `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>`
-    + `<cellXfs count="11">`
+    + `<cellXfs count="19">`
     + `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>`
     + `<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>`
     + `<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>`
@@ -792,7 +886,17 @@ export function buildNetV4WorkbookXlsx({
     + `<xf numFmtId="164" fontId="2" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
     + `<xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>`
     + `<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
-    + `</cellXfs></styleSheet>`;
+    + `<xf numFmtId="173" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="170" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="171" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="172" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="173" fontId="2" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="170" fontId="2" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="171" fontId="2" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="172" fontId="2" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `</cellXfs>`
+    + buildLiteralCommaDxfsXml()
+    + `</styleSheet>`;
 
   const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
     + `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`
@@ -1417,10 +1521,26 @@ function buildTaxTextCell(ref, val, styleIdx) {
   return `<c r="${ref}" t="inlineStr" s="${styleIdx}"><is><t xml:space="preserve">${xmlEscape(clean)}</t></is></c>`;
 }
 
+const TAX_COMMA_STYLE_BASE = Object.freeze({
+  9: 40,  // TAX_STYLE.NUM (font 0, fill 0)
+  10: 44, // TAX_STYLE.NUM_ZEBRA (font 0, fill 3)
+  11: 48, // TAX_STYLE.NUM_BOLD (font 2, fill 0)
+  12: 52, // TAX_STYLE.NUM_BOLD_ZEBRA (font 2, fill 3)
+  20: 56, // TAX_STYLE.TOTAL_NUM (font 2, fill 4)
+  23: 60  // TAX_STYLE.GROUP_NUM (font 2, fill 3)
+});
+
+function resolveTaxCommaStyle(styleIdx, numericVal) {
+  const base = TAX_COMMA_STYLE_BASE[styleIdx];
+  if (base === undefined) return styleIdx;
+  return base + pickCommaMagnitudeOffset(numericVal);
+}
+
 function buildTaxNumCell(ref, rawVal, styleIdx) {
   const n = toTaxOptNum(rawVal);
   if (n === null) return `<c r="${ref}" s="${styleIdx}"/>`;
-  return `<c r="${ref}" s="${styleIdx}"><v>${Math.round(n)}</v></c>`;
+  const rounded = Math.round(n);
+  return `<c r="${ref}" s="${resolveTaxCommaStyle(styleIdx, rounded)}"><v>${rounded}</v></c>`;
 }
 
 function buildTaxPctCell(ref, rawVal, styleIdx) {
@@ -1443,20 +1563,28 @@ function buildTaxDateCell(ref, rawVal, dateStyleIdx, textFallbackStyleIdx) {
 function buildTaxFormulaNumCell(ref, formulaExpr, cachedNumber, styleIdx) {
   const fXml = `<f>${xmlEscapeFormula(formulaExpr)}</f>`;
   if (cachedNumber !== null && cachedNumber !== undefined && Number.isFinite(Number(cachedNumber))) {
-    return `<c r="${ref}" s="${styleIdx}">${fXml}<v>${Math.round(Number(cachedNumber))}</v></c>`;
+    const rounded = Math.round(Number(cachedNumber));
+    return `<c r="${ref}" s="${resolveTaxCommaStyle(styleIdx, rounded)}">${fXml}<v>${rounded}</v></c>`;
   }
   return `<c r="${ref}" t="str" s="${styleIdx}">${fXml}<v></v></c>`;
 }
 
 function buildTaxStylesXml() {
+  const makeTaxCommaXfGroup = (fontId, fillId) => {
+    const fillAttr = fillId > 0 ? ' applyFill="1"' : '';
+    return [173, 170, 171, 172].map((nfId) =>
+      `<xf numFmtId="${nfId}" fontId="${fontId}" fillId="${fillId}" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1"${fillAttr} applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    ).join('');
+  };
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
     + `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
-    + `<numFmts count="5">`
+    + `<numFmts count="9">`
     + `<numFmt numFmtId="164" formatCode="${ACCOUNTING_NUMBER_FORMAT_CODE}"/>`
     + `<numFmt numFmtId="165" formatCode="dd/mm/yy"/>`
     + `<numFmt numFmtId="166" formatCode="dd/mm/yyyy"/>`
     + `<numFmt numFmtId="167" formatCode="0%"/>`
     + `<numFmt numFmtId="168" formatCode="@"/>`
+    + buildLiteralCommaNumFmtsXml()
     + `</numFmts>`
     + `<fonts count="12">`
     + `<font><sz val="11"/><color rgb="FF111827"/><name val="Calibri"/></font>`
@@ -1493,7 +1621,7 @@ function buildTaxStylesXml() {
     + `</border>`
     + `</borders>`
     + `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>`
-    + `<cellXfs count="40">`
+    + `<cellXfs count="64">`
     + `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>`
     + `<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>`
     + `<xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>`
@@ -1534,7 +1662,15 @@ function buildTaxStylesXml() {
     + `<xf numFmtId="0" fontId="11" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>`
     + `<xf numFmtId="168" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
     + `<xf numFmtId="168" fontId="0" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
-    + `</cellXfs></styleSheet>`;
+    + makeTaxCommaXfGroup(0, 0)
+    + makeTaxCommaXfGroup(0, 3)
+    + makeTaxCommaXfGroup(2, 0)
+    + makeTaxCommaXfGroup(2, 3)
+    + makeTaxCommaXfGroup(2, 4)
+    + makeTaxCommaXfGroup(2, 3)
+    + `</cellXfs>`
+    + buildLiteralCommaDxfsXml()
+    + `</styleSheet>`;
 }
 
 export const TAX_TAB1_19_HEADERS = Object.freeze([
@@ -1721,6 +1857,10 @@ function buildTaxTab1WorksheetXml(rows = [], { periodLabel = '', subtitle = 'TÌ
     + `<sheetData>${xmlRows.join('')}</sheetData>`
     + `<autoFilter ref="A3:S${lastRow}"/>`
     + `<mergeCells count="2"><mergeCell ref="A1:S1"/><mergeCell ref="A2:S2"/></mergeCells>`
+    + buildLiteralCommaConditionalFormattingXml([
+      { sqref: `H4:J${Math.max(lastRow + 50, 200)}`, anchor: 'H4' },
+      { sqref: `O4:O${Math.max(lastRow + 50, 200)}`, anchor: 'O4' }
+    ])
     + `</worksheet>`;
 }
 
@@ -1831,6 +1971,10 @@ function buildTaxTab3InputWorksheetXml(inputInvoiceRows = [], { periodLabel = ''
     + `<sheetData>${xmlRows.join('')}</sheetData>`
     + `<autoFilter ref="B7:N${lastRow}"/>`
     + `<mergeCells count="2"><mergeCell ref="B2:N2"/><mergeCell ref="B5:N5"/></mergeCells>`
+    + buildLiteralCommaConditionalFormattingXml([
+      { sqref: `H8:I${Math.max(lastRow + 50, 200)}`, anchor: 'H8' },
+      { sqref: `K8:L${Math.max(lastRow + 50, 200)}`, anchor: 'K8' }
+    ])
     + `</worksheet>`;
 }
 
@@ -1914,6 +2058,10 @@ function buildTaxTab4OutputWorksheetXml(outputInvoiceRows = [], { periodLabel = 
     + `<sheetData>${xmlRows.join('')}</sheetData>`
     + `<autoFilter ref="B7:N${lastRow}"/>`
     + `<mergeCells count="2"><mergeCell ref="B2:N2"/><mergeCell ref="B5:N5"/></mergeCells>`
+    + buildLiteralCommaConditionalFormattingXml([
+      { sqref: `H8:I${Math.max(lastRow + 50, 200)}`, anchor: 'H8' },
+      { sqref: `K8:L${Math.max(lastRow + 50, 200)}`, anchor: 'K8' }
+    ])
     + `</worksheet>`;
 }
 
@@ -2089,6 +2237,9 @@ function buildTaxTab2SummaryWorksheetXml({
     + `<cols>${colsXml}</cols>`
     + `<sheetData>${xmlRows.join('')}</sheetData>`
     + `<mergeCells count="2"><mergeCell ref="B2:F2"/><mergeCell ref="B5:F5"/></mergeCells>`
+    + buildLiteralCommaConditionalFormattingXml([
+      { sqref: 'D8:F60', anchor: 'D8' }
+    ])
     + `</worksheet>`;
 }
 
@@ -2228,6 +2379,9 @@ function buildVatDetail13WorksheetXml(detailRows = [], { periodLabel = '' } = {}
     + `<sheetData>${xmlRows.join('')}</sheetData>`
     + `<autoFilter ref="A3:M${lastRow}"/>`
     + `<mergeCells count="2"><mergeCell ref="A1:M1"/><mergeCell ref="A2:M2"/></mergeCells>`
+    + buildLiteralCommaConditionalFormattingXml([
+      { sqref: `J4:J${Math.max(lastRow + 50, 200)}`, anchor: 'J4' }
+    ])
     + `</worksheet>`;
 }
 
@@ -2470,7 +2624,7 @@ function buildUnifiedSummaryCellXml(ref, rawVal, { numStyle, nullStyle }) {
   if (num === null) {
     return buildTaxTextCell(ref, '\u2014', nullStyle);
   }
-  return `<c r="${ref}" s="${numStyle}"><v>${num}</v></c>`;
+  return `<c r="${ref}" s="${resolveTaxCommaStyle(numStyle, num)}"><v>${num}</v></c>`;
 }
 
 function normalizeUnifiedSummaryRows(reportData = {}, mode = 'actual') {
@@ -2705,12 +2859,18 @@ export function buildUnifiedSummaryReportXlsx(reportData = {}, opts = {}) {
   const freezeY = isCompare ? 8 : 7;
   const mergeXml = `<mergeCells count="${merges.length}">${merges.map((ref) => `<mergeCell ref="${ref}"/>`).join('')}</mergeCells>`;
 
+  const unifiedCfEndRow = dataStartRow + flatRows.length + 20;
+  const unifiedCfXml = buildLiteralCommaConditionalFormattingXml([
+    { sqref: `C${dataStartRow}:${lastColLetter}${unifiedCfEndRow}`, anchor: `C${dataStartRow}` }
+  ]);
+
   const wsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
     + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
     + `<sheetViews><sheetView tabSelected="1" workbookViewId="0"><pane ySplit="${freezeY}" topLeftCell="A${freezeY + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
     + `<cols>${colsXmlParts.join('')}</cols>`
     + `<sheetData>${xmlRows.join('')}</sheetData>`
     + mergeXml
+    + unifiedCfXml
     + `</worksheet>`;
 
   return buildTaxWorkbookZip([{ name: sheetName, xml: wsXml }]);

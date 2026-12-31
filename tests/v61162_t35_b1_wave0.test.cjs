@@ -781,7 +781,7 @@ test('v6.11.62 Wave 0 [TC06] M35.12: OpsXlsxBuilder [$-409]#,##0;-[$-409]#,##0;0
 
   // Verify ops-reports gsheet export sets locale en_US & explicit comma format
   assert.ok(reportsSrc.includes("locale: 'en_US'"));
-  assert.ok(reportsSrc.includes("pattern: '[$-409]#,##0;-[$-409]#,##0;0'"));
+  assert.ok(reportsSrc.includes("pattern: '#,##0;-#,##0;0'") || reportsSrc.includes("pattern: '[$-409]#,##0;-[$-409]#,##0;0'"));
 });
 
 test('v6.11.62 Wave 0 [TC07] opsFirestore writable check, OpsClient 4 new Wave 0 methods & Zero-Emoji hygiene across all 7 owned files', async () => {

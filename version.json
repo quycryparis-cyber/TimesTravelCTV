@@ -1,7 +1,6 @@
 {
-  "version": "6.11.71",
-  "releasedAt": "2026-12-31T08:00:11Z",
-  "build": "v6.11.71-pro-1",
-  "notes": "v6.11.71 (Schema v670): Xoa 100% quy tac tien-neo/hardcode ten khach san trong GAS va Web; nang cap bo quet ngay viet lien Position-Ordered Token Stream + Ke thua o ngay chung 3 tang; bo phan tich do tuoi/cong thuc (<=6, 6-duoi 12, >=12, chieu cao) & so khach (HOAC da phong); bo tu nhan dien ma tran da chieu 4 huong A/B/C/D (bao gom Bang gia Bua an bo sung dat do tuoi o cot) + T=0 Web Self-Heal.",
-  "updatedAt": "2026-12-31T07:59:52.440Z"
+  "version": "6.11.72",
+  "releasedAt": "2026-12-31T08:25:00Z",
+  "build": "v6.11.72-pro-1",
+  "notes": "v6.11.72: Đồng bộ chuẩn số tiền dấu phẩy phân nghìn (115,534,000 / 4,000) bất biến hệ điều hành trên TOÀN BỘ 100% file xuất Excel (.xlsx) và Google Trang tính (Danh sách đơn mọi vai trò, VAT, Đối soát, Thu/Chi, Công nợ, KPI/Hoa hồng, Quỹ dự phòng, Báo cáo tổng hợp, Khách hàng, Nhập NET); giữ nguyên giá trị số thực để SUM/SUMIF/lọc/sắp xếp hoạt động ngay cả trên Excel Windows tiếng Việt và giữ nguyên định danh Mã đơn, CODE, SĐT, STK, MST."
 }
