@@ -353,8 +353,8 @@ test('v6.11.77 M24 [5/6] CSS contract: ruby header, champagne backdrop, pure GPU
 
   // Fireworks pointer-events: none + z-index: 45 + paused & prefers-reduced-motion rules
   assert.match(block, /#tt-ops-root\.tt-tet-2027\s+\.tt-tet-fireworks-layer\s*\{[^}]*pointer-events\s*:\s*none[^}]*z-index\s*:\s*45/i);
-  assert.match(block, /#tt-ops-root\.tt-tet-2027\.tt-tet-paused\s+\.tt-tet-fireworks-layer/i);
-  assert.match(block, /@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)[\s\S]*?#tt-ops-root\.tt-tet-2027\s+\.tt-tet-fireworks-layer/i);
+  assert.match(block, /#tt-ops-root\.tt-tet-2027\.tt-tet-paused\s+\.tt-tet-fireworks-canvas/i);
+  assert.match(block, /@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)[\s\S]*?#tt-ops-root\.tt-tet-2027\s+\.tt-tet-fireworks-canvas/i);
 
   // Pure white cards & tables preserved
   assert.match(block, /#tt-ops-root\.tt-tet-2027\s+\.ops-card[\s\S]*?background\s*:\s*#FFFFFF/i);
