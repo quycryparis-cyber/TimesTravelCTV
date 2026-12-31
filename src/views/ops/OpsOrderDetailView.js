@@ -81,7 +81,8 @@ import {
 } from '../../utils/OpsVatShared.js';
 import {
   openSupplierReplyModal,
-  openCustomerEmailModal
+  openCustomerEmailModal,
+  resolveCurrentItemSupplierCode
 } from './OpsEmailPreviewView.js';
 
 function formatSupplierReplyHm(rawIso) {
@@ -8102,7 +8103,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     const itemCodesList = normalizeSupplierCodesListLocal(
       Array.isArray(item.supplierCodes) && item.supplierCodes.length > 0 ? item.supplierCodes : item.supplierCodeRef
     );
-    const itemCodeDisplay = formatSupplierCodesDisplayLocal(itemCodesList) || String(item.supplierCodeRef || '').trim();
+    const itemCodeDisplay = formatSupplierCodesDisplayLocal(itemCodesList) || resolveCurrentItemSupplierCode(item, order, items);
     const codeUi = resolveItemCodeUi(item);
     const itemCodeOrSuggestedDisplay = itemCodeDisplay || (codeUi.suggested ? codeUi.suggestedValue : '');
     const isCodeSuggestedBadgeActive = Boolean(
@@ -8135,7 +8136,19 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         order,
         item,
         items,
-        onUpdated: () => fetchDetail()
+        onUpdated: () => fetchDetail(),
+        onOpenNewSupplierEmail: () => {
+          ctx.onOpenEmailPreview({
+            orderCode: order.orderCode,
+            itemId: item.itemId,
+            items,
+            itemStatus: st,
+            mode: 'compose',
+            initialTab: 'supplier',
+            customNote: buildSupplierEmailNoteWithBedConfigs(item),
+            bedConfigsSummary: formatSupplierEmailRoomSummary(item)
+          });
+        }
       });
     };
     const openItemCustomerEmailModal = (defaultModeOverride = '') => {

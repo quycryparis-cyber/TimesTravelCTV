@@ -2379,6 +2379,13 @@ async function handleSendCancelReplyAll({ env, saToken, actor, config, body, fet
   const threadDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.EMAIL_THREADS, threadDocId, fetcher).catch(() => null);
   const thread = threadDoc?.data || {};
   const gmailThreadId = String(body.gmailThreadId || thread.gmailThreadId || targetItem.gmailThreadId || '').trim();
+  if (!gmailThreadId) {
+    return jsonResponse({
+      ok: false,
+      error: 'NO_GMAIL_THREAD',
+      message: 'Chưa có chuỗi email gửi/nhận với nhà cung cấp trên Gmail cho dịch vụ này. Hệ thống không tạo Reply All giả.'
+    }, 400, corsHeaders);
+  }
   const inReplyTo = String(body.inReplyTo || thread.lastRfcMessageId || '').trim();
   const references = String(body.references || thread.references || inReplyTo || '').trim();
 
@@ -2723,6 +2730,13 @@ async function handleReplySupplierThread({ env, saToken, actor, config, body, fe
   const thread = threadDoc?.data || {};
 
   const gmailThreadId = String(body.gmailThreadId || thread.gmailThreadId || targetItem.gmailThreadId || '').trim();
+  if (!gmailThreadId) {
+    return jsonResponse({
+      ok: false,
+      error: 'NO_GMAIL_THREAD',
+      message: 'Chưa có chuỗi email gửi/nhận với nhà cung cấp trên Gmail cho dịch vụ này. Hệ thống không tạo Reply All giả.'
+    }, 400, corsHeaders);
+  }
   const inReplyTo = String(body.inReplyTo || thread.lastRfcMessageId || '').trim();
   const references = String(body.references || thread.references || inReplyTo || '').trim();
 
@@ -2775,6 +2789,7 @@ async function handleReplySupplierThread({ env, saToken, actor, config, body, fe
     return {
       ...itemObj,
       supplierCodeRef: confirmedCodeValue,
+      supplierCodes: [confirmedCodeValue],
       suggestedSupplierCode: confirmedCodeValue,
       supplierCodeSource: 'confirmed',
       codeSource: 'manual',
@@ -2885,10 +2900,14 @@ async function handleReplySupplierThread({ env, saToken, actor, config, body, fe
           tx.set(OPS_COLLECTIONS.ORDER_ITEMS, targetItem.itemId, updatedItem);
           const nextItems = items.map((it) => (it.itemId === targetItem.itemId ? updatedItem : it));
           const nextOrderStatus = deriveOrderStatusFromItems(order, nextItems);
+          const nextPrimaryCode = (
+            nextItems.find((it) => it && it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED && String(it.supplierCodeRef || '').trim())?.supplierCodeRef
+            || confirmedCodeValue
+          );
           await syncOrderAndIndexInTx(tx, env, {
             ...order,
             status: nextOrderStatus,
-            primarySupplierCodeRef: order.primarySupplierCodeRef || confirmedCodeValue
+            primarySupplierCodeRef: nextPrimaryCode
           });
         }
       }
@@ -3085,10 +3104,14 @@ async function handleReplySupplierThread({ env, saToken, actor, config, body, fe
       tx.set(OPS_COLLECTIONS.ORDER_ITEMS, targetItem.itemId, updatedItem);
       const nextItems = items.map((it) => (it.itemId === targetItem.itemId ? updatedItem : it));
       const nextOrderStatus = deriveOrderStatusFromItems(order, nextItems);
+      const nextPrimaryCode = (
+        nextItems.find((it) => it && it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED && String(it.supplierCodeRef || '').trim())?.supplierCodeRef
+        || confirmedCodeValue
+      );
       await syncOrderAndIndexInTx(tx, env, {
         ...order,
         status: nextOrderStatus,
-        primarySupplierCodeRef: order.primarySupplierCodeRef || confirmedCodeValue
+        primarySupplierCodeRef: nextPrimaryCode
       });
     }
 
@@ -4883,6 +4906,32 @@ async function handleGetThread({ env, saToken, actor, body, fetcher }) {
   });
 }
 
+function extractCustomerDisplayOverrides(body = {}) {
+  const src = body?.displayOverrides && typeof body.displayOverrides === 'object' ? body.displayOverrides : {};
+  const out = {};
+  const keys = [
+    'guestRepName',
+    'supplierName',
+    'code',
+    'stayDatesText',
+    'roomInfoText',
+    'guestCountText',
+    'entitlementsText',
+    'specialRequestText',
+    'greeting',
+    'editableIntro',
+    'customIntro',
+    'footerNote',
+    'paymentAmountVnd',
+    'transferContent'
+  ];
+  for (const k of keys) {
+    if (src[k] !== undefined) out[k] = src[k];
+    else if (body && body[k] !== undefined) out[k] = body[k];
+  }
+  return out;
+}
+
 async function handlePreviewCustomerEmail({ env, saToken, actor, config, body, fetcher, corsHeaders }) {
   if (isCtvOrPilotCtvActor(actor)) {
     return jsonResponse({ ok: false, error: 'FORBIDDEN', message: 'Tài khoản CTV không có quyền gửi email khách hàng hoặc tạo mã QR.' }, 403, corsHeaders);
@@ -4914,8 +4963,10 @@ async function handlePreviewCustomerEmail({ env, saToken, actor, config, body, f
     || items[0]
     || {};
 
+  const rawTemplateModePreview = String(body.templateMode || '').trim().toLowerCase();
   const wantsPaymentTemplate = body.includePayment === true
-    || String(body.templateMode || '').trim().toLowerCase() === 'payment'
+    || rawTemplateModePreview === 'payment'
+    || rawTemplateModePreview === 'confirm_payment'
     || body.includeQr === true;
   let includeQr = body.includeQr === true && canAttachQr;
   let qrAmount = 0;
@@ -4944,6 +4995,7 @@ async function handlePreviewCustomerEmail({ env, saToken, actor, config, body, f
   ]);
   const mailboxPreview = buildSenderMailboxesPreview(mailboxes, actor, preferred);
 
+  const previewDisplayOverrides = extractCustomerDisplayOverrides(body);
   const built = buildCustomerConfirmationEmail({
     order: stripAccountingNote(order),
     items,
@@ -4952,9 +5004,10 @@ async function handlePreviewCustomerEmail({ env, saToken, actor, config, body, f
     requestedAmount,
     includeQr: false,
     qrVerified: false,
-    editableIntro: body.editableIntro || '',
-    customNote: body.customNote || '',
-    destination: body.destination || ''
+    editableIntro: body.editableIntro || body.customIntro || '',
+    customNote: body.footerNote !== undefined ? body.footerNote : (body.customNote || ''),
+    destination: body.destination || '',
+    displayOverrides: previewDisplayOverrides
   });
   const safeCustomerBody = scrubCustomerEmailForbiddenContent(
     stripAccountingNoteFromEmailText(
@@ -5063,10 +5116,19 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
   const pricingStatus = String(order.pricingStatus || (hasSell ? ORDER_PRICING_STATUSES.COMPLETE : ORDER_PRICING_STATUSES.PENDING_PRICE)).toUpperCase();
   const canAttachQr = Boolean(hasSell && remainingReceivable > 0 && pricingStatus !== ORDER_PRICING_STATUSES.PENDING_PRICE);
 
+  const rawSendTemplateMode = String(body.templateMode || '').trim().toLowerCase();
   const wantsQr = body.includeQr === true;
   const wantsPayment = body.includePayment === true
-    || String(body.templateMode || '').trim().toLowerCase() === 'payment'
+    || rawSendTemplateMode === 'payment'
+    || rawSendTemplateMode === 'confirm_payment'
     || wantsQr;
+
+  const sendDisplayOverrides = extractCustomerDisplayOverrides(body);
+  const effectiveTransferContent = scrubCustomerEmailForbiddenContent(
+    String(sendDisplayOverrides.transferContent || body.transferContent || ''),
+    { accountingNote: order?.accountingNote }
+  ).replace(/[\r\n]+/g, ' ').trim().slice(0, 80) || order.orderCode;
+  sendDisplayOverrides.transferContent = effectiveTransferContent;
 
   if (wantsQr && !canAttachQr) {
     const errCode = !hasSell || pricingStatus === ORDER_PRICING_STATUSES.PENDING_PRICE
@@ -5134,12 +5196,26 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
           message: 'Mã QR không khớp mã đơn hàng hiện tại.'
         }, 400, corsHeaders);
       }
+      if (body.qrMeta.transferContent && String(body.qrMeta.transferContent).trim().toUpperCase() !== effectiveTransferContent.toUpperCase()) {
+        return jsonResponse({
+          ok: false,
+          error: 'QR_TRANSFER_CONTENT_MISMATCH',
+          message: 'Nội dung chuyển khoản trên mã QR không khớp nội dung hiện tại. Vui lòng tạo lại mã QR trước khi gửi.'
+        }, 400, corsHeaders);
+      }
     }
     qrAmount = rawQrAmt;
     // Server-authoritative ONLY: ALWAYS generate VietQR from hardcoded MB 9991995119999 (ignore any client QR/STK!)
-    qrEmvPayload = buildCompanyVietQrPayloadEdge({ amount: qrAmount, purpose: order.orderCode });
+    qrEmvPayload = buildCompanyVietQrPayloadEdge({ amount: qrAmount, purpose: effectiveTransferContent });
     qrPngBytes = renderQrPngBytesEdge(qrEmvPayload, { moduleSize: 5, quietModules: 4 });
     qrVerified = Boolean(qrEmvPayload && qrPngBytes && qrPngBytes.byteLength > 0);
+    if (!qrVerified) {
+      return jsonResponse({
+        ok: false,
+        error: 'QR_GENERATION_FAILED',
+        message: 'Không thể tạo ảnh mã QR thanh toán hợp lệ. Hệ thống từ chối đính kèm QR lỗi.'
+      }, 500, corsHeaders);
+    }
   }
 
   const qrCid = 'tt-payment-qr@timestravel.vn';
@@ -5152,9 +5228,10 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
     includeQr: wantsQr,
     qrVerified,
     qrCid: qrVerified ? qrCid : '',
-    editableIntro: body.editableIntro || '',
-    customNote: body.customNote || '',
-    destination: body.destination || ''
+    editableIntro: body.editableIntro || body.customIntro || '',
+    customNote: body.footerNote !== undefined ? body.footerNote : (body.customNote || ''),
+    destination: body.destination || '',
+    displayOverrides: sendDisplayOverrides
   });
 
   const subject = scrubCustomerEmailForbiddenContent(
@@ -5282,6 +5359,7 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
       templateType: builtTpl.templateType,
       includePayment: wantsPayment,
       requestedAmount,
+      transferContent: effectiveTransferContent,
       includeQr: wantsQr,
       qrAmount,
       qrAccountNumber: wantsQr ? OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNumber : '',
@@ -5359,6 +5437,7 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
       templateType: builtTpl.templateType,
       includePayment: wantsPayment,
       requestedAmount,
+      transferContent: effectiveTransferContent,
       includeQr: wantsQr,
       qrAmount,
       qrAccountNumber: wantsQr ? OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNumber : '',
