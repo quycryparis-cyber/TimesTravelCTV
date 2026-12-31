@@ -475,6 +475,61 @@ const PAYHUB_CSS = `
   justify-content: center;
   flex-shrink: 0;
 }
+@media (min-width: 1024px) {
+  .ops-payhub-v65 {
+    gap: 8px;
+  }
+  .ops-ph65-title {
+    font-size: 20px;
+    line-height: 1.2;
+  }
+  .ops-ph65-btn {
+    padding: 6px 12px;
+    font-size: 13px;
+  }
+  .ops-ph65-tabs-card {
+    padding: 6px 10px;
+    border-radius: 12px;
+  }
+  .ops-ph65-tab {
+    padding: 5px 12px;
+    font-size: 13px;
+    border-radius: 8px;
+  }
+  .ops-ph65-summary-bar {
+    padding: 7px 12px;
+    border-radius: 12px;
+    gap: 10px;
+  }
+  .ops-ph65-metrics {
+    gap: 14px;
+  }
+  .ops-ph65-metric {
+    padding-right: 12px;
+  }
+  .ops-ph65-metric-val {
+    font-size: 15px;
+  }
+  .ops-ph65-input,
+  .ops-ph65-select {
+    min-height: 32px;
+    padding: 4px 10px;
+    font-size: 13px;
+  }
+  .ops-ph65-table thead th {
+    padding: 8px 12px;
+    font-size: 12.5px;
+  }
+  .ops-ph65-table tbody td {
+    padding: 7px 12px;
+    font-size: 13px;
+  }
+  .ops-ph65-table-foot,
+  .ops-ph65-process-bar {
+    padding: 7px 12px;
+    font-size: 12.5px;
+  }
+}
 `;
 
 function ensurePayHubStyles(doc) {
@@ -786,8 +841,14 @@ export async function mountOpsPaymentHubView(host, ctx = {}, params = {}) {
   }
 
   const validTabs = new Set(PAYMENT_WORKFLOW_TABS.map((t) => t.id));
+  const deepLinkVoucherNo = String(params?.voucherNo || params?.pcNo || '').trim().toUpperCase();
+  const deepLinkProposalNo = String(params?.proposalNo || params?.dncNo || '').trim().toUpperCase();
+  let deepLinkHandled = params?.autoOpenPcModal === false;
   const initTabRaw = String(params?.workflowTab || params?.subTab || params?.tab || 'pending_transfer').trim().toLowerCase();
   let activeTab = validTabs.has(initTabRaw) ? initTabRaw : 'pending_transfer';
+  if ((deepLinkVoucherNo || deepLinkProposalNo) && !validTabs.has(initTabRaw)) {
+    activeTab = 'pending_transfer';
+  }
   let mySubFilter = 'pending_approval';
   let searchQ = String(params?.q || '');
   let sourceFilter = String(params?.sourceFilter || 'ALL');
@@ -880,7 +941,29 @@ export async function mountOpsPaymentHubView(host, ctx = {}, params = {}) {
       loadError = err?.message || 'Chưa tải được dữ liệu Thanh toán.';
     } finally {
       loading = false;
-      if (!destroyed) render();
+      if (!destroyed) {
+        render();
+        if (!deepLinkHandled && (deepLinkVoucherNo || deepLinkProposalNo)) {
+          deepLinkHandled = true;
+          const matched = proposalsAll.find((r) => (
+            (deepLinkVoucherNo && String(r.voucherNo || '').trim().toUpperCase() === deepLinkVoucherNo)
+            || (deepLinkProposalNo && String(r.proposalNo || '').trim().toUpperCase() === deepLinkProposalNo)
+          ));
+          if (matched && validTabs.has(matched.bucket) && activeTab !== matched.bucket) {
+            activeTab = matched.bucket;
+            render();
+          }
+          openPcModal(matched || {
+            voucherNo: deepLinkVoucherNo,
+            linkedPcVoucherNo: deepLinkVoucherNo,
+            proposalNo: deepLinkProposalNo,
+            dncNo: deepLinkProposalNo,
+            amountVnd: Number(params?.amountVnd || 0),
+            transferCopyText: String(params?.transferCopyText || ''),
+            status: 'approved_pending_transfer'
+          });
+        }
+      }
     }
   }
 
@@ -922,7 +1005,7 @@ export async function mountOpsPaymentHubView(host, ctx = {}, params = {}) {
     }
     openCreateDisbursementModal(ctx, {
       orderOptions,
-      onSubmitted: async ({ mode, proposalNo }) => {
+      onSubmitted: async ({ mode, proposalNo, proposal }) => {
         submitSuccessBanner = {
           dncNo: proposalNo,
           title: mode === 'draft' ? `Đã lưu nháp ${proposalNo}` : `Đã gửi duyệt ${proposalNo}`,
@@ -931,6 +1014,16 @@ export async function mountOpsPaymentHubView(host, ctx = {}, params = {}) {
         activeTab = 'my_proposals';
         mySubFilter = mode === 'draft' ? 'draft' : 'pending_approval';
         await loadHubData();
+        if (!destroyed && proposalNo && !myProposals.some((x) => x.proposalNo === proposalNo)) {
+          const fallbackRow = normalizeVoucherRow({
+            ...(proposal && typeof proposal === 'object' ? proposal : {}),
+            proposalNo,
+            status: mode === 'draft' ? 'draft' : 'pending_approval',
+            isMine: true
+          }, { stripForNv007: access.subrole === 'accountant_payment' });
+          myProposals = [fallbackRow, ...myProposals];
+          render();
+        }
       }
     });
   }

@@ -3869,13 +3869,98 @@
   gap: 10px;
 }
 
+/* v6.11.68 Slim 4-Cell KPI Strip & Filter Anchor (02-Thu-chi-desktop-gon.png) */
+#tt-ops-root .ops-vch-filter-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+#tt-ops-root .ops-vch-kpi-strip-4 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  background: #FFFFFF;
+  border: 1px solid #DCE5E2;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+#tt-ops-root .ops-vch-kpi-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 14px;
+  border: 0;
+  border-right: 1px solid #E5ECE9;
+  border-bottom: 1px solid #E5ECE9;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+#tt-ops-root .ops-vch-kpi-cell:hover {
+  background: #F6FAF8;
+}
+
+#tt-ops-root .ops-vch-kpi-cell-lbl {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #5C6B66;
+  line-height: 1.2;
+}
+
+#tt-ops-root .ops-vch-kpi-cell-val {
+  font-size: 16px;
+  font-weight: 800;
+  color: #143B2E;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+#tt-ops-root .ops-vch-kpi-cell-val.is-amber {
+  color: #9A5B13;
+}
+
+#tt-ops-root .ops-vch-kpi-cell-val.is-forest {
+  color: #134E3A;
+}
+
 @media (min-width: 1024px) {
+  /* v6.11.68 — Desktop (>= 1024px) ONLY Compact Finance & Thu/Chi Shell (Mobile < 1024px untouched!) */
+  #tt-ops-root .ops-fin-unified-bar {
+    padding: 5px 10px;
+    margin-bottom: 8px;
+    border-radius: 12px;
+    gap: 8px;
+  }
+
+  #tt-ops-root .ops-fin-unified-bar .ops-fin-zone-tab {
+    min-height: 32px;
+    padding: 5px 12px;
+    font-size: 13px;
+  }
+
+  #tt-ops-root .ops-fin-hub-v696 .ops-vch-vat-btn {
+    display: none;
+  }
+
+  #tt-ops-root .ops-vch-btn-statement::after {
+    content: ' 2027';
+  }
+
   #tt-ops-root .ops-rec-page {
     width: 100%;
     max-width: 1360px;
     margin-left: auto;
     margin-right: auto;
-    gap: 10px;
+    gap: 7px;
+  }
+
+  #tt-ops-root .ops-vch-compact-header {
+    gap: 6px;
   }
 
   #tt-ops-root .ops-vch-desktop-only {
@@ -3888,20 +3973,196 @@
 
   #tt-ops-root .ops-vch-row1 {
     flex-wrap: nowrap;
+    min-height: 34px;
+    gap: 8px;
+  }
+
+  #tt-ops-root .ops-vch-title {
+    font-size: 20px;
+  }
+
+  #tt-ops-root .ops-vch-tab-pill,
+  #tt-ops-root .ops-vch-btn-create,
+  #tt-ops-root .ops-vch-btn-statement,
+  #tt-ops-root .ops-vch-btn-excel,
+  #tt-ops-root .ops-vch-row1-right .ops-vch-guide-btn {
+    min-height: 32px;
+    padding: 4px 12px;
+    font-size: 13px;
+    border-radius: 9px;
+  }
+
+  #tt-ops-root .ops-vch-row2-wrap {
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    padding: 0 2px;
   }
 
   #tt-ops-root .ops-vch-row2 {
     flex-wrap: nowrap;
+    min-height: 24px;
+    gap: 10px;
+  }
+
+  #tt-ops-root .ops-vch-row2-brand {
+    font-size: 12.5px;
+  }
+
+  #tt-ops-root .ops-vch-row2-counter {
+    font-size: 12.5px;
+  }
+
+  #tt-ops-root .ops-vch-prog-track {
+    width: 60px;
+    height: 6px;
+  }
+
+  #tt-ops-root .ops-vch-meta-pagesize {
+    min-height: 26px;
+    padding: 2px 8px;
+    font-size: 12.5px;
+    border-color: transparent;
+    background: transparent;
+    color: #4B5B56;
+    max-width: 145px;
+  }
+
+  #tt-ops-root .ops-vch-meta-pagesize:hover {
+    border-color: #D6DFDC;
+    background: #FFFFFF;
   }
 
   #tt-ops-root .ops-vch-row3 {
+    position: relative;
     flex-wrap: nowrap;
     gap: 7px;
+    padding: 5px 8px;
+    border-radius: 10px;
+  }
+
+  #tt-ops-root .ops-vch-bar-month {
+    width: 150px;
+    min-width: 142px;
+    max-width: 156px;
+    flex: 0 0 150px;
+  }
+
+  #tt-ops-root .ops-vch-bar-select {
+    min-height: 32px;
+    padding: 4px 10px;
+    font-size: 13px;
   }
 
   #tt-ops-root .ops-vch-search-wrap {
     flex: 1 1 220px;
     min-width: 180px;
+  }
+
+  #tt-ops-root .ops-vch-search-wrap .ops-fin-search-input {
+    padding: 5px 0;
+  }
+
+  #tt-ops-root .ops-vch-more-filter-btn {
+    min-height: 32px;
+    padding: 4px 11px;
+  }
+
+  /* Compact 2-row floating filter popover overlay: NEVER pushes table down */
+  #tt-ops-root .ops-vch-filter-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 45;
+    width: min(520px, calc(100vw - 48px));
+    padding: 10px 12px;
+    background: #FFFFFF;
+    border: 1px solid #D1DDD8;
+    border-radius: 12px;
+    box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
+    gap: 8px 10px;
+  }
+
+  #tt-ops-root .ops-vch-kpi-strip-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  #tt-ops-root .ops-vch-kpi-cell {
+    padding: 7px 14px;
+    border-bottom: 0;
+  }
+
+  #tt-ops-root .ops-vch-kpi-cell:last-child {
+    border-right: 0;
+  }
+
+  #tt-ops-root .ops-vch-table thead th {
+    padding: 8px 12px;
+    font-size: 12.5px;
+  }
+
+  #tt-ops-root .ops-vch-table tbody td {
+    padding: 7px 12px;
+    font-size: 13px;
+  }
+
+  #tt-ops-root .ops-vch-table-footer {
+    padding: 8px 14px;
+    font-size: 13px;
+  }
+
+  /* Compact Công nợ Desktop header + KPI strip */
+  #tt-ops-root .ops-congno-compact-header {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  #tt-ops-root .ops-congno-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 0;
+  }
+
+  #tt-ops-root .ops-congno-title-group {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  #tt-ops-root .ops-congno-title-group .ops-fin-m1-title {
+    font-size: 20px;
+    margin: 0;
+  }
+
+  #tt-ops-root .ops-congno-title-group .ops-fin-m1-sub {
+    font-size: 12.5px;
+    margin: 0;
+  }
+
+  #tt-ops-root .ops-congno-seg-tabs {
+    width: auto;
+    min-width: 280px;
+    margin: 0;
+  }
+
+  #tt-ops-root .ops-congno-kpi-strip {
+    gap: 8px;
+  }
+
+  #tt-ops-root .ops-congno-kpi-strip .ops-fin-m-kpi-card {
+    padding: 8px 14px;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  #tt-ops-root .ops-congno-kpi-strip .ops-fin-m-kpi-val {
+    font-size: 17px;
   }
 }
 

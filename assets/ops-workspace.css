@@ -10708,13 +10708,14 @@ body.tt-ops-modal-open,
     padding: 4px 16px 6px;
   }
 
-  .ops-main:has(.ops-fin-hub-v696, .ops-reconcile-wrap, .ops-fin-wrap, [data-finance-hub-root], [data-finance-topbar], [data-ops-payment-hub], .ops-r696-page, .ops-r696-wrap, [data-unified-summary-report]),
-  #tt-ops-root main.ops-main:has(.ops-fin-hub-v696, .ops-reconcile-wrap, .ops-fin-wrap, [data-finance-hub-root], [data-finance-topbar], [data-ops-payment-hub], .ops-r696-page, .ops-r696-wrap, [data-unified-summary-report]) {
-    padding: 8px 16px 14px;
+  .ops-main:has(.ops-fin-hub-v696, .ops-reconcile-wrap, .ops-fin-wrap, [data-finance-hub-root], [data-finance-topbar], [data-ops-payment-hub], .ops-r696-page, .ops-r696-wrap, [data-unified-summary-report], .ops-sup-page, .ops-suppliers-page, .ops-ol-page, .ops-orders-wrap, .ops-inv-page, .ops-vat-page),
+  #tt-ops-root main.ops-main:has(.ops-fin-hub-v696, .ops-reconcile-wrap, .ops-fin-wrap, [data-finance-hub-root], [data-finance-topbar], [data-ops-payment-hub], .ops-r696-page, .ops-r696-wrap, [data-unified-summary-report], .ops-sup-page, .ops-suppliers-page, .ops-ol-page, .ops-orders-wrap, .ops-inv-page, .ops-vat-page) {
+    padding: 10px 18px 18px;
   }
 
-  .ops-view-host:has(.ops-fin-hub-v696, .ops-reconcile-wrap, .ops-fin-wrap, [data-finance-hub-root], [data-finance-topbar], [data-ops-payment-hub], .ops-r696-page, .ops-r696-wrap, [data-unified-summary-report]) {
+  .ops-view-host:has(.ops-fin-hub-v696, .ops-reconcile-wrap, .ops-fin-wrap, [data-finance-hub-root], [data-finance-topbar], [data-ops-payment-hub], .ops-r696-page, .ops-r696-wrap, [data-unified-summary-report], .ops-sup-page, .ops-suppliers-page, .ops-ol-page, .ops-orders-wrap, .ops-inv-page, .ops-vat-page) {
     max-width: 1360px;
+    width: 100%;
   }
 
   /* Compact Edit Order Desktop (>= 1024px) so 1-service order shows Tổng đơn + QR/VAT/Lịch NCC + Ghi chú kế toán + Lưu thay đổi inside 1366x768 */

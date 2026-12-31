@@ -1512,6 +1512,58 @@ export function resolvePcMau4AutoReconcileState(voucher = {}, matchedTx = null, 
   };
 }
 
+/**
+ * v6.11.68 (Item 6 & 11): Compute mutually-exclusive PC summary KPIs for Thu / Chi 4-cell strip.
+ * Strictly guarantees that Chờ chuyển (waiting_transfer / approved_pending_transfer / mismatch) amounts
+ * ONLY count in `pendingTransferAmount` and NEVER leak into `confirmedPaidAmount` (`Đã chi xác nhận`).
+ */
+export function computeThuChiPcSummaryKpis(pcVouchers = [], findMatchedTxFn = null, opts = {}) {
+  const list = Array.isArray(pcVouchers) ? pcVouchers : [];
+  let pendingTransferAmount = 0;
+  let pendingTransferCount = 0;
+  let confirmedPaidAmount = 0;
+  let confirmedPaidCount = 0;
+
+  for (const v of list) {
+    if (!v || typeof v !== 'object') continue;
+    const stRaw = String(v.status || '').trim().toLowerCase();
+    if (stRaw === 'voided' || stRaw === 'cancelled' || stRaw === 'deleted') continue;
+    const vt = normalizeVoucherType(v);
+    if (vt === 'ADJ') {
+      const adjAmt = Math.round(Number(v.signedAmount ?? v.amount ?? 0) || 0);
+      confirmedPaidAmount += adjAmt;
+      confirmedPaidCount += 1;
+      continue;
+    }
+    if (vt !== 'PC') continue;
+    const ovMeta = getOutsideVoucherStatusMeta(v);
+    const matchedTx = typeof findMatchedTxFn === 'function' ? findMatchedTxFn(v) : null;
+    const mau4 = resolvePcMau4AutoReconcileState(v, matchedTx, ovMeta, opts);
+    if (mau4.statusKey === 'paid') {
+      confirmedPaidAmount += Math.max(0, Math.round(Number(mau4.actualPaidAmount || mau4.approvedAmount || 0) || 0));
+      confirmedPaidCount += 1;
+    } else if (mau4.statusKey === 'partial_paid') {
+      const paidPart = Math.max(0, Math.round(Number(v.actualPaidVnd ?? mau4.statementAmount ?? 0) || 0));
+      const remPart = Math.max(0, Math.round(Number(mau4.remainingToPayVnd ?? Math.max(0, mau4.approvedAmount - paidPart)) || 0));
+      confirmedPaidAmount += paidPart;
+      pendingTransferAmount += remPart;
+      if (paidPart > 0) confirmedPaidCount += 1;
+      if (remPart > 0) pendingTransferCount += 1;
+    } else {
+      // waiting_transfer or mismatch: strictly ONLY in Chờ chuyển, NEVER in Đã chi xác nhận
+      pendingTransferAmount += Math.max(0, Math.round(Number(mau4.approvedAmount || v.amount || 0) || 0));
+      pendingTransferCount += 1;
+    }
+  }
+
+  return {
+    pendingTransferAmount,
+    pendingTransferCount,
+    confirmedPaidAmount,
+    confirmedPaidCount
+  };
+}
+
 const RECONCILE_BRANCH_OPTIONS = Object.freeze([
   { value: '', label: 'Tất cả văn phòng' },
   { value: 'HQ', label: 'Trụ sở' },
@@ -7149,6 +7201,17 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     importStmtBtn.setAttribute('aria-expanded', reconcile2027ToolsOpen ? 'true' : 'false');
     row1Right.appendChild(importStmtBtn);
 
+    const guideBtn = el(
+      doc,
+      'button',
+      `ops-vch-guide-btn${reconcile2027GuideOpen ? ' is-active' : ''}`,
+      'Hướng dẫn'
+    );
+    guideBtn.type = 'button';
+    guideBtn.setAttribute('data-action', 'toggle-reconcile-2027-guide');
+    guideBtn.setAttribute('aria-expanded', reconcile2027GuideOpen ? 'true' : 'false');
+    row1Right.appendChild(guideBtn);
+
     const exportXlsxBtn = el(doc, 'button', 'ops-vch-btn-excel', 'Xuất Excel');
     exportXlsxBtn.type = 'button';
     exportXlsxBtn.disabled = activeExportList.length === 0;
@@ -7176,7 +7239,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       compactHeader.appendChild(ro);
     }
 
-    // ROW 2: Thin Reconcile 2027 Status + Clickable KPIs + Right QR Toggle (C02) or Hint (C01/C03)
+    // ROW 2: Thin Reconcile 2027 Metadata Line + Page Size Selector (matches 02-Thu-chi-desktop-gon.png)
     const effectiveRecRows = Math.max(reconcile2027RowCount, transactions.length);
     const recSt = computeReconcile2027BannerState(effectiveRecRows);
     const extraTabs = [
@@ -7190,6 +7253,12 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       extraTabs.push({ key: 'REVIEW_QUEUE', label: `Hàng chờ đối soát (${openReviewCount})` });
       extraTabs.push({ key: 'IMPORT_SHEET', label: 'Nhập File Đối soát / Vé MB' });
     }
+
+    const pcSummaryKpis = computeThuChiPcSummaryKpis(
+      pcListBase,
+      (v) => findMatchedDebitTxForPc(v),
+      { sheetUrl: sheetConfigUrl, sheetId: sheetConfigId }
+    );
 
     const row2Wrap = el(doc, 'div', `ops-vch-row2-wrap${recSt.warnCapacity80 ? ' is-warn' : ''}`);
     row2Wrap.setAttribute('data-reconcile-2027-strip', 'true');
@@ -7213,46 +7282,11 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     progTrack.appendChild(progFill);
     recLeft.appendChild(progTrack);
 
-    const guideBtn = el(
-      doc,
-      'button',
-      `ops-vch-guide-btn${reconcile2027GuideOpen ? ' is-active' : ''}`,
-      'Hướng dẫn'
-    );
-    guideBtn.type = 'button';
-    guideBtn.setAttribute('data-action', 'toggle-reconcile-2027-guide');
-    guideBtn.setAttribute('aria-expanded', reconcile2027GuideOpen ? 'true' : 'false');
-    recLeft.appendChild(guideBtn);
-
     if (recSt.warnCapacity80) {
       const warnTag = el(doc, 'span', 'ops-fin-pill-tag is-peach', recSt.warningText);
       warnTag.setAttribute('data-reconcile-2027-warn', 'true');
       recLeft.appendChild(warnTag);
     }
-
-    const kpiPtcBtn = el(doc, 'button', 'ops-vch-kpi-inline');
-    kpiPtcBtn.type = 'button';
-    kpiPtcBtn.setAttribute('data-kpi-card', 'pending-ptc');
-    kpiPtcBtn.append(
-      el(doc, 'span', 'ops-vch-kpi-lbl', 'Chờ đối soát'),
-      el(doc, 'strong', 'ops-vch-kpi-val', `${ptcList.length} phiếu`)
-    );
-    kpiPtcBtn.addEventListener('click', () => {
-      setThuchiTab('PTC');
-      render();
-    });
-
-    const kpiGdBtn = el(doc, 'button', 'ops-vch-kpi-inline');
-    kpiGdBtn.type = 'button';
-    kpiGdBtn.setAttribute('data-kpi-card', 'unallocated-gd');
-    kpiGdBtn.append(
-      el(doc, 'span', 'ops-vch-kpi-lbl', 'Tiền chưa phân bổ'),
-      el(doc, 'strong', 'ops-vch-kpi-val', `${formatVndCommaNumber(totalUnallocAmt)}đ`)
-    );
-    kpiGdBtn.addEventListener('click', () => {
-      thuchiTab = 'UNALLOCATED';
-      render();
-    });
 
     const row2Right = el(doc, 'div', 'ops-vch-row2-right');
     if (thuchiTab === 'PT') {
@@ -7280,14 +7314,37 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       row2Right.appendChild(el(doc, 'span', 'ops-vch-row2-hint', 'Bấm số liệu để lọc nhanh'));
     }
 
-    row2.append(
-      recLeft,
-      el(doc, 'span', 'ops-vch-vdiv'),
-      kpiPtcBtn,
-      el(doc, 'span', 'ops-vch-vdiv'),
-      kpiGdBtn,
-      row2Right
-    );
+    // Row Limit Select (Hiển thị 10 / 25 / 50 dòng / Tất cả) placed on thin metadata line right (02-Thu-chi-desktop-gon.png)
+    if (thuchiTab === 'PTC' || thuchiTab === 'PT' || thuchiTab === 'PC') {
+      const barPgSel = doc.createElement('select');
+      barPgSel.className = 'ops-vch-bar-select ops-vch-bar-select-sm ops-vch-meta-pagesize';
+      barPgSel.setAttribute('aria-label', 'Số dòng hiển thị');
+      barPgSel.setAttribute('data-vch-bar-filter', 'pageSize');
+      const curLim = desktopRowLimitByTab[thuchiTab] || '10';
+      [
+        { value: '10', label: 'Hiển thị 10 dòng' },
+        { value: '25', label: 'Hiển thị 25 dòng' },
+        { value: '50', label: 'Hiển thị 50 dòng' },
+        { value: 'all', label: 'Tất cả dòng' }
+      ].forEach((opt) => {
+        const o = doc.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        if (curLim === opt.value) o.selected = true;
+        barPgSel.appendChild(o);
+      });
+      barPgSel.addEventListener('change', () => {
+        const val = barPgSel.value || '10';
+        desktopRowLimitByTab[thuchiTab] = val;
+        if (val !== '25' && pageStates[thuchiTab]) {
+          pageStates[thuchiTab].setPageSize(val);
+        }
+        render();
+      });
+      row2Right.appendChild(barPgSel);
+    }
+
+    row2.append(recLeft, row2Right);
     row2Wrap.appendChild(row2);
 
     // Collapsible Tools Panel (closed by default; opened via Row 1 'Nhập sao kê')
@@ -7403,26 +7460,52 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
     compactHeader.appendChild(row2Wrap);
 
-    // ROW 3: Single Horizontal Compact Filter Bar (Search | Account | Loại thu/chi | Status | Month | Branch | Bộ lọc | 10/25/50 dòng)
+    // ROW 3: Single Horizontal Compact Filter Bar (02-Thu-chi-desktop-gon.png: Month ~150px | Account | Status | Search | Bộ lọc overlay popover)
     const row3 = el(doc, 'div', 'ops-vch-row3');
     row3.setAttribute('data-vch-header-row', '3');
 
-    const searchBox = el(doc, 'div', 'ops-fin-search-wrap ops-vch-search-wrap');
-    searchBox.appendChild(createIconSvg(doc, 'search'));
-    const sInp = doc.createElement('input');
-    sInp.type = 'search';
-    sInp.className = 'ops-fin-search-input';
-    sInp.value = searchQuery;
-    sInp.placeholder = 'Tìm mã phiếu, mã đơn, tên...';
-    sInp.addEventListener('input', () => {
-      searchQuery = sInp.value;
+    // Month Select (Tháng MM/YYYY ~150px)
+    const barMoSel = doc.createElement('select');
+    barMoSel.className = 'ops-vch-bar-select ops-vch-bar-month';
+    barMoSel.setAttribute('aria-label', 'Lọc tháng');
+    barMoSel.setAttribute('data-vch-bar-filter', 'month');
+    const monthCandidates = new Set();
+    const curYm = todayIso().slice(0, 7);
+    monthCandidates.add(curYm);
+    if (monthFilter) monthCandidates.add(monthFilter);
+    for (const v of vouchers) {
+      const ym = String(v?.voucherDate || v?.statementDate || v?.txDate || v?.createdAt || '').slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(ym)) monthCandidates.add(ym);
+    }
+    for (const t of transactions) {
+      const ym = String(t?.txDate || t?.createdAt || '').slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(ym)) monthCandidates.add(ym);
+    }
+    const sortedMonths = Array.from(monthCandidates).sort((a, b) => b.localeCompare(a)).slice(0, 18);
+    const allMoOpt = doc.createElement('option');
+    allMoOpt.value = '';
+    allMoOpt.textContent = 'Tất cả tháng';
+    if (!monthFilter) allMoOpt.selected = true;
+    barMoSel.appendChild(allMoOpt);
+    for (const ym of sortedMonths) {
+      const [y, m] = ym.split('-');
+      const o = doc.createElement('option');
+      o.value = ym;
+      o.textContent = `Tháng ${m}/${y}`;
+      if (monthFilter === ym) o.selected = true;
+      barMoSel.appendChild(o);
+    }
+    barMoSel.addEventListener('change', () => {
+      monthFilter = barMoSel.value;
+      periodFilter = '';
+      dateFromFilter = '';
+      dateToFilter = '';
       resetAllVisibleLimits();
       render();
     });
-    searchBox.appendChild(sInp);
-    row3.appendChild(searchBox);
+    row3.appendChild(barMoSel);
 
-    // Account Select
+    // Account Select (Tất cả tài khoản)
     const barAccSel = doc.createElement('select');
     barAccSel.className = 'ops-vch-bar-select';
     barAccSel.setAttribute('aria-label', 'Lọc tài khoản');
@@ -7440,56 +7523,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     });
     row3.appendChild(barAccSel);
 
-    // Category Select (Loại thu on PTC/PT | Loại chi on PC)
-    if (thuchiTab === 'PT' || thuchiTab === 'PC') {
-      const barCatSel = doc.createElement('select');
-      barCatSel.className = 'ops-vch-bar-select';
-      barCatSel.setAttribute('aria-label', thuchiTab === 'PC' ? 'Loại chi' : 'Loại thu');
-      barCatSel.setAttribute('data-reconcile-filter', 'voucher-category');
-      barCatSel.setAttribute('data-voucher-category-mode', thuchiTab);
-      const catOpts = getVoucherCategoryFilterOptionsUi(thuchiTab);
-      const hasCurrent = catOpts.some((opt) => opt.id === voucherCategoryFilter);
-      if (!hasCurrent) voucherCategoryFilter = 'ALL';
-      for (const opt of catOpts) {
-        const o = doc.createElement('option');
-        o.value = opt.id;
-        o.textContent = opt.id === 'ALL' ? (thuchiTab === 'PC' ? 'Loại chi' : 'Loại thu') : opt.label;
-        if (voucherCategoryFilter === opt.id) o.selected = true;
-        barCatSel.appendChild(o);
-      }
-      barCatSel.addEventListener('change', () => {
-        voucherCategoryFilter = barCatSel.value || 'ALL';
-        resetAllVisibleLimits();
-        render();
-      });
-      row3.appendChild(barCatSel);
-    } else if (thuchiTab === 'PTC') {
-      const ptcCatSel = doc.createElement('select');
-      ptcCatSel.className = 'ops-vch-bar-select';
-      ptcCatSel.setAttribute('aria-label', 'Loại thu');
-      ptcCatSel.setAttribute('data-reconcile-filter', 'ptc-category');
-      [
-        { id: 'ALL', label: 'Loại thu' },
-        { id: VOUCHER_ORDER_RECEIPT_FILTER_ID, label: 'Thu tiền đơn' },
-        ...OFFICE_INCOME_CATEGORIES_4_UI.map((c) => ({ id: c.id, label: c.label })),
-        { id: 'THU_KHAC', label: 'Thu khác' },
-        { id: 'UNKNOWN', label: 'Chưa xác định' }
-      ].forEach((opt) => {
-        const o = doc.createElement('option');
-        o.value = opt.id;
-        o.textContent = opt.label;
-        if (ptcCategoryFilter === opt.id) o.selected = true;
-        ptcCatSel.appendChild(o);
-      });
-      ptcCatSel.addEventListener('change', () => {
-        ptcCategoryFilter = ptcCatSel.value || 'ALL';
-        resetAllVisibleLimits();
-        render();
-      });
-      row3.appendChild(ptcCatSel);
-    }
-
-    // Status Select
+    // Status Select (Tất cả trạng thái)
     const barStSel = doc.createElement('select');
     barStSel.className = 'ops-vch-bar-select';
     barStSel.setAttribute('aria-label', 'Lọc trạng thái');
@@ -7553,159 +7587,40 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     }
     row3.appendChild(barStSel);
 
-    // Month Select (Tháng MM/YYYY)
-    const barMoSel = doc.createElement('select');
-    barMoSel.className = 'ops-vch-bar-select';
-    barMoSel.setAttribute('aria-label', 'Lọc tháng');
-    barMoSel.setAttribute('data-vch-bar-filter', 'month');
-    const monthCandidates = new Set();
-    const curYm = todayIso().slice(0, 7);
-    monthCandidates.add(curYm);
-    if (monthFilter) monthCandidates.add(monthFilter);
-    for (const v of vouchers) {
-      const ym = String(v?.voucherDate || v?.statementDate || v?.txDate || v?.createdAt || '').slice(0, 7);
-      if (/^\d{4}-\d{2}$/.test(ym)) monthCandidates.add(ym);
-    }
-    for (const t of transactions) {
-      const ym = String(t?.txDate || t?.createdAt || '').slice(0, 7);
-      if (/^\d{4}-\d{2}$/.test(ym)) monthCandidates.add(ym);
-    }
-    const sortedMonths = Array.from(monthCandidates).sort((a, b) => b.localeCompare(a)).slice(0, 18);
-    const allMoOpt = doc.createElement('option');
-    allMoOpt.value = '';
-    allMoOpt.textContent = 'Tất cả tháng';
-    if (!monthFilter) allMoOpt.selected = true;
-    barMoSel.appendChild(allMoOpt);
-    for (const ym of sortedMonths) {
-      const [y, m] = ym.split('-');
-      const o = doc.createElement('option');
-      o.value = ym;
-      o.textContent = `Tháng ${m}/${y}`;
-      if (monthFilter === ym) o.selected = true;
-      barMoSel.appendChild(o);
-    }
-    barMoSel.addEventListener('change', () => {
-      monthFilter = barMoSel.value;
-      periodFilter = '';
-      dateFromFilter = '';
-      dateToFilter = '';
+    // Search Input (flex: 1)
+    const searchBox = el(doc, 'div', 'ops-fin-search-wrap ops-vch-search-wrap');
+    searchBox.appendChild(createIconSvg(doc, 'search'));
+    const sInp = doc.createElement('input');
+    sInp.type = 'search';
+    sInp.className = 'ops-fin-search-input';
+    sInp.value = searchQuery;
+    sInp.placeholder = 'Tìm mã phiếu, mã đơn, tên...';
+    sInp.addEventListener('input', () => {
+      searchQuery = sInp.value;
       resetAllVisibleLimits();
       render();
     });
-    row3.appendChild(barMoSel);
+    searchBox.appendChild(sInp);
+    row3.appendChild(searchBox);
 
-    // Branch Select (Tất cả văn phòng)
-    const barBrSel = doc.createElement('select');
-    barBrSel.className = 'ops-vch-bar-select';
-    barBrSel.setAttribute('aria-label', 'Lọc văn phòng');
-    barBrSel.setAttribute('data-vch-bar-filter', 'branch');
-    for (const opt of RECONCILE_BRANCH_OPTIONS) {
-      const o = doc.createElement('option');
-      o.value = opt.value;
-      o.textContent = opt.label;
-      if (branchFilter === opt.value) o.selected = true;
-      barBrSel.appendChild(o);
-    }
-    barBrSel.addEventListener('change', () => {
-      branchFilter = normalizeReconcileBranchCode(barBrSel.value);
-      resetAllVisibleLimits();
-      render();
-    });
-    row3.appendChild(barBrSel);
-
-    // Popover Toggle Button ('Bộ lọc')
+    // Popover Toggle Button ('Bộ lọc') with floating 2-row overlay (NEVER pushes table down!)
+    const filtAnchor = el(doc, 'div', 'ops-vch-filter-anchor');
     const filtBtn = el(doc, 'button', `ops-fin-filter-btn ops-vch-more-filter-btn${filterPanelOpen ? ' is-active' : ''}`);
     filtBtn.type = 'button';
+    filtBtn.setAttribute('data-action', 'toggle-vch-filter-popover');
+    filtBtn.setAttribute('aria-expanded', filterPanelOpen ? 'true' : 'false');
     filtBtn.append(createIconSvg(doc, 'filter'), el(doc, 'span', '', 'Bộ lọc'));
-    filtBtn.addEventListener('click', () => {
+    filtBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
       filterPanelOpen = !filterPanelOpen;
       render();
     });
-    row3.appendChild(filtBtn);
+    filtAnchor.appendChild(filtBtn);
 
-    // Row Limit Select (10 / 25 / 50 dòng / Tất cả)
-    if (thuchiTab === 'PTC' || thuchiTab === 'PT' || thuchiTab === 'PC') {
-      const barPgSel = doc.createElement('select');
-      barPgSel.className = 'ops-vch-bar-select ops-vch-bar-select-sm';
-      barPgSel.setAttribute('aria-label', 'Số dòng hiển thị');
-      barPgSel.setAttribute('data-vch-bar-filter', 'pageSize');
-      const curLim = desktopRowLimitByTab[thuchiTab] || '10';
-      [
-        { value: '10', label: '10 dòng' },
-        { value: '25', label: '25 dòng' },
-        { value: '50', label: '50 dòng' },
-        { value: 'all', label: 'Tất cả' }
-      ].forEach((opt) => {
-        const o = doc.createElement('option');
-        o.value = opt.value;
-        o.textContent = opt.label;
-        if (curLim === opt.value) o.selected = true;
-        barPgSel.appendChild(o);
-      });
-      barPgSel.addEventListener('change', () => {
-        const val = barPgSel.value || '10';
-        desktopRowLimitByTab[thuchiTab] = val;
-        if (val !== '25' && pageStates[thuchiTab]) {
-          pageStates[thuchiTab].setPageSize(val);
-        }
-        render();
-      });
-      row3.appendChild(barPgSel);
-    }
-
-    compactHeader.appendChild(row3);
-
-    // Active filter chips strip (only renders when custom date/branch/category filter is active)
-    const activeDateLbl = formatActiveDateFilterLabel();
-    const activeCatOption = (thuchiTab === 'PT' || thuchiTab === 'PC') && voucherCategoryFilter && voucherCategoryFilter !== 'ALL'
-      ? getVoucherCategoryFilterOptionsUi(thuchiTab).find((opt) => opt.id === voucherCategoryFilter)
-      : null;
-    if (activeDateLbl || branchFilter || activeCatOption) {
-      const activeStrip = el(doc, 'div', 'ops-fin-pill-row ops-vch-active-chips');
-      activeStrip.setAttribute('data-reconcile-active-filters', 'true');
-      if (activeDateLbl) {
-        const dChip = el(doc, 'button', 'ops-fin-pill-btn is-active', `${activeDateLbl} \u00d7`);
-        dChip.type = 'button';
-        dChip.setAttribute('data-active-filter-chip', 'period');
-        dChip.addEventListener('click', () => {
-          monthFilter = '';
-          periodFilter = '';
-          dateFromFilter = '';
-          dateToFilter = '';
-          resetAllVisibleLimits();
-          render();
-        });
-        activeStrip.appendChild(dChip);
-      }
-      if (branchFilter) {
-        const bChip = el(doc, 'button', 'ops-fin-pill-btn is-active', `VP: ${formatReconcileBranchLabel(branchFilter)} \u00d7`);
-        bChip.type = 'button';
-        bChip.setAttribute('data-active-filter-chip', 'branch');
-        bChip.addEventListener('click', () => {
-          branchFilter = '';
-          resetAllVisibleLimits();
-          render();
-        });
-        activeStrip.appendChild(bChip);
-      }
-      if (activeCatOption) {
-        const cPrefix = thuchiTab === 'PC' ? 'Loại chi' : 'Loại thu';
-        const cChip = el(doc, 'button', 'ops-fin-pill-btn is-active', `${cPrefix}: ${activeCatOption.label} \u00d7`);
-        cChip.type = 'button';
-        cChip.setAttribute('data-active-filter-chip', 'voucher-category');
-        cChip.addEventListener('click', () => {
-          voucherCategoryFilter = 'ALL';
-          resetAllVisibleLimits();
-          render();
-        });
-        activeStrip.appendChild(cChip);
-      }
-      compactHeader.appendChild(activeStrip);
-    }
-
-    // Popover / Collapsible Extended Filter Panel ('.ops-card.ops-grid-2')
     if (filterPanelOpen) {
       const fPanel = el(doc, 'div', 'ops-card ops-grid-2 ops-vch-filter-popover');
+      fPanel.setAttribute('data-vch-filter-popover', 'true');
+
       const fAg = el(doc, 'label', 'ops-field');
       fAg.appendChild(el(doc, 'span', 'ops-label', 'Nguồn / Đích tiền'));
       const agSel = doc.createElement('select');
@@ -7756,16 +7671,18 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
       fPanel.append(fAg, fMo, fBr);
 
-      // M35.19: 4th slot right next to Văn phòng (synced with Row 3 inline Loại thu / Loại chi select)
+      // M35.19: 4th slot right next to Văn phòng (Loại thu on PTC/PT | Loại chi on PC)
       if (thuchiTab === 'PT' || thuchiTab === 'PC') {
         const fCat = el(doc, 'label', 'ops-field');
         fCat.setAttribute('data-voucher-category-field', thuchiTab);
         fCat.appendChild(el(doc, 'span', 'ops-label', thuchiTab === 'PC' ? 'Loại chi' : 'Loại thu'));
         const catSel = doc.createElement('select');
         catSel.className = 'ops-select';
+        catSel.setAttribute('data-reconcile-filter', 'voucher-category');
         catSel.setAttribute('data-reconcile-filter-popover', 'voucher-category');
         catSel.setAttribute('data-voucher-category-mode', thuchiTab);
         const catOpts = getVoucherCategoryFilterOptionsUi(thuchiTab);
+        if (!catOpts.some((opt) => opt.id === voucherCategoryFilter)) voucherCategoryFilter = 'ALL';
         for (const opt of catOpts) {
           const o = doc.createElement('option');
           o.value = opt.id;
@@ -7780,9 +7697,152 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         });
         fCat.appendChild(catSel);
         fPanel.appendChild(fCat);
+      } else if (thuchiTab === 'PTC') {
+        const fCat = el(doc, 'label', 'ops-field');
+        fCat.appendChild(el(doc, 'span', 'ops-label', 'Loại thu'));
+        const ptcCatSel = doc.createElement('select');
+        ptcCatSel.className = 'ops-select';
+        ptcCatSel.setAttribute('data-reconcile-filter', 'ptc-category');
+        [
+          { id: 'ALL', label: 'Tất cả loại thu' },
+          { id: VOUCHER_ORDER_RECEIPT_FILTER_ID, label: 'Thu tiền đơn' },
+          ...OFFICE_INCOME_CATEGORIES_4_UI.map((c) => ({ id: c.id, label: c.label })),
+          { id: 'THU_KHAC', label: 'Thu khác' },
+          { id: 'UNKNOWN', label: 'Chưa xác định' }
+        ].forEach((opt) => {
+          const o = doc.createElement('option');
+          o.value = opt.id;
+          o.textContent = opt.label;
+          if (ptcCategoryFilter === opt.id) o.selected = true;
+          ptcCatSel.appendChild(o);
+        });
+        ptcCatSel.addEventListener('change', () => {
+          ptcCategoryFilter = ptcCatSel.value || 'ALL';
+          resetAllVisibleLimits();
+          render();
+        });
+        fCat.appendChild(ptcCatSel);
+        fPanel.appendChild(fCat);
       }
 
-      compactHeader.appendChild(fPanel);
+      filtAnchor.appendChild(fPanel);
+    }
+
+    row3.appendChild(filtAnchor);
+    compactHeader.appendChild(row3);
+
+    // ROW 4: Slim 4-Cell KPI Strip (02-Thu-chi-desktop-gon.png: Chờ đối soát | Tiền chưa phân bổ | Chờ chuyển | Đã chi xác nhận)
+    const kpiStrip = el(doc, 'div', 'ops-vch-kpi-strip-4');
+    kpiStrip.setAttribute('data-vch-kpi-strip', '4');
+
+    const kpiPtcBtn = el(doc, 'button', 'ops-vch-kpi-cell');
+    kpiPtcBtn.type = 'button';
+    kpiPtcBtn.setAttribute('data-kpi-card', 'pending-ptc');
+    kpiPtcBtn.append(
+      el(doc, 'span', 'ops-vch-kpi-cell-lbl', 'Chờ đối soát'),
+      el(doc, 'strong', 'ops-vch-kpi-cell-val', `${ptcList.length} phiếu`)
+    );
+    kpiPtcBtn.addEventListener('click', () => {
+      setThuchiTab('PTC');
+      render();
+    });
+
+    const kpiGdBtn = el(doc, 'button', 'ops-vch-kpi-cell');
+    kpiGdBtn.type = 'button';
+    kpiGdBtn.setAttribute('data-kpi-card', 'unallocated-gd');
+    kpiGdBtn.append(
+      el(doc, 'span', 'ops-vch-kpi-cell-lbl', 'Tiền chưa phân bổ'),
+      el(doc, 'strong', 'ops-vch-kpi-cell-val', `${formatVndCommaNumber(totalUnallocAmt)}đ`)
+    );
+    kpiGdBtn.addEventListener('click', () => {
+      thuchiTab = 'UNALLOCATED';
+      render();
+    });
+
+    kpiStrip.append(kpiPtcBtn, kpiGdBtn);
+
+    if (canSeeActualPaid) {
+      const kpiWaitPcBtn = el(doc, 'button', 'ops-vch-kpi-cell');
+      kpiWaitPcBtn.type = 'button';
+      kpiWaitPcBtn.setAttribute('data-kpi-card', 'pending-transfer-pc');
+      kpiWaitPcBtn.setAttribute('data-kpi-amount', String(pcSummaryKpis.pendingTransferAmount));
+      kpiWaitPcBtn.append(
+        el(doc, 'span', 'ops-vch-kpi-cell-lbl', 'Chờ chuyển'),
+        el(doc, 'strong', 'ops-vch-kpi-cell-val is-amber', `${formatVndCommaNumber(pcSummaryKpis.pendingTransferAmount)}đ`)
+      );
+      kpiWaitPcBtn.addEventListener('click', () => {
+        setThuchiTab('PC');
+        pcStatusFilter = 'WAITING_TRANSFER';
+        resetAllVisibleLimits();
+        render();
+      });
+
+      const kpiPaidPcBtn = el(doc, 'button', 'ops-vch-kpi-cell');
+      kpiPaidPcBtn.type = 'button';
+      kpiPaidPcBtn.setAttribute('data-kpi-card', 'confirmed-paid-pc');
+      kpiPaidPcBtn.setAttribute('data-kpi-amount', String(pcSummaryKpis.confirmedPaidAmount));
+      kpiPaidPcBtn.append(
+        el(doc, 'span', 'ops-vch-kpi-cell-lbl', 'Đã chi xác nhận'),
+        el(doc, 'strong', 'ops-vch-kpi-cell-val is-forest', `${formatVndCommaNumber(pcSummaryKpis.confirmedPaidAmount)}đ`)
+      );
+      kpiPaidPcBtn.addEventListener('click', () => {
+        setThuchiTab('PC');
+        pcStatusFilter = 'PAID';
+        resetAllVisibleLimits();
+        render();
+      });
+
+      kpiStrip.append(kpiWaitPcBtn, kpiPaidPcBtn);
+    }
+
+    compactHeader.appendChild(kpiStrip);
+
+    // Active filter chips strip (only renders when custom date/branch/category filter is active)
+    const activeDateLbl = formatActiveDateFilterLabel();
+    const activeCatOption = (thuchiTab === 'PT' || thuchiTab === 'PC') && voucherCategoryFilter && voucherCategoryFilter !== 'ALL'
+      ? getVoucherCategoryFilterOptionsUi(thuchiTab).find((opt) => opt.id === voucherCategoryFilter)
+      : null;
+    if (activeDateLbl || branchFilter || activeCatOption) {
+      const activeStrip = el(doc, 'div', 'ops-fin-pill-row ops-vch-active-chips');
+      activeStrip.setAttribute('data-reconcile-active-filters', 'true');
+      if (activeDateLbl) {
+        const dChip = el(doc, 'button', 'ops-fin-pill-btn is-active', `${activeDateLbl} \u00d7`);
+        dChip.type = 'button';
+        dChip.setAttribute('data-active-filter-chip', 'period');
+        dChip.addEventListener('click', () => {
+          monthFilter = '';
+          periodFilter = '';
+          dateFromFilter = '';
+          dateToFilter = '';
+          resetAllVisibleLimits();
+          render();
+        });
+        activeStrip.appendChild(dChip);
+      }
+      if (branchFilter) {
+        const bChip = el(doc, 'button', 'ops-fin-pill-btn is-active', `VP: ${formatReconcileBranchLabel(branchFilter)} \u00d7`);
+        bChip.type = 'button';
+        bChip.setAttribute('data-active-filter-chip', 'branch');
+        bChip.addEventListener('click', () => {
+          branchFilter = '';
+          resetAllVisibleLimits();
+          render();
+        });
+        activeStrip.appendChild(bChip);
+      }
+      if (activeCatOption) {
+        const cPrefix = thuchiTab === 'PC' ? 'Loại chi' : 'Loại thu';
+        const cChip = el(doc, 'button', 'ops-fin-pill-btn is-active', `${cPrefix}: ${activeCatOption.label} \u00d7`);
+        cChip.type = 'button';
+        cChip.setAttribute('data-active-filter-chip', 'voucher-category');
+        cChip.addEventListener('click', () => {
+          voucherCategoryFilter = 'ALL';
+          resetAllVisibleLimits();
+          render();
+        });
+        activeStrip.appendChild(cChip);
+      }
+      compactHeader.appendChild(activeStrip);
     }
 
     container.appendChild(compactHeader);
@@ -9055,36 +9115,18 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     const totalRemainingPay = payableItems.reduce((s, x) => s + x.remainingPayable, 0);
     const totalOverduePay = payableItems.filter((x) => x.isOverdue).reduce((s, x) => s + x.remainingPayable, 0);
 
-    // 1. Header (Mẫu 3)
-    const head = el(doc, 'div', 'ops-fin-m1-head');
-    const hLeft = el(doc, 'div', '');
+    // 1. Compact Header (Mẫu 3 — Single-row on Desktop >= 1024px, unchanged on Mobile < 1024px)
+    const congNoTop = el(doc, 'div', 'ops-congno-compact-header');
+    congNoTop.setAttribute('data-congno-compact-header', 'true');
+    const head = el(doc, 'div', 'ops-fin-m1-head ops-congno-head-row');
+    const hLeft = el(doc, 'div', 'ops-congno-title-group');
     hLeft.append(
       el(doc, 'h1', 'ops-fin-m1-title', 'Công nợ'),
       el(doc, 'p', 'ops-fin-m1-sub', 'Đơn hoàn thành vẫn hiện nếu còn phải trả NCC')
     );
-    head.appendChild(hLeft);
-    container.appendChild(head);
-
-    if (!canMutate) {
-      const ro = el(doc, 'div', 'ops-fin-readonly-strip');
-      ro.setAttribute('data-readonly-finance', 'true');
-      ro.append(createIconSvg(doc, 'lock'), el(doc, 'span', '', 'Chế độ Chỉ xem (chỉ Kế toán được lập/điều chỉnh phiếu)'));
-      container.appendChild(ro);
-    }
-
-    if (canSee24hReminder && paymentReminders24h.length > 0) {
-      const remBox = el(
-        doc,
-        'div',
-        'ops-alert ops-alert-amber',
-        `Nhắc hạn thanh toán trước 24h (Kế toán thanh toán): ${paymentReminders24h.length} đơn sắp đến hạn (${paymentReminders24h.map((r) => `${r.orderCode} - còn ${r.hoursLeft}h`).join(', ')}).`
-      );
-      remBox.setAttribute('data-payment-due-reminder-24h', 'true');
-      container.appendChild(remBox);
-    }
 
     // 2. Segmented 2-Tab Bar (Mẫu 3: Phải thu khách | Phải trả NCC)
-    const segBar = el(doc, 'div', 'ops-fin-seg-tabs is-2col');
+    const segBar = el(doc, 'div', 'ops-fin-seg-tabs is-2col ops-congno-seg-tabs');
     const dTabs = [{ key: 'RECEIVABLE', label: 'Phải thu khách' }];
     if (canSeeActualPaid) dTabs.push({ key: 'PAYABLE', label: 'Phải trả NCC' });
     for (const t of dTabs) {
@@ -9097,10 +9139,29 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       });
       segBar.appendChild(btn);
     }
-    container.appendChild(segBar);
+    head.append(hLeft, segBar);
+    congNoTop.appendChild(head);
 
-    // 3. 2-Column KPI Summary Cards (Mẫu 3)
-    const kpi2 = el(doc, 'div', 'ops-fin-m-kpi-2');
+    if (!canMutate) {
+      const ro = el(doc, 'div', 'ops-fin-readonly-strip');
+      ro.setAttribute('data-readonly-finance', 'true');
+      ro.append(createIconSvg(doc, 'lock'), el(doc, 'span', '', 'Chế độ Chỉ xem (chỉ Kế toán được lập/điều chỉnh phiếu)'));
+      congNoTop.appendChild(ro);
+    }
+
+    if (canSee24hReminder && paymentReminders24h.length > 0) {
+      const remBox = el(
+        doc,
+        'div',
+        'ops-alert ops-alert-amber',
+        `Nhắc hạn thanh toán trước 24h (Kế toán thanh toán): ${paymentReminders24h.length} đơn sắp đến hạn (${paymentReminders24h.map((r) => `${r.orderCode} - còn ${r.hoursLeft}h`).join(', ')}).`
+      );
+      remBox.setAttribute('data-payment-due-reminder-24h', 'true');
+      congNoTop.appendChild(remBox);
+    }
+
+    // 3. 2-Column KPI Summary Cards (Mẫu 3 — slim horizontal strip on Desktop >= 1024px)
+    const kpi2 = el(doc, 'div', 'ops-fin-m-kpi-2 ops-congno-kpi-strip');
     if (debtTab === 'PAYABLE') {
       const c1 = el(doc, 'div', 'ops-fin-m-kpi-card');
       c1.append(el(doc, 'div', 'ops-fin-m-kpi-lbl', 'CÒN PHẢI TRẢ'), el(doc, 'div', 'ops-fin-m-kpi-val', formatVnd(totalRemainingPay)));
@@ -9114,7 +9175,8 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       c2.append(el(doc, 'div', 'ops-fin-m-kpi-lbl', 'CÒN PHẢI HOÀN KHÁCH'), el(doc, 'div', 'ops-fin-m-kpi-val is-terracotta', formatVnd(totalRefundRequired)));
       kpi2.append(c1, c2);
     }
-    container.appendChild(kpi2);
+    congNoTop.appendChild(kpi2);
+    container.appendChild(congNoTop);
 
     const debtDateLbl = formatActiveDateFilterLabel();
     if (debtDateLbl || branchFilter || (debtTab === 'RECEIVABLE' && onlyRemainingPositive)) {

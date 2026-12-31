@@ -378,7 +378,7 @@ const canOpenOpsWorkspace=()=>Boolean(
   ||fbUserState.isStaff
   ||fbUserState.permissions?.ops_access
   ||fbUserState.permissions?.ops_orders
-  ||['sales','cskh','team_lead','ops','product_staff','accountant','director','admin','super_admin'].includes(String(fbUserState.staffRole||'').toLowerCase())
+  ||['sales','cskh','team_lead','ops','product_staff','accountant','accountant_payment','accountant_general','accountant_tax','payment_accountant','agm','founder','director','admin','super_admin'].includes(String(fbUserState.staffRole||'').toLowerCase())
  )
 );
 const isAdminFloatingModalOpen=()=>Boolean(($('tt-design-studio')&&!$('tt-design-studio').hidden)||($('p5-workspace')&&!$('p5-workspace').hidden));
@@ -920,14 +920,26 @@ function renderCtvHeaderBar(){
      const row=node('div',undefined,'tt-hdr-noti-item is-ops-clickable'+(isRead?'':' unread'));
      row.tabIndex=0;
      row.setAttribute('role','button');
-     const kind=String(n.kind||n.type||'comment').toLowerCase();
-     const tagText=kind.includes('edit_request')||kind==='needs_edit'?'Cần sửa':(kind.includes('recheck')?'Chờ kiểm lại':'Bình luận');
-     const tagCls='tt-hdr-noti-ops-tag'+(kind.includes('edit_request')||kind==='needs_edit'?' is-edit':(kind.includes('recheck')?' is-recheck':''));
+     const kind=String(n.kind||n.type||'comment').trim().toLowerCase();
+     const isDisb=kind.startsWith('disbursement_')||Boolean(n.proposalNo||n.proposalId||n.voucherNo||n.voucherId);
+     const tagText=kind==='disbursement_proposal_submitted'
+      ?'Đề nghị chi'
+      :(kind==='disbursement_pc_issued'
+       ?'Phiếu chi chờ chuyển'
+       :(isDisb
+        ?'Đề nghị chi'
+        :(kind.includes('edit_request')||kind==='needs_edit'
+         ?'Cần sửa'
+         :(kind.includes('recheck')?'Chờ kiểm lại':'Bình luận'))));
+     const tagCls='tt-hdr-noti-ops-tag'+(isDisb?' is-disbursement':(kind.includes('edit_request')||kind==='needs_edit'?' is-edit':(kind.includes('recheck')?' is-recheck':'')));
      const headRow=node('strong');
-     headRow.append(node('span',tagText,tagCls),document.createTextNode(String(n.orderCode||n.title||'Đơn hàng')));
+     const headTitle=isDisb
+      ?(n.voucherNo&&n.proposalNo?`${n.proposalNo} · ${n.voucherNo}`:(n.proposalNo||n.voucherNo||n.title||'Đề nghị chi'))
+      :String(n.orderCode||n.title||'Đơn hàng');
+     headRow.append(node('span',tagText,tagCls),document.createTextNode(headTitle));
      row.append(
       headRow,
-      node('p',n.message||n.body||n.preview||n.summary||'Có cập nhật mới trong đơn hàng.'),
+      node('p',n.message||n.body||n.preview||n.summary||(isDisb?'Có đề nghị chi cần xử lý.':'Có cập nhật mới trong đơn hàng.')),
       node('small',[n.authorName||n.actorName||'',n.createdAt?viDate(String(n.createdAt).slice(0,10)):''].filter(Boolean).join(' · '))
      );
      const openTarget=()=>{
@@ -936,7 +948,32 @@ function renderCtvHeaderBar(){
       $('tt-hdr-noti-btn')?.setAttribute('aria-expanded','false');
       const nid=String(n.id||n.notificationId||'').trim();
       if(nid&&!isRead)markOpsNotificationsReadFromPortal([nid]);
-      if(n.orderCode){
+      if(kind==='disbursement_proposal_submitted'){
+       openLazyOpsWorkspace('dashboard',{
+        openDisbursementModal:'approval',
+        proposalNo:String(n.proposalNo||n.proposalId||''),
+        orderCode:String(n.orderCode||''),
+        amountVnd:Number(n.amountVnd||0),
+        authorName:String(n.authorName||''),
+        createdAt:String(n.createdAt||'')
+       });
+      }else if(kind==='disbursement_pc_issued'||kind==='disbursement_proposal_approved'){
+       openLazyOpsWorkspace('finance',{
+        section:'payment',
+        subTab:'pending_transfer',
+        voucherNo:String(n.voucherNo||n.voucherId||''),
+        pcNo:String(n.voucherNo||n.voucherId||''),
+        proposalNo:String(n.proposalNo||n.proposalId||''),
+        amountVnd:Number(n.amountVnd||0),
+        transferCopyText:String(n.transferCopyText||'')
+       });
+      }else if(isDisb){
+       openLazyOpsWorkspace('finance',{
+        section:'payment',
+        subTab:'my_proposals',
+        proposalNo:String(n.proposalNo||n.proposalId||'')
+       });
+      }else if(n.orderCode){
        openLazyOpsWorkspace('order-detail',{orderCode:String(n.orderCode),commentId:String(n.commentId||''),openComments:true});
       }else{
        openLazyOpsWorkspace('dashboard');
@@ -968,6 +1005,13 @@ function normalizeOpsNotificationItems(raw){
   id:String(n.id||n.notificationId||''),
   orderCode:String(n.orderCode||''),
   commentId:String(n.commentId||''),
+  proposalNo:String(n.proposalNo||n.proposalId||''),
+  proposalId:String(n.proposalId||n.proposalNo||''),
+  voucherNo:String(n.voucherNo||n.voucherId||''),
+  voucherId:String(n.voucherId||n.voucherNo||''),
+  amountVnd:Math.max(0,Math.round(Number(n.amountVnd??n.amount??0)||0)),
+  transferCopyText:String(n.transferCopyText||''),
+  type:String(n.type||n.kind||'comment'),
   kind:String(n.kind||n.type||'comment'),
   title:String(n.title||''),
   message:String(n.message||n.body||n.preview||n.summary||''),
