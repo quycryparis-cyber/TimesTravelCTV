@@ -732,8 +732,8 @@ test('v6.11.65 [TC04] Item #6 & #12: OpsFinanceHubView 1-row top nav, AGM lands 
   assert.ok(hostAgm.querySelector('[data-finance-topbar="unified-1row"]'), 'Must render 1-row unified top nav');
   assert.equal(hostAgm.querySelector('.ops-fin-seg-tabs.is-2col'), null, 'Bulky 2-col subBar must be removed');
   assert.equal(hostAgm.querySelector('[data-active-zone="payment"]') !== null, true, 'AGM must land straight on zone Thanh toán');
-  assert.ok(hostAgm.querySelector('[data-ops-payment-hub="v6843"]'), 'AGM must mount OpsPaymentHubView');
-  const activePayTab = hostAgm.querySelector('.ops-payhub-wf-tab.is-active');
+  assert.ok(hostAgm.querySelector('[data-ops-payment-hub]'), 'AGM must mount OpsPaymentHubView');
+  const activePayTab = hostAgm.querySelector('.ops-ph65-tab.is-active, .ops-payhub-wf-tab.is-active');
   assert.ok(activePayTab && activePayTab.textContent.includes('Chờ chuyển'), 'AGM must open straight to tab Chờ chuyển (E01)');
   cAgm();
   hostAgm.remove();
