@@ -4240,6 +4240,22 @@ async function autoConfirmItemInTx({
       return { replyCheckStatus: REPLY_CHECK_STATUSES.NEEDS_REVIEW, recommendedAction: 'HOLD_PENDING', reason: 'ORDER_OR_ITEM_NOT_OPEN' };
     }
 
+    // Pre-read any sibling order items BEFORE writing so order-level code summaries stay 100% in sync!
+    const siblingIds = (Array.isArray(order.itemIds) ? order.itemIds : [])
+      .map((id) => cleanOpsDocId(id, 96))
+      .filter((id) => id && id !== itemId);
+    const siblingItems = [];
+    if (siblingIds.length > 0) {
+      const siblingNames = siblingIds.map((id) => fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, id));
+      const sibMap = await tx.batchGet(siblingNames);
+      for (const sid of siblingIds) {
+        const sSnap = sibMap.get(fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, sid));
+        if (sSnap?.exists && sSnap.data) {
+          siblingItems.push({ itemId: sid, ...sSnap.data });
+        }
+      }
+    }
+
     const nextHistory = appendSupplierCodeHistoryEntry(item.supplierCodeHistory, {
       action: 'email_code_suggested',
       previousCode: '',
@@ -4255,6 +4271,7 @@ async function autoConfirmItemInTx({
     const nextItem = {
       ...item,
       supplierCodeRef: code,
+      supplierCodes: code ? [code] : [],
       suggestedSupplierCode: code,
       supplierCodeSource: 'email_suggested',
       codeSource: 'email_suggested',
@@ -4272,10 +4289,57 @@ async function autoConfirmItemInTx({
     };
     tx.set(OPS_COLLECTIONS.ORDER_ITEMS, itemId, nextItem);
 
-    // Sync primarySupplierCodeRef on order & sharded index WITHOUT mutating order.status!
+    // Rebuild order-level supplier code summary fields from all active items WITHOUT mutating order.status!
+    const orderedItems = (Array.isArray(order.itemIds) && order.itemIds.length > 0)
+      ? order.itemIds
+        .map((id) => {
+          const cid = cleanOpsDocId(id, 96);
+          if (cid === itemId) return nextItem;
+          return siblingItems.find((s) => s.itemId === cid) || null;
+        })
+        .filter(Boolean)
+      : [nextItem];
+    if (!orderedItems.some((it) => it.itemId === itemId)) orderedItems.unshift(nextItem);
+
+    const activeItemsForSummary = orderedItems.filter((it) => it && it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED);
+    const nextServiceCodeSummaries = activeItemsForSummary.map((it) => {
+      const rawCodes = Array.isArray(it.supplierCodes) && it.supplierCodes.length > 0
+        ? it.supplierCodes
+        : (it.supplierCodeRef ? [it.supplierCodeRef] : []);
+      const codes = Array.from(new Set(rawCodes.map((c) => sanitizeOpsText(c, 40).trim()).filter(Boolean)));
+      const codeRef = codes.join(', ') || sanitizeOpsText(it.supplierCodeRef || '', 40).trim();
+      return {
+        itemId: it.itemId || '',
+        supplierName: sanitizeOpsText(it.supplierName || it.title || '', 100),
+        serviceType: String(it.serviceType || 'hotel').toLowerCase(),
+        checkIn: String(it.checkIn || '').slice(0, 10),
+        checkOut: String(it.checkOut || '').slice(0, 10),
+        itemStatus: String(it.itemStatus || OPS_ITEM_STATUSES.DRAFT_UNSENT),
+        supplierCodes: codes,
+        supplierCodeRef: codeRef,
+        supplierCodeSource: String(it.supplierCodeSource || ''),
+        codeReturnedToCtv: it.codeReturnedToCtv === true || it.codeReturnedToCustomer === true,
+        dismissedAiSuggestionIds: Array.isArray(it.dismissedAiSuggestionIds) ? it.dismissedAiSuggestionIds : []
+      };
+    });
+    const codedRefs = nextServiceCodeSummaries.map((s) => s.supplierCodeRef).filter(Boolean);
+    const nextMissingCodeCount = nextServiceCodeSummaries.filter((s) => !s.supplierCodeRef).length;
+    const nextSupplierCodeStatus = nextServiceCodeSummaries.length > 0 && nextMissingCodeCount === 0
+      ? 'ready'
+      : (codedRefs.length > 0 ? 'partial' : 'pending');
+    const nextPrimarySupplierCodeRef = sanitizeOpsText(codedRefs[0] || order.primarySupplierCodeRef || code, 64);
+    const nextOrderSupplierCodes = nextServiceCodeSummaries[0]?.supplierCodes?.length
+      ? nextServiceCodeSummaries[0].supplierCodes
+      : (Array.isArray(order.supplierCodes) && order.supplierCodes.length > 0 ? order.supplierCodes : (code ? [code] : []));
+
+    // Sync primarySupplierCodeRef + supplierCodes + supplierCodeStatus + missingCodeCount + serviceCodeSummaries on order & sharded index WITHOUT mutating order.status!
     await syncOrderAndIndexInTx(tx, env, {
       ...order,
-      primarySupplierCodeRef: order.primarySupplierCodeRef || code
+      primarySupplierCodeRef: nextPrimarySupplierCodeRef,
+      supplierCodes: nextOrderSupplierCodes,
+      supplierCodeStatus: nextSupplierCodeStatus,
+      missingCodeCount: nextMissingCodeCount,
+      serviceCodeSummaries: nextServiceCodeSummaries
     });
 
     let bellNotificationId = '';

@@ -4577,13 +4577,14 @@ export function resolveCommissionRbacRole(actor = {}, { dataEnv = 'pilot' } = {}
     };
   }
 
-  // 4. General Accountant (NV005 Lan Anh) -> Company read + lock/approve; NO save_kpi_targets
+  // 4. General Accountant (NV005 Lan Anh) -> Company read + save KPI targets + lock/approve; policy/config edits stay Founder-only
   const isGeneralAcc = actor.isGeneralAccountant === true
     || actor.isStrictAccountant === true
     || subrole === 'accountant_general'
     || staffRole === 'accountant_general'
     || staffId === 'NV005'
     || email === 'ketoan@timestravel.vn'
+    || email === 'dieuhanh.timestravel@gmail.com'
     || (actor.isAccountant === true && !isTaxAcc && !isPaymentAcc);
   if (isGeneralAcc) {
     return {
@@ -4591,7 +4592,7 @@ export function resolveCommissionRbacRole(actor = {}, { dataEnv = 'pilot' } = {}
       kpiScope: 'company',
       commissionScope: 'company',
       canReadKpi: true,
-      canSaveKpiTargets: false,
+      canSaveKpiTargets: true,
       canReadCommission: true,
       canEditPolicies: false,
       canLockPeriod: true,
