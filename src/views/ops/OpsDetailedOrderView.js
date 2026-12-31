@@ -444,6 +444,56 @@ export function openOrderCreateCustomerModal({
       return;
     }
 
+    const renderDuplicateMatches = (matches, headline) => {
+      dupEl.hidden = false;
+      dupEl.innerHTML = '';
+      const warn = doc.createElement('div');
+      warn.className = 'ops-alert ops-alert-amber';
+      warn.style.margin = '0';
+      const wTitle = doc.createElement('div');
+      wTitle.style.fontWeight = '700';
+      wTitle.textContent = headline || 'Số điện thoại này đã tồn tại — chọn dùng hồ sơ cũ:';
+      warn.appendChild(wTitle);
+      for (const ex of matches) {
+        const row = doc.createElement('div');
+        row.style.display = 'flex';
+        row.style.alignItems = 'center';
+        row.style.justifyContent = 'space-between';
+        row.style.gap = '8px';
+        row.style.marginTop = '6px';
+        const info = doc.createElement('span');
+        info.style.fontSize = '12.5px';
+        const exCode = ex.profileCode || ex.customerCode || ex.customerId || '';
+        const exName = ex.aliasName || ex.ctvName || ex.defaultGuestRepName || ex.name || 'Hồ sơ cũ';
+        info.textContent = `${exName} \u00b7 ${formatDetailedCustomerTypeLabel(ex.customerType)}${exCode ? ` \u00b7 ${exCode}` : ''} \u00b7 ${ex.phone || cPhone}`;
+        const useBtn = doc.createElement('button');
+        useBtn.type = 'button';
+        useBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+        useBtn.setAttribute('data-action', 'use-existing-modal-customer');
+        useBtn.textContent = 'Dùng hồ sơ này';
+        useBtn.addEventListener('click', () => {
+          onSelectCustomer(ex);
+          onToast?.(`Đã chọn hồ sơ "${exName}" vào đơn.`, 'success');
+          close();
+        });
+        row.append(info, useBtn);
+        warn.appendChild(row);
+      }
+      dupEl.appendChild(warn);
+    };
+
+    const extractExistingMatches = (sourceObj) => {
+      if (!sourceObj || typeof sourceObj !== 'object') return [];
+      const payload = sourceObj.payload && typeof sourceObj.payload === 'object' ? sourceObj.payload : sourceObj;
+      if (Array.isArray(payload.existingCustomers) && payload.existingCustomers.length) return payload.existingCustomers;
+      if (Array.isArray(sourceObj.existingCustomers) && sourceObj.existingCustomers.length) return sourceObj.existingCustomers;
+      if (Array.isArray(payload.matches) && payload.matches.length) return payload.matches;
+      if (Array.isArray(sourceObj.matches) && sourceObj.matches.length) return sourceObj.matches;
+      const single = payload.existingCustomer || sourceObj.existingCustomer || null;
+      if (single && typeof single === 'object') return [single];
+      return [];
+    };
+
     submitting = true;
     submitBtn.disabled = true;
     submitBtn.textContent = 'Đang tạo...';
@@ -461,9 +511,18 @@ export function openOrderCreateCustomerModal({
         birthDate: birthDateIso
       });
       if (closed) return;
+      const resMatches = extractExistingMatches(res);
+      if (res?.duplicate === true || resMatches.length > 0) {
+        if (resMatches.length) {
+          renderDuplicateMatches(resMatches, res?.message || 'Số điện thoại này đã tồn tại — chọn dùng hồ sơ cũ:');
+        } else {
+          setModalError(res?.message || 'Số điện thoại này đã có trong danh sách khách hàng.');
+        }
+        return;
+      }
       const created = res?.customer || res?.data || res || {};
       const resolvedType = normalizeDetailedCustomerType(created.customerType || cType);
-      const resolvedSource = normalizeStrictOrderCustomerSourceKey(created.customerSource || cSource) || cSource;
+      const resolvedSource = normalizeStrictOrderCustomerSourceKey(created.customerSource || created.sourceChannel || cSource) || cSource;
       onSelectCustomer({
         ...created,
         customerId: created.customerId || created.id || '',
@@ -482,45 +541,31 @@ export function openOrderCreateCustomerModal({
       close();
     } catch (err) {
       if (closed) return;
-      const errCode = String(err?.code || err?.payload?.error || '');
-      if (err?.status === 409 || errCode === 'CUSTOMER_ALREADY_IN_YOUR_LIST' || errCode === 'DUPLICATE_PHONE_REVIEW') {
-        const existingList = Array.isArray(err?.payload?.existingCustomers)
-          ? err.payload.existingCustomers
-          : (Array.isArray(err?.payload?.matches) ? err.payload.matches : []);
-        if (existingList.length) {
-          dupEl.hidden = false;
-          const warn = doc.createElement('div');
-          warn.className = 'ops-alert ops-alert-amber';
-          warn.style.margin = '0';
-          const wTitle = doc.createElement('div');
-          wTitle.style.fontWeight = '700';
-          wTitle.textContent = err?.message || 'Số điện thoại này đã tồn tại — chọn dùng hồ sơ cũ:';
-          warn.appendChild(wTitle);
-          for (const ex of existingList) {
-            const row = doc.createElement('div');
-            row.style.display = 'flex';
-            row.style.alignItems = 'center';
-            row.style.justifyContent = 'space-between';
-            row.style.gap = '8px';
-            row.style.marginTop = '6px';
-            const info = doc.createElement('span');
-            info.style.fontSize = '12.5px';
-            const exCode = ex.profileCode || ex.customerCode || ex.customerId || '';
-            const exName = ex.aliasName || ex.ctvName || ex.defaultGuestRepName || ex.name || 'Hồ sơ cũ';
-            info.textContent = `${exName} \u00b7 ${formatDetailedCustomerTypeLabel(ex.customerType)}${exCode ? ` \u00b7 ${exCode}` : ''} \u00b7 ${ex.phone || cPhone}`;
-            const useBtn = doc.createElement('button');
-            useBtn.type = 'button';
-            useBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
-            useBtn.setAttribute('data-action', 'use-existing-modal-customer');
-            useBtn.textContent = 'Dùng hồ sơ này';
-            useBtn.addEventListener('click', () => {
-              onSelectCustomer(ex);
-              close();
+      const errCode = String(err?.code || err?.payload?.code || err?.payload?.error || '').toUpperCase();
+      let existingList = extractExistingMatches(err);
+      const isDuplicateErr = (
+        err?.status === 409
+        || errCode === 'CUSTOMER_ALREADY_IN_YOUR_LIST'
+        || errCode.includes('DUPLICATE')
+        || existingList.length > 0
+      );
+      if (isDuplicateErr) {
+        if (!existingList.length && typeof client?.searchCustomers === 'function') {
+          try {
+            const sr = await client.searchCustomers(phoneDigits, { limit: 10 });
+            const srRows = Array.isArray(sr?.customers) ? sr.customers : (Array.isArray(sr?.items) ? sr.items : []);
+            const tail = phoneDigits.length >= 9 ? phoneDigits.slice(-9) : phoneDigits;
+            existingList = srRows.filter((row) => {
+              const d = String(row?.phone || '').replace(/\D+/g, '');
+              return d.length >= 8 && (d === phoneDigits || (tail.length >= 9 && d.endsWith(tail)));
             });
-            row.append(info, useBtn);
-            warn.appendChild(row);
+          } catch (_) {
+            // fallback gracefully to error text below
           }
-          dupEl.appendChild(warn);
+        }
+        if (closed) return;
+        if (existingList.length) {
+          renderDuplicateMatches(existingList, err?.message || 'Số điện thoại này đã tồn tại — chọn dùng hồ sơ cũ:');
         } else {
           const exCode = err?.payload?.existingProfileCode ? ` (${err.payload.existingProfileCode})` : '';
           setModalError(err?.message || `Số điện thoại này đã có trong danh sách khách hàng${exCode}. Vui lòng chọn từ ô tìm kiếm.`);
@@ -1396,55 +1441,56 @@ function ensureDetailedDesktopT30Styles(doc) {
     '.ops-do-sched-footer-btn{display:none}',
     '@media (min-width:1024px){',
     '.ops-view-host.is-wide-order-form,.ops-view-host:has(.ops-detailed-wrap),.ops-view-host:has(.ops-do-wrap){max-width:1360px!important}',
-    '.ops-do-wrap,.ops-detailed-wrap{max-width:1340px!important;width:100%;gap:10px}',
+    '.ops-do-wrap,.ops-detailed-wrap{max-width:1340px!important;width:100%;gap:6px}',
+    '.ops-do-topbar{gap:4px}',
     '.ops-do-topbar .ops-eyebrow,.ops-do-topbar .ops-do-quick-btn{display:none!important}',
-    '.ops-do-topbar .ops-do-title{font-size:24px;line-height:1.2;margin:0;white-space:nowrap;color:#134E3A;font-weight:800}',
-    '.ops-do-controls-bar{flex-direction:row;align-items:center;justify-content:space-between;gap:12px}',
-    '.ops-do-topbar .ops-do-v10-tabs{min-width:290px;flex:0 0 auto;padding:3px;border-radius:10px;gap:6px;background:transparent}',
-    '.ops-do-topbar .ops-do-v10-tab{padding:6px 14px;font-size:13px;min-height:36px;border-radius:9px;border:1px solid #DCDAD4;background:#FFFFFF;color:#1F2937}',
+    '.ops-do-topbar .ops-do-title{font-size:22px;line-height:1.2;margin:0;white-space:nowrap;color:#134E3A;font-weight:800}',
+    '.ops-do-controls-bar{flex-direction:row;align-items:center;justify-content:space-between;gap:12px;padding:5px 12px}',
+    '.ops-do-topbar .ops-do-v10-tabs{min-width:290px;flex:0 0 auto;padding:2px;border-radius:10px;gap:6px;background:transparent}',
+    '.ops-do-topbar .ops-do-v10-tab{padding:4px 14px;font-size:13px;min-height:32px;border-radius:9px;border:1px solid #DCDAD4;background:#FFFFFF;color:#1F2937}',
     '.ops-do-topbar .ops-do-v10-tab.is-active{background:#134E3A;border-color:#134E3A;color:#FFFFFF}',
     '.ops-do-topbar .ops-do-internal-code-card{flex:1 1 auto;width:auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:6px 10px}',
     '.ops-do-topbar .ops-do-internal-code-card>[data-existing-order-box="true"]{display:contents}',
     '.ops-do-topbar .ops-do-v10-code-row{width:auto;flex:1 1 auto;justify-content:flex-end;gap:8px}',
     '.ops-do-topbar .ops-do-code-pill{flex:1 1 210px;max-width:340px}',
-    '.ops-do-topbar .ops-do-code-pill .ops-input{height:36px;min-height:36px;padding:4px 10px;font-size:13px;border-radius:9px}',
-    '.ops-do-topbar [data-action="lookup-unified-code"]{height:36px!important;padding:0 16px;border-radius:9px;background:#9B1D3D;border-color:#9B1D3D}',
+    '.ops-do-topbar .ops-do-code-pill .ops-input{height:34px;min-height:34px;padding:4px 10px;font-size:13px;border-radius:9px}',
+    '.ops-do-topbar [data-action="lookup-unified-code"]{height:34px!important;padding:0 16px;border-radius:9px;background:#9B1D3D;border-color:#9B1D3D}',
     '.ops-do-topbar [data-existing-feedback="true"],.ops-do-topbar [data-saved-success="true"],.ops-do-topbar [data-quote-lookup-box="true"]{flex:1 0 100%;width:100%;margin-top:4px!important}',
-    '.ops-do-grid{grid-template-columns:minmax(0,1fr);gap:10px;align-items:stretch}',
-    '.ops-do-main{gap:10px}',
-    '.ops-do-card{padding:14px 16px;border-radius:14px;border-color:#E5DFD7;box-shadow:0 1px 2px rgba(15,23,42,.03)}',
+    '.ops-do-grid{grid-template-columns:minmax(0,1fr);gap:6px;align-items:stretch}',
+    '.ops-do-main{gap:6px}',
+    '.ops-do-card{padding:8px 14px;border-radius:14px;border-color:#E5DFD7;box-shadow:0 1px 2px rgba(15,23,42,.03)}',
     '.ops-do-sec-head{display:none}',
     '.ops-do-card .ops-field{margin:0;gap:0}',
-    '.ops-do-card .ops-label{font-size:11.5px;font-weight:600;color:#475569;margin:0 0 4px;line-height:1.25}',
-    '.ops-do-card .ops-input,.ops-do-card .ops-select{height:38px;min-height:38px;padding:4px 10px;font-size:13px;border-radius:9px;border-color:#DDD7CE;background:#F5F2EE}',
+    '.ops-do-card .ops-label{font-size:11.5px;font-weight:600;color:#475569;margin:0 0 3px;line-height:1.25}',
+    '.ops-do-card .ops-input,.ops-do-card .ops-select{height:34px;min-height:34px;padding:4px 10px;font-size:13px;border-radius:9px;border-color:#DDD7CE;background:#F5F2EE}',
     '.ops-do-card .ops-input:focus,.ops-do-card .ops-select:focus{background:#FFFFFF}',
-    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-card{display:grid!important;grid-template-columns:minmax(96px,.88fr) minmax(126px,1.2fr) minmax(136px,1.32fr) minmax(104px,.96fr) minmax(130px,1.22fr) minmax(114px,.92fr) minmax(114px,.92fr) minmax(114px,.92fr);column-gap:10px;row-gap:10px;align-items:end}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-card{display:grid!important;grid-template-columns:minmax(96px,.88fr) minmax(126px,1.2fr) minmax(136px,1.32fr) minmax(104px,.96fr) minmax(130px,1.22fr) minmax(114px,.92fr) minmax(114px,.92fr) minmax(114px,.92fr);column-gap:10px;row-gap:6px;align-items:end}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-card>.ops-do-guest-editor,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-pax-wrap,.ops-do-wrap.ops-detailed-wrap [data-guest-pax-section="true"],.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row>.ops-do-guest-row1,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row>.ops-do-guest-row2,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-guest-pax-row{display:contents!important}',
-    '.ops-do-wrap.ops-detailed-wrap .ops-do-order-name-field{grid-column:1 / -1;grid-row:1;order:0;display:grid!important;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:14px;padding-bottom:10px;border-bottom:1px solid #ECEAE4}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-order-name-field{grid-column:1 / -1;grid-row:1;order:0;display:grid!important;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:14px;padding:4px 0;border-bottom:1px solid #ECEAE4}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-order-name-field .ops-label{margin:0;font-size:13px;font-weight:700;color:#475569;white-space:nowrap}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-order-name-req{display:inline-flex;font-size:12px;font-weight:700;color:#9B1D3D;white-space:nowrap}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-summary-row{grid-column:1 / -1;grid-row:2;gap:10px;align-items:center;margin:0}',
-    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-title{color:#134E3A;font-size:16px}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-title{color:#134E3A;font-size:15.5px}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-card [data-action="quick-create-customer"]{color:#9B1D3D;font-size:13px;font-weight:700;padding:2px 4px}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-row1 [data-guest-rep-field="true"]{grid-column:auto}',
-    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-stepper{min-width:112px;min-height:38px;height:38px;border-color:#D1D5DB;background:#FFFFFF;border-radius:9px}',
-    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-step-btn{display:inline-flex!important;align-items:center;justify-content:center;width:32px;min-width:32px;min-height:36px;height:36px;font-size:16px;font-weight:700;padding:0}',
-    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-stepper input{min-width:36px;font-size:14px;font-weight:700;-moz-appearance:textfield}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-stepper{min-width:112px;min-height:34px;height:34px;border-color:#D1D5DB;background:#FFFFFF;border-radius:9px}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-step-btn{display:inline-flex!important;align-items:center;justify-content:center;width:32px;min-width:32px;min-height:32px;height:32px;font-size:16px;font-weight:700;padding:0}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-stepper input{min-width:36px;min-height:32px;height:32px!important;font-size:14px;font-weight:700;-moz-appearance:textfield}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-stepper input::-webkit-inner-spin-button,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-stepper input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-age-slots-grid,.ops-do-wrap.ops-detailed-wrap [data-retail-create-panel="true"],.ops-do-wrap.ops-detailed-wrap [data-partner-create-panel="true"]{grid-column:1 / -1}',
     '.ops-do-age-slots-grid{grid-template-columns:repeat(4,minmax(0,1fr))}',
-    '.ops-do-svc-card{gap:8px}',
+    '.ops-do-svc-card{gap:6px}',
     '.ops-do-svc-head{align-items:center;gap:10px}',
     '.ops-do-svc-head-left{flex-direction:row!important;align-items:center;gap:10px;flex-wrap:wrap}',
     '.ops-do-svc-card.is-expanded .ops-do-svc-title-btn{display:none}',
     '.ops-do-svc-pax-inline{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:#64748B;white-space:nowrap}',
-    '.ops-do-svc-head-acts [data-action="toggle-service-pax"],.ops-do-svc-head-acts [data-action="toggle-service-email"]{background:transparent;border:0;color:#9B1D3D;padding:4px 8px;font-size:13px;font-weight:700}',
+    '.ops-do-svc-head-acts [data-action="toggle-service-pax"],.ops-do-svc-head-acts [data-action="toggle-service-email"]{background:transparent;border:0;color:#9B1D3D;padding:2px 8px;font-size:13px;font-weight:700}',
     '.ops-do-svc-head-acts [data-action="toggle-service-pax"]:hover,.ops-do-svc-head-acts [data-action="toggle-service-email"]:hover{background:#FDF2F6}',
     '.ops-do-svc-head-acts [data-action="toggle-service-edit"],.ops-do-svc-head-acts [data-action="remove-service"]{display:none}',
     '.ops-do-svc-more-wrap{display:inline-flex;position:relative}',
-    '.ops-do-svc-more-btn{border:0;background:transparent;color:#475569;font-size:16px;font-weight:800;line-height:1;padding:4px 8px;border-radius:8px;cursor:pointer;letter-spacing:.08em}',
+    '.ops-do-svc-more-btn{border:0;background:transparent;color:#475569;font-size:16px;font-weight:800;line-height:1;padding:2px 8px;border-radius:8px;cursor:pointer;letter-spacing:.08em}',
     '.ops-do-svc-more-btn:hover{background:#F1F5F9;color:#0F172A}',
-    '.ops-do-svc-editor{margin-top:0;padding-top:0;border-top:0;display:flex;flex-direction:column;gap:8px}',
+    '.ops-do-svc-editor{margin-top:0;padding-top:0;border-top:0;display:flex;flex-direction:column;gap:6px}',
     '.ops-do-svc-meta-grid{display:grid;grid-template-columns:minmax(122px,.88fr) minmax(240px,2.35fr) minmax(210px,1.65fr) minmax(130px,1.05fr);grid-template-areas:"type supplier dates code";gap:10px;align-items:start}',
     '.ops-do-svc-meta-grid>.ops-do-m09-sup-group,.ops-do-svc-meta-grid .ops-do-type-code-row,.ops-do-svc-meta-grid .ops-do-supplier-full-row,.ops-do-svc-meta-grid>.ops-do-date-pax-row{display:contents!important}',
     '.ops-do-svc-meta-grid .ops-do-svc-type-field{grid-area:type}',
@@ -1454,12 +1500,12 @@ function ensureDetailedDesktopT30Styles(doc) {
     '.ops-do-svc-card:not(.is-pax-override-open) .ops-do-pax-grid{display:none}',
     '.ops-do-svc-card.is-pax-override-open .ops-do-pax-grid{grid-column:1 / -1;max-width:420px;margin-top:4px}',
     '.ops-do-svc-card .ops-sup-picker-meta{font-size:11px;margin-top:2px;line-height:1.25}',
-    '.ops-do-svc-card .tt-drp-trigger{min-height:38px;height:38px;padding:4px 10px;font-size:13px;border-radius:9px;background:#F5F2EE;border-color:#DDD7CE}',
+    '.ops-do-svc-card .tt-drp-trigger{min-height:34px;height:34px;padding:4px 10px;font-size:13px;border-radius:9px;background:#F5F2EE;border-color:#DDD7CE}',
     '.ops-do-rooms-subsec>.ops-do-subsec-head{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0}',
-    '.ops-do-room-table-head{display:grid;grid-template-columns:minmax(185px,2.25fr) 70px 70px minmax(92px,.95fr) minmax(112px,1.15fr) minmax(105px,1.05fr) minmax(105px,1.05fr) minmax(98px,.95fr) 28px;column-gap:8px;align-items:center;padding:7px 10px;background:#F4F3EF;border-radius:8px;font-size:12px;font-weight:700;color:#475569}',
+    '.ops-do-room-table-head{display:grid;grid-template-columns:minmax(185px,2.25fr) 70px 70px minmax(92px,.95fr) minmax(112px,1.15fr) minmax(105px,1.05fr) minmax(105px,1.05fr) minmax(98px,.95fr) 28px;column-gap:8px;align-items:center;padding:4px 10px;background:#F4F3EF;border-radius:8px;font-size:12px;font-weight:700;color:#475569}',
     '.ops-do-room-table-head .is-right{text-align:right}',
-    '.ops-do-room-row{background:transparent;border:0;padding:0;border-radius:0;gap:5px}',
-    '.ops-do-room-row+.ops-do-room-row{padding-top:6px}',
+    '.ops-do-room-row{background:transparent;border:0;padding:0;border-radius:0;gap:4px}',
+    '.ops-do-room-row+.ops-do-room-row{padding-top:4px}',
     '.ops-do-room-row.is-hotel-row.is-single-bed-row{display:grid;grid-template-columns:minmax(185px,2.25fr) 70px 70px minmax(92px,.95fr) minmax(112px,1.15fr) minmax(105px,1.05fr) minmax(105px,1.05fr) minmax(98px,.95fr) 28px;column-gap:8px;row-gap:4px;align-items:center}',
     '.ops-do-room-row.is-hotel-row.is-single-bed-row>.ops-do-room-top,.ops-do-room-row.is-hotel-row.is-single-bed-row>[data-bed-config-table="true"],.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-bed-rows-host,.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-bed-single-row,.ops-do-room-row.is-hotel-row.is-single-bed-row>.ops-do-price-grid{display:contents!important}',
     '.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}',
@@ -1479,30 +1525,31 @@ function ensureDetailedDesktopT30Styles(doc) {
     '.ops-do-room-row.is-hotel-row .ops-do-room-calc-pill,.ops-do-room-row.is-hotel-row .ops-do-line-sub{display:none}',
     '.ops-do-rooms-total-inline{margin-left:auto;font-size:13px;color:#475569}',
     '.ops-do-rooms-total-inline strong{font-size:14.5px;color:#0F172A}',
-    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-comm-card{display:grid;grid-template-columns:minmax(420px,1.9fr) minmax(240px,1fr) minmax(240px,1fr);gap:16px;align-items:stretch;padding:15px 16px}',
+    '.ops-do-add-svc-btn{min-height:34px;padding:6px 12px}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-comm-card{display:grid;grid-template-columns:minmax(420px,1.9fr) minmax(240px,1fr) minmax(240px,1fr);gap:12px;align-items:stretch;padding:8px 14px}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-comm-card.is-no-primary-email{grid-template-columns:minmax(0,1fr)}',
-    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-email-col .ops-do-email-inline-bar,.ops-do-email-inline-bar{flex-direction:column!important;align-items:stretch!important;gap:8px;padding-top:0;margin-top:0}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-email-col .ops-do-email-inline-bar,.ops-do-email-inline-bar{flex-direction:column!important;align-items:stretch!important;gap:6px;padding-top:0;margin-top:0}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-email-head-row{display:flex!important;align-items:center;justify-content:space-between;gap:8px}',
-    '.ops-do-wrap.ops-detailed-wrap .ops-do-email-title-desktop{display:inline-flex;align-items:center;font-size:15px;font-weight:800;color:#134E3A;order:0}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-email-title-desktop{display:inline-flex;align-items:center;font-size:14px;font-weight:800;color:#134E3A;order:0}',
     '.ops-do-email-title-mobile,.ops-do-email-to-sub{display:none}',
-    '.ops-do-wrap.ops-detailed-wrap .ops-do-email-fields-grid{display:grid!important;grid-template-columns:minmax(0,1fr)!important;gap:8px;align-items:center;width:100%;order:0}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-email-fields-grid{display:grid!important;grid-template-columns:minmax(0,1fr)!important;gap:6px;align-items:center;width:100%;order:0}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-email-field{display:grid!important;grid-template-columns:42px minmax(0,1fr);align-items:center;gap:8px}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-email-field .ops-label{margin:0;white-space:nowrap;flex-shrink:0}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-email-urgent-lbl{flex-shrink:0;margin-left:auto;order:0;color:#9B1D3D}',
     '.ops-do-email-mobile-act-row{display:none!important}',
-    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-sup-note-col,.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col{display:flex;flex-direction:column;gap:8px;min-width:0}',
-    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-sup-note-title,.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col .ops-do-util-title{font-size:14.5px;font-weight:800;color:#134E3A;line-height:1.35}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-sup-note-col,.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col{display:flex;flex-direction:column;gap:6px;min-width:0}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-sup-note-title,.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col .ops-do-util-title{font-size:14px;font-weight:800;color:#134E3A;line-height:1.3}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col [data-action="toggle-internal-note"]{display:none}',
     '#tt-ops-root .ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col .ops-field[hidden],.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col .ops-field[hidden]{display:flex!important;flex:1 1 auto}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col .ops-field>.ops-label{display:none}',
-    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-sup-note-col textarea,.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col textarea{flex:1 1 auto;min-height:86px;height:100%;box-sizing:border-box;resize:vertical;border-radius:9px;padding:8px 10px;font-size:13px}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-sup-note-col textarea,.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col textarea{flex:1 1 auto;min-height:54px;height:54px;box-sizing:border-box;resize:vertical;border-radius:9px;padding:6px 10px;font-size:13px}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-sup-note-col textarea{border:1px solid #EED4DC;background:#FDFBFC}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col textarea{border:1px solid #E2E5E9;background:#F9FAFB}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-sched-card.is-desktop-collapsed{display:none}',
     '.ops-do-svc-collapsed-bar{grid-template-columns:minmax(180px,1.5fr) minmax(0,3.2fr) auto;gap:16px}',
     '.ops-do-svc-collapsed-meta{grid-template-columns:minmax(140px,1.35fr) minmax(105px,1fr) minmax(82px,.75fr) minmax(110px,1fr);gap:12px;align-items:center}',
     '.ops-do-sc-empty-bar{display:none}',
-    '[data-surcharges-section="true"]{border-top:1px solid #EEF2F4;padding-top:8px;margin-top:2px;gap:6px}',
+    '[data-surcharges-section="true"]{border-top:1px solid #EEF2F4;padding-top:6px;margin-top:2px;gap:4px}',
     '[data-surcharges-section="true"] .ops-do-subsec-title{text-transform:none;letter-spacing:0;font-size:13.5px;font-weight:800;color:#0F172A}',
     '.ops-do-sc-head-left{display:inline-flex;align-items:center;gap:12px}',
     '.ops-do-sc-head-left [data-action="add-surcharge"]{background:transparent;border:0;color:#9B1D3D;padding:2px 0;font-size:12.5px;font-weight:700;cursor:pointer}',
@@ -1514,14 +1561,14 @@ function ensureDetailedDesktopT30Styles(doc) {
     '.ops-do-sc-row .ops-do-sc-nights-f{order:3}',
     '.ops-do-sc-row .ops-do-sc-sell-f{order:4}',
     '.ops-do-sc-row .ops-do-sc-net-f{order:5}',
-    '.ops-do-sc-row .ops-do-del-rm-btn{order:6;margin-top:0;width:32px;height:36px;border:1px solid #D8E0E8;background:#FFFFFF;color:#475569;border-radius:8px;font-size:15px}',
+    '.ops-do-sc-row .ops-do-del-rm-btn{order:6;margin-top:0;width:32px;height:34px;border:1px solid #D8E0E8;background:#FFFFFF;color:#475569;border-radius:8px;font-size:15px}',
     '.ops-do-sc-row .ops-do-del-rm-btn:hover{background:#FEF2F2;border-color:#FECACA;color:#B91C1C}',
     '.ops-do-sc-row .ops-do-line-sub{display:none}',
-    '.ops-do-utility-row{grid-template-columns:minmax(0,1fr);gap:10px}',
-    '.ops-do-summary-col{position:static;gap:10px}',
-    '.ops-do-summary-card{padding:14px 16px}',
+    '.ops-do-utility-row{grid-template-columns:minmax(0,1fr);gap:6px}',
+    '.ops-do-summary-col{position:static;gap:6px}',
+    '.ops-do-summary-card{padding:8px 14px}',
     '.ops-do-summary-card .ops-do-sum-head,.ops-do-summary-card .ops-do-sum-divider{display:none}',
-    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card .ops-do-sum-rows{display:grid;grid-template-columns:minmax(115px,1fr) minmax(85px,.78fr) minmax(135px,1.15fr) minmax(125px,1.1fr) minmax(120px,1.05fr) minmax(150px,1.25fr) minmax(145px,1.15fr);gap:14px;align-items:center}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card .ops-do-sum-rows{display:grid;grid-template-columns:minmax(115px,1fr) minmax(85px,.78fr) minmax(135px,1.15fr) minmax(125px,1.1fr) minmax(120px,1.05fr) minmax(150px,1.25fr) minmax(145px,1.15fr);gap:12px;align-items:center}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card .ops-do-sum-rows.is-no-payable{grid-template-columns:minmax(115px,1fr) minmax(85px,.78fr) minmax(135px,1.15fr) minmax(125px,1.1fr) minmax(150px,1.25fr) minmax(145px,1.15fr)}',
     '.ops-do-summary-card .ops-do-sum-details{display:contents}',
     '.ops-do-summary-card [data-summary-row="room-service-total"],.ops-do-summary-card [data-summary-row="initial-quick-receivable"][hidden],.ops-do-summary-card [data-summary-row="quoted-client-selling"][hidden],.ops-do-summary-card [data-summary-row="group-commission-cost"][hidden]{display:none}',
@@ -1534,26 +1581,27 @@ function ensureDetailedDesktopT30Styles(doc) {
     '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card [data-summary-row="total-payable"]{order:5}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card [data-summary-row="order-profit"]{order:6}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card [data-summary-row="remaining-receivable"]{order:7;background:transparent!important;border:0!important;padding:0!important;margin:0!important;align-items:stretch!important}',
-    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card [data-summary-row="remaining-receivable"] .ops-do-inline-qr-trigger{width:100%;min-height:48px;background:#134E3A;border-color:#134E3A;color:#FFFFFF;font-size:14.5px;font-weight:800;border-radius:10px;padding:10px 20px}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card [data-summary-row="remaining-receivable"] .ops-do-inline-qr-trigger{width:100%;min-height:38px;background:#134E3A;border-color:#134E3A;color:#FFFFFF;font-size:14px;font-weight:800;border-radius:10px;padding:6px 16px}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card [data-summary-row="remaining-receivable"] .ops-do-inline-qr-trigger:hover:not(:disabled){background:#0E3B2C;border-color:#0E3B2C}',
-    '.ops-do-summary-card .ops-do-sum-row{flex-direction:column;align-items:flex-start;justify-content:center;gap:3px;font-size:12px;min-width:0}',
+    '.ops-do-summary-card .ops-do-sum-row{flex-direction:column;align-items:flex-start;justify-content:center;gap:2px;font-size:12px;min-width:0}',
     '.ops-do-summary-card .ops-do-sum-lbl{font-size:11.5px;color:#64748B;font-weight:600;white-space:nowrap}',
     '.ops-do-summary-card .ops-do-sum-val{font-size:16px;font-weight:800;color:#111827;text-align:left;font-variant-numeric:tabular-nums}',
     '.ops-do-summary-card [data-summary-row="total-receivable"] .ops-do-sum-val,.ops-do-summary-card [data-summary-row="remaining-receivable"] .ops-do-sum-val{color:#9B1D3D;font-size:16.5px}',
-    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card .ops-do-profit-box{background:#E6F4EC!important;border:1px solid #C5E2D2!important;border-radius:10px!important;padding:8px 14px!important;margin:0!important;width:100%;box-sizing:border-box}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card .ops-do-profit-box{background:#E6F4EC!important;border:1px solid #C5E2D2!important;border-radius:10px!important;padding:6px 12px!important;margin:0!important;width:100%;box-sizing:border-box}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card .ops-do-profit-box .ops-do-sum-lbl{color:#475569;font-weight:600;font-size:11.5px}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-summary-card .ops-do-profit-box .ops-do-sum-val{color:#134E3A;font-size:16.5px}',
     '.ops-do-summary-card .ops-do-sum-discount-wrap{width:100%;max-width:120px;padding:1px 6px;height:28px;background:#F5F2EE;border-color:#DDD7CE}',
     '.ops-do-summary-card .ops-do-sum-discount-input{text-align:left;font-size:14px;font-weight:800}',
     '.ops-do-summary-card .ops-do-inline-qr-slot{grid-column:1 / -1;order:99;max-width:460px;width:100%}',
     '.ops-do-inline-qr-slot[hidden]{display:none!important}',
+    '.ops-do-bottom-footer{padding:2px}',
     '.ops-do-act-row{display:inline-flex;flex-direction:row;align-items:center;gap:10px}',
-    '.ops-do-sched-footer-btn{display:inline-flex;align-items:center;justify-content:center;width:auto;min-width:116px;min-height:40px;background:#FFFFFF;border:1px solid #D1D5DB;color:#111827;padding:8px 16px;border-radius:10px;font-size:13.5px;font-weight:700;cursor:pointer;order:0}',
+    '.ops-do-sched-footer-btn{display:inline-flex;align-items:center;justify-content:center;width:auto;min-width:116px;min-height:34px;background:#FFFFFF;border:1px solid #D1D5DB;color:#111827;padding:6px 16px;border-radius:10px;font-size:13.5px;font-weight:700;cursor:pointer;order:0}',
     '.ops-do-sched-footer-btn:hover:not(:disabled){background:#F8FAFC;border-color:#94A3B8}',
     '.ops-do-sched-footer-btn.is-active{border-color:#134E3A;background:#E6F4EC;color:#134E3A}',
-    '.ops-do-act-row .ops-do-save-btn{width:auto;min-width:120px;min-height:40px;background:#134E3A;border-color:#134E3A;color:#FFFFFF;padding:8px 22px;border-radius:10px;font-size:14px;font-weight:800;order:2}',
+    '.ops-do-act-row .ops-do-save-btn{width:auto;min-width:120px;min-height:34px;background:#134E3A;border-color:#134E3A;color:#FFFFFF;padding:6px 20px;border-radius:10px;font-size:14px;font-weight:800;order:2}',
     '.ops-do-act-row .ops-do-save-btn:hover:not(:disabled){background:#0E3B2C;border-color:#0E3B2C}',
-    '.ops-do-act-row .ops-do-cancel-btn{width:auto;min-width:92px;min-height:40px;background:#FFFFFF;border:1px solid #D1D5DB;color:#111827;padding:8px 18px;border-radius:10px;font-size:14px;font-weight:700;order:1}',
+    '.ops-do-act-row .ops-do-cancel-btn{width:auto;min-width:92px;min-height:34px;background:#FFFFFF;border:1px solid #D1D5DB;color:#111827;padding:6px 18px;border-radius:10px;font-size:14px;font-weight:700;order:1}',
     '.ops-do-act-row .ops-do-cancel-btn:hover:not(:disabled){background:#F8FAFC;border-color:#94A3B8}',
     '.ops-do-save-hint{font-size:12.5px;color:#64748B;margin:0}',
     '}'
@@ -2713,6 +2761,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
                 state.retailCustomerName = rName;
                 state.retailProfileCode = rCode;
                 retailInput.value = rCode ? `${rName} (${rCode})` : rName;
+    retailInput.title = retailInput.value;
                 syncPartnerFieldUi();
               }
               syncCustomerSourceFromProfile(c);
@@ -3032,6 +3081,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     state.retailCustomerName = rName;
     state.retailProfileCode = rCode;
     retailInput.value = rCode ? `${rName} (${rCode})` : rName;
+    retailInput.title = retailInput.value;
     if (!guestRepNameInputRef.value.trim() && rName) {
       state.guestRepName = String(c.defaultGuestRepName || rName).trim();
       guestRepNameInputRef.value = state.guestRepName;
@@ -3073,6 +3123,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     state.payerName = pName;
     state.ctvUnidentified = false;
     payerInput.value = pCode ? `${pName} (${pCode})` : pName;
+    payerInput.title = payerInput.value;
     syncCustomerSourceFromProfile(c);
     partnerDropdown.hidden = true;
     createPartnerPanel.hidden = true;
@@ -3147,6 +3198,8 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         partnerStatusTxt.hidden = true;
       }
     }
+    retailInput.title = retailInput.value || '';
+    payerInput.title = payerInput.value || '';
   }
 
   async function doRetailSearch(q) {
@@ -3233,6 +3286,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       crPhoneInp.focus();
       return;
     }
+    if (crSaveBtn.disabled) return;
     crSaveBtn.disabled = true;
     crDupSlot.hidden = true;
     crDupSlot.innerHTML = '';
@@ -3248,6 +3302,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       if (destroyed) return;
       const created = res?.customer || res?.data || res || {};
       applySelectedRetailCustomer({
+        ...created,
         customerId: created.customerId || created.id || '',
         profileCode: created.profileCode || created.customerCode || '',
         customerType: 'RETAIL',
@@ -3259,11 +3314,16 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       ctx.onToast?.(res?.notice || 'Đã tạo mới Khách lẻ và gắn ngay vào đơn.', 'success');
     } catch (err) {
       if (destroyed) return;
-      const errCode = String(err?.code || err?.payload?.error || '');
-      if (err?.status === 409 || errCode === 'CUSTOMER_ALREADY_IN_YOUR_LIST' || errCode === 'DUPLICATE_PHONE_REVIEW') {
-        const existingList = Array.isArray(err?.payload?.existingCustomers)
-          ? err.payload.existingCustomers
-          : (Array.isArray(err?.payload?.matches) ? err.payload.matches : []);
+      const errCode = String(err?.code || err?.payload?.code || err?.payload?.error || '').toUpperCase();
+      const singleEx = err?.payload?.existingCustomer || err?.existingCustomer || null;
+      const existingList = Array.isArray(err?.payload?.existingCustomers)
+        ? err.payload.existingCustomers
+        : (Array.isArray(err?.existingCustomers)
+          ? err.existingCustomers
+          : (Array.isArray(err?.payload?.matches)
+            ? err.payload.matches
+            : (singleEx ? [singleEx] : [])));
+      if (err?.status === 409 || errCode === 'CUSTOMER_ALREADY_IN_YOUR_LIST' || errCode.includes('DUPLICATE') || existingList.length > 0) {
         if (existingList.length) {
           crDupSlot.hidden = false;
           const warn = doc.createElement('div');
@@ -3400,6 +3460,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       cpPhoneInp.focus();
       return;
     }
+    if (cpSaveBtn.disabled) return;
     cpSaveBtn.disabled = true;
     cpDupSlot.hidden = true;
     cpDupSlot.innerHTML = '';
@@ -3417,6 +3478,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       const created = res?.customer || res?.data || res || {};
       const resolvedPartnerType = normalizeDetailedCustomerType(created.customerType || pSubType) === 'AGENCY' ? 'AGENCY' : 'CTV';
       applySelectedPartner({
+        ...created,
         customerId: created.customerId || created.id || '',
         profileCode: created.profileCode || created.customerCode || '',
         customerType: resolvedPartnerType,
@@ -3429,11 +3491,16 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       ctx.onToast?.(res?.notice || `Đã tạo mới ${formatDetailedCustomerTypeLabel(resolvedPartnerType)} và gắn ngay vào đơn.`, 'success');
     } catch (err) {
       if (destroyed) return;
-      const errCode = String(err?.code || err?.payload?.error || '');
-      if (err?.status === 409 || errCode === 'CUSTOMER_ALREADY_IN_YOUR_LIST' || errCode === 'DUPLICATE_PHONE_REVIEW') {
-        const existingList = Array.isArray(err?.payload?.existingCustomers)
-          ? err.payload.existingCustomers
-          : (Array.isArray(err?.payload?.matches) ? err.payload.matches : []);
+      const errCode = String(err?.code || err?.payload?.code || err?.payload?.error || '').toUpperCase();
+      const singleEx = err?.payload?.existingCustomer || err?.existingCustomer || null;
+      const existingList = Array.isArray(err?.payload?.existingCustomers)
+        ? err.payload.existingCustomers
+        : (Array.isArray(err?.existingCustomers)
+          ? err.existingCustomers
+          : (Array.isArray(err?.payload?.matches)
+            ? err.payload.matches
+            : (singleEx ? [singleEx] : [])));
+      if (err?.status === 409 || errCode === 'CUSTOMER_ALREADY_IN_YOUR_LIST' || errCode.includes('DUPLICATE') || existingList.length > 0) {
         if (existingList.length) {
           cpDupSlot.hidden = false;
           const warn = doc.createElement('div');

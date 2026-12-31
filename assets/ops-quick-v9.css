@@ -740,8 +740,8 @@
   .ops-quick-wrap .ops-v58-cust-row .ops-qv10-stepper,
   .ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-stepper {
     min-width: 112px;
-    height: 38px;
-    min-height: 38px;
+    height: 34px;
+    min-height: 34px;
   }
 
   .ops-quick-wrap .ops-v58-cust-row .ops-qv10-step-btn,
@@ -751,8 +751,8 @@
     justify-content: center;
     width: 32px;
     min-width: 32px;
-    height: 36px;
-    min-height: 36px;
+    height: 32px;
+    min-height: 32px;
     font-size: 16px;
     font-weight: 700;
     padding: 0;
@@ -763,7 +763,7 @@
     display: grid;
     grid-template-columns: minmax(96px, 0.88fr) minmax(126px, 1.2fr) minmax(136px, 1.32fr) minmax(104px, 0.96fr) minmax(130px, 1.22fr) minmax(114px, 0.92fr) minmax(114px, 0.92fr) minmax(114px, 0.92fr);
     column-gap: 10px;
-    row-gap: 10px;
+    row-gap: 6px;
     align-items: end;
   }
 
@@ -784,7 +784,8 @@
     border-color: #134e3a;
     color: #ffffff;
     border-radius: 10px;
-    min-height: 42px;
+    min-height: 34px;
+    padding: 6px 12px;
     font-weight: 700;
   }
 
@@ -799,14 +800,15 @@
   .ops-do-wrap.ops-detailed-wrap .ops-do-v64-comm-card {
     display: grid;
     grid-template-columns: minmax(420px, 1.9fr) minmax(240px, 1fr) minmax(240px, 1fr);
-    gap: 16px;
+    gap: 12px;
+    padding: 8px 14px;
     align-items: stretch;
   }
 
   .ops-do-wrap.ops-detailed-wrap .ops-do-v64-email-col .ops-do-email-inline-bar {
     flex-direction: column !important;
     align-items: stretch !important;
-    gap: 8px;
+    gap: 6px;
     padding-top: 0;
     margin-top: 0;
   }
@@ -820,7 +822,7 @@
   .ops-do-wrap.ops-detailed-wrap .ops-do-v64-email-col .ops-do-email-fields-grid {
     display: grid !important;
     grid-template-columns: minmax(0, 1fr) !important;
-    gap: 8px;
+    gap: 6px;
   }
 
   .ops-do-wrap.ops-detailed-wrap .ops-do-v64-email-col .ops-do-email-field {
@@ -835,7 +837,7 @@
   .ops-do-wrap.ops-detailed-wrap .ops-do-summary-card .ops-do-sum-rows {
     display: grid;
     grid-template-columns: minmax(115px, 1fr) minmax(85px, 0.78fr) minmax(135px, 1.15fr) minmax(125px, 1.1fr) minmax(120px, 1.05fr) minmax(150px, 1.25fr) minmax(145px, 1.15fr);
-    gap: 14px;
+    gap: 12px;
     align-items: center;
   }
 
@@ -844,18 +846,131 @@
     background: #e6f4ec !important;
     border: 1px solid #c5e2d2 !important;
     border-radius: 10px !important;
-    padding: 8px 14px !important;
+    padding: 6px 12px !important;
   }
 
   .ops-quick-wrap .ops-v64-qr-col .ops-qv10-inline-qr-trigger,
   .ops-do-wrap.ops-detailed-wrap .ops-do-summary-card [data-summary-row="remaining-receivable"] .ops-do-inline-qr-trigger {
     width: 100%;
-    min-height: 48px;
+    min-height: 38px;
     background: #134e3a;
     border-color: #134e3a;
     color: #ffffff;
-    font-size: 14.5px;
+    font-size: 14px;
     font-weight: 800;
     border-radius: 10px;
+  }
+
+  /* v6.11.65 — Compact Desktop 1366x768 vertical rhythm (Quick & Detailed, font-size >= 13px preserved) */
+  .ops-qv10-shell {
+    padding: 0 0 6px;
+  }
+
+  .ops-qv10-topbar {
+    margin-bottom: 4px;
+  }
+
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-controls-bar {
+    padding: 5px 12px;
+    margin-bottom: 6px;
+  }
+
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-layout,
+  .ops-qv10-shell.ops-v58-quick .ops-v58-services-list {
+    gap: 6px;
+  }
+
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-card {
+    padding: 8px 14px;
+  }
+
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-card-head {
+    margin-bottom: 6px;
+  }
+
+  .ops-qv10-shell.ops-v58-quick .ops-v58-svc-meta {
+    margin-bottom: 6px;
+  }
+
+  .ops-qv10-shell.ops-v58-quick .ops-v58-room-head {
+    padding: 4px 10px;
+    margin-bottom: 4px;
+  }
+
+  .ops-qv10-shell.ops-v58-quick .ops-input,
+  .ops-qv10-shell.ops-v58-quick .ops-select,
+  .ops-qv10-shell.ops-v58-quick .tt-drp-trigger {
+    height: 34px;
+    min-height: 34px;
+    font-size: 13px;
+  }
+
+  #tt-ops-root .ops-qv10-shell.ops-v58-quick .ops-v58-internal-note-card textarea[data-field="internalNote"][hidden],
+  .ops-qv10-shell.ops-v58-quick .ops-v58-internal-note-card textarea[data-field="internalNote"][hidden] {
+    display: block !important;
+  }
+
+  .ops-qv10-shell.ops-v58-quick .ops-v64-supplier-note-col textarea,
+  .ops-qv10-shell.ops-v58-quick .ops-v58-internal-note-card textarea {
+    min-height: 54px;
+    height: 54px;
+    font-size: 13px;
+  }
+
+  .ops-qv10-shell.ops-v58-quick .ops-v58-summary-footer {
+    margin-top: 6px;
+    padding-top: 8px;
+  }
+
+  .ops-qv10-shell.ops-v58-quick .ops-v58-actions-row .ops-v58-btn-cancel,
+  .ops-qv10-shell.ops-v58-quick .ops-v58-actions-row .ops-qv10-btn-secondary,
+  .ops-qv10-shell.ops-v58-quick .ops-v58-actions-row .ops-qv10-btn-primary {
+    min-height: 34px;
+    padding: 6px 18px;
+  }
+
+  .ops-do-wrap.ops-detailed-wrap {
+    gap: 6px;
+  }
+
+  .ops-do-wrap.ops-detailed-wrap .ops-do-controls-bar {
+    padding: 5px 12px;
+  }
+
+  .ops-do-wrap.ops-detailed-wrap .ops-do-order-name-field {
+    padding: 4px 0;
+  }
+
+  .ops-do-wrap.ops-detailed-wrap .ops-do-card,
+  .ops-do-wrap.ops-detailed-wrap .ops-do-summary-card {
+    padding: 8px 14px;
+  }
+
+  .ops-do-wrap.ops-detailed-wrap .ops-do-card .ops-input,
+  .ops-do-wrap.ops-detailed-wrap .ops-do-card .ops-select,
+  .ops-do-wrap.ops-detailed-wrap .ops-do-svc-card .tt-drp-trigger {
+    height: 34px;
+    min-height: 34px;
+    font-size: 13px;
+  }
+
+  #tt-ops-root .ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col .ops-field[hidden],
+  .ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col .ops-field[hidden] {
+    display: flex !important;
+    flex: 1 1 auto;
+  }
+
+  .ops-do-wrap.ops-detailed-wrap .ops-do-v64-sup-note-col textarea,
+  .ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col textarea {
+    min-height: 54px;
+    height: 54px;
+    font-size: 13px;
+  }
+
+  .ops-do-wrap.ops-detailed-wrap .ops-do-sched-footer-btn,
+  .ops-do-wrap.ops-detailed-wrap .ops-do-act-row .ops-do-cancel-btn,
+  .ops-do-wrap.ops-detailed-wrap .ops-do-act-row .ops-do-save-btn {
+    min-height: 34px;
+    padding: 6px 18px;
   }
 }

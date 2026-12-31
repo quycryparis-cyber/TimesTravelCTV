@@ -1095,10 +1095,14 @@ const V10_STYLE_TEXT = `
   .ops-quick-wrap {
     max-width: 1340px !important;
     width: 100%;
+    padding: 0 0 6px;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-topbar {
+    margin-bottom: 4px;
   }
   .ops-qv10-shell.ops-v58-quick .ops-qv9-title {
     color: #134E3A;
-    font-size: 24px;
+    font-size: 22px;
     font-weight: 800;
   }
   .ops-qv10-shell.ops-v58-quick > .ops-card {
@@ -1110,10 +1114,28 @@ const V10_STYLE_TEXT = `
   .ops-qv10-shell.ops-v58-quick .ops-qv10-controls-bar {
     background: #FFFFFF;
     border: 1px solid #E5E4DF;
-    border-radius: 14px;
-    padding: 10px 14px;
-    margin-bottom: 12px;
+    border-radius: 12px;
+    padding: 5px 12px;
+    margin-bottom: 6px;
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-layout,
+  .ops-qv10-shell.ops-v58-quick .ops-v58-services-list {
+    gap: 6px;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-card {
+    padding: 8px 14px;
+    border-radius: 14px;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-card-head {
+    margin-bottom: 6px;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-input,
+  .ops-qv10-shell.ops-v58-quick .ops-select,
+  .ops-qv10-shell.ops-v58-quick .tt-drp-trigger {
+    height: 34px;
+    min-height: 34px;
+    font-size: 13px;
   }
   .ops-qv10-shell.ops-v58-quick .ops-qv10-tabs {
     background: transparent;
@@ -1125,8 +1147,8 @@ const V10_STYLE_TEXT = `
     border: 1px solid #DCDAD4;
     background: #FFFFFF;
     color: #1F2937;
-    min-height: 36px;
-    padding: 6px 16px;
+    min-height: 32px;
+    padding: 4px 14px;
     border-radius: 9px;
   }
   .ops-qv10-shell.ops-v58-quick .ops-qv10-tab.is-active,
@@ -1139,7 +1161,7 @@ const V10_STYLE_TEXT = `
     background: #9B1D3D;
     border-radius: 9px;
     padding: 0 18px;
-    height: 36px;
+    height: 34px;
   }
   .ops-qv10-shell.ops-v58-quick .ops-qv10-card-title {
     color: #134E3A;
@@ -1172,8 +1194,8 @@ const V10_STYLE_TEXT = `
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-cust-row .ops-qv10-stepper {
     min-width: 112px;
-    height: 38px;
-    min-height: 38px;
+    height: 34px;
+    min-height: 34px;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-cust-row .ops-qv10-step-btn {
     display: inline-flex;
@@ -1181,16 +1203,16 @@ const V10_STYLE_TEXT = `
     justify-content: center;
     width: 32px;
     min-width: 32px;
-    min-height: 36px;
-    height: 36px;
+    min-height: 32px;
+    height: 32px;
     font-size: 16px;
     font-weight: 700;
     padding: 0;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-cust-row .ops-qv10-stepper input {
     min-width: 36px;
-    min-height: 36px;
-    height: 36px;
+    min-height: 32px;
+    height: 32px;
     font-size: 14px;
     font-weight: 700;
     -moz-appearance: textfield;
@@ -1205,7 +1227,7 @@ const V10_STYLE_TEXT = `
     grid-template-columns: minmax(124px, 0.92fr) minmax(250px, 2.35fr) minmax(210px, 1.85fr) minmax(135px, 1.1fr);
     gap: 10px;
     align-items: start;
-    margin-bottom: 12px;
+    margin-bottom: 6px;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-svc-meta > .ops-qv10-type-code-row,
   .ops-qv10-shell.ops-v58-quick .ops-v58-svc-meta > .ops-qv10-supplier-row,
@@ -1220,16 +1242,20 @@ const V10_STYLE_TEXT = `
     display: grid;
     grid-template-columns: minmax(165px, 2.1fr) 78px 72px minmax(92px, 0.9fr) minmax(112px, 1.05fr) minmax(108px, 1.05fr) minmax(104px, 1.05fr) minmax(100px, 0.95fr) 28px;
     gap: 8px;
-    padding: 7px 10px;
+    padding: 4px 10px;
     background: #F4F3EF;
     border-radius: 8px;
     border-bottom: 0;
-    margin-bottom: 8px;
+    margin-bottom: 4px;
     font-size: 12px;
     font-weight: 700;
     color: #475569;
     align-items: center;
     white-space: nowrap;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-add-service-btn {
+    min-height: 34px;
+    padding: 6px 12px;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-room-head .ops-v58-rh-right {
     text-align: right;
@@ -1304,12 +1330,12 @@ const V10_STYLE_TEXT = `
     width: 100%;
     display: grid;
     grid-template-columns: minmax(420px, 1.9fr) minmax(240px, 1fr) minmax(240px, 1fr);
-    gap: 16px;
+    gap: 12px;
     align-items: stretch;
     background: #FFFFFF;
     border: 1px solid #E5E4DF;
-    border-radius: 16px;
-    padding: 15px 16px;
+    border-radius: 14px;
+    padding: 8px 14px;
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
     box-sizing: border-box;
   }
@@ -1321,29 +1347,31 @@ const V10_STYLE_TEXT = `
     grid-column: 1;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
     min-width: 0;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v64-email-main-col .ops-qv10-card-head {
-    margin-bottom: 2px;
+    margin-bottom: 0;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v64-supplier-note-col {
     grid-column: 2;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
     min-width: 0;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v64-supplier-note-col > .ops-label {
     margin: 0 !important;
-    font-size: 14.5px;
+    font-size: 14px;
     font-weight: 800;
     color: #134E3A;
-    line-height: 1.35;
+    line-height: 1.3;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v64-supplier-note-col textarea {
     flex: 1 1 auto;
-    min-height: 86px;
+    min-height: 54px;
+    height: 54px;
+    font-size: 13px;
     border-color: #EED4DC;
     background: #FDFBFC;
     resize: vertical;
@@ -1357,17 +1385,17 @@ const V10_STYLE_TEXT = `
     box-shadow: none !important;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
     min-width: 0;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-internal-note-card .ops-qv10-card-head {
     margin-bottom: 0 !important;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-internal-note-card .ops-qv10-card-title {
-    font-size: 14.5px;
+    font-size: 14px;
     font-weight: 800;
     color: #134E3A;
-    line-height: 1.35;
+    line-height: 1.3;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-internal-note-card [data-action="toggle-internal-note"] {
     display: none;
@@ -1378,14 +1406,16 @@ const V10_STYLE_TEXT = `
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-internal-note-card textarea {
     flex: 1 1 auto;
-    min-height: 86px;
+    min-height: 54px;
+    height: 54px;
+    font-size: 13px;
     background: #F9FAFB;
     border-color: #E2E5E9;
     resize: vertical;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-email-grid {
     grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
+    gap: 6px;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-email-grid [data-email-row="to"],
   .ops-qv10-shell.ops-v58-quick .ops-v58-email-grid [data-email-row="cc"] {
@@ -1403,11 +1433,11 @@ const V10_STYLE_TEXT = `
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-svc-email-strip {
     grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
+    gap: 6px;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-summary-metrics {
     grid-template-columns: minmax(115px, 1fr) minmax(85px, 0.78fr) minmax(135px, 1.15fr) minmax(125px, 1.1fr) minmax(120px, 1.05fr) minmax(150px, 1.25fr) minmax(145px, 1.15fr);
-    gap: 14px;
+    gap: 12px;
     align-items: center;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-summary-metrics.is-no-payable {
@@ -1420,7 +1450,7 @@ const V10_STYLE_TEXT = `
     background: #E6F4EC;
     border: 1px solid #C5E2D2;
     border-radius: 10px;
-    padding: 8px 14px;
+    padding: 6px 12px;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-metric-profit-box .ops-v58-metric-val {
     color: #134E3A;
@@ -1432,12 +1462,12 @@ const V10_STYLE_TEXT = `
   }
   .ops-qv10-shell.ops-v58-quick .ops-v64-qr-col .ops-qv10-inline-qr-trigger {
     width: 100%;
-    min-height: 48px;
-    padding: 10px 20px;
+    min-height: 38px;
+    padding: 6px 16px;
     background: #134E3A;
     border-color: #134E3A;
     color: #FFFFFF;
-    font-size: 14.5px;
+    font-size: 14px;
     font-weight: 800;
     border-radius: 10px;
   }
@@ -1449,7 +1479,7 @@ const V10_STYLE_TEXT = `
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-    margin-top: 2px;
+    margin-top: 6px;
     padding: 8px 2px 2px;
     border-top: 0;
   }
@@ -1463,8 +1493,8 @@ const V10_STYLE_TEXT = `
   .ops-qv10-shell.ops-v58-quick .ops-v58-actions-row .ops-qv10-btn-primary {
     width: auto;
     min-width: 96px;
-    min-height: 40px;
-    padding: 8px 20px;
+    min-height: 34px;
+    padding: 6px 18px;
     border-radius: 10px;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-actions-row .ops-qv10-btn-primary {
@@ -2784,6 +2814,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     state.retailCustomerName = rName;
     state.retailProfileCode = rCode;
     retailInput.value = rCode ? `${rName} (${rCode})` : rName;
+    retailInput.title = retailInput.value;
     if (!guestNameInput.value.trim() && rName) {
       state.guestRepName = String(c.defaultGuestRepName || rName).trim();
       guestNameInput.value = state.guestRepName;
@@ -2823,6 +2854,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     state.ctvProfileCode = pCode;
     state.ctvUnidentified = false;
     ctvInput.value = pCode ? `${pName} (${pCode})` : pName;
+    ctvInput.title = ctvInput.value;
     syncCustomerSourceFromProfile(c);
     partnerDropdown.hidden = true;
     createPartnerPanel.hidden = true;
@@ -2898,6 +2930,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         partnerChipSpan.hidden = true;
       }
     }
+    retailInput.title = retailInput.value || '';
+    ctvInput.title = ctvInput.value || '';
   }
 
   let activeCreateCustomerModal = null;
@@ -3015,6 +3049,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       crPhoneInp.focus();
       return;
     }
+    if (crSaveBtn.disabled) return;
     crSaveBtn.disabled = true;
     crDupSlot.hidden = true;
     crDupSlot.innerHTML = '';
@@ -3030,6 +3065,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       if (destroyed) return;
       const created = res?.customer || res?.data || res || {};
       applySelectedRetailCustomer({
+        ...created,
         customerId: created.customerId || created.id || '',
         profileCode: created.profileCode || created.customerCode || '',
         customerType: 'RETAIL',
@@ -3041,11 +3077,16 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       ctx.onToast?.(res?.notice || 'Đã tạo mới Khách lẻ và gắn vào đơn.', 'success');
     } catch (err) {
       if (destroyed) return;
-      const errCode = String(err?.code || err?.payload?.error || '');
-      if (err?.status === 409 || errCode === 'CUSTOMER_ALREADY_IN_YOUR_LIST' || errCode === 'DUPLICATE_PHONE_REVIEW') {
-        const existingList = Array.isArray(err?.payload?.existingCustomers)
-          ? err.payload.existingCustomers
-          : (Array.isArray(err?.payload?.matches) ? err.payload.matches : []);
+      const errCode = String(err?.code || err?.payload?.code || err?.payload?.error || '').toUpperCase();
+      const singleEx = err?.payload?.existingCustomer || err?.existingCustomer || null;
+      const existingList = Array.isArray(err?.payload?.existingCustomers)
+        ? err.payload.existingCustomers
+        : (Array.isArray(err?.existingCustomers)
+          ? err.existingCustomers
+          : (Array.isArray(err?.payload?.matches)
+            ? err.payload.matches
+            : (singleEx ? [singleEx] : [])));
+      if (err?.status === 409 || errCode === 'CUSTOMER_ALREADY_IN_YOUR_LIST' || errCode.includes('DUPLICATE') || existingList.length > 0) {
         if (existingList.length) {
           crDupSlot.hidden = false;
           const warn = mkEl('div', 'ops-alert ops-alert-amber');
@@ -3167,6 +3208,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       cpPhoneInp.focus();
       return;
     }
+    if (cpSaveBtn.disabled) return;
     cpSaveBtn.disabled = true;
     cpDupSlot.hidden = true;
     cpDupSlot.innerHTML = '';
@@ -3184,6 +3226,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       const created = res?.customer || res?.data || res || {};
       const resolvedPartnerType = normalizeQuickCustomerType(created.customerType || pSubType) === 'AGENCY' ? 'AGENCY' : 'CTV';
       applySelectedPartner({
+        ...created,
         customerId: created.customerId || created.id || '',
         profileCode: created.profileCode || created.customerCode || '',
         customerType: resolvedPartnerType,
@@ -3196,11 +3239,16 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       ctx.onToast?.(res?.notice || `Đã tạo mới ${formatQuickCustomerTypeLabel(resolvedPartnerType)} và gắn vào đơn.`, 'success');
     } catch (err) {
       if (destroyed) return;
-      const errCode = String(err?.code || err?.payload?.error || '');
-      if (err?.status === 409 || errCode === 'CUSTOMER_ALREADY_IN_YOUR_LIST' || errCode === 'DUPLICATE_PHONE_REVIEW') {
-        const existingList = Array.isArray(err?.payload?.existingCustomers)
-          ? err.payload.existingCustomers
-          : (Array.isArray(err?.payload?.matches) ? err.payload.matches : []);
+      const errCode = String(err?.code || err?.payload?.code || err?.payload?.error || '').toUpperCase();
+      const singleEx = err?.payload?.existingCustomer || err?.existingCustomer || null;
+      const existingList = Array.isArray(err?.payload?.existingCustomers)
+        ? err.payload.existingCustomers
+        : (Array.isArray(err?.existingCustomers)
+          ? err.existingCustomers
+          : (Array.isArray(err?.payload?.matches)
+            ? err.payload.matches
+            : (singleEx ? [singleEx] : [])));
+      if (err?.status === 409 || errCode === 'CUSTOMER_ALREADY_IN_YOUR_LIST' || errCode.includes('DUPLICATE') || existingList.length > 0) {
         if (existingList.length) {
           cpDupSlot.hidden = false;
           const warn = mkEl('div', 'ops-alert ops-alert-amber');
@@ -3290,6 +3338,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         state.retailCustomerName = rName;
         state.retailProfileCode = rCode;
         retailInput.value = rCode ? `${rName} (${rCode})` : rName;
+    retailInput.title = retailInput.value;
         syncPartnerFieldUi();
       }
       syncCustomerSourceFromProfile(c);
