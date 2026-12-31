@@ -43,6 +43,7 @@ export const ACCOUNT_GROUP_BITS = Object.freeze({
 
 export const BUSINESS_CATEGORIES = Object.freeze({
   ORDER_RECEIPT: 'ORDER_RECEIPT',
+  OFFICE_INCOME: 'OFFICE_INCOME',
   SUPPLIER_REFUND: 'SUPPLIER_REFUND',
   OTHER_INCOME: 'OTHER_INCOME',
   ORDER_SUPPLIER_PAYMENT: 'ORDER_SUPPLIER_PAYMENT',
@@ -1786,9 +1787,76 @@ export const RECONCILE_2027_CATEGORIES_30 = Object.freeze([
   Object.freeze({ id: 'THANH_TOAN_LOI_NHUAN_DOI_TAC', label: 'Thanh toán lợi nhuận đối tác', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.ORDER_SUPPLIER_PAYMENT, opexGroup: null, isOffset: false, isDirectorDebt: false, isReserveFund: false })
 ]);
 
-const RECONCILE_2027_CATEGORY_LOOKUP = (() => {
+// v6.11.65 (Item #7): 4 Office Income categories (IN-only, businessCategory='OFFICE_INCOME',
+// completely isolated from ORDER_RECEIPT so 0% double-counting with booking receipts).
+// Kept alongside RECONCILE_2027_CATEGORIES_30 (length 30 preserved for legacy parity tests)
+// and exposed via OFFICE_INCOME_CATEGORIES_4, RECONCILE_2027_CATEGORIES_34, RECONCILE_2027_CATEGORIES_ALL,
+// and RECONCILE_2027_CATEGORY_LOOKUP.
+export const OFFICE_INCOME_CATEGORIES_4 = Object.freeze([
+  Object.freeze({
+    id: 'THU_VAN_PHONG_TRU_SO',
+    label: 'Thu văn phòng - Trụ sở',
+    directions: Object.freeze(['IN']),
+    businessCategory: BUSINESS_CATEGORIES.OFFICE_INCOME,
+    legacyBusinessCategory: BUSINESS_CATEGORIES.OFFICE_INCOME,
+    officeBranchCode: 'HQ',
+    opexGroup: null,
+    isOffset: false,
+    isDirectorDebt: false,
+    isReserveFund: false,
+    isOfficeIncome: true
+  }),
+  Object.freeze({
+    id: 'THU_VAN_PHONG_HA_NOI',
+    label: 'Thu văn phòng - Hà Nội',
+    directions: Object.freeze(['IN']),
+    businessCategory: BUSINESS_CATEGORIES.OFFICE_INCOME,
+    legacyBusinessCategory: BUSINESS_CATEGORIES.OFFICE_INCOME,
+    officeBranchCode: 'VPHN',
+    opexGroup: null,
+    isOffset: false,
+    isDirectorDebt: false,
+    isReserveFund: false,
+    isOfficeIncome: true
+  }),
+  Object.freeze({
+    id: 'THU_VAN_PHONG_DA_NANG',
+    label: 'Thu văn phòng - Đà Nẵng',
+    directions: Object.freeze(['IN']),
+    businessCategory: BUSINESS_CATEGORIES.OFFICE_INCOME,
+    legacyBusinessCategory: BUSINESS_CATEGORIES.OFFICE_INCOME,
+    officeBranchCode: 'VPDN',
+    opexGroup: null,
+    isOffset: false,
+    isDirectorDebt: false,
+    isReserveFund: false,
+    isOfficeIncome: true
+  }),
+  Object.freeze({
+    id: 'THU_VAN_PHONG_PHU_THO',
+    label: 'Thu văn phòng - Phú Thọ',
+    directions: Object.freeze(['IN']),
+    businessCategory: BUSINESS_CATEGORIES.OFFICE_INCOME,
+    legacyBusinessCategory: BUSINESS_CATEGORIES.OFFICE_INCOME,
+    officeBranchCode: 'VPPT',
+    opexGroup: null,
+    isOffset: false,
+    isDirectorDebt: false,
+    isReserveFund: false,
+    isOfficeIncome: true
+  })
+]);
+
+export const RECONCILE_2027_CATEGORIES_34 = Object.freeze([
+  ...RECONCILE_2027_CATEGORIES_30,
+  ...OFFICE_INCOME_CATEGORIES_4
+]);
+
+export const RECONCILE_2027_CATEGORIES_ALL = RECONCILE_2027_CATEGORIES_34;
+
+export const RECONCILE_2027_CATEGORY_LOOKUP = (() => {
   const map = new Map();
-  for (const cat of RECONCILE_2027_CATEGORIES_30) {
+  for (const cat of RECONCILE_2027_CATEGORIES_34) {
     map.set(cat.id.toLowerCase(), cat);
     map.set(normalizeAsciiLookupKey(cat.id), cat);
     map.set(normalizeAsciiLookupKey(cat.label), cat);
@@ -1799,8 +1867,26 @@ const RECONCILE_2027_CATEGORY_LOOKUP = (() => {
     map.set('cong_no_linh_huy', directorDebtCat);
     map.set('linh huy', directorDebtCat);
   }
+  const officeAliasMap = {
+    THU_VAN_PHONG_TRU_SO: ['thu van phong - tru so', 'thu van phong tru so', 'thu van phong hq', 'thu vp tru so', 'thu vp hq'],
+    THU_VAN_PHONG_HA_NOI: ['thu van phong - ha noi', 'thu van phong ha noi', 'thu van phong vphn', 'thu vp ha noi', 'thu vp hn'],
+    THU_VAN_PHONG_DA_NANG: ['thu van phong - da nang', 'thu van phong da nang', 'thu van phong vpdn', 'thu vp da nang', 'thu vp dn'],
+    THU_VAN_PHONG_PHU_THO: ['thu van phong - phu tho', 'thu van phong phu tho', 'thu van phong vppt', 'thu vp phu tho', 'thu vp pt']
+  };
+  for (const cat of OFFICE_INCOME_CATEGORIES_4) {
+    const aliases = officeAliasMap[cat.id] || [];
+    for (const alias of aliases) {
+      map.set(alias, cat);
+      map.set(normalizeAsciiLookupKey(alias), cat);
+    }
+  }
   return map;
 })();
+
+export function isOfficeIncomeCategory(raw) {
+  const cat = normalizeReconcile2027Category(raw);
+  return Boolean(cat && (cat.isOfficeIncome === true || cat.businessCategory === BUSINESS_CATEGORIES.OFFICE_INCOME));
+}
 
 export function normalizeReconcile2027Category(raw) {
   if (raw && typeof raw === 'object') {
@@ -1857,7 +1943,7 @@ export function getVoucherCategoryFilterOptions(voucherType = 'PT') {
       isOrderReceipt: true
     });
   }
-  for (const cat of RECONCILE_2027_CATEGORIES_30) {
+  for (const cat of RECONCILE_2027_CATEGORIES_34) {
     const dirMode = classifyReconcile2027CategoryDirection(cat);
     if (isIn && !cat.directions.includes(BANK_TX_DIRECTIONS.IN)) continue;
     if (isOut && !cat.directions.includes(BANK_TX_DIRECTIONS.OUT)) continue;
@@ -1866,7 +1952,9 @@ export function getVoucherCategoryFilterOptions(voucherType = 'PT') {
       label: cat.label,
       directionMode: dirMode,
       directions: [...cat.directions],
-      isOrderReceipt: false
+      isOrderReceipt: false,
+      ...(cat.officeBranchCode ? { officeBranchCode: cat.officeBranchCode } : {}),
+      ...(cat.isOfficeIncome ? { isOfficeIncome: true, businessCategory: BUSINESS_CATEGORIES.OFFICE_INCOME } : {})
     });
   }
   return out;
@@ -2705,6 +2793,130 @@ export const REPORT_2027_7GROUPS_5COLS_SPEC = Object.freeze({
   ])
 });
 
+// v6.11.65 (Item #6): Canonical 5 Unit Columns & 7-Group Lan Anh Unified Summary Report (I..VII)
+export const REPORT_UNIT_COLUMNS = Object.freeze([
+  Object.freeze({ key: 'VPPT', code: 'VPPT', label: 'VP Phú Thọ', shortLabel: 'VPPT', isTotal: false }),
+  Object.freeze({ key: 'VPDN', code: 'VPDN', label: 'VP Đà Nẵng', shortLabel: 'VPĐN', isTotal: false }),
+  Object.freeze({ key: 'VPHN', code: 'VPHN', label: 'VP Hà Nội', shortLabel: 'VPHN', isTotal: false }),
+  Object.freeze({ key: 'HQ', code: 'HQ', label: 'Trụ sở', shortLabel: 'Trụ sở', isTotal: false }),
+  Object.freeze({ key: 'TOTAL', code: 'TOTAL', label: 'Tổng cộng', shortLabel: 'Tổng', isTotal: true })
+]);
+
+export const LAN_ANH_SUMMARY_REPORT_7GROUPS = Object.freeze([
+  Object.freeze({
+    id: 'GROUP_I_REVENUE',
+    roman: 'I',
+    order: 1,
+    key: 'revenue',
+    label: 'I. Thu',
+    unit: 'VND',
+    subItems: Object.freeze([
+      Object.freeze({ key: 'booking_received', label: 'Thu booking' }),
+      Object.freeze({ key: 'office_income', label: 'Thu văn phòng' }),
+      Object.freeze({ key: 'other_income', label: 'Thu khác' })
+    ])
+  }),
+  Object.freeze({
+    id: 'GROUP_II_COSTS',
+    roman: 'II',
+    order: 2,
+    key: 'costs',
+    label: 'II. Chi phí',
+    unit: 'VND',
+    subItems: Object.freeze([
+      Object.freeze({ key: 'paid', label: 'Đã chi' }),
+      Object.freeze({ key: 'remaining_payable', label: 'Còn phải chi' })
+    ])
+  }),
+  Object.freeze({
+    id: 'GROUP_III_BOOKING_PROFIT',
+    roman: 'III',
+    order: 3,
+    key: 'booking_profit',
+    label: 'III. Lợi nhuận booking',
+    unit: 'VND',
+    subItems: Object.freeze([
+      Object.freeze({ key: 'prior_period_booking_profit', label: 'Lợi nhuận booking kỳ trước' }),
+      Object.freeze({ key: 'profit_after_cost_before_other', label: 'Lợi nhuận sau chi phí (trước chi phí khác)' })
+    ])
+  }),
+  Object.freeze({
+    id: 'GROUP_IV_REMAINING_RECEIVABLE',
+    roman: 'IV',
+    order: 4,
+    key: 'remaining_receivable',
+    label: 'IV. Còn phải thu',
+    unit: 'VND',
+    subItems: Object.freeze([])
+  }),
+  Object.freeze({
+    id: 'GROUP_V_TOTAL_ORDERS',
+    roman: 'V',
+    order: 5,
+    key: 'total_orders',
+    label: 'V. Tổng số đơn trong kỳ',
+    unit: 'COUNT',
+    subItems: Object.freeze([])
+  }),
+  Object.freeze({
+    id: 'GROUP_VI_OTHER_COSTS',
+    roman: 'VI',
+    order: 6,
+    key: 'other_costs',
+    label: 'VI. Chi phí khác',
+    unit: 'VND',
+    subItems: Object.freeze([])
+  }),
+  Object.freeze({
+    id: 'GROUP_VII_COMPANY_NET_PL',
+    roman: 'VII',
+    order: 7,
+    key: 'company_net_profit_loss',
+    label: 'VII. Lỗ / Lãi công ty',
+    unit: 'VND',
+    subItems: Object.freeze([])
+  })
+]);
+
+export const COMMISSION_6_STATES = Object.freeze({
+  projected: Object.freeze({
+    key: 'projected',
+    order: 1,
+    label: 'Hoa hồng dự kiến',
+    description: 'Ước tính hoa hồng trên các đơn phát sinh trong kỳ.'
+  }),
+  ineligible_unpaid_or_missing_net: Object.freeze({
+    key: 'ineligible_unpaid_or_missing_net',
+    order: 2,
+    label: 'Chưa đủ điều kiện (chưa thu đủ / thiếu NET)',
+    description: 'Đơn chưa thu đủ tiền khách hoặc chưa nhập đủ giá NET NCC.'
+  }),
+  eligible_pending_close: Object.freeze({
+    key: 'eligible_pending_close',
+    order: 3,
+    label: 'Đủ điều kiện chờ chốt kỳ',
+    description: 'Đơn đã thu đủ & đủ NET, sẵn sàng chốt kỳ (sau giữ lại 5% và cộng 100% thưởng QR Tingee).'
+  }),
+  closed_payable: Object.freeze({
+    key: 'closed_payable',
+    order: 4,
+    label: 'Đã chốt - Phải trả kỳ này',
+    description: 'Hoa hồng đã chốt kỳ, phải thanh toán sau khi trừ giữ lại 5% và cộng thưởng QR Tingee.'
+  }),
+  held_5pct_reserve: Object.freeze({
+    key: 'held_5pct_reserve',
+    order: 5,
+    label: 'Giữ lại 5% cuối năm',
+    description: 'Chỉ giữ 5% trên phần hoa hồng thuộc diện giữ; miễn giữ 5% trên thưởng QR Tingee.'
+  }),
+  paid_reconciled: Object.freeze({
+    key: 'paid_reconciled',
+    order: 6,
+    label: 'Đã chi trả (đối soát)',
+    description: 'Hoa hồng đã chi trả và đối soát xong.'
+  })
+});
+
 /* ============================================================================
  * v6.8.41 (Đợt 1 — Wave 0 P0 Voucher Verification & Official Receipt PDF Lock)
  * Two-prong positive verification rule:
@@ -2882,9 +3094,15 @@ export function resolveAccountingSubrole(actor = null) {
   if (persona === 'accountant') return ACCOUNTING_SUBROLES.GENERAL;
   if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return '';
 
+  const email = String(actor.email || '').trim().toLowerCase();
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   const staffId = String(actor.staffId || '').trim().toUpperCase();
   const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+
+  // v6.11.65 (Item #13): Hard separation between Phuong Linh ADOS (sales own) vs AGM (accountant_payment)
+  if (email === 'ados@timestravel.vn') {
+    return '';
+  }
 
   if (
     actor.isTaxAccountant === true
@@ -2900,6 +3118,8 @@ export function resolveAccountingSubrole(actor = null) {
   }
   if (
     actor.isPaymentAccountant === true
+    || email === 'agm.timestravel@gmail.com'
+    || email.startsWith('agm.')
     || role === 'accountant_payment'
     || role === 'ops_payment_only'
     || role === 'payment_accountant'
@@ -3157,13 +3377,15 @@ export function validateVietnamTaxCodeStrict(rawMst) {
 }
 
 /**
- * T21-M01: Exact 2-Tab VAT Excel Export Schema (ZERO Đã thu / NET / Lợi nhuận / Hoa hồng in Tab 1!)
+ * T21-M01 / v6.11.65 (Item #15): 2-Tab VAT Excel Export Schema
+ * Tab 1 includes 'Đã thu' (actualReceived) right after 'Tổng thu' (totalReceivable),
+ * while strictly keeping NET / Profit / Commission / ActualPaid forbidden.
  */
 export const VAT_EXCEL_2TABS_SCHEMA = Object.freeze({
   tab1: Object.freeze({
     name: 'DANH SÁCH BOOKING',
-    columnCount: 14,
-    forbiddenKeys: Object.freeze(['actualReceived', 'totalNet', 'orderProfit', 'profitVnd', 'commission', 'actualPaid']),
+    columnCount: 15,
+    forbiddenKeys: Object.freeze(['totalNet', 'orderProfit', 'profitVnd', 'commission', 'actualPaid']),
     columns: Object.freeze([
       Object.freeze({ key: 'stt', header: 'STT', type: 'number', width: 6 }),
       Object.freeze({ key: 'orderCode', header: 'Mã booking', type: 'string', width: 18 }),
@@ -3175,6 +3397,7 @@ export const VAT_EXCEL_2TABS_SCHEMA = Object.freeze({
       Object.freeze({ key: 'buyerName', header: 'Đơn vị mua hàng', type: 'string', width: 26 }),
       Object.freeze({ key: 'taxCode', header: 'MST', type: 'string', width: 16 }),
       Object.freeze({ key: 'totalReceivable', header: 'Tổng thu', type: 'number', width: 16 }),
+      Object.freeze({ key: 'actualReceived', header: 'Đã thu', type: 'number', width: 16 }),
       Object.freeze({ key: 'vatStatusLabel', header: 'Trạng thái VAT', type: 'string', width: 18 }),
       Object.freeze({ key: 'invoiceNumber', header: 'Số hóa đơn', type: 'string', width: 16 }),
       Object.freeze({ key: 'payerAlert', header: 'Cảnh báo người CK', type: 'string', width: 24 }),
@@ -4151,11 +4374,15 @@ export function resolveCommissionRbacRole(actor = {}, { dataEnv = 'pilot' } = {}
     return deny;
   }
 
-  // 3. Payment Accountant (NV007 Phương Linh) -> Approved Payouts 7-field allowlist ONLY
-  const isPaymentAcc = actor.isPaymentAccountant === true
+  // 3. Payment Accountant (AGM agm.timestravel@gmail.com / NV007; NEVER ados@timestravel.vn) -> Approved Payouts 7-field allowlist ONLY
+  const isPaymentAcc = email !== 'ados@timestravel.vn' && (
+    actor.isPaymentAccountant === true
+    || email === 'agm.timestravel@gmail.com'
+    || email.startsWith('agm.')
     || subrole === 'accountant_payment'
     || staffRole === 'accountant_payment'
-    || staffId === 'NV007';
+    || staffId === 'NV007'
+  );
   if (isPaymentAcc) {
     return {
       role: COMMISSION_RBAC_ROLES.ACCOUNTANT_PAYMENT,
@@ -4695,7 +4922,8 @@ export function computeCommission2027Engine(input = {}) {
       rows: [],
       adjustments: [],
       nextBookingMonthLedger: input.bookingMonthLedger || {},
-      summary: null
+      summary: null,
+      sixStatesSummary: null
     };
   }
 
@@ -4705,6 +4933,9 @@ export function computeCommission2027Engine(input = {}) {
   const qrTingeeRewardByStaff = input.qrTingeeRewardByStaff && typeof input.qrTingeeRewardByStaff === 'object'
     ? input.qrTingeeRewardByStaff
     : {};
+  const paidReconciledByStaff = (input.paidReconciledByStaff && typeof input.paidReconciledByStaff === 'object')
+    ? input.paidReconciledByStaff
+    : ((input.paidCommissionByStaff && typeof input.paidCommissionByStaff === 'object') ? input.paidCommissionByStaff : {});
   const priorLedger = input.bookingMonthLedger && typeof input.bookingMonthLedger === 'object'
     ? input.bookingMonthLedger
     : {};
@@ -4770,6 +5001,7 @@ export function computeCommission2027Engine(input = {}) {
 
   // Classify orders & post-lock cancellations
   const eligibleOrders = [];
+  const unpaidOrdersByStaff = new Map();
   const missingNetByStaff = new Map();
   const adjustments = [];
 
@@ -4796,10 +5028,28 @@ export function computeCommission2027Engine(input = {}) {
       continue;
     }
 
-    const isFullyPaid = o.isFullyPaid === true || Boolean(eligibleDate) || o.paymentSettled === true;
-    if (!isFullyPaid) continue;
-
     const isMissingNet = o.missingNet === true || Number(o.netMissingCount) > 0 || o.hasNet === false;
+    const isFullyPaid = o.isFullyPaid === true || Boolean(eligibleDate) || o.paymentSettled === true;
+    if (!isFullyPaid) {
+      if (isMissingNet) {
+        if (!missingNetByStaff.has(staffId)) missingNetByStaff.set(staffId, []);
+        missingNetByStaff.get(staffId).push(String(o.orderCode || ''));
+      } else {
+        const unpaidProfitVnd = Number.isFinite(Number(o.orderProfitVnd ?? o.orderProfit ?? o.baseProfit))
+          ? Math.max(0, Math.round(Number(o.orderProfitVnd ?? o.orderProfit ?? o.baseProfit)))
+          : Math.max(0, Math.round((Number(o.totalReceivable) || 0) - (Number(o.totalPayable ?? o.totalNet) || 0)));
+        if (!unpaidOrdersByStaff.has(staffId)) unpaidOrdersByStaff.set(staffId, []);
+        unpaidOrdersByStaff.get(staffId).push({
+          ...o,
+          staffId,
+          bookingDate,
+          bookingMonth,
+          orderProfitVnd: unpaidProfitVnd
+        });
+      }
+      continue;
+    }
+
     if (isMissingNet) {
       if (!missingNetByStaff.has(staffId)) missingNetByStaff.set(staffId, []);
       missingNetByStaff.get(staffId).push(String(o.orderCode || ''));
@@ -5335,6 +5585,64 @@ export function computeCommission2027Engine(input = {}) {
     });
   }
 
+  const isPeriodClosed = Boolean(
+    mode === 'lock'
+    || mode === 'live_lock'
+    || input.isPeriodClosed === true
+    || ['LOCKED', 'CLOSED'].includes(String(input.periodStatus || '').trim().toUpperCase())
+  );
+
+  let totalUnpaidProjectedCommissionVnd = 0;
+  let totalUnpaidOrdersCount = 0;
+  let totalMissingNetOrdersCount = 0;
+  let totalIneligibleStaffCount = 0;
+  let totalPaidReconciledVnd = 0;
+  let paidReconciledStaffCount = 0;
+  let held5PctStaffCount = 0;
+  let totalRetentionBaseVnd = 0;
+
+  for (const r of rows) {
+    const sid = r.staffId;
+    const rule = ruleByStaff.get(sid) || null;
+    const unpaidList = unpaidOrdersByStaff.get(sid) || [];
+    const missingCount = Number(r.missingNetCount) || 0;
+    let staffUnpaidProjectedVnd = 0;
+    if (unpaidList.length > 0 && rule && r.statusCode !== COMMISSION_2027_ENGINE_STATUSES.PENDING_FORMULA) {
+      const unpaidCalc = computeOrdersBaseCommissionEngine(unpaidList, rule);
+      staffUnpaidProjectedVnd = Math.max(0, Math.round(Number(unpaidCalc?.commissionVnd) || 0));
+    }
+    totalUnpaidProjectedCommissionVnd += staffUnpaidProjectedVnd;
+    totalUnpaidOrdersCount += unpaidList.length;
+    totalMissingNetOrdersCount += missingCount;
+    if (unpaidList.length > 0 || missingCount > 0) totalIneligibleStaffCount += 1;
+
+    const paidRaw = paidReconciledByStaff[sid];
+    const staffPaidVnd = Math.max(
+      0,
+      Math.round(Number(typeof paidRaw === 'object' ? (paidRaw?.amountVnd ?? paidRaw?.paidVnd ?? 0) : paidRaw) || 0)
+    );
+    totalPaidReconciledVnd += staffPaidVnd;
+    if (staffPaidVnd > 0) paidReconciledStaffCount += 1;
+
+    const staffGrossVnd = Number.isFinite(r.grossCommissionVnd) ? r.grossCommissionVnd : 0;
+    const staffRetainedVnd = Number.isFinite(r.retained5PctVnd) ? r.retained5PctVnd : 0;
+    const staffQrVnd = Number.isFinite(r.qrTingeeRewardVnd) ? r.qrTingeeRewardVnd : 0;
+    const staffNetPayableVnd = Number.isFinite(r.netPayableThisPeriodVnd) ? r.netPayableThisPeriodVnd : 0;
+    if (staffRetainedVnd > 0) {
+      held5PctStaffCount += 1;
+      totalRetentionBaseVnd += staffGrossVnd;
+    }
+
+    r.sixStates = {
+      projected: staffGrossVnd + staffUnpaidProjectedVnd + staffQrVnd,
+      ineligible_unpaid_or_missing_net: staffUnpaidProjectedVnd,
+      eligible_pending_close: isPeriodClosed ? 0 : staffNetPayableVnd,
+      closed_payable: isPeriodClosed ? Math.max(0, staffNetPayableVnd - staffPaidVnd) : 0,
+      held_5pct_reserve: staffRetainedVnd,
+      paid_reconciled: staffPaidVnd
+    };
+  }
+
   const summary = {
     payoutPeriod,
     dataEnv,
@@ -5349,6 +5657,74 @@ export function computeCommission2027Engine(input = {}) {
     totalNetPayableVnd: rows.reduce((s, r) => s + (Number.isFinite(r.netPayableThisPeriodVnd) ? r.netPayableThisPeriodVnd : 0), 0)
   };
 
+  const projectedAmountVnd = summary.totalGrossCommissionVnd + totalUnpaidProjectedCommissionVnd + summary.totalQrTingeeRewardVnd;
+  const closedPayableRemainingVnd = isPeriodClosed ? Math.max(0, summary.totalNetPayableVnd - totalPaidReconciledVnd) : 0;
+  const eligiblePendingCloseVnd = isPeriodClosed ? 0 : summary.totalNetPayableVnd;
+
+  const stateObjects = {
+    projected: {
+      key: COMMISSION_6_STATES.projected.key,
+      label: COMMISSION_6_STATES.projected.label,
+      amountVnd: projectedAmountVnd,
+      grossCommissionVnd: summary.totalGrossCommissionVnd,
+      unpaidProjectedCommissionVnd: totalUnpaidProjectedCommissionVnd,
+      qrTingeeRewardVnd: summary.totalQrTingeeRewardVnd,
+      staffCount: rows.length
+    },
+    ineligible_unpaid_or_missing_net: {
+      key: COMMISSION_6_STATES.ineligible_unpaid_or_missing_net.key,
+      label: COMMISSION_6_STATES.ineligible_unpaid_or_missing_net.label,
+      amountVnd: totalUnpaidProjectedCommissionVnd,
+      unpaidOrderCount: totalUnpaidOrdersCount,
+      missingNetOrderCount: totalMissingNetOrdersCount,
+      orderCount: totalUnpaidOrdersCount + totalMissingNetOrdersCount,
+      staffCount: totalIneligibleStaffCount
+    },
+    eligible_pending_close: {
+      key: COMMISSION_6_STATES.eligible_pending_close.key,
+      label: COMMISSION_6_STATES.eligible_pending_close.label,
+      amountVnd: eligiblePendingCloseVnd,
+      grossCommissionVnd: isPeriodClosed ? 0 : summary.totalGrossCommissionVnd,
+      qrTingeeRewardVnd: isPeriodClosed ? 0 : summary.totalQrTingeeRewardVnd,
+      staffCount: isPeriodClosed ? 0 : summary.readyCount
+    },
+    closed_payable: {
+      key: COMMISSION_6_STATES.closed_payable.key,
+      label: COMMISSION_6_STATES.closed_payable.label,
+      amountVnd: closedPayableRemainingVnd,
+      estimatedPayableIfClosedVnd: summary.totalNetPayableVnd,
+      grossCommissionVnd: isPeriodClosed ? summary.totalGrossCommissionVnd : 0,
+      qrTingeeRewardVnd: isPeriodClosed ? summary.totalQrTingeeRewardVnd : 0,
+      staffCount: isPeriodClosed ? summary.readyCount : 0
+    },
+    held_5pct_reserve: {
+      key: COMMISSION_6_STATES.held_5pct_reserve.key,
+      label: COMMISSION_6_STATES.held_5pct_reserve.label,
+      amountVnd: summary.totalRetained5PctVnd,
+      retentionBaseVnd: totalRetentionBaseVnd,
+      retentionExemptQrVnd: summary.totalQrTingeeRewardVnd,
+      staffCount: held5PctStaffCount
+    },
+    paid_reconciled: {
+      key: COMMISSION_6_STATES.paid_reconciled.key,
+      label: COMMISSION_6_STATES.paid_reconciled.label,
+      amountVnd: totalPaidReconciledVnd,
+      staffCount: paidReconciledStaffCount
+    }
+  };
+
+  const sixStatesSummary = {
+    payoutPeriod,
+    isPeriodClosed,
+    totalGrossCommissionVnd: summary.totalGrossCommissionVnd,
+    totalRetained5PctVnd: summary.totalRetained5PctVnd,
+    totalQrTingeeRewardVnd: summary.totalQrTingeeRewardVnd,
+    totalNetPayableVnd: summary.totalNetPayableVnd,
+    totalPaidReconciledVnd,
+    ...stateObjects,
+    states: stateObjects
+  };
+
   return {
     ok: true,
     status: 200,
@@ -5359,7 +5735,8 @@ export function computeCommission2027Engine(input = {}) {
     rows,
     adjustments,
     nextBookingMonthLedger,
-    summary
+    summary,
+    sixStatesSummary
   };
 }
 

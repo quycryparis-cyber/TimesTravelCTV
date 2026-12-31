@@ -45,13 +45,11 @@ export const DEPARTED_OR_PAUSED_STAFF_NAMES = new Set([
 ]);
 
 export const VERIFIED_DIRECTORY_OVERRIDES_BY_NAME = Object.freeze({
+  // v6.11.65 (Item #13): Never hardcode-merge ados@timestravel.vn with NV007 / AGM / Kế toán thanh toán!
+  // Preserve verified phone & branch; email/role/group stay strictly separated per account (ados@ = Sales, agm.* = AGM / KTTT).
   'nguyen thi phuong linh': Object.freeze({
-    staffId: 'NV007',
     phoneRaw: '0342973982',
-    email: 'ados@timestravel.vn',
-    roleDisplay: 'AGM / Kế toán thanh toán',
-    branchShort: 'Phú Thọ',
-    groupKey: 'back_office'
+    branchShort: 'Phú Thọ'
   }),
   'nguyen thi le trinh': Object.freeze({
     staffId: 'NV014',
@@ -173,7 +171,8 @@ export function normalizeVerifiedPhone(rawPhone, nameKey = '') {
 export const VERIFIED_WORK_GMAIL_EMAILS = new Set([
   'dieuhanh.timestravel@gmail.com',
   'timestravelvietnam@gmail.com',
-  'sales1timestravelhn@gmail.com'
+  'sales1timestravelhn@gmail.com',
+  'agm.timestravel@gmail.com'
 ]);
 
 export function isVerifiedBusinessContactEmail(email = '', { allowExplicitVerified = false } = {}) {
@@ -292,6 +291,10 @@ export function isStaffActiveForPublicDirectory(entry = {}) {
 }
 
 export function classifyDirectoryGroup(entry = {}) {
+  const emailLower = String(entry.verifiedWorkEmail || entry.companyEmail || entry.workEmail || entry.email || entry.loginEmail || '').trim().toLowerCase();
+  if (emailLower === 'ados@timestravel.vn') return 'sales_product';
+  if (emailLower === 'agm.timestravel@gmail.com' || emailLower.startsWith('agm.')) return 'back_office';
+
   const nameKey = foldViName(cleanStaffDisplayName(entry.name || entry.fullName || entry.staffName || ''));
   const override = VERIFIED_DIRECTORY_OVERRIDES_BY_NAME[nameKey];
   if (override && override.groupKey) return override.groupKey;

@@ -701,7 +701,18 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
 
   const fastStatusLower = String(fastMapEntry?.status || '').trim().toLowerCase();
   const isFastInactive = ['departed', 'inactive', 'paused', 'revoked', 'da nghi', 'đã nghỉ', 'tam nghi', 'tạm nghỉ'].includes(fastStatusLower);
-  const isTaxAccountant = !isSuperAdmin && (
+  // v6.11.65 (Item #13): Hard split between Phuong Linh's 2 emails:
+  //   - agm.timestravel@gmail.com (or agm.*): accountant_payment (isPaymentAccountant=true, canViewAllOrders=false)
+  //   - ados@timestravel.vn: sales own-only (dataScope='own', isPaymentAccountant=false, isAccountant=false, isManager=false, canViewAllBranches=false, canViewAllOrders=false)
+  const isPhuongLinhAdosEmail = !isSuperAdmin && email === 'ados@timestravel.vn';
+  const isPhuongLinhAgmEmail = !isSuperAdmin && (email === 'agm.timestravel@gmail.com' || email.startsWith('agm.'));
+  if (isPhuongLinhAdosEmail) {
+    staffRole = 'sales';
+  } else if (isPhuongLinhAgmEmail) {
+    staffRole = 'accountant_payment';
+  }
+
+  const isTaxAccountant = !isSuperAdmin && !isPhuongLinhAdosEmail && !isPhuongLinhAgmEmail && (
     staffRole === 'accountant_tax'
     || staffRole === 'ops_vat_only'
     || staffRole === 'vat_accountant'
@@ -709,8 +720,9 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     || perms.ops_vat_only === true
     || perms.col_BK === true
   );
-  const isPaymentAccountant = !isSuperAdmin && !isTaxAccountant && (
-    staffRole === 'accountant_payment'
+  const isPaymentAccountant = !isSuperAdmin && !isTaxAccountant && !isPhuongLinhAdosEmail && (
+    isPhuongLinhAgmEmail
+    || staffRole === 'accountant_payment'
     || staffRole === 'ops_payment_only'
     || staffRole === 'payment_accountant'
     || (staffIdUpper === PAYMENT_ACCOUNTANT_STAFF_ID && !isFastInactive)
@@ -721,6 +733,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     !isSuperAdmin
     && !isTaxAccountant
     && !isPaymentAccountant
+    && !isPhuongLinhAdosEmail
     && !isFastInactive
     && perms.revokeGeneralAccountant !== true
     && (staffIdUpper === LAN_ANH_STAFF_ID || email === PILOT_ONLY_ACCOUNTANT_EMAIL)
@@ -729,6 +742,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     !isSuperAdmin
     && !isTaxAccountant
     && !isPaymentAccountant
+    && !isPhuongLinhAdosEmail
     && !isActiveNv005
     && !isFastInactive
     && perms.revokeCeo !== true
@@ -740,7 +754,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
   } else if (isCeo && staffRole !== 'ceo') {
     staffRole = 'ceo';
   }
-  const isGeneralAccountant = !isSuperAdmin && !isTaxAccountant && !isPaymentAccountant && !isCeo && (
+  const isGeneralAccountant = !isSuperAdmin && !isTaxAccountant && !isPaymentAccountant && !isPhuongLinhAdosEmail && !isCeo && (
     isActiveNv005
     || staffRole === 'accountant'
     || staffRole === 'ops_accountant'
@@ -753,11 +767,15 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     : (isPaymentAccountant ? 'accountant_payment' : (isGeneralAccountant ? 'accountant_general' : ''));
   const isRealAccountantStaff = isGeneralAccountant || isTaxAccountant || isPaymentAccountant;
   const isFounderViewer = isSuperAdmin || (staffRole === 'founder' && !isRealAccountantStaff && !isCeo);
-  const isManager = isSuperAdmin || isCeo || ['manager', 'ops_manager', 'agm', 'director', 'founder', 'team_lead'].includes(staffRole);
+  const isManager = !isPhuongLinhAdosEmail && !isPaymentAccountant && (
+    isSuperAdmin || isCeo || ['manager', 'ops_manager', 'agm', 'director', 'founder', 'team_lead'].includes(staffRole)
+  );
   const isAccountant = isSuperAdmin || isRealAccountantStaff;
   const isStrictAccountant = Boolean(isGeneralAccountant && !isSuperAdmin);
   const isProduct = isSuperAdmin || staffRole === 'product' || staffRole === 'ops_product' || perms.ops_suppliers === true || perms.edit_hotel_sync === true;
-  const isOperator = isSuperAdmin || staffRole === 'operator' || staffRole === 'ops_operator' || perms.manage_requests === true;
+  const isOperator = !isPhuongLinhAdosEmail && !isPaymentAccountant && (
+    isSuperAdmin || staffRole === 'operator' || staffRole === 'ops_operator' || perms.manage_requests === true
+  );
   const canAccessOps = isSuperAdmin || isCeo || isManager || isAccountant || isProduct || isOperator || perms.ops_access === true || perms.ops_orders === true || Boolean(rec);
 
   if (!canAccessOps) {
@@ -862,7 +880,13 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     canApproveAdvance,
     isProduct,
     isOperator,
-    canViewAllBranches: isSuperAdmin || isAccountant || isCeo || staffRole === 'agm' || staffRole === 'director' || staffRole === 'founder',
+    dataScope: isPhuongLinhAdosEmail ? 'own' : String(rec?.dataScope || '').trim().toLowerCase(),
+    canViewAllBranches: !isPhuongLinhAdosEmail && !isPaymentAccountant && (
+      isSuperAdmin || isGeneralAccountant || isTaxAccountant || isCeo || staffRole === 'agm' || staffRole === 'director' || staffRole === 'founder'
+    ),
+    canViewAllOrders: !isPhuongLinhAdosEmail && !isPaymentAccountant && (
+      isSuperAdmin || isGeneralAccountant || isTaxAccountant || isCeo || isFounderViewer || staffRole === 'agm' || staffRole === 'director'
+    ),
     canViewFinancialColumns: !isTaxAccountant && !isPaymentAccountant && (isSuperAdmin || isGeneralAccountant || isManager || isCeo),
     canLockOrder: isSuperAdmin || isGeneralAccountant || (!isTaxAccountant && !isPaymentAccountant && !isCeo && (perms.canLockOrder === true || perms.ops_commissions === true || canApproveCommission)) || (isCeo && perms.canLockOrder === true),
     canApproveCommission,
@@ -916,24 +940,25 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       };
     }
     const p75 = perms;
-    const scope75 = String(rec.dataScope || 'own').trim().toLowerCase();
+    const scope75 = isPhuongLinhAdosEmail ? 'own' : String(rec.dataScope || 'own').trim().toLowerCase();
     const layoutFold75 = String(rec.layoutRole || '').trim().toLowerCase();
     const isSuperAdmin75 = Boolean(
       isFounderRoot75
       || (isProtected && (layoutFold75.includes('quản trị tối cao') || layoutFold75.includes('quan tri toi cao')))
     );
-    const isGen75 = !isSuperAdmin75 && Boolean(
+    const isGen75 = !isSuperAdmin75 && !isPhuongLinhAdosEmail && !isPhuongLinhAgmEmail && Boolean(
       p75.canCreateReceiptVoucher === true
       || p75.canCreatePaymentVoucher === true
       || p75.canReconcileBank === true
       || p75.canManageSupplierFundDeposit === true
     );
-    const isTax75 = !isSuperAdmin75 && !isGen75 && Boolean(
+    const isTax75 = !isSuperAdmin75 && !isPhuongLinhAdosEmail && !isPhuongLinhAgmEmail && !isGen75 && Boolean(
       p75.canManageVatInvoice === true && p75.canCreateEditOrder !== true
     );
-    // Thẻ 31 M07: Keep accountant_payment role for NV007 even when canCreateEditOrder === true (G+AL=TRUE)
-    const isPay75 = !isSuperAdmin75 && !isGen75 && !isTax75 && Boolean(
-      p75.canManagePaymentUnc === true
+    // v6.11.65 (Item #13): agm.timestravel@gmail.com (or agm.*) is ALWAYS accountant_payment;
+    // ados@timestravel.vn is NEVER accountant_payment (always sales own-only).
+    const isPay75 = !isSuperAdmin75 && !isGen75 && !isTax75 && !isPhuongLinhAdosEmail && Boolean(
+      isPhuongLinhAgmEmail || p75.canManagePaymentUnc === true
     );
     const isProd75 = Boolean(
       p75.canCreateEditSupplier === true
@@ -944,21 +969,25 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       || p75.canWriteEditTour === true
       || p75.canManageCommitCatalog === true
     );
-    const isOp75 = Boolean(p75.canApproveCtvAssignSales === true || p75.canReceiveCtvRequestsCskh === true);
-    const isCeo75 = !isSuperAdmin75 && Boolean(
+    const isOp75 = !isPhuongLinhAdosEmail && !isPay75 && Boolean(p75.canApproveCtvAssignSales === true || p75.canReceiveCtvRequestsCskh === true);
+    const isCeo75 = !isSuperAdmin75 && !isPhuongLinhAdosEmail && !isPay75 && Boolean(
       isCeo
       || staffIdUpper === CEO_STAFF_ID
       || email === CEO_EMAIL
       || String(rec.title || '').trim().toLowerCase() === 'ceo'
     );
-    const isMgr75 = Boolean(isSuperAdmin75 || (!isCeo75 && (scope75 === 'all' || scope75 === 'branch')));
+    const isMgr75 = !isPhuongLinhAdosEmail && !isPay75 && Boolean(isSuperAdmin75 || (!isCeo75 && (scope75 === 'all' || scope75 === 'branch')));
     const isAcc75 = Boolean(isGen75 || isTax75 || isPay75);
     const accSub75 = isTax75 ? 'accountant_tax' : (isPay75 ? 'accountant_payment' : (isGen75 ? 'accountant_general' : ''));
+    const resolvedRole75 = isPhuongLinhAdosEmail
+      ? 'sales'
+      : (isPhuongLinhAgmEmail ? 'accountant_payment' : actor.staffRole);
 
     actor = {
       ...actor,
       rbacSource: rec.rbacSource,
       staffId: staffIdUpper || String(rec.staffId || '').toUpperCase(),
+      staffRole: resolvedRole75,
       stableKey: String(rec.stableKey || staffIdUpper || ''),
       title: sanitizeOpsText(rec.title || '', 120),
       department: sanitizeOpsText(rec.department || '', 80),
@@ -980,7 +1009,10 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       isManager: isMgr75,
       isProduct: isProd75,
       isOperator: isOp75,
-      canViewAllBranches: scope75 === 'all',
+      canViewAllBranches: !isPhuongLinhAdosEmail && !isPay75 && scope75 === 'all',
+      canViewAllOrders: !isPhuongLinhAdosEmail && !isPay75 && Boolean(
+        isSuperAdmin75 || isGen75 || isTax75 || isCeo75 || scope75 === 'all'
+      ),
       canCreateEditOrder: p75.canCreateEditOrder === true,
       canSendSupplierEmail: p75.canSendSupplierEmail === true,
       preferredSenderMailbox: String(rec?.preferredSenderMailbox || actor.preferredSenderMailbox || '').trim().toLowerCase(),
@@ -1036,9 +1068,9 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
         || p75.canClassifyCashflow === true
         || p75.col_BZ === true
       ),
-      canManagePaymentUnc: p75.canManagePaymentUnc === true,
-      canExecutePayment: p75.canManagePaymentUnc === true,
-      canDisbursePayment: p75.canManagePaymentUnc === true,
+      canManagePaymentUnc: !isPhuongLinhAdosEmail && (isPhuongLinhAgmEmail || p75.canManagePaymentUnc === true),
+      canExecutePayment: !isPhuongLinhAdosEmail && (isPhuongLinhAgmEmail || p75.canManagePaymentUnc === true),
+      canDisbursePayment: !isPhuongLinhAdosEmail && (isPhuongLinhAgmEmail || p75.canManagePaymentUnc === true),
       canManageSupplierVouchers: p75.canManageSupplierVouchers === true,
       canManageSupplierCreditOffset: p75.canManageSupplierCreditOffset === true,
       canUsePersonalCrm: p75.canUsePersonalCrm === true,
@@ -1214,7 +1246,54 @@ export function resolveScopedRecordBranchCode(record, opts = {}) {
 export function canActorViewScopedRecord(actor, record, opts = {}) {
   if (!actor || !record) return false;
   if (opts.allowDeleted !== true && (record.isDeleted === true || record.status === 'deleted')) return false;
-  if (actor.isSuperAdmin || actor.isAccountant || actor.canViewAllBranches || actor.isOperator) return true;
+
+  const actorEmail = String(actor.email || '').trim().toLowerCase();
+  const actorRole = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const actorSubrole = String(actor.accountingSubrole || '').trim().toLowerCase();
+  const isAdosEmail = actorEmail === 'ados@timestravel.vn';
+  const isPaymentOnlyActor = Boolean(
+    actor.isSuperAdmin !== true
+    && actor.isGeneralAccountant !== true
+    && actor.isTaxAccountant !== true
+    && (
+      actor.isPaymentAccountant === true
+      || actorRole === 'accountant_payment'
+      || actorSubrole === 'accountant_payment'
+      || actorEmail === 'agm.timestravel@gmail.com'
+      || actorEmail.startsWith('agm.')
+    )
+  );
+
+  // v6.11.65 (Item #13): Hard own-only isolation for ados@timestravel.vn across all scoped reads
+  if (isAdosEmail && actor.isSuperAdmin !== true) {
+    const ownerEmail = String(record.salesEmail || record.ownerEmail || record.createdByEmail || '').trim().toLowerCase();
+    const actorUid = String(actor.uid || '').trim();
+    const ownerUid = String(record.salesUid || record.ownerUid || record.createdByUid || '').trim();
+    if (ownerEmail && ownerEmail === actorEmail) return true;
+    if (actorUid && ownerUid && actorUid === ownerUid) return true;
+    return false;
+  }
+
+  // v6.11.65 (Item #13): NEVER let blanket actor.isAccountant expose all Sales' orders to isPaymentAccountant!
+  // Payment Accountant only sees authorized payment vouchers/disbursements or records explicitly assigned/owned.
+  if (isPaymentOnlyActor) {
+    if (opts.paymentOpsScope === true || opts.recordType === 'payment_voucher' || opts.recordType === 'disbursement_proposal') {
+      return true;
+    }
+    const assignedEmail = String(record.paymentAssigneeEmail || record.assignedPaymentEmail || '').trim().toLowerCase();
+    if (actorEmail && assignedEmail && assignedEmail === actorEmail) return true;
+    const ownerEmail = String(record.salesEmail || record.ownerEmail || record.createdByEmail || '').trim().toLowerCase();
+    return Boolean(actorEmail && ownerEmail && ownerEmail === actorEmail);
+  }
+
+  const canBroadAccountantView = Boolean(
+    actor.isGeneralAccountant === true
+    || actor.isTaxAccountant === true
+    || (actor.isAccountant === true && actor.isPaymentAccountant !== true && actor.canViewAllOrders !== false)
+  );
+  if (actor.isSuperAdmin || canBroadAccountantView || (actor.canViewAllBranches && actor.canViewAllOrders !== false) || actor.isOperator) {
+    return true;
+  }
   if (actor.isManager) {
     const actorBranch = formatCanonicalBranchCode(actor.branchCode || actor.branch || '');
     const recordBranch = resolveScopedRecordBranchCode(record, opts);
@@ -1222,7 +1301,6 @@ export function canActorViewScopedRecord(actor, record, opts = {}) {
     if (!actorBranch || !recordBranch) return false;
     return recordBranch === actorBranch;
   }
-  const actorEmail = String(actor.email || '').trim().toLowerCase();
   if (!actorEmail) return false;
   const ownerEmail = String(record.salesEmail || record.ownerEmail || record.createdByEmail || '').trim().toLowerCase();
   return Boolean(ownerEmail && ownerEmail === actorEmail);
@@ -1453,10 +1531,18 @@ export async function acquireOpsLeaseLockInTx(tx, env, lockKey, ownerEmail = '',
 export function canActorEditOrder(actor, order) {
   if (!actor || !order || isPilotPersonaReadOnly(actor)) return false;
   if (order.isDeleted === true || order.status === 'deleted') return false;
-  if (actor.isSuperAdmin || actor.isAccountant) return true;
+  const actorEmail = String(actor.email || '').trim().toLowerCase();
+  if (actorEmail === 'ados@timestravel.vn' && actor.isSuperAdmin !== true) {
+    if (order.isLocked === true) return false;
+    return String(order.salesEmail || '').toLowerCase() === actorEmail;
+  }
+  if (actor.isSuperAdmin || actor.isGeneralAccountant || (actor.isAccountant && !actor.isPaymentAccountant && !actor.isTaxAccountant)) return true;
   if (order.isLocked === true) return false;
-  if (actor.isManager || actor.canViewAllBranches) return true;
-  return String(order.salesEmail || '').toLowerCase() === String(actor.email || '').toLowerCase();
+  if (actor.isPaymentAccountant || actor.isTaxAccountant) {
+    return String(order.salesEmail || '').toLowerCase() === actorEmail;
+  }
+  if (actor.isManager || (actor.canViewAllBranches && actor.canViewAllOrders !== false)) return true;
+  return String(order.salesEmail || '').toLowerCase() === actorEmail;
 }
 
 export function canActorDeleteOrder(actor) {

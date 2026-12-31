@@ -1550,7 +1550,7 @@ export function encodeOrderIndexEntry(order = {}) {
     st: STATUS_SHORT_MAP[rawSt] || rawSt,
     g: sanitizeOpsText(order.guestRepName || '', 30),
     s: String(order.salesEmail || '').toLowerCase().slice(0, 32),
-    sn: sanitizeOpsText(order.salesName || '', 24),
+    sn: sanitizeOpsText(order.salesName || '', 36),
     br: sanitizeOpsText(canonBranch || order.branch || '', 12),
     svc: sanitizeOpsText(order.primaryServiceName || '', 32),
     ic: Math.max(0, Number(order.itemCount) || 0),
@@ -1648,12 +1648,13 @@ export function encodeOrderIndexEntry(order = {}) {
   }
 
   // Hard UTF-8 <= 335B cap guard (trims non-key display text gracefully on worst-case multi-byte Vietnamese)
+  // v6.11.65 (Item #10b): keep entry.sn up to 36 chars so full Vietnamese sales names (e.g. "Nguyễn Thị Ngọc") are never truncated.
   let serialized = JSON.stringify(entry);
   if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
     entry.svc = sanitizeOpsText(entry.svc || '', 18);
     entry.g = sanitizeOpsText(entry.g || '', 18);
     if (entry.ctv) entry.ctv = sanitizeOpsText(entry.ctv, 10);
-    entry.sn = sanitizeOpsText(entry.sn || '', 14);
+    entry.sn = sanitizeOpsText(entry.sn || '', 36);
     serialized = JSON.stringify(entry);
   }
   if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
@@ -3238,7 +3239,7 @@ export function buildCtvAccountLockDocId(dataEnv = 'pilot', uid = '') {
  * - 3 Accountant subroles (NV005, NV006, NV007), Product, IT, CTV, Departed/Inactive staff -> 403 CRM_FORBIDDEN
  * - On Live: blocked (403 CRM_LIVE_DISABLED_AWAITING_FOUNDER_SIGNOFF) unless crmEnabledLive === true!
  */
-export function canActorAccessCrm(actor, { dataEnv = 'pilot', crmEnabledLive = false } = {}) {
+export function canActorAccessCrm(actor, { dataEnv = 'pilot', crmEnabledLive = false, action = '' } = {}) {
   if (!actor || typeof actor !== 'object') {
     return { allowed: false, scope: 'none', status: 401, error: 'AUTH_REQUIRED', canExportReport: false, canLockCtv: false };
   }
@@ -3349,6 +3350,38 @@ export function canActorAccessCrm(actor, { dataEnv = 'pilot', crmEnabledLive = f
     };
   }
 
+  // v6.11.65 (Item #14): Any active staff with canCreateEditOrder === true (even if BO is OFF
+  // or holding secondary isProduct/media flags) may search/create their OWN customers when creating orders.
+  // Strictly NEVER opens crm_list or company-wide CRM!
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const actionNorm = String(action || '').trim().toLowerCase();
+  const isOrderQuickCustomerAction = actionNorm === 'search' || actionNorm === 'create';
+  const hasOrderCreateEditPerm = Boolean(
+    actor.canCreateEditOrder === true
+    || (actor.canCreateEditOrder !== false && perms.canCreateEditOrder === true)
+  );
+  const isNonStaffExternal = Boolean(
+    actor.isCtv === true
+    || ['ctv', 'guest', 'quick_code', 'access_code'].includes(role)
+    || String(actor.pilotPersonaActive || '').trim().toLowerCase() === 'ctv'
+  );
+  if (isOrderQuickCustomerAction && hasOrderCreateEditPerm && !isNonStaffExternal) {
+    return {
+      allowed: true,
+      scope: 'self',
+      status: 200,
+      error: '',
+      readOnly: actor.isPersonaReadOnly === true,
+      crmPermissionTier: 'ORDER_CUSTOMER_SELF_ONLY',
+      canManageMasterCrm: false,
+      canExportReport: false,
+      canLockCtv: false,
+      canManageMergeQueue: false,
+      canListCrm: false,
+      orderCustomerSelfOnly: true
+    };
+  }
+
   // If explicit 75-col CRM flags are present and ALL of BO/BP/BW are FALSE -> strict deny (e.g. CEO, KTTT, Tax, Hà Nhân)
   if (hasExplicit75CrmFlags && !explicitBO && !explicitBP && !explicitBW) {
     return {
@@ -3364,7 +3397,6 @@ export function canActorAccessCrm(actor, { dataEnv = 'pilot', crmEnabledLive = f
   }
 
   // Hard block 3 Accountant subroles (NV005, NV006, NV007), Product, IT, CTV
-  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   const staffId = String(actor.staffId || '').trim().toUpperCase();
   const subrole = String(actor.accountingSubrole || '').trim().toLowerCase();
   const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();

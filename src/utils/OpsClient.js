@@ -1842,10 +1842,20 @@ export class OpsClient {
   }
   submitDisbursementProposal(payload = {}) {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
-    const clientRequestId = p.clientRequestId || `dncsub_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const explicitReqId = String(p.clientRequestId || '').trim();
+    const clientRequestId = explicitReqId || `dncsub_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
     return this._request('/api/ops-vouchers', {
       method: 'POST',
       body: { action: 'submit_disbursement_proposal', ...p, clientRequestId }
+    });
+  }
+  togglePcUncSent(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const explicitReqId = String(p.clientRequestId || '').trim();
+    const clientRequestId = explicitReqId || `pcunc_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-vouchers', {
+      method: 'POST',
+      body: { action: 'toggle_pc_unc_sent', ...p, clientRequestId }
     });
   }
   returnDisbursementProposal(payload = {}) {
@@ -2274,6 +2284,15 @@ export class OpsClient {
     return this._request('/api/ops-invoices', {
       method: 'POST',
       body: { action: 'get_order_vat_summary', orderCode: String(orderCodeOrPayload || '').trim(), ...p }
+    });
+  }
+
+  // v6.11.65 (Wave 0): Unified Summary Report (7 groups I..VII x 5 unit columns)
+  getUnifiedSummaryReport(params = {}) {
+    const p = params && typeof params === 'object' ? { ...params } : {};
+    return this._request('/api/ops-reports', {
+      method: 'GET',
+      query: { action: 'unified_summary_report', ...p }
     });
   }
 }

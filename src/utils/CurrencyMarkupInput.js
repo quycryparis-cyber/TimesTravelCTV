@@ -141,6 +141,7 @@ export function bindVndMoneyInput(inputEl, {
 
   let lastValidValue = null;
   let hasError = false;
+  let suppressNextInternalInput = false;
 
   const setErrState = (msg) => {
     hasError = Boolean(msg);
@@ -186,6 +187,10 @@ export function bindVndMoneyInput(inputEl, {
   };
 
   const handleInput = () => {
+    if (suppressNextInternalInput) {
+      suppressNextInternalInput = false;
+      return lastValidValue;
+    }
     const raw = String(inputEl.value ?? '');
     const trimmed = raw.trim();
     if (!trimmed) {
@@ -277,7 +282,17 @@ export function bindVndMoneyInput(inputEl, {
     inputEl.value = parsed.isEmpty ? '' : formatVndNumberDots(parsed.value);
     setErrState('');
     if (typeof onValidChange === 'function') onValidChange(parsed.value, { isEmpty: parsed.isEmpty });
-    if (typeof inputEl.oninput === 'function' && !attachInputListener) {
+    if (typeof inputEl.dispatchEvent === 'function') {
+      const EventCtor = inputEl.ownerDocument?.defaultView?.Event || globalThis.Event;
+      if (typeof EventCtor === 'function') {
+        if (attachInputListener || useOnInputProp) suppressNextInternalInput = true;
+        try {
+          inputEl.dispatchEvent(new EventCtor('input', { bubbles: true }));
+        } finally {
+          suppressNextInternalInput = false;
+        }
+      }
+    } else if (typeof inputEl.oninput === 'function' && !attachInputListener) {
       inputEl.oninput(ev);
     }
   };

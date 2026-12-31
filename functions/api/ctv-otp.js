@@ -48,7 +48,7 @@ export const DEFAULT_ACTIVE_STAFF_CODES = Object.freeze({
   SALES06: Object.freeze({ code: 'SALES06', staffId: 'NV004', email: 'sales06@timestravel.vn', name: 'Phùng Đức Toàn', role: 'Sales Executive' }),
   DIEUHAN: Object.freeze({ code: 'DIEUHAN', legacyCode: 'DIEUHANH', staffId: 'NV005', email: 'dieuhanh.timestravel@gmail.com', name: 'Nguyễn Thị Lan Anh', role: 'Accountant' }),
   TIMESTR: Object.freeze({ code: 'TIMESTR', legacyCode: 'TIMESTRA', staffId: 'NV006', email: 'timestravelvietnam@gmail.com', name: 'Đỗ Thị Bích Thơm', role: 'Accountant' }),
-  PLINHAD: Object.freeze({ code: 'PLINHAD', legacyCode: 'ADOS', staffId: 'NV007', email: 'ados@timestravel.vn', name: 'Nguyễn Thị Phương Linh', role: 'AGM' }),
+  PLINHAD: Object.freeze({ code: 'PLINHAD', legacyCode: 'ADOS', staffId: '', email: 'ados@timestravel.vn', name: 'Nguyễn Thị Phương Linh', role: 'Sales' }),
   SALES08: Object.freeze({ code: 'SALES08', staffId: 'NV008', email: 'sales08@timestravel.vn', name: 'Nguyễn Thị Hồng Hoa (Ngọc Hoa)', role: 'Sales Executive & Ticketing' }),
   NGOCBIC: Object.freeze({ code: 'NGOCBIC', legacyCode: 'OP', staffId: 'NV009', email: 'op@timestravel.vn', name: 'Nguyễn Thị Ngọc Bích', role: 'OP' }),
   SALES17: Object.freeze({ code: 'SALES17', staffId: 'NV010', email: 'sales17@timestravel.vn', name: 'Đỗ Khánh Huyền', role: 'Sales Executive' }),
