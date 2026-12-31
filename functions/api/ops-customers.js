@@ -5559,11 +5559,18 @@ export async function onRequestPost(context) {
       : (body?.dataEnv === 'live' ? 'live' : 'pilot');
 
     // Enrich actor with active/departed/status from portal_admins so departed staff are always caught by canActorAccessCrm
+    const isAdosSelf = String(auth.actor.email || '').trim().toLowerCase() === 'ados@timestravel.vn'
+      && !auth.actor.pilotPersonaActive;
     let crmActor = auth.actor;
     if (!auth.actor.isSuperAdmin && !auth.actor.pilotPersonaActive && auth.actor.email) {
-      const adminSnap = await fsGetDoc(env, auth.saToken, 'portal_admins', auth.actor.email, fetcher).catch(() => null);
+      const adminSnap = await fsGetDoc(
+        env,
+        auth.saToken,
+        'portal_admins',
+        String(auth.actor.email || '').trim().toLowerCase(),
+        fetcher
+      ).catch(() => null);
       if (adminSnap?.data) {
-        const isAdosSelf = String(auth.actor.email || '').trim().toLowerCase() === 'ados@timestravel.vn';
         const mergedPerms = {
           ...(auth.actor.permissions || {}),
           ...(adminSnap.data.permissions && typeof adminSnap.data.permissions === 'object' ? adminSnap.data.permissions : {})
@@ -5574,6 +5581,16 @@ export async function onRequestPost(context) {
           delete mergedPerms.payment_only;
           delete mergedPerms.canManagePaymentUnc;
         }
+        const resolvedCanCreateEditOrder = isAdosSelf
+          ? true
+          : (
+            auth.actor.canCreateEditOrder === true
+            || adminSnap.data.canCreateEditOrder === true
+            || mergedPerms.canCreateEditOrder === true
+            || mergedPerms.col_G === true
+              ? true
+              : (adminSnap.data.canCreateEditOrder !== undefined ? adminSnap.data.canCreateEditOrder : auth.actor.canCreateEditOrder)
+          );
         crmActor = {
           ...auth.actor,
           active: adminSnap.data.active,
@@ -5587,16 +5604,33 @@ export async function onRequestPost(context) {
           ...(adminSnap.data.canUsePersonalCrm !== undefined ? { canUsePersonalCrm: adminSnap.data.canUsePersonalCrm } : {}),
           ...(adminSnap.data.canReadCompanyCrm !== undefined ? { canReadCompanyCrm: adminSnap.data.canReadCompanyCrm } : {}),
           ...(adminSnap.data.canManageMasterCrm !== undefined ? { canManageMasterCrm: adminSnap.data.canManageMasterCrm } : {}),
-          ...(isAdosSelf
-            ? { canCreateEditOrder: true }
-            : (adminSnap.data.canCreateEditOrder !== undefined ? { canCreateEditOrder: adminSnap.data.canCreateEditOrder } : {}))
+          ...(resolvedCanCreateEditOrder !== undefined ? { canCreateEditOrder: resolvedCanCreateEditOrder } : {})
         };
       }
     }
+    if (isAdosSelf) {
+      const adosPerms = { ...(crmActor.permissions && typeof crmActor.permissions === 'object' ? crmActor.permissions : {}) };
+      delete adosPerms.col_BL;
+      delete adosPerms.ops_payment_only;
+      delete adosPerms.payment_only;
+      delete adosPerms.canManagePaymentUnc;
+      crmActor = {
+        ...crmActor,
+        staffRole: 'sales',
+        accountingSubrole: '',
+        isSales: true,
+        isPaymentAccountant: false,
+        isAccountant: false,
+        dataScope: 'own',
+        canCreateEditOrder: true,
+        canManagePaymentUnc: false,
+        permissions: adosPerms
+      };
+    }
 
-    // v6.11.65 (Item #14) & v6.11.68: On Live while crmEnabledLive !== true, allow ONLY order-flow quick customer
+    // v6.11.65 (Item #14), v6.11.68 & v6.11.70: On Live while crmEnabledLive !== true, allow ONLY order-flow quick customer
     // search/create (action === 'search' || action === 'create') in strict scope='self' for ANY active order-capable
-    // staff (canCreateEditOrder, ops_orders, sales, ados@timestravel.vn, managers/founders).
+    // staff (canCreateEditOrder, ops_orders, col_G, sales, ados@timestravel.vn, managers/founders).
     // NEVER opens crm_list or company-wide CRM on Live!
     const isOrderQuickCustomerAction = action === 'search' || action === 'create';
     const actorPerms = (crmActor.permissions && typeof crmActor.permissions === 'object') ? crmActor.permissions : {};
@@ -5609,8 +5643,10 @@ export async function onRequestPost(context) {
       || crmActor.isFounderViewer === true
       || (crmActor.canCreateEditOrder !== false && (
         actorPerms.canCreateEditOrder === true
+        || actorPerms.col_G === true
         || actorPerms.ops_orders === true
-        || roleLowerLive === 'sales'
+        || crmActor.isSales === true
+        || ['sales', 'ops_sales', 'sale'].includes(roleLowerLive)
         || crmActor.isManager === true
         || crmActor.isCeo === true
         || crmActor.isOperator === true
@@ -5655,6 +5691,7 @@ export async function onRequestPost(context) {
       if (roBlock) return crmJson(await roBlock.json(), roBlock.status, corsHeaders);
     }
 
+    const crmAccessAction = action === 'create_crm_customer' ? 'create' : action;
     const crmAccess = allowOrderFlowSelfOnLive
       ? {
         allowed: true,
@@ -5670,7 +5707,7 @@ export async function onRequestPost(context) {
         canListCrm: false,
         orderCustomerSelfOnly: true
       }
-      : canActorAccessCrm(crmActor, { dataEnv, crmEnabledLive: config.crmEnabledLive, action });
+      : canActorAccessCrm(crmActor, { dataEnv, crmEnabledLive: config.crmEnabledLive, action: crmAccessAction });
     if (!crmAccess.allowed) {
       return crmJson(
         { ok: false, error: crmAccess.error, message: crmAccess.message },

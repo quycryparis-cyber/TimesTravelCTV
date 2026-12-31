@@ -2911,11 +2911,48 @@
     display: none !important;
   }
 
+  .tt-ops-ls-wrap.tt-ol-root .tt-ol-top-shell:has(.tt-ol-filter-panel.is-v2:not([hidden])) {
+    position: relative;
+    z-index: 99950;
+  }
+
   .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 {
-    padding: 14px 14px 16px;
+    padding: 14px 14px 12px;
     max-width: 100%;
     box-sizing: border-box;
     overflow-x: hidden;
+  }
+
+  .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2:not([hidden]) {
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    top: auto;
+    max-height: calc(100dvh - 80px);
+    overflow-y: auto;
+    z-index: 99950;
+    margin: 0;
+    border-radius: 18px;
+    box-shadow: 0 20px 60px rgba(15, 23, 42, 0.34), 0 0 0 100vmax rgba(15, 23, 42, 0.36);
+  }
+
+  .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-filter-actions {
+    position: sticky;
+    bottom: -12px;
+    background: #FFFFFF;
+    padding: 10px 0 4px;
+    margin-top: 8px;
+    z-index: 2;
+    gap: 6px;
+  }
+
+  .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-filter-cancel-btn {
+    padding: 0 14px;
+  }
+
+  .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-filter-apply-btn {
+    padding: 0 18px;
   }
 
   .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-filter-grid-v2 {

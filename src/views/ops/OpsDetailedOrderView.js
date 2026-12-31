@@ -238,6 +238,7 @@ export function openOrderCreateCustomerModal({
 
   const backdrop = doc.createElement('div');
   backdrop.className = 'ops-cm-backdrop';
+  backdrop.style.zIndex = '99960';
   backdrop.setAttribute('data-create-customer-modal', 'true');
   backdrop.setAttribute('role', 'dialog');
   backdrop.setAttribute('aria-modal', 'true');
@@ -665,7 +666,11 @@ export function openOrderCreateCustomerModal({
 
     const extractExistingMatches = (sourceObj) => {
       if (!sourceObj || typeof sourceObj !== 'object') return [];
-      const payload = sourceObj.payload && typeof sourceObj.payload === 'object' ? sourceObj.payload : sourceObj;
+      const payload = (sourceObj.payload && typeof sourceObj.payload === 'object')
+        ? sourceObj.payload
+        : ((sourceObj.data && typeof sourceObj.data === 'object')
+          ? sourceObj.data
+          : ((sourceObj.body && typeof sourceObj.body === 'object') ? sourceObj.body : sourceObj));
       if (Array.isArray(payload.existingCustomers) && payload.existingCustomers.length) return payload.existingCustomers;
       if (Array.isArray(sourceObj.existingCustomers) && sourceObj.existingCustomers.length) return sourceObj.existingCustomers;
       if (Array.isArray(payload.matches) && payload.matches.length) return payload.matches;
@@ -3496,7 +3501,8 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         aliasName: rName,
         defaultGuestRepName: rName,
         phone: rPhone,
-        email: rEmail
+        email: rEmail,
+        customerSource: normalizeStrictOrderCustomerSourceKey(state.customerSource) || 'company'
       });
       if (destroyed) return;
       const created = res?.customer || res?.data || res || {};
@@ -3672,7 +3678,8 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         defaultGuestRepName: pName,
         ctvName: pName,
         phone: pPhone,
-        email: pEmail
+        email: pEmail,
+        customerSource: normalizeStrictOrderCustomerSourceKey(state.customerSource) || 'company'
       });
       if (destroyed) return;
       const created = res?.customer || res?.data || res || {};

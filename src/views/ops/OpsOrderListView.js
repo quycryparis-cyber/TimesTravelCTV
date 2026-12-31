@@ -2011,8 +2011,35 @@ function normalizeOrderRow(raw = {}) {
     openEditRequestCount: Math.max(0, Number(raw.openEditRequestCount ?? raw.needFixCount) || 0),
     hasPendingRefund: raw.hasPendingRefund === true,
     totalRooms: Math.max(0, Number(raw.totalRooms) || 0),
-    primarySupplierCodeRef: String(raw.primarySupplierCodeRef || raw.supplierCodeRef || '').trim(),
-    supplierCodeRef: String(raw.supplierCodeRef || raw.primarySupplierCodeRef || '').trim(),
+    ...(() => {
+      const collectedCodes = normalizeSupplierCodesList([
+        ...(Array.isArray(raw.supplierCodes) ? raw.supplierCodes : []),
+        raw.primarySupplierCodeRef,
+        raw.supplierCodeRef,
+        ...itemsArr.flatMap((it) => [
+          ...(Array.isArray(it?.supplierCodes) ? it.supplierCodes : []),
+          it?.supplierCodeRef,
+          it?.primarySupplierCodeRef
+        ]),
+        ...(Array.isArray(raw.supplierCodeSummaries)
+          ? raw.supplierCodeSummaries.flatMap((s) => [
+            ...(Array.isArray(s?.supplierCodes) ? s.supplierCodes : []),
+            s?.supplierCodeRef
+          ])
+          : [])
+      ]);
+      const resolvedPrimaryCode = String(
+        raw.primarySupplierCodeRef
+        || raw.supplierCodeRef
+        || formatSupplierCodesDisplay(collectedCodes)
+        || ''
+      ).trim();
+      return {
+        primarySupplierCodeRef: resolvedPrimaryCode,
+        supplierCodeRef: String(raw.supplierCodeRef || resolvedPrimaryCode || '').trim(),
+        supplierCodes: collectedCodes
+      };
+    })(),
     supplierCodeStatus: String(raw.supplierCodeStatus || '').trim().toLowerCase(),
     missingCodeCount: Math.max(0, Number(raw.missingCodeCount ?? raw.pendingCodeCount) || 0),
     totalReceivable,
@@ -2606,6 +2633,8 @@ function resolveOrderListAccountingSubrole(actor = {}) {
   if (persona === 'accountant') return 'accountant_general';
   if (persona === 'founder' || persona === 'manager' || persona === 'sales') return '';
   if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return '';
+  const emailLower = String(actor.email || '').trim().toLowerCase();
+  if (!persona && emailLower === 'ados@timestravel.vn') return '';
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
   if (isTaxAccountantActorUi(actor)) {
@@ -7345,11 +7374,116 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       const emailMod = typeof ctx?.loadEmailPreviewModule === 'function'
         ? await ctx.loadEmailPreviewModule()
         : await import('./OpsEmailPreviewView.js');
+
+      let hydratedOrder = order && typeof order === 'object' ? { ...order } : {};
+      let rawItems = Array.isArray(hydratedOrder.items) ? hydratedOrder.items : [];
+      const orderCodeClean = String(hydratedOrder.orderCode || '').trim().toUpperCase();
+
+      if (orderCodeClean && typeof ctx?.client?.getOrderDetail === 'function') {
+        const det = await ctx.client.getOrderDetail(orderCodeClean).catch(() => null);
+        if (destroyed) return;
+        if (det?.order && typeof det.order === 'object') {
+          hydratedOrder = { ...hydratedOrder, ...det.order };
+        }
+        if (Array.isArray(det?.items) && det.items.length > 0) {
+          rawItems = det.items;
+        } else if (Array.isArray(det?.order?.items) && det.order.items.length > 0) {
+          rawItems = det.order.items;
+        }
+      }
+
+      const validRawItems = rawItems.filter((it) => it && typeof it === 'object');
+      const nonCancelledItems = validRawItems.filter(
+        (it) => String(it.itemStatus || it.status || '').trim().toLowerCase() !== 'cancelled'
+      );
+      const baseItems = nonCancelledItems.length > 0 ? nonCancelledItems : validRawItems;
+
+      const mergedCodes = normalizeSupplierCodesList([
+        ...(Array.isArray(hydratedOrder.supplierCodes) ? hydratedOrder.supplierCodes : []),
+        hydratedOrder.supplierCodeRef,
+        hydratedOrder.primarySupplierCodeRef,
+        ...baseItems.flatMap((it) => [
+          ...(Array.isArray(it?.supplierCodes) ? it.supplierCodes : []),
+          it?.supplierCodeRef,
+          it?.primarySupplierCodeRef
+        ]),
+        ...(Array.isArray(hydratedOrder.supplierCodeSummaries)
+          ? hydratedOrder.supplierCodeSummaries.flatMap((s) => [
+            ...(Array.isArray(s?.supplierCodes) ? s.supplierCodes : []),
+            s?.supplierCodeRef
+          ])
+          : [])
+      ]);
+
+      const firstItemCodeRef = String(
+        baseItems.find((it) => String(it?.supplierCodeRef || it?.primarySupplierCodeRef || '').trim())?.supplierCodeRef
+        || baseItems.find((it) => String(it?.primarySupplierCodeRef || '').trim())?.primarySupplierCodeRef
+        || ''
+      ).trim();
+
+      const resolvedCodeRef = String(
+        hydratedOrder.supplierCodeRef
+        || hydratedOrder.primarySupplierCodeRef
+        || firstItemCodeRef
+        || formatSupplierCodesDisplay(mergedCodes)
+        || ''
+      ).trim();
+
+      const hydratedItems = baseItems.map((it) => {
+        const itCodes = normalizeSupplierCodesList([
+          ...(Array.isArray(it.supplierCodes) ? it.supplierCodes : []),
+          it.supplierCodeRef,
+          it.primarySupplierCodeRef,
+          ...(baseItems.length === 1 && !String(it.supplierCodeRef || '').trim() ? mergedCodes : [])
+        ]);
+        const itCodeRef = String(
+          it.supplierCodeRef
+          || it.primarySupplierCodeRef
+          || formatSupplierCodesDisplay(itCodes)
+          || (baseItems.length === 1 ? resolvedCodeRef : '')
+          || ''
+        ).trim();
+        return {
+          ...it,
+          ...(itCodeRef ? { supplierCodeRef: itCodeRef } : {}),
+          ...(itCodes.length ? { supplierCodes: itCodes } : {})
+        };
+      });
+
+      hydratedOrder = {
+        ...hydratedOrder,
+        orderCode: orderCodeClean || String(hydratedOrder.orderCode || '').trim().toUpperCase(),
+        supplierCodeRef: resolvedCodeRef,
+        primarySupplierCodeRef: resolvedCodeRef,
+        supplierCodes: mergedCodes,
+        ...(hydratedItems.length ? { items: hydratedItems } : {})
+      };
+
+      const primaryItem = hydratedItems.find(
+        (it) => Boolean(String(it?.supplierCodeRef || '').trim() || (Array.isArray(it?.supplierCodes) && it.supplierCodes.length > 0))
+      ) || hydratedItems[0] || null;
+      const primaryItemId = String(primaryItem?.itemId || primaryItem?.id || '').trim();
+      const hasSupplierCode = Boolean(resolvedCodeRef || mergedCodes.length > 0);
+
       if (kind === 'supplier-reply') {
         if (typeof emailMod?.openSupplierReplyModal === 'function') {
+          const fallbackCodeItem = !primaryItem && hasSupplierCode
+            ? {
+              supplierName: String(hydratedOrder.primaryServiceName || hydratedOrder.orderName || '').trim(),
+              supplierCodeRef: resolvedCodeRef,
+              primarySupplierCodeRef: resolvedCodeRef,
+              supplierCodes: mergedCodes
+            }
+            : null;
           emailMod.openSupplierReplyModal(ctx, {
-            orderCode: order.orderCode,
-            order,
+            orderCode: hydratedOrder.orderCode,
+            order: hydratedOrder,
+            ...(hydratedItems.length ? { items: hydratedItems } : {}),
+            ...(primaryItem ? { item: primaryItem } : (fallbackCodeItem ? { item: fallbackCodeItem } : {})),
+            ...(primaryItemId ? { itemId: primaryItemId } : {}),
+            supplierCodeRef: resolvedCodeRef,
+            primarySupplierCodeRef: resolvedCodeRef,
+            supplierCodes: mergedCodes,
             onUpdated: () => refreshList()
           });
           return;
@@ -7359,10 +7493,15 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       }
       if (kind === 'customer-code') {
         if (typeof emailMod?.openCustomerEmailModal === 'function') {
-          const hasSupplierCode = Boolean(String(order.supplierCodeRef || order.primarySupplierCodeRef || '').trim());
           emailMod.openCustomerEmailModal(ctx, {
-            orderCode: order.orderCode,
-            order,
+            orderCode: hydratedOrder.orderCode,
+            order: hydratedOrder,
+            ...(hydratedItems.length ? { items: hydratedItems } : {}),
+            ...(primaryItem ? { item: primaryItem } : {}),
+            ...(primaryItemId ? { itemId: primaryItemId } : {}),
+            supplierCodeRef: resolvedCodeRef,
+            primarySupplierCodeRef: resolvedCodeRef,
+            supplierCodes: mergedCodes,
             defaultMode: hasSupplierCode ? 'confirm' : 'initial',
             onSent: () => refreshList()
           });

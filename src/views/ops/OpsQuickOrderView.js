@@ -3129,7 +3129,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         aliasName: rName,
         defaultGuestRepName: rName,
         phone: rPhone,
-        email: rEmail
+        email: rEmail,
+        customerSource: normalizeStrictOrderCustomerSourceKey(state.customerSource) || 'company'
       });
       if (destroyed) return;
       const created = res?.customer || res?.data || res || {};
@@ -3290,7 +3291,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         defaultGuestRepName: pName,
         ctvName: pName,
         phone: pPhone,
-        email: pEmail
+        email: pEmail,
+        customerSource: normalizeStrictOrderCustomerSourceKey(state.customerSource) || 'company'
       });
       if (destroyed) return;
       const created = res?.customer || res?.data || res || {};
