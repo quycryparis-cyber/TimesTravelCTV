@@ -44,6 +44,7 @@ import {
   sanitizeOpsText,
   isOrderExcludedFromReporting,
   isRecordTestData,
+  computeOrderNetAndProfit,
   computeActiveOrderMetricsForReporting,
   DASHBOARD_SMART_ROLES,
   DASHBOARD_MULTI_PERIOD_DEFAULTS,
@@ -678,6 +679,157 @@ function normalizeItemsForReporting(rawItems = []) {
   });
 }
 
+function normalizeReportItemForNet(it) {
+  if (!it || typeof it !== 'object') return it;
+  const hasRoomLines = Array.isArray(it.roomLines) && it.roomLines.length > 0;
+  const hasSurcharges = Array.isArray(it.surcharges) && it.surcharges.length > 0;
+  if (!hasRoomLines && !hasSurcharges && it.netAmount === undefined && it.unitNet === undefined && it.netStatus !== 'missing') {
+    const fallbackNet = it.itemNetTotal ?? it.lineNetTotal ?? it.totalNet ?? it.netTotal;
+    if (fallbackNet !== undefined && fallbackNet !== null && String(fallbackNet).trim() !== '' && Number.isFinite(Number(fallbackNet))) {
+      return { ...it, netAmount: Math.max(0, Math.round(Number(fallbackNet))) };
+    }
+  }
+  return it;
+}
+
+function isOrderExplicitZeroNet(order) {
+  if (!order || typeof order !== 'object') return false;
+  if (order.explicitZeroNet === true || order.zeroNetConfirmed === true || order.isFreeService === true || order.isZeroNet === true) {
+    return true;
+  }
+  const ns = String(order.netStatus || '').trim().toLowerCase();
+  return ns === 'zero_confirmed' || ns === 'explicit_zero' || ns === 'free';
+}
+
+function isSuspectStaleZeroNetOrder(order) {
+  if (!order || typeof order !== 'object') return false;
+  if (isOrderExcludedFromReporting(order)) return false;
+  if (order.isDeleted === true || order.isCancelled === true) return false;
+  const st = String(order.status || '').trim().toLowerCase();
+  if (st === 'cancelled' || st === 'canceled' || st === 'deleted') return false;
+  if (isOrderExplicitZeroNet(order)) return false;
+  const rawSale = order.totalReceivable ?? order.salePrice ?? order.totalPrice ?? order.revenueVnd;
+  const sale = Number(rawSale);
+  if (!Number.isFinite(sale) || sale <= 0) return false;
+  const rawNet = order.totalNet ?? order.totalPayable ?? order.netPrice;
+  const net = (rawNet === null || rawNet === undefined || String(rawNet).trim() === '') ? NaN : Number(rawNet);
+  return !Number.isFinite(net) || net <= 0;
+}
+
+export function reconcileReportOrderFromItems(order, rawItems = null) {
+  if (!order || typeof order !== 'object') return order;
+  const items = Array.isArray(rawItems) && rawItems.length > 0
+    ? rawItems
+    : (Array.isArray(order.items) && order.items.length > 0 ? order.items : []);
+  if (items.length === 0) return order;
+  const normItems = items.map(normalizeReportItemForNet);
+  const fin = computeOrderNetAndProfit(order, normItems);
+  const activeItems = fin.computedItems.filter((it) => it && it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED);
+  const codedItem = activeItems.find((it) => String(it.supplierCodeRef || '').trim());
+  const reconciledCode = codedItem
+    ? String(codedItem.supplierCodeRef || '').trim()
+    : String(order.primarySupplierCodeRef || '').trim();
+  const hasValidSale = hasValidSellPrice(order);
+  const resolvedProfit = (!hasValidSale || !fin.hasCompleteNet) ? null : fin.orderProfit;
+  return {
+    ...order,
+    items: normItems,
+    totalNet: fin.totalNet,
+    totalPayable: fin.totalPayable,
+    hasCompleteNet: fin.hasCompleteNet,
+    netMissingCount: fin.netMissingCount,
+    orderProfit: resolvedProfit,
+    ...(reconciledCode && !String(order.primarySupplierCodeRef || '').trim()
+      ? { primarySupplierCodeRef: reconciledCode }
+      : {})
+  };
+}
+
+async function batchLoadReportItemsForOrders(env, saToken, targetOrders = [], fetcher = fetch) {
+  const itemsByOrder = new Map();
+  if (!env || !saToken || !Array.isArray(targetOrders) || targetOrders.length === 0) {
+    return itemsByOrder;
+  }
+  const seenOrders = new Set();
+  const docIdsByOrder = new Map();
+  const allDocNames = [];
+  const seenDocNames = new Set();
+  const fallbackQueryCodes = [];
+
+  for (const o of targetOrders.slice(0, 300)) {
+    const oc = cleanOpsDocId(o?.orderCode || '', 40).toUpperCase();
+    if (!oc || seenOrders.has(oc)) continue;
+    seenOrders.add(oc);
+    const explicitIds = Array.isArray(o.itemIds) && o.itemIds.length > 0
+      ? o.itemIds.map((id) => cleanOpsDocId(id, 96)).filter(Boolean)
+      : [];
+    const ids = explicitIds.length > 0
+      ? explicitIds
+      : (() => {
+        const cnt = Math.min(30, Math.max(1, Number(o.itemCount) || 1));
+        const arr = [];
+        for (let i = 1; i <= cnt; i += 1) arr.push(`${oc}_i${i}`);
+        return arr;
+      })();
+    docIdsByOrder.set(oc, ids);
+    for (const id of ids) {
+      const name = fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, id);
+      if (!seenDocNames.has(name)) {
+        seenDocNames.add(name);
+        allDocNames.push(name);
+      }
+    }
+  }
+
+  if (allDocNames.length > 0) {
+    try {
+      const itemMap = new Map();
+      for (let i = 0; i < allDocNames.length; i += 200) {
+        const chunkRes = await fsBatchGetDocs(env, saToken, allDocNames.slice(i, i + 200), null, fetcher);
+        for (const [k, v] of chunkRes.entries()) itemMap.set(k, v);
+      }
+      for (const [oc, ids] of docIdsByOrder.entries()) {
+        const found = [];
+        for (const id of ids) {
+          const snap = itemMap.get(fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, id));
+          if (snap?.exists && snap.data) {
+            found.push({ itemId: id, ...snap.data });
+          }
+        }
+        if (found.length > 0) itemsByOrder.set(oc, found);
+        else fallbackQueryCodes.push(oc);
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  if (fallbackQueryCodes.length > 0 && fallbackQueryCodes.length <= 60) {
+    try {
+      const qRes = await fsRunQuery(
+        env,
+        saToken,
+        OPS_COLLECTIONS.ORDER_ITEMS,
+        { fieldPath: 'orderCode', op: 'IN', values: fallbackQueryCodes, limit: 400, fallbackToBounded: true, maxFallbackDocs: 400 },
+        fetcher
+      );
+      const codeSet = new Set(fallbackQueryCodes);
+      for (const row of (qRes?.docs || [])) {
+        const d = row?.data || {};
+        const oc = cleanOpsDocId(d.orderCode || '', 40).toUpperCase();
+        if (!oc || !codeSet.has(oc)) continue;
+        const arr = itemsByOrder.get(oc) || [];
+        arr.push({ itemId: row.id || d.itemId || '', ...d });
+        itemsByOrder.set(oc, arr);
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return itemsByOrder;
+}
+
 function buildReportingDataset(orders = [], itemsByOrder = null, canSeeActualPaid = false) {
   const activeReportingOrders = [];
   const summaryOrders = [];
@@ -764,6 +916,22 @@ function buildReportingDataset(orders = [], itemsByOrder = null, canSeeActualPai
         customerRefundRequired: Math.max(0, Math.round(Number(m.customerRefundRequired) || 0)),
         refundTaskStatus: order.refundTaskStatus || (m.customerRefundRequired > 0 ? 'pending_disbursement' : 'not_required')
       });
+      continue;
+    }
+
+    if (isSuspectStaleZeroNetOrder(order)) {
+      const rawItems = (itemsByOrder instanceof Map && itemsByOrder.get(order.orderCode))
+        || (Array.isArray(order.items) && order.items.length > 0 ? order.items : null);
+      if (rawItems && rawItems.length > 0) {
+        activeReportingOrders.push(reconcileReportOrderFromItems(order, rawItems));
+      } else {
+        activeReportingOrders.push({
+          ...order,
+          hasCompleteNet: false,
+          netMissingCount: Math.max(1, Number(order.netMissingCount) || 1),
+          orderProfit: null
+        });
+      }
       continue;
     }
 
@@ -1360,9 +1528,12 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
   }
 
   const hasAnyPartial = filteredOrders.some((o) => String(o.status || '').trim().toLowerCase() === 'partially_cancelled');
+  const finSuspectOrders = filteredOrders.filter(isSuspectStaleZeroNetOrder);
   const finItemsByOrder = hasAnyPartial
     ? collectItemsByOrder(await listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, fetcher, 3, 300).catch(() => []))
-    : null;
+    : (finSuspectOrders.length > 0
+      ? await batchLoadReportItemsForOrders(env, saToken, finSuspectOrders, fetcher)
+      : null);
   const { activeReportingOrders, cancelledOrdersSummary } = buildReportingDataset(
     filteredOrders,
     finItemsByOrder,
@@ -4215,9 +4386,12 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
     allEnvOrders.push(order);
   }
 
+  const dashSuspectOrders = allEnvOrders.filter(isSuspectStaleZeroNetOrder);
   const dashItemsByOrder = hasAnyPartialInDash
     ? collectItemsByOrder(await listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, fetcher, 3, 300).catch(() => []))
-    : null;
+    : (dashSuspectOrders.length > 0
+      ? await batchLoadReportItemsForOrders(env, saToken, dashSuspectOrders, fetcher)
+      : null);
   const { activeReportingOrders: activeOrders } = buildReportingDataset(
     allEnvOrders,
     dashItemsByOrder,
@@ -7393,31 +7567,43 @@ function resolveOfficeIncomeCol(catObj, voucher) {
   return mapBranchTo2027Col(voucher?.branchOffice || voucher?.branchCode || voucher?.branch || '');
 }
 
-function resolveUnifiedOrderSaleAndNet(order) {
-  const rawSale = order.totalReceivable ?? order.salePrice ?? order.totalPrice ?? order.revenueVnd;
+export function resolveUnifiedOrderSaleAndNet(order, rawItems = null) {
+  const attachedItems = Array.isArray(rawItems) && rawItems.length > 0
+    ? rawItems
+    : (Array.isArray(order?.items) && order.items.length > 0 ? order.items : null);
+  const effectiveOrder = (attachedItems && isSuspectStaleZeroNetOrder(order))
+    ? reconcileReportOrderFromItems(order, attachedItems)
+    : order;
+
+  const rawSale = effectiveOrder.totalReceivable ?? effectiveOrder.salePrice ?? effectiveOrder.totalPrice ?? effectiveOrder.revenueVnd;
   const parsedSale = (rawSale === null || rawSale === undefined || String(rawSale).trim() === '')
     ? null
     : Number(rawSale);
-  const missingPrice = order.missingPrice === true
+  const missingPrice = effectiveOrder.missingPrice === true
     || parsedSale === null
     || !Number.isFinite(parsedSale)
     || parsedSale < 0
-    || (parsedSale === 0 && !hasValidSellPrice(order));
+    || (parsedSale === 0 && !hasValidSellPrice(effectiveOrder));
   const salePrice = missingPrice ? null : Math.round(parsedSale);
 
-  const rawNet = order.totalNet ?? order.totalPayable ?? order.netPrice;
+  const rawNet = effectiveOrder.totalNet ?? effectiveOrder.totalPayable ?? effectiveOrder.netPrice;
   const parsedNet = (rawNet === null || rawNet === undefined || String(rawNet).trim() === '')
     ? null
     : Number(rawNet);
-  const hasMissingNet = order.missingNet === true
-    || Number(order.netMissingCount || 0) > 0
-    || String(order.netStatus || '').trim().toLowerCase() === 'missing'
+  const isUnconfirmedZeroNet = !missingPrice
+    && salePrice > 0
+    && parsedNet === 0
+    && !isOrderExplicitZeroNet(effectiveOrder);
+  const hasMissingNet = effectiveOrder.missingNet === true
+    || Number(effectiveOrder.netMissingCount || 0) > 0
+    || String(effectiveOrder.netStatus || '').trim().toLowerCase() === 'missing'
     || parsedNet === null
     || !Number.isFinite(parsedNet)
     || (parsedNet < 0)
-    || isOrderMissingNetForParity(order);
+    || isUnconfirmedZeroNet
+    || isOrderMissingNetForParity(effectiveOrder);
 
-  const directCosts = Math.max(0, Math.round(Number(order.directOrderCosts ?? order.directCost ?? 0) || 0));
+  const directCosts = Math.max(0, Math.round(Number(effectiveOrder.directOrderCosts ?? effectiveOrder.directCost ?? 0) || 0));
   const netCost = hasMissingNet ? null : Math.max(0, Math.round(parsedNet) + directCosts);
   const expectedProfit = (!missingPrice && !hasMissingNet) ? (salePrice - netCost) : null;
 
@@ -7446,6 +7632,7 @@ export function computeUnifiedSummaryReport({
   branch = '',
   mode = 'actual',
   orders = [],
+  itemsByOrder = null,
   vouchers = [],
   bankTransactions = [],
   paymentAllocations = [],
@@ -7856,8 +8043,12 @@ export function computeUnifiedSummaryReport({
   const g6Proj = makeZeroFiveColRow();
 
   // Operating cost trackers (excluding supplier NET & excluding VI. Chi phí khác) for Lợi nhuận sau chi phí (trước chi phí khác)
+  // Pending/unreconciled `chờ chuyển` PCs (`isUnpaidAccrual === true`) are disclosed separately in pendingDisbursementByCol
+  // and NEVER subtracted from Projected Profit (`g3AfterCostProj` / `g7Proj`).
   const opexActualByCol = makeZeroFiveColRow();
   const opexProjByCol = makeZeroFiveColRow();
+  const pendingDisbursementByCol = makeZeroFiveColRow();
+  const pendingDisbursementItems = [];
 
   const drilldownByGroup = {
     GROUP_I_REVENUE: [],
@@ -7912,7 +8103,10 @@ export function computeUnifiedSummaryReport({
 
     if (originPos === 'AFTER') continue;
 
-    const { salePrice, netCost, missingPrice, hasMissingNet, expectedProfit } = resolveUnifiedOrderSaleAndNet(o);
+    const orderItems = (itemsByOrder instanceof Map && itemsByOrder.get(orderCode))
+      || (itemsByOrder && typeof itemsByOrder === 'object' && !Array.isArray(itemsByOrder) ? itemsByOrder[orderCode] : null)
+      || null;
+    const { salePrice, netCost, missingPrice, hasMissingNet, expectedProfit } = resolveUnifiedOrderSaleAndNet(o, orderItems);
 
     // Collect cashflow events for this order (from vouchers + optional inline order.receiptEvents / paymentEvents)
     const receipts = [...(linkedReceiptsByOrder.get(orderCode) || [])];
@@ -8318,13 +8512,14 @@ export function computeUnifiedSummaryReport({
         }
       } else if (nv.isOtherCost) {
         // Group VI: Chi phí khác
-        // v6.11.68 Priority #1: Unreconciled/unpaid PC stays ONLY in Còn phải chi (0 Thực chi, 0 Lỗ/Lãi thực tế)!
+        // M16/M17 + v6.11.68 Priority #1: Unreconciled/unpaid PC (`isUnpaidAccrual === true`) stays ONLY in Còn phải chi
+        // & separate pendingDisbursement disclosure — NEVER subtracted from Actual OR Projected Profit (`g6Proj` / `g7Proj`)!
         if (nv.isUnpaidAccrual) {
           addUnifiedCol(g2RemPayActual, colKey, nv.amountVnd);
           addUnifiedCol(g2RemPayProj, colKey, nv.amountVnd);
           addUnifiedCol(g2TotalActual, colKey, nv.amountVnd);
           addUnifiedCol(g2TotalProj, colKey, nv.amountVnd);
-          addUnifiedCol(g6Proj, colKey, nv.amountVnd);
+          addUnifiedCol(pendingDisbursementByCol, colKey, nv.amountVnd);
           const unpaidOtherItem = {
             kind: 'unpaid_other_cost',
             voucherNo: nv.voucherNo,
@@ -8339,6 +8534,7 @@ export function computeUnifiedSummaryReport({
             modeScope: 'remaining_payable',
             note: nv.note
           };
+          pendingDisbursementItems.push({ ...unpaidOtherItem, amountVnd: nv.amountVnd });
           drilldownByGroup.GROUP_II_COSTS_PROJECTED.push(unpaidOtherItem);
           drilldownByGroup.GROUP_II_COSTS_REMAINING_PAYABLE.push({ ...unpaidOtherItem, amountVnd: nv.amountVnd });
         } else {
@@ -8356,13 +8552,14 @@ export function computeUnifiedSummaryReport({
         }
       } else {
         // Operating cost -> Group II (Đã chi or Còn phải chi)
-        // v6.11.68 Priority #1: Unreconciled/unpaid PC stays ONLY in Còn phải chi & projected cost — NEVER deducts from Lỗ/Lãi thực tế!
+        // M16/M17 + v6.11.68 Priority #1: Unreconciled/unpaid PC (`isUnpaidAccrual === true`, e.g. PC0001-03 chờ chuyển)
+        // stays ONLY in Còn phải chi & separate pendingDisbursement disclosure — NEVER subtracted from Actual OR Projected Profit!
         if (nv.isUnpaidAccrual) {
           addUnifiedCol(g2RemPayActual, colKey, nv.amountVnd);
           addUnifiedCol(g2RemPayProj, colKey, nv.amountVnd);
           addUnifiedCol(g2TotalActual, colKey, nv.amountVnd);
           addUnifiedCol(g2TotalProj, colKey, nv.amountVnd);
-          addUnifiedCol(opexProjByCol, colKey, nv.amountVnd);
+          addUnifiedCol(pendingDisbursementByCol, colKey, nv.amountVnd);
         } else {
           addUnifiedCol(g2PaidActual, colKey, nv.amountVnd);
           addUnifiedCol(g2PaidProj, colKey, nv.amountVnd);
@@ -8387,6 +8584,7 @@ export function computeUnifiedSummaryReport({
         };
         drilldownByGroup.GROUP_II_COSTS_PROJECTED.push(opexItem);
         if (nv.isUnpaidAccrual) {
+          pendingDisbursementItems.push({ ...opexItem, amountVnd: nv.amountVnd });
           drilldownByGroup.GROUP_II_COSTS_REMAINING_PAYABLE.push({ ...opexItem, amountVnd: nv.amountVnd });
         } else {
           drilldownByGroup.GROUP_II_COSTS_ACTUAL.push({ ...opexItem, amountVnd: nv.amountVnd, remainingPayableVnd: 0 });
@@ -8665,7 +8863,8 @@ export function computeUnifiedSummaryReport({
       receivableProjectedVnd: hasData && canViewFinancialColumns ? g1Proj.TOTAL : null,
       costProjectedVnd: hasData && canViewFinancialColumns ? g2TotalProj.TOTAL : null,
       remainingReceivableVnd: hasData && canViewFinancialColumns ? g4Proj.TOTAL : null,
-      companyNetProfitLossVnd: hasData && canViewFinancialColumns ? g7Proj.TOTAL : null
+      companyNetProfitLossVnd: hasData && canViewFinancialColumns ? g7Proj.TOTAL : null,
+      pendingDisbursementVnd: canViewFinancialColumns ? pendingDisbursementByCol.TOTAL : null
     }
   };
 
@@ -8758,6 +8957,15 @@ export function computeUnifiedSummaryReport({
     columns: REPORT_UNIT_COLUMNS,
     groups,
     kpi,
+    pendingDisbursementVnd: canViewFinancialColumns ? pendingDisbursementByCol.TOTAL : null,
+    pendingDisbursement: {
+      label: 'Chi phí chờ chuyển (chưa đối soát — không trừ vào LN)',
+      totalVnd: canViewFinancialColumns ? pendingDisbursementByCol.TOTAL : null,
+      byOffice: valOrNull(pendingDisbursementByCol),
+      count: pendingDisbursementItems.length,
+      deductedFromProfit: false,
+      items: pendingDisbursementItems.slice(0, 100)
+    },
     v3ToV10: {
       total: v3ToV10Total,
       byOffice: v3ToV10ByOffice,
@@ -8856,6 +9064,19 @@ async function handleUnifiedSummaryReport(env, saToken, actor, body, config, fet
     scopedOrders.push(order);
   }
 
+  // M16/M17: Reconcile suspect stale zero-NET orders (totalReceivable > 0 && totalNet === 0 && !explicitZeroNet)
+  // against canonical ops_order_items so Unified / Quick Report agrees 100% with Detail, List & Dashboard!
+  const suspectZeroNetOrders = scopedOrders.filter(isSuspectStaleZeroNetOrder);
+  const reconciledItemsByOrder = suspectZeroNetOrders.length > 0
+    ? await batchLoadReportItemsForOrders(env, saToken, suspectZeroNetOrders, fetcher)
+    : null;
+  const reconciledScopedOrders = reconciledItemsByOrder && reconciledItemsByOrder.size > 0
+    ? scopedOrders.map((o) => {
+      const items = reconciledItemsByOrder.get(o.orderCode);
+      return items && items.length > 0 ? reconcileReportOrderFromItems(o, items) : o;
+    })
+    : scopedOrders;
+
   const scopedVouchers = [];
   for (const row of voucherRows) {
     const d = row?.data || {};
@@ -8902,7 +9123,8 @@ async function handleUnifiedSummaryReport(env, saToken, actor, body, config, fet
     quarter: body?.quarter ?? null,
     office: effectiveOffice,
     mode: body?.mode || 'actual',
-    orders: scopedOrders,
+    orders: reconciledScopedOrders,
+    itemsByOrder: reconciledItemsByOrder,
     vouchers: scopedVouchers,
     bankTransactions: scopedBankTx,
     paymentAllocations: scopedPaymentAllocs,
@@ -9028,21 +9250,27 @@ function extractSmartOrderActiveFinancials(order, itemsByOrder = null) {
     };
   }
 
-  const revenueVnd = Math.max(0, Math.round(Number(order.totalReceivable ?? order.revenueVnd ?? order.totalSell ?? 0) || 0));
-  const rawNet = (order.totalNet !== undefined && order.totalNet !== null && String(order.totalNet).trim() !== '')
-    ? order.totalNet
-    : ((order.costVnd !== undefined && order.costVnd !== null && String(order.costVnd).trim() !== '')
-      ? order.costVnd
-      : order.totalPayable);
+  const effectiveOrder = (Array.isArray(rawItems) && rawItems.length > 0 && isSuspectStaleZeroNetOrder(order))
+    ? reconcileReportOrderFromItems(order, rawItems)
+    : order;
+
+  const revenueVnd = Math.max(0, Math.round(Number(effectiveOrder.totalReceivable ?? effectiveOrder.revenueVnd ?? effectiveOrder.totalSell ?? 0) || 0));
+  const rawNet = (effectiveOrder.totalNet !== undefined && effectiveOrder.totalNet !== null && String(effectiveOrder.totalNet).trim() !== '')
+    ? effectiveOrder.totalNet
+    : ((effectiveOrder.costVnd !== undefined && effectiveOrder.costVnd !== null && String(effectiveOrder.costVnd).trim() !== '')
+      ? effectiveOrder.costVnd
+      : effectiveOrder.totalPayable);
   const netMissingByValue = rawNet === undefined || rawNet === null || String(rawNet).trim() === '' || Number(rawNet) <= 0;
-  const hasMissingNet = Number(order.netMissingCount || 0) > 0
-    || (netMissingByValue && (order.orderProfit === null || order.orderProfit === undefined));
+  const isUnconfirmedZeroNet = revenueVnd > 0 && netMissingByValue && !isOrderExplicitZeroNet(effectiveOrder);
+  const hasMissingNet = Number(effectiveOrder.netMissingCount || 0) > 0
+    || isUnconfirmedZeroNet
+    || (netMissingByValue && (effectiveOrder.orderProfit === null || effectiveOrder.orderProfit === undefined));
   const netVnd = hasMissingNet ? 0 : Math.max(0, Math.round(Number(rawNet) || 0));
-  const payableVnd = Math.max(0, Math.round(Number(order.totalPayable ?? netVnd) || 0));
+  const payableVnd = Math.max(0, Math.round(Number(effectiveOrder.totalPayable ?? netVnd) || 0));
   let orderProfitVnd = null;
   if (!hasMissingNet) {
-    orderProfitVnd = (order.orderProfit !== null && order.orderProfit !== undefined)
-      ? Math.round(Number(order.orderProfit) || 0)
+    orderProfitVnd = (effectiveOrder.orderProfit !== null && effectiveOrder.orderProfit !== undefined)
+      ? Math.round(Number(effectiveOrder.orderProfit) || 0)
       : (revenueVnd - netVnd);
   }
   return {
@@ -9051,7 +9279,7 @@ function extractSmartOrderActiveFinancials(order, itemsByOrder = null) {
     payableVnd,
     orderProfitVnd,
     hasMissingNet,
-    pricingStatus: hasMissingNet ? ORDER_PRICING_STATUSES.PARTIAL_PRICE : computeOrderPricingStatus(order, rawItems),
+    pricingStatus: hasMissingNet ? ORDER_PRICING_STATUSES.PARTIAL_PRICE : computeOrderPricingStatus(effectiveOrder, rawItems),
     isPendingPrice: false
   };
 }
@@ -10559,9 +10787,12 @@ async function handleSmartDashboard(env, saToken, actor, body, config, fetcher, 
     envSupplierCommits.push({ voucherKey: d.voucherKey || row.id, ...d, dataEnv: recEnv });
   }
 
+  const smartSuspectOrders = envOrders.filter(isSuspectStaleZeroNetOrder);
   const itemsByOrder = hasAnyPartial
     ? collectItemsByOrder(await listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, fetcher, 3, 300).catch(() => []))
-    : null;
+    : (smartSuspectOrders.length > 0
+      ? await batchLoadReportItemsForOrders(env, saToken, smartSuspectOrders, fetcher)
+      : null);
 
   const smartFiltersMerged = body?.filters
     ? {

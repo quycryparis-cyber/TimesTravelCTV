@@ -2425,6 +2425,184 @@ async function loadOrderItemsFromSnap(env, saToken, order, fetcher, tx = null) {
   return items;
 }
 
+function normalizeItemsForReconciliation(items = []) {
+  return (Array.isArray(items) ? items : []).map((it) => {
+    if (!it || typeof it !== 'object') return it;
+    const hasRoomLines = Array.isArray(it.roomLines) && it.roomLines.length > 0;
+    const hasSurcharges = Array.isArray(it.surcharges) && it.surcharges.length > 0;
+    if (!hasRoomLines && !hasSurcharges && it.netAmount === undefined && it.unitNet === undefined && it.netStatus !== 'missing') {
+      const fallbackNet = it.itemNetTotal ?? it.lineNetTotal ?? it.totalNet ?? it.netTotal;
+      if (fallbackNet !== undefined && fallbackNet !== null && String(fallbackNet).trim() !== '' && Number.isFinite(Number(fallbackNet))) {
+        return { ...it, netAmount: Math.max(0, Math.round(Number(fallbackNet))) };
+      }
+    }
+    return it;
+  });
+}
+
+export function reconcileOrderHeaderFromItems(rawOrder, items = []) {
+  if (!rawOrder || typeof rawOrder !== 'object') return rawOrder;
+  const itemList = Array.isArray(items) ? items : [];
+  if (itemList.length === 0) return rawOrder;
+
+  const normalizedItems = normalizeItemsForReconciliation(itemList);
+  const { order: rebuilt } = buildOrderWithSummary(rawOrder, normalizedItems, {
+    allowItemSellFallback: rawOrder.isLocked !== true
+  });
+
+  const reconciledRec = rebuilt.totalReceivable;
+  const reconciledPricingStatus = rebuilt.pricingStatus;
+  const actualReceived = Math.max(0, Math.round(Number(rawOrder.actualReceived) || 0));
+  const refundPaid = Math.max(0, Math.round(Number(rawOrder.customerRefundPaid) || 0));
+  const netReceived = Math.max(0, actualReceived - refundPaid);
+  const remainingReceivable = reconciledRec !== null && reconciledRec > 0
+    ? Math.max(0, reconciledRec - netReceived)
+    : 0;
+  const actualPaid = Math.max(0, Math.round(Number(rawOrder.actualPaid) || 0));
+  const creditOffset = Math.max(
+    0,
+    Math.round(Number(rawOrder.supplierCreditOffsetApprovedVnd ?? rawOrder.supplierCreditOffsetVnd) || 0)
+  );
+  const remainingPayable = rebuilt.hasCompleteNet
+    ? Math.max(0, Math.max(0, Math.round(Number(rebuilt.totalPayable) || 0)) - actualPaid - creditOffset)
+    : 0;
+
+  const rawPrimarySvc = String(rawOrder.primaryServiceName || '').trim();
+  const rebuiltPrimarySvc = String(rebuilt.primaryServiceName || '').trim();
+  const shouldUpgradeSvcName = !String(rawOrder.orderName || '').trim()
+    && Boolean(rebuiltPrimarySvc)
+    && (rawPrimarySvc.length === 0 || (rawPrimarySvc.length <= 8 && rebuiltPrimarySvc.length > rawPrimarySvc.length));
+
+  return {
+    ...rawOrder,
+    totalReceivable: reconciledRec,
+    pricingStatus: reconciledPricingStatus,
+    remainingReceivable,
+    totalNet: rebuilt.totalNet,
+    totalPayable: rebuilt.totalPayable,
+    remainingPayable,
+    groupCommissionCostVnd: rebuilt.groupCommissionCostVnd,
+    hasCompleteNet: rebuilt.hasCompleteNet,
+    netMissingCount: rebuilt.netMissingCount,
+    missingLines: rebuilt.missingLines,
+    orderProfit: rebuilt.orderProfit,
+    primarySupplierCodeRef: rebuilt.primarySupplierCodeRef,
+    supplierCodes: rebuilt.supplierCodes,
+    supplierCodeStatus: rebuilt.supplierCodeStatus,
+    missingCodeCount: rebuilt.missingCodeCount,
+    serviceCodeSummaries: rebuilt.serviceCodeSummaries,
+    codedItemsCount: rebuilt.codedItemsCount,
+    unreturnedCodeItemsCount: rebuilt.unreturnedCodeItemsCount,
+    codeReturnedToCustomer: rebuilt.codeReturnedToCustomer,
+    ...(shouldUpgradeSvcName ? { primaryServiceName: rebuiltPrimarySvc } : {})
+  };
+}
+
+function orderNeedsItemReconciliation(o) {
+  if (!o || typeof o !== 'object' || !o.orderCode) return false;
+  const st = String(o.status || '').trim().toLowerCase();
+  if (st === 'deleted' || o.isDeleted === true || st === 'cancelled' || o.isCancelled === true) return false;
+  const totalRec = Number(o.totalReceivable || 0);
+  const rawNet = o.totalNet ?? o.totalPayable;
+  const totalNet = (rawNet === null || rawNet === undefined || String(rawNet).trim() === '') ? 0 : Number(rawNet);
+  const suspectZeroNet = totalRec > 0 && (!Number.isFinite(totalNet) || totalNet <= 0);
+  const missingCode = !String(o.primarySupplierCodeRef || '').trim()
+    || String(o.supplierCodeStatus || '').trim().toLowerCase() === 'pending';
+  const hasItemsHint = (Array.isArray(o.itemIds) && o.itemIds.length > 0) || Number(o.itemCount || 0) > 0;
+  const shortSvc = !String(o.orderName || '').trim()
+    && hasItemsHint
+    && String(o.primaryServiceName || '').trim().length <= 8;
+  return suspectZeroNet || missingCode || shortSvc;
+}
+
+async function batchLoadOrderItemsMap(env, saToken, targetOrders = [], fetcher = fetch) {
+  const itemsByOrder = new Map();
+  if (!env || !saToken || !Array.isArray(targetOrders) || targetOrders.length === 0) {
+    return itemsByOrder;
+  }
+  const seenOrders = new Set();
+  const docIdsByOrder = new Map();
+  const allDocNames = [];
+  const seenDocNames = new Set();
+  const fallbackQueryCodes = [];
+
+  for (const o of targetOrders) {
+    const oc = cleanOpsDocId(o?.orderCode || '', 40).toUpperCase();
+    if (!oc || seenOrders.has(oc)) continue;
+    seenOrders.add(oc);
+    const explicitIds = Array.isArray(o.itemIds) && o.itemIds.length > 0
+      ? o.itemIds.map((id) => cleanOpsDocId(id, 96)).filter(Boolean)
+      : [];
+    const ids = explicitIds.length > 0
+      ? explicitIds
+      : (() => {
+        const cnt = Math.min(30, Math.max(1, Number(o.itemCount) || 1));
+        const arr = [];
+        for (let i = 1; i <= cnt; i += 1) arr.push(`${oc}_i${i}`);
+        return arr;
+      })();
+    docIdsByOrder.set(oc, ids);
+    for (const id of ids) {
+      const name = fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, id);
+      if (!seenDocNames.has(name)) {
+        seenDocNames.add(name);
+        allDocNames.push(name);
+      }
+    }
+  }
+
+  if (allDocNames.length > 0) {
+    try {
+      const itemMap = new Map();
+      for (let i = 0; i < allDocNames.length; i += 200) {
+        const chunkRes = await fsBatchGetDocs(env, saToken, allDocNames.slice(i, i + 200), null, fetcher);
+        for (const [k, v] of chunkRes.entries()) itemMap.set(k, v);
+      }
+      for (const [oc, ids] of docIdsByOrder.entries()) {
+        const found = [];
+        for (const id of ids) {
+          const snap = itemMap.get(fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, id));
+          if (snap?.exists && snap.data) {
+            found.push({ itemId: id, ...snap.data });
+          }
+        }
+        if (found.length > 0) {
+          itemsByOrder.set(oc, found);
+        } else {
+          fallbackQueryCodes.push(oc);
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  if (fallbackQueryCodes.length > 0 && fallbackQueryCodes.length <= 60) {
+    try {
+      const qRes = await fsRunQuery(
+        env,
+        saToken,
+        OPS_COLLECTIONS.ORDER_ITEMS,
+        { fieldPath: 'orderCode', op: 'IN', values: fallbackQueryCodes, limit: 400, fallbackToBounded: true, maxFallbackDocs: 400 },
+        fetcher
+      );
+      const codeSet = new Set(fallbackQueryCodes);
+      for (const row of (qRes?.docs || [])) {
+        const d = row?.data || {};
+        const oc = cleanOpsDocId(d.orderCode || '', 40).toUpperCase();
+        if (!oc || !codeSet.has(oc)) continue;
+        const arr = itemsByOrder.get(oc) || [];
+        arr.push({ itemId: row.id || d.itemId || '', ...d });
+        itemsByOrder.set(oc, arr);
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return itemsByOrder;
+}
+
 /* ==================== T30-M08 ORDER FILTER V2 PURE HELPERS ==================== */
 
 export const ORDER_FILTER_V2_PAYMENT_SOURCES = Object.freeze(['company', 'pl', 'nts', 'other']);
@@ -4363,12 +4541,36 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
     }
   }
 
-  // v6.11.65 (Item #9): Compute filterSummary on the ENTIRE matched order set BEFORE pagination slicing!
-  const filterSummary = computeOrderListFilterSummary(orders, actor);
-
   orders.sort((a, b) => (b.updatedAtEpoch || 0) - (a.updatedAtEpoch || 0) || b.orderCode.localeCompare(a.orderCode));
 
-  const total = orders.length;
+  // M16/M17: Reconcile suspect orders (totalNet === 0 && totalReceivable > 0 OR missing primarySupplierCodeRef OR supplierCodeStatus === 'pending')
+  // against canonical ops_order_items BEFORE computing filterSummary so List & filterSummary NEVER use stale header totals!
+  const itemReconciledOrderCodes = new Set();
+  if (hydrateCtx?.env && hydrateCtx?.saToken && orders.length > 0) {
+    const suspectBeforeSummary = orders.filter((o) => orderNeedsItemReconciliation(o)).slice(0, 400);
+    if (suspectBeforeSummary.length > 0) {
+      const suspectItemsMap = await batchLoadOrderItemsMap(
+        hydrateCtx.env,
+        hydrateCtx.saToken,
+        suspectBeforeSummary,
+        hydrateCtx.fetcher
+      );
+      if (suspectItemsMap.size > 0) {
+        orders = orders.map((o) => {
+          const foundItems = suspectItemsMap.get(o.orderCode);
+          if (!foundItems || foundItems.length === 0) return o;
+          itemReconciledOrderCodes.add(o.orderCode);
+          return reconcileOrderHeaderFromItems(o, foundItems);
+        });
+      }
+    }
+  }
+
+  // v6.11.65 (Item #9): Compute filterSummary on the ENTIRE matched (and reconciled) order set BEFORE pagination slicing!
+  const matchedOrdersAll = orders;
+  let filterSummary = computeOrderListFilterSummary(matchedOrdersAll, actor);
+
+  const total = matchedOrdersAll.length;
   const maxLimit = isExport ? 2000 : 500;
   const defaultLimit = isExport ? 1000 : 200;
   const limit = Math.min(maxLimit, Math.max(1, Math.floor(Number(body?.limit ?? body?.pageSize) || defaultLimit)));
@@ -4379,12 +4581,12 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
   const totalPages = Math.max(1, Math.ceil(total / limit));
   const page = Math.min(totalPages, Math.floor(offset / limit) + 1);
   const pageSize = limit;
-  orders = orders.slice(offset, offset + limit);
+  orders = matchedOrdersAll.slice(offset, offset + limit);
 
-  // M23 (v6.11.77): ALWAYS run Post-Pagination Hydration from authoritative ops_orders (and ops_order_items
-  // fallback if primaryServiceName is still empty/truncated), EVEN when total candidateOrders > 600!
-  // Guarantees zero truncated names ("KOI RE" / "Ngọc B") and exact customerType/ctvName/agencyName on every page.
+  // M23 (v6.11.77) + M16/M17: ALWAYS run Post-Pagination Hydration from authoritative ops_orders AND reconcile
+  // hydrated current-page orders from canonical ops_order_items (even when total candidateOrders > 600!).
   if (hydrateCtx?.env && hydrateCtx?.saToken && orders.length > 0) {
+    let pageFinancialsChanged = false;
     const missingHydration = orders.filter((o) => o?.orderCode && !hydratedOrderCodes.has(o.orderCode));
     if (missingHydration.length > 0) {
       try {
@@ -4401,6 +4603,9 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
           const snap = pageDocMap.get(fsDocName(hydrateCtx.env, OPS_COLLECTIONS.ORDERS, o.orderCode));
           if (!snap?.exists || !snap.data) return o;
           hydratedOrderCodes.add(o.orderCode);
+          // Force re-reconciliation after authoritative ops_orders doc is applied
+          itemReconciledOrderCodes.delete(o.orderCode);
+          pageFinancialsChanged = true;
           return applyAuthoritativeOrderDocFields(o, snap.data);
         });
       } catch {
@@ -4408,44 +4613,45 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
       }
     }
 
-    // Secondary item fallback ONLY for sliced-page orders whose primaryServiceName is still missing/truncated (<= 8 chars)
-    const needItemFallback = orders.filter((o) => {
-      if (!o?.orderCode || String(o.orderName || '').trim()) return false;
-      const svc = String(o.primaryServiceName || '').trim();
-      const hasItems = (Array.isArray(o.itemIds) && o.itemIds.length > 0) || Number(o.itemCount || 0) > 0;
-      return hasItems && svc.length <= 8;
+    // Reconcile all current-page orders not yet reconciled against canonical ops_order_items
+    // (fixes stale totalNet/orderProfit/CODE AND recovers truncated primaryServiceName <= 8 chars!)
+    const pageNeedItems = orders.filter((o) => {
+      if (!o?.orderCode || itemReconciledOrderCodes.has(o.orderCode)) return false;
+      const st = String(o.status || '').trim().toLowerCase();
+      if (st === 'deleted' || o.isDeleted === true) return false;
+      return true;
     });
-    if (needItemFallback.length > 0) {
-      try {
-        const itemIdByOrder = new Map();
-        const itemDocNames = [];
-        for (const o of needItemFallback) {
-          const firstId = Array.isArray(o.itemIds) && o.itemIds.length > 0
-            ? cleanOpsDocId(o.itemIds[0], 96)
-            : `${o.orderCode}_i1`;
-          if (!firstId) continue;
-          itemIdByOrder.set(o.orderCode, firstId);
-          itemDocNames.push(fsDocName(hydrateCtx.env, OPS_COLLECTIONS.ORDER_ITEMS, firstId));
-        }
-        if (itemDocNames.length > 0) {
-          const itemMap = new Map();
-          for (let i = 0; i < itemDocNames.length; i += 200) {
-            const chunkRes = await fsBatchGetDocs(hydrateCtx.env, hydrateCtx.saToken, itemDocNames.slice(i, i + 200), null, hydrateCtx.fetcher);
-            for (const [k, v] of chunkRes.entries()) itemMap.set(k, v);
+    if (pageNeedItems.length > 0) {
+      const pageItemsMap = await batchLoadOrderItemsMap(
+        hydrateCtx.env,
+        hydrateCtx.saToken,
+        pageNeedItems,
+        hydrateCtx.fetcher
+      );
+      if (pageItemsMap.size > 0) {
+        orders = orders.map((o) => {
+          const foundItems = pageItemsMap.get(o.orderCode);
+          if (!foundItems || foundItems.length === 0) return o;
+          itemReconciledOrderCodes.add(o.orderCode);
+          const reconciled = reconcileOrderHeaderFromItems(o, foundItems);
+          if (
+            reconciled.totalNet !== o.totalNet
+            || reconciled.totalPayable !== o.totalPayable
+            || reconciled.orderProfit !== o.orderProfit
+            || reconciled.hasCompleteNet !== o.hasCompleteNet
+            || reconciled.totalReceivable !== o.totalReceivable
+          ) {
+            pageFinancialsChanged = true;
           }
-          orders = orders.map((o) => {
-            const fid = itemIdByOrder.get(o.orderCode);
-            if (!fid) return o;
-            const iSnap = itemMap.get(fsDocName(hydrateCtx.env, OPS_COLLECTIONS.ORDER_ITEMS, fid));
-            if (!iSnap?.exists || !iSnap.data) return o;
-            const fullSvc = sanitizeOpsText(iSnap.data.supplierName || iSnap.data.title || '', 160);
-            if (!fullSvc || fullSvc.length <= String(o.primaryServiceName || '').trim().length) return o;
-            return { ...o, primaryServiceName: fullSvc };
-          });
-        }
-      } catch {
-        // Non-fatal
+          return reconciled;
+        });
       }
+    }
+
+    if (pageFinancialsChanged) {
+      const updatedByCode = new Map(orders.map((o) => [o.orderCode, o]));
+      const reconciledAll = matchedOrdersAll.map((o) => updatedByCode.get(o.orderCode) || o);
+      filterSummary = computeOrderListFilterSummary(reconciledAll, actor);
     }
   }
 
@@ -4625,37 +4831,45 @@ async function handleOrderDetail(env, saToken, actor, body, fetcher, corsHeaders
     .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   const pendingCreditOffsets = creditOffsetProposals.filter((p) => String(p.status || '').toLowerCase() === 'pending_approval');
   const computedDue = computeNextPaymentDueDate(rawOrder);
-  const detailSellSummary = computeOrderItemsSellSummary(items);
-  const rawHasPosRec = hasValidSellPrice(rawOrder);
-  const reconciledDetailTotalRec = rawHasPosRec
-    ? Math.round(Number(rawOrder.totalReceivable))
-    : (rawOrder.isLocked !== true && detailSellSummary.itemsSellTotal > 0 ? detailSellSummary.itemsSellTotal : null);
-  const reconciledDetailPricingStatus = reconciledDetailTotalRec !== null && reconciledDetailTotalRec > 0
-    ? ORDER_PRICING_STATUSES.COMPLETE
-    : ORDER_PRICING_STATUSES.PENDING_PRICE;
-  const detailActualReceived = Math.max(0, Math.round(Number(rawOrder.actualReceived) || 0));
-  const detailRefundPaid = Math.max(0, Math.round(Number(rawOrder.customerRefundPaid) || 0));
-  const detailNetReceived = Math.max(0, detailActualReceived - detailRefundPaid);
-  const detailRemainingRec = reconciledDetailTotalRec !== null && reconciledDetailTotalRec > 0
-    ? Math.max(0, reconciledDetailTotalRec - detailNetReceived)
-    : 0;
-  const detailHasCompleteNet = rawOrder.hasCompleteNet !== undefined
-    ? (rawOrder.hasCompleteNet === true && Number(rawOrder.netMissingCount || 0) === 0)
-    : (rawOrder.orderProfit !== null && rawOrder.orderProfit !== undefined && Number(rawOrder.netMissingCount || 0) === 0);
-  const detailOrderProfit = reconciledDetailTotalRec !== null && reconciledDetailTotalRec > 0 && detailHasCompleteNet
-    ? (rawHasPosRec && rawOrder.hasCompleteNet === undefined && rawOrder.orderProfit !== undefined
-      ? rawOrder.orderProfit
-      : (reconciledDetailTotalRec - Math.max(0, Math.round(Number(rawOrder.totalNet) || 0))))
-    : null;
+  const detailReconciledOrder = items.length > 0
+    ? reconcileOrderHeaderFromItems(rawOrder, items)
+    : (() => {
+      const detailSellSummary = computeOrderItemsSellSummary(items);
+      const rawHasPosRec = hasValidSellPrice(rawOrder);
+      const reconciledDetailTotalRec = rawHasPosRec
+        ? Math.round(Number(rawOrder.totalReceivable))
+        : (rawOrder.isLocked !== true && detailSellSummary.itemsSellTotal > 0 ? detailSellSummary.itemsSellTotal : null);
+      const reconciledDetailPricingStatus = reconciledDetailTotalRec !== null && reconciledDetailTotalRec > 0
+        ? ORDER_PRICING_STATUSES.COMPLETE
+        : ORDER_PRICING_STATUSES.PENDING_PRICE;
+      const detailActualReceived = Math.max(0, Math.round(Number(rawOrder.actualReceived) || 0));
+      const detailRefundPaid = Math.max(0, Math.round(Number(rawOrder.customerRefundPaid) || 0));
+      const detailNetReceived = Math.max(0, detailActualReceived - detailRefundPaid);
+      const detailRemainingRec = reconciledDetailTotalRec !== null && reconciledDetailTotalRec > 0
+        ? Math.max(0, reconciledDetailTotalRec - detailNetReceived)
+        : 0;
+      const detailHasCompleteNet = rawOrder.hasCompleteNet !== undefined
+        ? (rawOrder.hasCompleteNet === true && Number(rawOrder.netMissingCount || 0) === 0)
+        : (rawOrder.orderProfit !== null && rawOrder.orderProfit !== undefined && Number(rawOrder.netMissingCount || 0) === 0);
+      const detailOrderProfit = reconciledDetailTotalRec !== null && reconciledDetailTotalRec > 0 && detailHasCompleteNet
+        ? (rawHasPosRec && rawOrder.hasCompleteNet === undefined && rawOrder.orderProfit !== undefined
+          ? rawOrder.orderProfit
+          : (reconciledDetailTotalRec - Math.max(0, Math.round(Number(rawOrder.totalNet) || 0))))
+        : null;
+      return {
+        ...rawOrder,
+        totalReceivable: reconciledDetailTotalRec,
+        pricingStatus: reconciledDetailPricingStatus,
+        remainingReceivable: detailRemainingRec,
+        hasCompleteNet: detailHasCompleteNet,
+        orderProfit: detailOrderProfit
+      };
+    })();
   const detailCustomerSource = getStrictOrderCustomerSourceKey(rawOrder.customerSource || '');
   const enrichedRawOrder = {
-    ...rawOrder,
+    ...detailReconciledOrder,
     customerSource: detailCustomerSource,
     customerSourceLabel: detailCustomerSource ? (CRM_CUSTOMER_SOURCE_LABELS[detailCustomerSource] || '') : '',
-    totalReceivable: reconciledDetailTotalRec,
-    pricingStatus: reconciledDetailPricingStatus,
-    remainingReceivable: detailRemainingRec,
-    orderProfit: detailOrderProfit,
     paymentSchedules: Array.isArray(rawOrder.paymentSchedules) ? rawOrder.paymentSchedules : [],
     nextPaymentDueDate: computedDue || String(rawOrder.nextPaymentDueDate || ''),
     creditOffsetProposals,
@@ -5149,9 +5363,15 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       const draftAccountingNote = body?.accountingNote !== undefined
         ? normalizeAccountingNote(body.accountingNote)
         : normalizeAccountingNote(prevDraft.accountingNote || '');
-      const draftCustomerSource = body?.customerSource !== undefined
-        ? getStrictOrderCustomerSourceKey(body.customerSource)
-        : getStrictOrderCustomerSourceKey(prevDraft.customerSource || '');
+      const draftCustomerSource = quickCustomerSourceRes.customerSource
+        || getStrictOrderCustomerSourceKey(prevDraft.customerSource || '');
+      const draftCustomerSourceCheck = validateMandatoryCustomerSource(draftCustomerSource);
+      if (!draftCustomerSourceCheck.ok) {
+        throw Object.assign(
+          new Error(draftCustomerSourceCheck.message),
+          { status: 400, code: draftCustomerSourceCheck.error }
+        );
+      }
       const updatedBase = enforceOrderCustomerFieldsM02({
         ...prevDraft,
         orderCode: draftOrderCode,
@@ -5160,8 +5380,8 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
         bookingIntent,
         guestPhone: normalizeVnPhone(body?.guestPhone ?? prevDraft.guestPhone ?? ''),
         customerType: draftCustomerType,
-        customerSource: draftCustomerSource,
-        customerSourceLabel: draftCustomerSource ? (CRM_CUSTOMER_SOURCE_LABELS[draftCustomerSource] || '') : '',
+        customerSource: draftCustomerSourceCheck.key,
+        customerSourceLabel: draftCustomerSourceCheck.label,
         ctvUid: cleanOpsDocId(body?.ctvUid ?? prevDraft.ctvUid ?? '', 128),
         ctvName: sanitizeOpsText(body?.ctvName ?? prevDraft.ctvName ?? '', 120),
         ctvProfileCode: ctvProfileCode || prevDraft.ctvProfileCode || '',
@@ -12796,8 +13016,14 @@ async function handleMarkCodeReturned(env, saToken, actor, body, fetcher, corsHe
       };
     }
 
-    // Step 2: Persist handover proof on item + recompute order-level unreturnedCodeItemsCount & codeReturnedToCustomer
-    target.supplierCodeRef = codeRef;
+    // Step 2: Persist handover proof on item + recompute order-level CODE summary, unreturnedCodeItemsCount & codeReturnedToCustomer
+    const normalizedItemCodes = normalizeSupplierCodesList(
+      Array.isArray(target.supplierCodes) && target.supplierCodes.length > 0
+        ? target.supplierCodes
+        : codeRef
+    );
+    target.supplierCodes = normalizedItemCodes;
+    target.supplierCodeRef = formatSupplierCodesDisplay(normalizedItemCodes) || codeRef;
     target.codeReturnedToCtv = true;
     target.codeReturnedAt = nowIso;
     target.codeReturnedBy = actor.email;
@@ -12813,9 +13039,19 @@ async function handleMarkCodeReturned(env, saToken, actor, body, fetcher, corsHe
       actorEmail: actor.email,
       prevOrder: cur
     });
+    const { order: rebuiltCodeSummary } = buildOrderWithSummary(
+      cur,
+      normalizeItemsForReconciliation(updatedItems),
+      { allowItemSellFallback: cur.isLocked !== true }
+    );
 
     const nextOrder = {
       ...cur,
+      primarySupplierCodeRef: rebuiltCodeSummary.primarySupplierCodeRef,
+      supplierCodes: rebuiltCodeSummary.supplierCodes,
+      supplierCodeStatus: rebuiltCodeSummary.supplierCodeStatus,
+      missingCodeCount: rebuiltCodeSummary.missingCodeCount,
+      serviceCodeSummaries: rebuiltCodeSummary.serviceCodeSummaries,
       codedItemsCount: codeReturnState.codedItemsCount,
       unreturnedCodeItemsCount: codeReturnState.unreturnedCodeItemsCount,
       codeReturnedToCustomer: codeReturnState.codeReturnedToCustomer,
