@@ -471,6 +471,7 @@ export const RECONCILE_2027_4TAB_SCHEMA = Object.freeze({
       dateCol: 'C',
       debitCol: 'E',
       creditCol: 'F',
+      partnerCol: 'H',
       descriptionCol: 'I',
       txRefCol: 'J',
       confirmCol: 'L',
@@ -488,6 +489,7 @@ export const RECONCILE_2027_4TAB_SCHEMA = Object.freeze({
       dateCol: 'C',
       debitCol: 'E',
       creditCol: 'F',
+      partnerCol: 'H',
       descriptionCol: 'I',
       txRefCol: 'J',
       confirmCol: 'L',
@@ -505,6 +507,7 @@ export const RECONCILE_2027_4TAB_SCHEMA = Object.freeze({
       dateCol: 'C',
       debitCol: 'E',
       creditCol: 'F',
+      partnerCol: 'H',
       descriptionCol: 'I',
       txRefCol: 'J',
       confirmCol: 'L',
@@ -524,6 +527,7 @@ export const RECONCILE_2027_4TAB_SCHEMA = Object.freeze({
       debitCol: 'I',
       creditCol: 'J',
       descriptionCol: 'K',
+      partnerCol: 'O',
       confirmCol: 'W',
       suggestCol: 'X',
       categoryCol: 'Y',
@@ -567,6 +571,16 @@ export function parseReconcile2027SheetTabRow(tabOrSourceOrGid, rawRow = {}) {
     : (debitVnd > 0 ? BANK_TX_DIRECTIONS.OUT : normalizeDirection(rawRow.direction));
   const amountVnd = creditVnd > 0 ? creditVnd : (debitVnd > 0 ? debitVnd : Math.round(Math.abs(Number(rawRow.amountVnd ?? rawRow.amount) || 0)));
   const description = sanitizeOpsText(readSheetRowColValue(rawRow, schema.descriptionCol) || rawRow.description || rawRow.memo || '', 500);
+  const bankPayerName = sanitizeOpsText(
+    readSheetRowColValue(rawRow, schema.partnerCol)
+      || rawRow.bankPayerName
+      || rawRow.payerName
+      || rawRow.remitterName
+      || rawRow.partnerName
+      || rawRow.counterpartyName
+      || '',
+    160
+  );
   const txRef = sanitizeOpsText(readSheetRowColValue(rawRow, schema.txRefCol) || rawRow.txRef || rawRow.bankTxRef || rawRow.txKey || '', 120);
   // STRICT INVARIANT: confirmed code ONLY from schema.confirmCol ('L' for standard 3 tabs, 'W' for TK PL)!
   const confirmedCodeCell = String(readSheetRowColValue(rawRow, schema.confirmCol) || '').trim();
@@ -583,6 +597,7 @@ export function parseReconcile2027SheetTabRow(tabOrSourceOrGid, rawRow = {}) {
     sourceId: schema.sourceId,
     sheetTab: schema.sheetTab,
     gid: schema.gid,
+    partnerCol: schema.partnerCol,
     sourceColumn: schema.confirmCol,
     suggestColumnReadOnly: schema.suggestCol,
     txDate,
@@ -591,6 +606,8 @@ export function parseReconcile2027SheetTabRow(tabOrSourceOrGid, rawRow = {}) {
     creditVnd,
     amountVnd,
     description,
+    bankPayerName,
+    payerName: bankPayerName,
     txRef,
     confirmedCodeCell,
     suggestedCodeCellReadOnly,
@@ -1264,7 +1281,15 @@ function findMatchingOutsidePcForBankDebit(bankTx, candidateOutsidePcs = [], exp
     if (!vNo) continue;
     if (String(pc.status || '').trim().toLowerCase() === 'voided') continue;
     if (String(pc.orderCode || '').trim()) continue;
-    if (String(pc.disbursementStatus || '').trim().toLowerCase() !== OUTSIDE_PC_DISBURSEMENT_STATUSES.TRANSFERRED_WAITING_STATEMENT) {
+    const pcDisbSt = String(pc.disbursementStatus || pc.status || '').trim().toLowerCase();
+    const isMatchableOutsidePcStatus = (
+      pcDisbSt === OUTSIDE_PC_DISBURSEMENT_STATUSES.TRANSFERRED_WAITING_STATEMENT
+      || pcDisbSt === OUTSIDE_PC_DISBURSEMENT_STATUSES.APPROVED_WAITING_PAYMENT
+      || pcDisbSt === DISBURSEMENT_PROPOSAL_STATUSES.APPROVED_PENDING_TRANSFER
+      || pcDisbSt === 'approved_pending_transfer'
+      || pcDisbSt === 'waiting_statement'
+    );
+    if (!isMatchableOutsidePcStatus) {
       continue;
     }
     const pcAmt = Math.max(0, Math.round(Number(pc.amount) || 0));
@@ -1286,8 +1311,13 @@ function findMatchingOutsidePcForBankDebit(bankTx, candidateOutsidePcs = [], exp
 function buildMatchedPaidOutsidePcUpdate(prevPc, bankTx, actor, nowIso) {
   const rawTxDate = String(bankTx?.txDate || '').trim().slice(0, 10);
   const statementDate = /^\d{4}-\d{2}-\d{2}$/.test(rawTxDate) ? rawTxDate : nowIso.slice(0, 10);
+  const matchedAmt = Math.max(0, Math.round(Number(bankTx?.amount ?? prevPc?.amount ?? prevPc?.actualPaidVnd) || 0));
   return {
     ...prevPc,
+    status: 'paid',
+    isVerified: true,
+    verificationStatus: 'verified',
+    actualPaidVnd: matchedAmt,
     disbursementStatus: OUTSIDE_PC_DISBURSEMENT_STATUSES.MATCHED_PAID,
     disbursementStatusLabel: OUTSIDE_VOUCHER_STATUS_LABELS.matched_paid,
     statementDate,
@@ -3805,6 +3835,8 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
         txRef: parsedTab.txRef || raw.txRef || raw.bankTxRef || '',
         bankTxRef: parsedTab.txRef || raw.bankTxRef || raw.txRef || '',
         description: parsedTab.description || raw.description || '',
+        bankPayerName: parsedTab.bankPayerName || raw.bankPayerName || raw.payerName || raw.remitterName || raw.partnerName || '',
+        payerName: parsedTab.bankPayerName || raw.payerName || raw.bankPayerName || raw.remitterName || raw.partnerName || '',
         fundAccountGroup: raw.fundAccountGroup || parsedTab.sourceId,
         accountGroup: raw.accountGroup || parsedTab.sourceId,
         allocationCell: parsedTab.confirmedCodeCell,
@@ -3950,6 +3982,17 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
     const bankTxRef = sanitizeOpsText(raw?.txKey || raw?.bankTxRef || raw?.txRef || raw?.reference || '', 120);
     const bankAccount = sanitizeOpsText(raw?.bankAccount || '', 160);
     const description = sanitizeOpsText(raw?.description || raw?.memo || '', 500);
+    const bankPayerName = sanitizeOpsText(
+      raw?.bankPayerName
+        || raw?.payerName
+        || raw?.remitterName
+        || raw?.partnerName
+        || raw?.counterpartyName
+        || raw?.colH
+        || raw?.colO
+        || '',
+      160
+    );
     const statusColumnLabel = sanitizeOpsText(raw?.statusColumnLabel || raw?.tinhTrang || raw?.fundLabel || '', 120);
     const supplierCode = cleanOpsDocId(raw?.supplierCode || '', 24).toUpperCase();
     const rawSourceInput = String(raw?.fundAccountGroup || raw?.accountGroup || '').trim();
@@ -4107,6 +4150,8 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
       sheetTab: String(raw?.reconcileSheetTab || raw?.sheetTab || rowTabSpec?.sheetTab || ''),
       bankAccount,
       description,
+      bankPayerName,
+      payerName: bankPayerName,
       statusColumnLabel,
       supplierCode,
       accountGroup,
@@ -4644,7 +4689,8 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
           tx.set(OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, allocId, allocDoc);
           allocations.push(allocDoc);
 
-          const payerName = sanitizeOpsText(curOrder.guestRepName || curOrder.ctvName || '', 160);
+          const realBankPayer = sanitizeOpsText(r.bankPayerName || r.payerName || '', 160);
+          const payerName = realBankPayer || sanitizeOpsText(curOrder.guestRepName || curOrder.ctvName || '', 160);
           const ptDoc = {
             voucherNo: ptNo,
             voucherType: VOUCHER_TYPES.RECEIPT,
@@ -4669,7 +4715,9 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
             amount: line.amount,
             signedAmount: line.amount,
             partyName: payerName,
+            bankPayerName: realBankPayer,
             payerName,
+            payerVerificationStatus: realBankPayer ? 'verified_bank_statement' : 'unverified_statement',
             receiverName: '',
             reason: `Thanh toán cho đơn hàng ${line.orderCode}`,
             paymentMethod: 'bank_transfer',
@@ -4775,6 +4823,8 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
           txRef: r.bankTxRef,
           txDate: r.txDate,
           description: r.description,
+          bankPayerName: sanitizeOpsText(r.bankPayerName || r.payerName || '', 160),
+          payerName: sanitizeOpsText(r.bankPayerName || r.payerName || '', 160),
           sourceType: r.sourceType,
           orderCode: allocatedOrderCodes[0] || '',
           allocatedOrderCodes,
@@ -7621,6 +7671,16 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
   const txRefRaw = sanitizeOpsText(body?.txRefNormalized || body?.txRef || body?.bankTxRef || body?.txKey || '', 120);
   const txRefNormalized = normalizeReconcileTxRef(txRefRaw);
   const description = sanitizeOpsText(body?.description || body?.memo || '', 500);
+  const yellowBankPayerName = sanitizeOpsText(
+    body?.bankPayerName
+      || body?.payerName
+      || body?.remitterName
+      || body?.partnerName
+      || body?.counterpartyName
+      || (preCheck.sourceColumn === RECONCILE_2027_SPEC.phuongLinhConfirmCol ? body?.colO : body?.colH)
+      || '',
+    160
+  );
   const defaultAccGroup = preCheck.sourceColumn === RECONCILE_2027_SPEC.phuongLinhConfirmCol
     ? ACCOUNT_GROUPS.PERSONAL
     : ACCOUNT_GROUPS.COMPANY;
@@ -8483,7 +8543,8 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
       tx.set(OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, allocId, allocDoc);
       allocations.push(allocDoc);
 
-      const payerName = sanitizeOpsText(curOrder.guestRepName || curOrder.ctvName || '', 160);
+      const realBankPayer = yellowBankPayerName;
+      const payerName = realBankPayer || sanitizeOpsText(curOrder.guestRepName || curOrder.ctvName || '', 160);
       const isOut = direction === BANK_TX_DIRECTIONS.OUT;
       const vDoc = {
         voucherNo: vNo,
@@ -8518,7 +8579,9 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
         amount: line.amountVnd,
         signedAmount: isOut ? -line.amountVnd : line.amountVnd,
         partyName: payerName,
+        bankPayerName: isOut ? '' : realBankPayer,
         payerName: isOut ? '' : payerName,
+        payerVerificationStatus: isOut ? '' : (realBankPayer ? 'verified_bank_statement' : 'unverified_statement'),
         receiverName: isOut ? payerName : '',
         reason: isOut
           ? `Thanh toán NCC cho đơn hàng ${line.orderCode}`
@@ -8719,6 +8782,8 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
       txRef: txRefNormalized,
       txDate: txDateIso,
       description,
+      bankPayerName: yellowBankPayerName,
+      payerName: yellowBankPayerName,
       sourceType: 'reconcile_2027_yellow_cell',
       sourceConfirmColumn: preCheck.sourceColumn,
       reconcileIdemKey,
@@ -9993,6 +10058,7 @@ export function validateReconcile2027StatementRow(tabMetaOrId, rawValues = [], r
   const creditVnd = parseSheetMoneyVnd(getCol(schema.creditCol));
   const txRef = sanitizeOpsText(getCol(schema.txRefCol), 120);
   const description = sanitizeOpsText(getCol(schema.descriptionCol), 500);
+  const bankPayerName = sanitizeOpsText(getCol(schema.partnerCol), 160);
   const confirmedCodeCell = getCol(schema.confirmCol);
   const suggestedCodeReadOnly = getCol(schema.suggestCol);
   const category30 = getCol(schema.categoryCol);
@@ -10029,6 +10095,9 @@ export function validateReconcile2027StatementRow(tabMetaOrId, rawValues = [], r
     direction,
     amountVnd,
     description,
+    partnerCol: schema.partnerCol,
+    bankPayerName,
+    payerName: bankPayerName,
     confirmedCodeCell,
     suggestedCodeReadOnly,
     category30,
@@ -10685,7 +10754,8 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             updatedAt: nowIso
           });
 
-          const payerName = sanitizeOpsText(curOrder.guestRepName || curOrder.ctvName || '', 160);
+          const realBankPayer = sanitizeOpsText(row.bankPayerName || row.payerName || '', 160);
+          const payerName = realBankPayer || sanitizeOpsText(curOrder.guestRepName || curOrder.ctvName || '', 160);
           const resolvedOrderRowBizCat = isRowOfficeIncome
             ? BUSINESS_CATEGORIES.OFFICE_INCOME
             : (catObj?.businessCategory || catObj?.legacyBusinessCategory || (isOut ? BUSINESS_CATEGORIES.ORDER_SUPPLIER_PAYMENT : BUSINESS_CATEGORIES.ORDER_RECEIPT));
@@ -10712,7 +10782,9 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             amount: line.amountVnd,
             signedAmount: isOut ? -line.amountVnd : line.amountVnd,
             partyName: payerName,
+            bankPayerName: isOut ? '' : realBankPayer,
             payerName: isOut ? '' : payerName,
+            payerVerificationStatus: isOut ? '' : (realBankPayer ? 'verified_bank_statement' : 'unverified_statement'),
             receiverName: isOut ? payerName : '',
             reason: isOut ? `Thanh toán NCC cho đơn hàng ${line.orderCode}` : `Thanh toán cho đơn hàng ${line.orderCode}`,
             paymentMethod: 'bank_transfer',
@@ -10855,6 +10927,8 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
           txDate: row.txDateIso,
           txRef: row.txRefNormalized,
           description: row.description,
+          bankPayerName: sanitizeOpsText(row.bankPayerName || row.payerName || '', 160),
+          payerName: sanitizeOpsText(row.bankPayerName || row.payerName || '', 160),
           confirmedCodeCell: row.confirmedCodeCell,
           linkedVoucherNo: rowVoucherNos[0] || '',
           linkedVoucherNos: rowVoucherNos,

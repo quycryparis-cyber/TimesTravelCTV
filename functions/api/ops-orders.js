@@ -806,7 +806,7 @@ function canActorViewOrder(actor, order, opts = {}) {
 function canActorConfirmCancel(actor) {
   if (!actor || isPilotPersonaReadOnly(actor)) return false;
   if (isCheckboxRbacSource(actor.rbacSource)) {
-    return Boolean(actor.isSuperAdmin === true || actor.canApproveCancel === true);
+    return Boolean(actor.isSuperAdmin === true || actor.canApproveCancel === true || actor.permissions?.canApproveCancel === true);
   }
   if (actor.isTaxAccountant === true || actor.isPaymentAccountant === true) return false;
   return Boolean(
@@ -7580,6 +7580,58 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
       computedOrder.supplierVoucherRefundReviewStatus = supplierVoucherCancelTransition.status;
       computedOrder.supplierVoucherRefundReviewLabel = supplierVoucherCancelTransition.statusLabel;
       computedOrder.supplierVoucherCancelledKeys = supplierVoucherCancelTransition.transitionedKeys;
+    }
+
+    // v6.11.68 (Item 9): Sync ops_invoice_requests/VAT-<orderCode> when order is confirmed cancelled
+    if (finalStatus === OPS_ITEM_STATUSES.CANCELLED) {
+      const vatDocId = buildVatDocId(orderCode);
+      const vatDocName = fsDocName(env, OPS_COLLECTIONS.INVOICE_REQUESTS, vatDocId);
+      const vatSnapMap = await tx.batchGet([vatDocName]);
+      const vatSnap = vatSnapMap.get(vatDocName);
+      if (vatSnap?.exists && vatSnap.data) {
+        const curVat = vatSnap.data;
+        const curVatStatus = String(curVat.status || '').trim().toLowerCase();
+        if (curVatStatus !== 'issued') {
+          tx.set(OPS_COLLECTIONS.INVOICE_REQUESTS, vatDocId, {
+            ...curVat,
+            status: 'cancelled_order',
+            vatStatus: 'cancelled_order',
+            orderCancelled: true,
+            orderStatus: 'cancelled',
+            canIssueNewVat: false,
+            canEditBySales: false,
+            cancelledAt: nowIso,
+            cancelledBy: actor.email,
+            updatedBy: actor.email,
+            updatedAt: nowIso
+          });
+          computedOrder.invoiceStatus = 'cancelled_order';
+          computedOrder.vatStatus = 'cancelled_order';
+        } else {
+          tx.set(OPS_COLLECTIONS.INVOICE_REQUESTS, vatDocId, {
+            ...curVat,
+            orderCancelledAfterIssue: true,
+            orderCancelled: true,
+            orderStatus: 'cancelled',
+            orderCancelledAt: nowIso,
+            updatedBy: actor.email,
+            updatedAt: nowIso
+          });
+          writeDeterministicNotificationInTx(tx, {
+            dataEnv: computedOrder.dataEnv || cur.dataEnv || 'live',
+            eventId: `${confirmRecord.requestId}_vat_cancelled_after_issue`,
+            recipientKey: 'accountant_tax',
+            eventType: 'vat_order_cancelled_after_issue',
+            targetRole: 'accountant_tax',
+            orderCode,
+            title: `Đơn đã hủy sau khi xuất HĐ · ${orderCode}`,
+            message: `Đơn ${orderCode} đã xuất hóa đơn VAT${curVat.invoiceNumber ? ` (${curVat.invoiceNumber})` : ''} vừa được xác nhận hủy. Vui lòng kiểm tra xử lý hóa đơn điều chỉnh/thay thế theo quy định.`,
+            branchCode: computedOrder.branchCode || cur.branchCode || '',
+            actor,
+            nowIso
+          });
+        }
+      }
     }
 
     const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: false });

@@ -25,10 +25,33 @@ const VAT_BUCKET_LABELS = Object.freeze({
   processing: 'Đang xử lý',
   waiting_sales: 'Chờ Sales',
   issued: 'Đã xuất',
-  unrequested: 'Chưa yêu cầu'
+  unrequested: 'Chưa yêu cầu',
+  cancelled_order: 'Chưa yêu cầu\nDừng xuất'
 });
 
-const INACTIVE_VAT_STATUSES = new Set(['withdrawn', 'rejected', 'cancelled', 'canceled', 'voided', 'deleted']);
+export const TAX_ORDER_STATUS_19_HEADERS = Object.freeze([
+  'Mã đơn',
+  'CODE NCC',
+  'Nhân viên phụ trách',
+  'Check-in',
+  'Check-out',
+  'Dịch vụ / NCC',
+  'Hạng phòng',
+  'Số phòng',
+  'Tổng thu khách',
+  'Đã thu',
+  'Nguồn thu',
+  'Tên khách / đơn vị',
+  'Tên người / đơn vị chuyển tiền',
+  'Trạng thái VAT',
+  'Tiền yêu cầu VAT',
+  'Số hóa đơn',
+  'Ghi chú',
+  'Tên đơn hàng',
+  'Trạng thái đơn'
+]);
+
+const INACTIVE_VAT_STATUSES = new Set(['withdrawn', 'rejected', 'cancelled', 'canceled', 'cancelled_order', 'voided', 'deleted']);
 const UNVERIFIED_RECEIPT_STATUSES = new Set([
   'void',
   'voided',
@@ -157,6 +180,279 @@ function resolvePaymentSourceLabel(voucher) {
   if (acc === 'CASH') return 'Tiền mặt';
   if (rawTab) return sanitizeOpsText(rawTab, 60);
   return '';
+}
+
+function isOrderStatusCancelled(rawStatus) {
+  const st = String(rawStatus || '').trim().toLowerCase();
+  return st === 'cancelled' || st === 'canceled';
+}
+
+export function resolveOrderStatusLabelVi(order = {}) {
+  const ord = order && typeof order === 'object' ? order : {};
+  const st = String(ord.status || '').trim().toLowerCase();
+  if (isOrderStatusCancelled(st)) return 'Đã hủy';
+  const cancelReqSt = String(ord.cancelRequestStatus || '').trim().toLowerCase();
+  if (
+    ord.hasPendingCancelRequest === true
+    || cancelReqSt === 'pending_approval'
+    || cancelReqSt === 'pending_confirmation'
+  ) {
+    return 'Chờ duyệt hủy';
+  }
+  if (st === 'partially_cancelled') return 'Hủy một phần';
+  if (st === 'completed') return 'Hoàn tất';
+  if (st === 'confirmed' || st === 'active') return 'Đã xác nhận';
+  if (st === 'waiting_supplier' || st === 'pending' || st === 'pending_confirm') return 'Chờ xác nhận';
+  if (st === 'draft' || st === 'draft_unsent') return 'Nháp';
+  return 'Đã xác nhận';
+}
+
+const COMPANY_PAYER_KEYWORD_RE = /(?:^|[\s.,/\-_(])(?:CONG\s+TY|CTY|TNHH|CO\s+PHAN|CO\s*\.?\s*,?\s*LTD|JSC|DNTN|COMPANY|ENTERPRISE|TRAVEL|TRADING|GROUP|CORP|CORPORATION|HOLDINGS|TOURISM|RESORT|HOTEL|INVESTMENT|LOGISTICS|DOANH\s+NGHIEP|CHI\s+NHANH|VAN\s+PHONG\s+DAI\s+DIEN|VPDD|HTX|CP)(?:$|[\s.,/\-_)])/i;
+
+export function isCompanyPayerName(rawName) {
+  const folded = foldSearchText(rawName).toUpperCase();
+  if (!folded) return false;
+  return COMPANY_PAYER_KEYWORD_RE.test(folded);
+}
+
+/**
+ * Classify verified bank payer/remitter entity for Tax Export Col M (`Tên người / đơn vị chuyển tiền`)
+ * and Col N/Q warning (`Chưa yêu cầu\nCần xuất VAT` / `Công ty đã chuyển`).
+ * Warning ONLY — NEVER auto-creates VAT requests!
+ */
+export function classifyPayerEntity({
+  actualReceived = 0,
+  confirmedReceipts = [],
+  payerNames = [],
+  order = null
+} = {}) {
+  const paid = Math.max(0, Math.round(Number(actualReceived) || 0));
+  if (paid <= 0) {
+    return {
+      entityType: 'unpaid',
+      typeLabel: 'Chưa thu',
+      displayName: '',
+      displayText: 'Chưa thu',
+      bankRef: '',
+      isCompany: false,
+      isPersonal: false,
+      isUnverified: false,
+      isQrUnverified: false
+    };
+  }
+
+  const verifiedNames = [];
+  const seenFolded = new Set();
+  const bankRefs = [];
+  let sawQrUnverified = false;
+  let sawAnyReceipt = false;
+
+  const pushVerifiedName = (raw) => {
+    const clean = sanitizeOpsText(raw || '', 160);
+    if (!clean) return;
+    const key = foldSearchText(clean);
+    if (!key || seenFolded.has(key)) return;
+    seenFolded.add(key);
+    verifiedNames.push(clean);
+  };
+
+  for (const v of (Array.isArray(confirmedReceipts) ? confirmedReceipts : [])) {
+    if (!v || typeof v !== 'object') continue;
+    sawAnyReceipt = true;
+    const verSt = String(v.payerVerificationStatus || '').trim().toLowerCase();
+    const isQrTx = Boolean(
+      v.isVerifiedDynamicQr === true
+      || v.sourceType === 'mb_vietqr_webhook'
+      || v.sourceTag === 'QR_AUTO_RECEIPT'
+      || verSt === 'unverified_qr'
+      || verSt === 'verified_qr'
+    );
+    const refVal = sanitizeOpsText(v.bankRef || v.txRef || v.bankTxRef || '', 80);
+    if (refVal && !bankRefs.includes(refVal)) bankRefs.push(refVal);
+
+    const bankPayer = sanitizeOpsText(v.bankPayerName || '', 160);
+    if (bankPayer) {
+      pushVerifiedName(bankPayer);
+      continue;
+    }
+    if (verSt === 'unverified_qr' || verSt === 'unverified_statement') {
+      if (isQrTx || verSt === 'unverified_qr') sawQrUnverified = true;
+      continue;
+    }
+    const legacyPayer = sanitizeOpsText(
+      v.payerName || v.senderName || v.remitterName || v.counterpartyName || '',
+      160
+    );
+    if (legacyPayer) {
+      pushVerifiedName(legacyPayer);
+    } else if (isQrTx) {
+      sawQrUnverified = true;
+    }
+  }
+
+  if (!sawAnyReceipt && Array.isArray(payerNames) && payerNames.length > 0) {
+    for (const nm of payerNames) pushVerifiedName(nm);
+  }
+
+  const primaryBankRef = bankRefs[0] || sanitizeOpsText(order?.lastQrBankRef || '', 80);
+
+  if (verifiedNames.length === 0) {
+    const isQrUnverified = Boolean(sawQrUnverified || order?.paidViaQr === true || primaryBankRef);
+    const displayText = primaryBankRef
+      ? `Chưa xác minh người chuyển\nRef: ${primaryBankRef}`
+      : 'Chưa xác minh\nngười chuyển';
+    return {
+      entityType: 'unverified',
+      typeLabel: 'Chưa xác minh người chuyển',
+      displayName: '',
+      displayText,
+      bankRef: primaryBankRef,
+      isCompany: false,
+      isPersonal: false,
+      isUnverified: true,
+      isQrUnverified
+    };
+  }
+
+  let anyCompany = false;
+  const formattedLines = verifiedNames.map((nm) => {
+    const isComp = isCompanyPayerName(nm);
+    if (isComp) anyCompany = true;
+    return `${isComp ? 'Công ty' : 'Cá nhân'}\n${nm}`;
+  });
+
+  return {
+    entityType: anyCompany ? 'company' : 'personal',
+    typeLabel: anyCompany ? 'Công ty' : 'Cá nhân',
+    displayName: verifiedNames.join(', '),
+    displayText: formattedLines.join('\n'),
+    bankRef: primaryBankRef,
+    isCompany: anyCompany,
+    isPersonal: !anyCompany,
+    isUnverified: false,
+    isQrUnverified: false
+  };
+}
+
+const INTERNATIONAL_FOLDED_KEYWORDS_RE = /\b(?:singapore|thai lan|thailand|bangkok|phuket|pattaya|chiang mai|krabi|han quoc|south korea|korea|seoul|busan|jeju|nhat ban|japan|tokyo|osaka|kyoto|hokkaido|fukuoka|trung quoc|china|bac kinh|beijing|thuong hai|shanghai|quang chau|guangzhou|tham quyen|shenzhen|le giang|lijiang|truong gia gioi|zhangjiajie|phuong hoang co tran|dai loan|taiwan|taipei|dai bac|hong kong|hongkong|macau|ma cao|malaysia|kuala lumpur|penang|langkawi|indonesia|bali|jakarta|philippines|manila|cebu|boracay|campuchia|cambodia|phnom penh|siem reap|vientiane|luang prabang|myanmar|brunei|chau au|europe|paris|italy|rome|milan|venice|thuy si|switzerland|zurich|germany|berlin|munich|london|england|ha lan|netherlands|amsterdam|tay ban nha|spain|madrid|barcelona|usa|united states|hoa ky|new york|los angeles|las vegas|san francisco|canada|toronto|vancouver|australia|sydney|melbourne|new zealand|dubai|abu dhabi|uae|maldives|an do|india|tho nhi ky|turkey|istanbul|ai cap|egypt|russia|moscow|outbound|nuoc ngoai|quoc te|international)\b/i;
+
+const INTERNATIONAL_CONTEXTUAL_VI_RE = /(?:(?:tour|du lịch|vé|visa|đi|nước|bay|khách sạn|landtour)\s+(?:mỹ|úc|pháp|ý|đức|anh|lào|nga)(?=$|[\s,.;:!?()/\-])|\b(?:châu\s+mỹ|châu\s+úc|châu\s+âu|nước\s+mỹ|nước\s+úc|nước\s+pháp|nước\s+ý|nước\s+đức|nước\s+anh|nước\s+lào|nước\s+nga)(?=$|[\s,.;:!?()/\-]))/iu;
+
+const VIETNAM_COUNTRY_RE = /^(?:vn|vnm|viet\s*nam|việt\s*nam|noi dia|nội địa|domestic)$/i;
+
+export function isInternationalOrderForTax(order = {}, items = [], serviceSummary = '') {
+  const ord = order && typeof order === 'object' ? order : {};
+  if (ord.isInternational === true || ord.isOutbound === true) return true;
+  const market = foldSearchText(ord.market || ord.tourScope || ord.regionScope || '');
+  if (market === 'outbound' || market === 'international' || market === 'nuoc ngoai') return true;
+
+  const explicitCountries = [
+    ord.country,
+    ord.countryCode,
+    ...(Array.isArray(items) ? items.map((it) => it?.country || it?.countryCode || '') : [])
+  ].map((x) => String(x || '').trim()).filter(Boolean);
+  for (const c of explicitCountries) {
+    if (!VIETNAM_COUNTRY_RE.test(c)) return true;
+  }
+
+  const rawTexts = [
+    ord.orderName,
+    ord.title,
+    ord.destination,
+    ord.area,
+    ord.region,
+    ord.primaryServiceName,
+    ord.serviceName,
+    serviceSummary,
+    ...(Array.isArray(items)
+      ? items.flatMap((it) => [it?.serviceName, it?.supplierName, it?.hotelName, it?.title, it?.destination, it?.area])
+      : [])
+  ].filter(Boolean).join(' ');
+
+  if (!rawTexts) return false;
+  if (INTERNATIONAL_FOLDED_KEYWORDS_RE.test(foldSearchText(rawTexts))) return true;
+  if (INTERNATIONAL_CONTEXTUAL_VI_RE.test(rawTexts)) return true;
+  return false;
+}
+
+export function formatTaxOrderDisplayName(order = {}, items = [], serviceSummary = '') {
+  const ord = order && typeof order === 'object' ? order : {};
+  const isInternational = isInternationalOrderForTax(ord, items, serviceSummary);
+  let baseName = sanitizeOpsText(
+    ord.orderName || ord.title || serviceSummary || ord.primaryServiceName || ord.serviceName || ord.hotelName || '',
+    220
+  );
+  if (!baseName) baseName = sanitizeOpsText(ord.orderCode || ord.id || '', 64);
+  if (isInternational && baseName && !/^nước ngoài\b|^nuoc ngoai\b/i.test(foldSearchText(baseName))) {
+    baseName = `NƯỚC NGOÀI - ${baseName}`;
+  }
+  return { isInternational, orderDisplayName: baseName };
+}
+
+function extractOrderSupplierCodesDisplay(ord = {}, items = []) {
+  const codes = [];
+  const seen = new Set();
+  const pushCode = (raw) => {
+    const s = sanitizeOpsText(raw || '', 80);
+    if (!s) return;
+    const key = s.toUpperCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      codes.push(s);
+    }
+  };
+  if (Array.isArray(ord.supplierCodes)) {
+    for (const c of ord.supplierCodes) pushCode(c);
+  }
+  pushCode(ord.supplierCodeRef || ord.confirmationCode || ord.supplierBookingCode || '');
+  for (const it of (Array.isArray(items) ? items : [])) {
+    if (!it || typeof it !== 'object') continue;
+    pushCode(it.supplierCodeRef || it.confirmationCode || it.supplierBookingCode || '');
+  }
+  return codes.length > 0 ? codes.join('\n') : 'Chờ CODE';
+}
+
+function extractOrderMultilineSummaries(ord = {}, items = []) {
+  const serviceLines = [];
+  const roomLinesOut = [];
+  const seenSvc = new Set();
+  const seenRoom = new Set();
+  for (const it of (Array.isArray(items) ? items : [])) {
+    if (!it || typeof it !== 'object') continue;
+    const svc = sanitizeOpsText(
+      it.supplierName || it.serviceName || it.hotelName || it.title || it.productName || '',
+      140
+    );
+    if (svc && !seenSvc.has(foldSearchText(svc))) {
+      seenSvc.add(foldSearchText(svc));
+      serviceLines.push(svc);
+    }
+    if (it.roomSummary) {
+      const rLbl = sanitizeOpsText(it.roomSummary, 140);
+      if (rLbl && !seenRoom.has(foldSearchText(rLbl))) {
+        seenRoom.add(foldSearchText(rLbl));
+        roomLinesOut.push(rLbl);
+      }
+    } else if (Array.isArray(it.roomLines) && it.roomLines.length > 0) {
+      for (const rl of it.roomLines) {
+        const rLbl = sanitizeOpsText(rl?.roomName || rl?.roomTypeName || rl?.roomType || rl?.name || '', 140);
+        if (rLbl && !seenRoom.has(foldSearchText(rLbl))) {
+          seenRoom.add(foldSearchText(rLbl));
+          roomLinesOut.push(rLbl);
+        }
+      }
+    } else if (it.roomName || it.roomTypeName) {
+      const rLbl = sanitizeOpsText(it.roomName || it.roomTypeName, 140);
+      if (rLbl && !seenRoom.has(foldSearchText(rLbl))) {
+        seenRoom.add(foldSearchText(rLbl));
+        roomLinesOut.push(rLbl);
+      }
+    }
+  }
+  return {
+    serviceSummaryMultiline: serviceLines.length > 0 ? serviceLines.join('\n') : extractOrderServiceSummary(ord, items),
+    roomSummaryMultiline: roomLinesOut.length > 0 ? roomLinesOut.join('\n') : extractOrderRoomSummary(ord, items)
+  };
 }
 
 export function isConfirmedReceiptForTax(v) {
@@ -340,6 +636,14 @@ function isOrderActiveForTax(order, includeTestData = false) {
   return Boolean(String(order.orderCode || order.id || '').trim());
 }
 
+function isOrderIncludedInTaxStatusExport(order, includeTestData = false) {
+  if (!order || typeof order !== 'object') return false;
+  if (!includeTestData && isRecordTestData(order)) return false;
+  const st = String(order.status || '').trim().toLowerCase();
+  if (st === 'deleted' || order.isDeleted === true) return false;
+  return Boolean(String(order.orderCode || order.id || '').trim());
+}
+
 /**
  * 1. Resolve canonical VAT queue bucket matching OpsVatShared.js 100%.
  */
@@ -350,6 +654,10 @@ export function resolveVatOpenQueueBucket(req, order = null) {
     ? String(order.vatStatus || order.invoiceStatus || '').trim().toLowerCase()
     : '';
   const st = reqStatus || ordStatus;
+  const orderIsCancelled = Boolean(
+    isOrderStatusCancelled(order?.status)
+    || (hasReq && (req.orderCancelled === true || isOrderStatusCancelled(req.orderStatus) || reqStatus === 'cancelled_order'))
+  );
 
   if (
     st === 'issued'
@@ -357,6 +665,9 @@ export function resolveVatOpenQueueBucket(req, order = null) {
     || (!hasReq && Boolean(order?.vatConfirmedAt) && !INACTIVE_VAT_STATUSES.has(st))
   ) {
     return { bucket: 'issued', labelVi: VAT_BUCKET_LABELS.issued, isOpen: false };
+  }
+  if (orderIsCancelled) {
+    return { bucket: 'cancelled_order', labelVi: VAT_BUCKET_LABELS.cancelled_order, isOpen: false };
   }
   if (!st || INACTIVE_VAT_STATUSES.has(st)) {
     return { bucket: 'unrequested', labelVi: VAT_BUCKET_LABELS.unrequested, isOpen: false };
@@ -445,7 +756,13 @@ export function projectTaxSafeOrderRow(
 
   const serviceSummary = extractOrderServiceSummary(ord, items);
   const roomSummary = extractOrderRoomSummary(ord, items);
+  const { serviceSummaryMultiline, roomSummaryMultiline } = extractOrderMultilineSummaries(ord, items);
   const roomCountDisplay = extractOrderRoomCountDisplay(ord, items, serviceType);
+  const supplierCodeDisplay = extractOrderSupplierCodesDisplay(ord, items);
+  const { isInternational, orderDisplayName } = formatTaxOrderDisplayName(ord, items, serviceSummary);
+  const isOrderCancelled = Boolean(isOrderStatusCancelled(ord.status) || req?.orderCancelled === true || String(req?.status || '').toLowerCase() === 'cancelled_order');
+  const orderStatus = isOrderCancelled ? 'cancelled' : String(ord.status || 'confirmed').trim().toLowerCase();
+  const orderStatusLabelVi = resolveOrderStatusLabelVi({ ...ord, status: orderStatus });
 
   let derivedCheckIn = normalizeIsoDateOnly(ord.checkIn || firstItem?.checkIn || '');
   let derivedCheckOut = normalizeIsoDateOnly(ord.checkOut || firstItem?.checkOut || '');
@@ -467,6 +784,7 @@ export function projectTaxSafeOrderRow(
   const paymentSourceSet = new Set();
   const payerNames = [];
   const payerNameSet = new Set();
+  const matchedConfirmedReceipts = [];
 
   const voucherList = Array.isArray(confirmedReceipts) ? confirmedReceipts : [];
   let sawAnyOrderReceiptVoucher = Boolean(hasAnyReceiptRecord);
@@ -481,6 +799,7 @@ export function projectTaxSafeOrderRow(
       sawAnyOrderReceiptVoucher = true;
     }
     if (!isConfirmedReceiptForTax(v)) continue;
+    matchedConfirmedReceipts.push(v);
     confirmedReceiptCount += 1;
     const vAmt = toOptionalFiniteNumber(v.amount ?? v.allocatedAmount ?? v.amountVnd);
     if (vAmt !== null && vAmt > 0) {
@@ -491,8 +810,12 @@ export function projectTaxSafeOrderRow(
       paymentSourceSet.add(srcLabel);
       paymentSources.push(srcLabel);
     }
+    const verSt = String(v.payerVerificationStatus || '').trim().toLowerCase();
     const payer = sanitizeOpsText(
-      v.payerName || v.senderName || v.remitterName || v.counterpartyName || '',
+      v.bankPayerName
+        || (verSt === 'unverified_qr' || verSt === 'unverified_statement'
+          ? ''
+          : (v.payerName || v.senderName || v.remitterName || v.counterpartyName || '')),
       140
     );
     if (payer && !payerNameSet.has(payer)) {
@@ -512,11 +835,30 @@ export function projectTaxSafeOrderRow(
     }
   }
 
+  const payerEntity = classifyPayerEntity({
+    actualReceived,
+    confirmedReceipts: matchedConfirmedReceipts,
+    payerNames,
+    order: ord
+  });
+
   const reqStatus = req ? String(req.status || req.vatStatus || '').trim().toLowerCase() : '';
+  const vatBucket = resolveVatOpenQueueBucket(req, ord);
+  let vatStatus = 'none';
+  if (vatBucket.bucket === 'issued') vatStatus = 'issued';
+  else if (vatBucket.bucket === 'cancelled_order') vatStatus = 'cancelled_order';
+  else if (vatBucket.bucket === 'processing') vatStatus = 'processing';
+  else if (vatBucket.bucket === 'waiting_sales') vatStatus = 'returned';
+  else if (vatBucket.bucket === 'unaccepted' || vatBucket.bucket === 'sales_updated') vatStatus = 'requested';
+
+  const orderCancelledAfterIssue = Boolean(isOrderCancelled && vatStatus === 'issued');
+  const canIssueNewVat = !isOrderCancelled && vatStatus !== 'issued';
+
   const hasVatRequest = Boolean(
     req
     && req.requestedBySales !== false
     && !INACTIVE_VAT_STATUSES.has(reqStatus)
+    && !(isOrderCancelled && vatStatus !== 'issued')
   );
   const vatRequestLabel = hasVatRequest ? 'Có' : 'Không';
 
@@ -534,24 +876,46 @@ export function projectTaxSafeOrderRow(
     200
   );
 
-  const effectiveNote = sanitizeOpsText(
+  const needsVatWarning = Boolean(
+    payerEntity.isCompany
+    && !hasVatRequest
+    && !isOrderCancelled
+    && vatStatus !== 'issued'
+  );
+
+  const vatStatusDisplay = isOrderCancelled && vatStatus !== 'issued'
+    ? 'Chưa yêu cầu\nDừng xuất'
+    : (needsVatWarning ? 'Chưa yêu cầu\nCần xuất VAT' : vatBucket.labelVi);
+
+  const rawEffectiveNote = sanitizeOpsText(
     hasVatRequest
       ? (req.note ?? req.salesNote ?? req.vatNote ?? '')
       : (ord.note || ord.orderNote || req?.note || ''),
     400
   );
-
-  const vatBucket = resolveVatOpenQueueBucket(req, ord);
-  let vatStatus = 'none';
-  if (vatBucket.bucket === 'issued') vatStatus = 'issued';
-  else if (vatBucket.bucket === 'processing') vatStatus = 'processing';
-  else if (vatBucket.bucket === 'waiting_sales') vatStatus = 'returned';
-  else if (vatBucket.bucket === 'unaccepted' || vatBucket.bucket === 'sales_updated') vatStatus = 'requested';
+  let taxNote = rawEffectiveNote;
+  if (orderCancelledAfterIssue) {
+    taxNote = taxNote
+      ? (taxNote.includes('Đơn đã hủy sau khi xuất HĐ') ? taxNote : `${taxNote} · Đơn đã hủy sau khi xuất HĐ`)
+      : 'Đơn đã hủy sau khi xuất HĐ';
+  } else if (isOrderCancelled) {
+    taxNote = taxNote || 'Không xuất mới';
+  } else if (needsVatWarning) {
+    taxNote = taxNote
+      ? (foldSearchText(taxNote).includes('cong ty da chuyen') ? taxNote : `${taxNote} · Công ty đã chuyển`)
+      : 'Công ty đã chuyển';
+  } else if (payerEntity.isQrUnverified) {
+    taxNote = taxNote || 'QR chưa có tên';
+  } else if (isInternational && !taxNote) {
+    taxNote = 'Dịch vụ quốc tế';
+  }
 
   const deadline = resolveEffectiveInternalDeadline(req, ord, { vnTodayIso });
+  const resolvedInvoiceNumber = sanitizeOpsText(req?.invoiceNumber || ord.invoiceNumber || '', 80);
 
   return {
     orderCode,
+    supplierCodeDisplay,
     createdBy: sanitizeOpsText(ord.createdBy || ord.salesEmail || ord.creatorEmail || '', 120),
     createdByName: sanitizeOpsText(
       ord.createdByName || ord.salesName || ord.creatorName || ord.createdBy || '',
@@ -564,7 +928,9 @@ export function projectTaxSafeOrderRow(
     serviceDate: derivedServiceDate,
     serviceType,
     serviceSummary,
+    serviceSummaryMultiline,
     roomSummary,
+    roomSummaryMultiline,
     roomCountDisplay,
     totalReceivable,
     actualReceived,
@@ -572,18 +938,29 @@ export function projectTaxSafeOrderRow(
     paymentSourcesLabel: paymentSources.join(', '),
     payerNames,
     payerNamesLabel: payerNames.join(', '),
+    payerEntity,
+    payerEntityDisplay: payerEntity.displayText,
+    payerBankRef: payerEntity.bankRef,
+    needsVatWarning,
     customerOrCompanyName,
     hasVatRequest,
     vatRequestLabel,
     requestedInvoiceAmount,
-    effectiveNote,
+    effectiveNote: taxNote,
     vatBucket,
     vatStatus,
-    vatStatusLabel: vatBucket.labelVi,
+    vatStatusLabel: vatStatusDisplay,
     vatConfirmedAt: sanitizeOpsText(req?.vatConfirmedAt || req?.issuedAt || ord.vatConfirmedAt || '', 64),
     vatConfirmedByName: sanitizeOpsText(req?.vatConfirmedByName || req?.issuedByName || ord.vatConfirmedByName || '', 120),
-    invoiceNumber: sanitizeOpsText(req?.invoiceNumber || ord.invoiceNumber || '', 64),
+    invoiceNumber: resolvedInvoiceNumber,
     taxCode: sanitizeOpsText(req?.taxCode || req?.mst || ord.taxCode || '', 32),
+    isInternational,
+    orderDisplayName,
+    orderStatus,
+    orderStatusLabelVi,
+    isOrderCancelled,
+    orderCancelledAfterIssue,
+    canIssueNewVat,
     internalDeadline: deadline.isoDate,
     dueState: deadline.dueState
   };
@@ -725,7 +1102,7 @@ export function buildTaxOrderStatus1TabPayload({
 
   const rows = [];
   for (const order of (Array.isArray(orders) ? orders : [])) {
-    if (!isOrderActiveForTax(order, includeTestData)) continue;
+    if (!isOrderIncludedInTaxStatusExport(order, includeTestData)) continue;
     const codeKey = String(order.orderCode || order.id || '').trim().toUpperCase();
     const row = projectTaxSafeOrderRow(order, {
       vatRequest: reqMap.get(codeKey) || null,
@@ -746,6 +1123,7 @@ export function buildTaxOrderStatus1TabPayload({
     fileName: `${prefix}_${slug}.xlsx`,
     periodLabel: sanitizeOpsText(periodLabel || '', 80),
     sheetName: 'Tình trạng đơn',
+    headers: TAX_ORDER_STATUS_19_HEADERS,
     rows
   };
 }
@@ -781,7 +1159,7 @@ export function buildTaxReport4TabsPayload({
   const orderStatusRows = tab1.rows;
   const orderByCode = new Map();
   for (const o of (Array.isArray(orders) ? orders : [])) {
-    if (!isOrderActiveForTax(o, includeTestData)) continue;
+    if (!isOrderIncludedInTaxStatusExport(o, includeTestData)) continue;
     const code = String(o.orderCode || o.id || '').trim().toUpperCase();
     if (code) orderByCode.set(code, o);
   }
@@ -846,13 +1224,19 @@ export function buildTaxReport4TabsPayload({
   for (const req of (Array.isArray(invoiceRequests) ? invoiceRequests : [])) {
     if (!req || typeof req !== 'object') continue;
     if (!includeTestData && isRecordTestData(req)) continue;
-    const bucket = resolveVatOpenQueueBucket(req, null);
-    if (bucket.bucket !== 'issued') continue;
 
     const orderCode = sanitizeOpsText(req.orderCode || '', 64);
     const codeKey = orderCode.toUpperCase();
     const linkedOrder = orderByCode.get(codeKey) || null;
     const linkedRow = orderRowByCode.get(codeKey) || null;
+    const bucket = resolveVatOpenQueueBucket(req, linkedOrder);
+    if (bucket.bucket !== 'issued') continue;
+
+    const isLinkedCancelled = Boolean(
+      isOrderStatusCancelled(linkedOrder?.status)
+      || req.orderCancelled === true
+      || req.orderCancelledAfterIssue === true
+    );
     if (orderByCode.size > 0 && codeKey && !linkedRow && Object.keys(f).length > 0 && !f.includeUnmatchedOutput) {
       // Respect active filters when orders were filtered out
       if (f.branchCode && f.branchCode !== 'ALL') {
@@ -876,11 +1260,16 @@ export function buildTaxReport4TabsPayload({
       ? (amountBeforeVat + vatAmount)
       : (explicitTotal !== null && explicitTotal >= 0 ? Math.round(explicitTotal) : null);
 
+    const baseOutNote = sanitizeOpsText(req.note || req.salesNote || (req.requestedBySales === false ? 'Khách lẻ' : ''), 400);
+    const outNote = isLinkedCancelled
+      ? (baseOutNote ? (baseOutNote.includes('Đơn đã hủy sau khi xuất HĐ') ? baseOutNote : `${baseOutNote} · Đơn đã hủy sau khi xuất HĐ`) : 'Đơn đã hủy sau khi xuất HĐ')
+      : baseOutNote;
+
     outputInvoiceRows.push({
       requestId: sanitizeOpsText(req.requestId || req.id || '', 80),
       orderCode,
       branchName: resolveBranchLabelVi(req.branchName || req.branchCode || linkedOrder?.branchCode || linkedOrder?.branch || ''),
-      invoiceNumber: sanitizeOpsText(req.invoiceNumber || '', 64),
+      invoiceNumber: sanitizeOpsText(req.invoiceNumber || linkedOrder?.invoiceNumber || '', 80),
       issuedDate: normalizeIsoDateOnly(req.invoiceDate || req.issuedDate || req.vatConfirmedAt || req.issuedAt || ''),
       buyerName: sanitizeOpsText(
         req.companyName || req.buyerName || linkedOrder?.guestRepName || linkedOrder?.customerName || '',
@@ -893,7 +1282,8 @@ export function buildTaxReport4TabsPayload({
       vatAmount,
       totalAmount,
       statusLabel: 'Đã xuất',
-      note: sanitizeOpsText(req.note || req.salesNote || (req.requestedBySales === false ? 'Khách lẻ' : ''), 400),
+      orderCancelledAfterIssue: isLinkedCancelled,
+      note: outNote,
       requestedBySales: req.requestedBySales !== false
     });
     if (codeKey) emittedOutputOrderCodes.add(codeKey);
@@ -917,13 +1307,14 @@ export function buildTaxReport4TabsPayload({
       vatAmount: null,
       totalAmount: row.requestedInvoiceAmount !== null ? row.requestedInvoiceAmount : row.totalReceivable,
       statusLabel: 'Đã xuất',
+      orderCancelledAfterIssue: row.orderCancelledAfterIssue === true,
       note: row.effectiveNote,
       requestedBySales: row.hasVatRequest
     });
     emittedOutputOrderCodes.add(codeKey);
   }
 
-  // Tab 2: Summary Meta matching 5 open/unissued rows B13:F17 + total B18:F18
+  // Tab 2: Summary Meta matching 5 open/unissued rows B13:F17 + total B18:F18 (excludes cancelled orders!)
   const unissuedBuckets = [
     { key: 'unaccepted', statusLabel: VAT_BUCKET_LABELS.unaccepted, rowLabel: 'Chờ tiếp nhận (có yêu cầu)', note: 'Chưa khóa sửa yêu cầu Sales' },
     { key: 'sales_updated', statusLabel: VAT_BUCKET_LABELS.sales_updated, rowLabel: 'Sales đã bổ sung (có yêu cầu)', note: 'Sales đã cập nhật sau khi trả lại' },
@@ -933,7 +1324,10 @@ export function buildTaxReport4TabsPayload({
   ];
 
   const unissuedBreakdown = unissuedBuckets.map((spec) => {
-    const matched = orderStatusRows.filter((r) => r.vatStatusLabel === spec.statusLabel);
+    const matched = orderStatusRows.filter((r) => (
+      !r.isOrderCancelled
+      && (r.vatBucket?.bucket === spec.key || r.vatStatusLabel === spec.statusLabel)
+    ));
     const totalReceivable = matched.reduce((s, r) => s + (Number(r.totalReceivable) || 0), 0);
     const requestedInvoiceAmount = spec.key === 'unrequested'
       ? null
@@ -1073,7 +1467,7 @@ export function buildTaxDashboardOverview({
   const reconcileNotable = [];
 
   for (const { row, req } of periodItems) {
-    const hasCompanyBank = row.paymentSources.includes('TK công ty');
+    const hasCompanyBank = row.paymentSources.some((s) => foldSearchText(s) === 'tk cong ty');
     const isUnissued = row.vatStatus !== 'issued';
     const isCompanyUnrequested = hasCompanyBank && !row.hasVatRequest && isUnissued;
     const isCompanyUnissued = hasCompanyBank && isUnissued;

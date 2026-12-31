@@ -51,7 +51,8 @@ const STATUS_META = Object.freeze({
   verified: { label: 'Đã xác minh', badgeCls: 'ops-status-draft_unsent' },
   issued: { label: 'Đã xuất VAT', badgeCls: 'ops-status-confirmed' },
   rejected: { label: 'Từ chối', badgeCls: 'ops-status-cancelled' },
-  withdrawn: { label: 'Đã rút yêu cầu', badgeCls: 'ops-status-cancelled' }
+  withdrawn: { label: 'Đã rút yêu cầu', badgeCls: 'ops-status-cancelled' },
+  cancelled_order: { label: 'Đã hủy', badgeCls: 'ops-status-cancelled' }
 });
 
 function isCheckboxRbacSource(rbacSource) {
@@ -94,6 +95,9 @@ function shouldDelegateToTaxQueueView(actor, ctx = {}, params = {}) {
 
 function resolveClientAccountingSubrole(actor = {}) {
   if (!actor || typeof actor !== 'object') return '';
+  // v6.11.68 (Item 10): Exclude ados@timestravel.vn from accountant_payment so ADOS requests VAT like Sales on her own orders (cannot issue VAT)
+  const actorEmailLower = String(actor.email || '').trim().toLowerCase();
+  if (actorEmailLower === 'ados@timestravel.vn') return '';
   if (isTaxAccountantActorUi(actor)) return 'accountant_tax';
   const explicit = String(actor.accountingSubrole || '').trim().toLowerCase();
   if (explicit === 'accountant_general' || explicit === 'accountant_tax' || explicit === 'accountant_payment') {
@@ -246,6 +250,7 @@ function resolveMstLookupSourceMeta(source) {
 
 export function isInvoiceAccountant(actor = {}) {
   if (!actor || typeof actor !== 'object') return false;
+  if (String(actor.email || '').trim().toLowerCase() === 'ados@timestravel.vn') return false;
   const subrole = resolveClientAccountingSubrole(actor);
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   // Hard block Sales, Payment Accountant, Manager, Operator, Product, CTV
@@ -349,6 +354,10 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
   let unrequestedCompanyQueue = [];
   let orders = [];
   let savedCompanies = [];
+  let buyerVatHistory = [];
+  let buyerVatHistorySelectedIdx = '';
+  let buyerVatHistoryOrderCode = '';
+  const inlineInvNoDraftByOrder = new Map();
   const orderDetailsByCode = new Map();
   let loading = true;
   let loadError = '';
@@ -654,26 +663,126 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     return Array.from(map.values());
   }
 
+  function normalizeBuyerVatProfileClient(c) {
+    if (!c || typeof c !== 'object') return null;
+    const buyerType = normalizeVatBuyerType(c.buyerType);
+    const taxCode = String(c.taxCode || c.mst || '').trim();
+    const companyName = String(c.companyName || c.buyerName || c.name || '').trim();
+    if (!companyName && !taxCode) return null;
+    return {
+      id: String(c.id || c.companyId || taxCode || companyName).trim(),
+      buyerType,
+      taxCode,
+      companyName,
+      companyAddress: String(c.companyAddress || c.address || '').trim(),
+      buyerEmail: String(c.buyerEmail || c.email || c.receiverEmail || '').trim(),
+      verificationStatus: c.verificationStatus === 'verified_gdt' || c.verifiedGdt === true ? 'verified_gdt' : 'unverified_manual',
+      verifiedGdt: Boolean(taxCode && (c.verificationStatus === 'verified_gdt' || c.verifiedGdt === true)),
+      updatedAt: String(c.updatedAt || c.savedAt || '').trim()
+    };
+  }
+
+  function applyBuyerVatProfileToForm(picked, { sourceLabel = 'Lịch sử xuất VAT của khách' } = {}) {
+    if (!picked || typeof picked !== 'object') return;
+    // STRICT Item 10 invariant: NEVER auto-copy requestedInvoiceAmount or invoiceContent/description from prior orders!
+    formState.buyerType = normalizeVatBuyerType(picked.buyerType);
+    formState.taxCode = picked.taxCode || '';
+    formState.companyName = picked.companyName || '';
+    formState.companyAddress = picked.companyAddress || '';
+    formState.buyerEmail = picked.buyerEmail || '';
+    formState.verificationStatus = picked.verifiedGdt ? 'verified_gdt' : 'unverified_manual';
+    formState.lookupStatus = picked.verifiedGdt ? 'found' : '';
+    formState.lookupSource = picked.verifiedGdt ? 'saved' : '';
+    formState.lookupReason = picked.verifiedGdt ? 'saved_verified' : 'buyer_vat_history';
+    formState.lookupMessage = picked.verifiedGdt
+      ? `Đã điền tự động từ ${sourceLabel} (đã xác thực GDT).`
+      : `Đã điền thông tin đơn vị từ ${sourceLabel} (vui lòng kiểm tra số tiền và nội dung HĐ của đơn mới).`;
+    formState.manualCompanyMode = !picked.verifiedGdt;
+  }
+
   async function loadCustomerCompaniesForOrder(orderCode) {
-    const ord = orders.find((o) => o.orderCode === orderCode);
-    if (!ord || !ctx.client || typeof ctx.client.searchCustomers !== 'function') return;
-    const query = ord.guestPhone || ord.guestRepName || '';
-    if (!query) return;
+    const cleanCode = String(orderCode || '').trim().toUpperCase();
+    const ord = getSelectedOrderRecord(cleanCode) || orders.find((o) => String(o?.orderCode || '').toUpperCase() === cleanCode);
+    if (!ctx.client) return;
+
+    const historyProfiles = [];
+    const reqBody = {
+      orderCode: cleanCode,
+      ...(ord?.customerId ? { customerId: ord.customerId } : {}),
+      ...(ord?.agencyId ? { agencyId: ord.agencyId } : {}),
+      ...(ord?.guestPhone || ord?.customerPhone ? { phone: ord.guestPhone || ord.customerPhone } : {})
+    };
+
     try {
-      const res = await ctx.client.searchCustomers(query);
-      if (destroyed) return;
-      const custs = Array.isArray(res?.customers) ? res.customers : (Array.isArray(res?.items) ? res.items : []);
-      const extras = [];
-      for (const c of custs) {
-        if (Array.isArray(c?.savedInvoiceCompanies)) {
-          extras.push(...c.savedInvoiceCompanies);
-        }
+      let histRes = null;
+      if (typeof ctx.client.getBuyerVatHistory === 'function') {
+        histRes = await ctx.client.getBuyerVatHistory(reqBody);
+      } else if (typeof ctx.client._request === 'function') {
+        histRes = await ctx.client._request('/api/ops-invoices', {
+          method: 'POST',
+          body: { action: 'get_buyer_vat_history', ...reqBody }
+        });
       }
-      if (extras.length) {
-        savedCompanies = collectSavedCompanies(requests, [...extras, ...savedCompanies]);
-        render();
+      if (destroyed) return;
+      const rawProfiles = Array.isArray(histRes?.profiles)
+        ? histRes.profiles
+        : (Array.isArray(histRes?.savedInvoiceCompanies) ? histRes.savedInvoiceCompanies : []);
+      for (const p of rawProfiles) {
+        const norm = normalizeBuyerVatProfileClient(p);
+        if (norm) historyProfiles.push(norm);
       }
     } catch {}
+
+    if (historyProfiles.length === 0 && ord && typeof ctx.client.searchCustomers === 'function') {
+      const query = ord.guestPhone || ord.guestRepName || '';
+      if (query) {
+        try {
+          const res = await ctx.client.searchCustomers(query);
+          if (destroyed) return;
+          const custs = Array.isArray(res?.customers) ? res.customers : (Array.isArray(res?.items) ? res.items : []);
+          for (const c of custs) {
+            if (Array.isArray(c?.savedInvoiceCompanies)) {
+              for (const p of c.savedInvoiceCompanies) {
+                const norm = normalizeBuyerVatProfileClient(p);
+                if (norm) historyProfiles.push(norm);
+              }
+            }
+          }
+        } catch {}
+      }
+    }
+
+    if (destroyed) return;
+    const dedupMap = new Map();
+    for (const p of historyProfiles) {
+      const k = p.taxCode
+        ? `mst:${p.taxCode.toLowerCase()}`
+        : `name:${p.buyerType}:${p.companyName.toLowerCase()}:${p.buyerEmail.toLowerCase()}`;
+      if (!dedupMap.has(k)) dedupMap.set(k, p);
+    }
+    buyerVatHistory = Array.from(dedupMap.values()).slice(0, 20);
+    buyerVatHistoryOrderCode = cleanCode;
+    buyerVatHistorySelectedIdx = '';
+
+    const verifiedExtras = buyerVatHistory.filter((p) => p.buyerType === VAT_BUYER_TYPES.BUSINESS && p.verifiedGdt);
+    if (verifiedExtras.length) {
+      savedCompanies = collectSavedCompanies(requests, [...verifiedExtras, ...savedCompanies]);
+    }
+
+    // Auto-fill most recent buyer profile when opening a NEW VAT request form with empty buyer fields
+    // NEVER overwrite existing VAT request or user-typed fields, and NEVER copy amount/invoiceContent!
+    const existingVat = findExistingVatForOrder(cleanCode);
+    if (
+      cleanCode === formState.orderCode
+      && !existingVat
+      && buyerVatHistory.length > 0
+      && !formState.companyName.trim()
+      && !formState.taxCode.trim()
+    ) {
+      buyerVatHistorySelectedIdx = '0';
+      applyBuyerVatProfileToForm(buyerVatHistory[0]);
+    }
+    render();
   }
 
   async function loadAllData() {
@@ -833,6 +942,8 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
               r.requestedBySales !== false
               && normalizeStatus(r.status) !== 'rejected'
               && normalizeStatus(r.status) !== 'withdrawn'
+              && normalizeStatus(r.status) !== 'cancelled_order'
+              && !(r.isOrderCancelled === true && normalizeStatus(r.status) !== 'issued')
             )).map((r, idx) => {
               const rawAmt = Number(r.requestedInvoiceAmount ?? r.totalAmount ?? r.totalReceivable);
               const totalAmt = Number.isFinite(rawAmt) ? Math.round(rawAmt) : 0;
@@ -1878,6 +1989,39 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     });
     leftCol.appendChild(buyerTypeToggle);
 
+    // 0b. Item 10 Buyer VAT Profile History selector (multi-entity selector when customer has saved history; NEVER copies amount or description!)
+    if (buyerVatHistory.length >= 2 || (buyerVatHistory.length === 1 && !isIndividualBuyer && savedCompanies.length === 0)) {
+      const fHist = el(doc, 'label', 'ops-field');
+      fHist.setAttribute('data-buyer-vat-history-wrap', 'true');
+      fHist.appendChild(el(doc, 'span', 'ops-label', `Lịch sử đơn vị xuất VAT của khách (${buyerVatHistory.length} pháp nhân)`));
+      const histSel = doc.createElement('select');
+      histSel.className = 'ops-select';
+      histSel.setAttribute('data-field', 'buyerVatHistory');
+      histSel.disabled = isReadOnlyIssued;
+      const hDef = doc.createElement('option');
+      hDef.value = '';
+      hDef.textContent = `Chọn nhanh đơn vị đã xuất trước đây (${buyerVatHistory.length}) — giữ nguyên số tiền & nội dung đơn mới`;
+      histSel.appendChild(hDef);
+      buyerVatHistory.forEach((p, idx) => {
+        const opt = doc.createElement('option');
+        opt.value = String(idx);
+        const typeTag = p.buyerType === VAT_BUYER_TYPES.INDIVIDUAL ? '[Cá nhân]' : (p.taxCode ? `[${p.taxCode}]` : '[DN]');
+        opt.textContent = `${typeTag} ${p.companyName}${p.buyerEmail ? ` · ${p.buyerEmail}` : ''}`;
+        histSel.appendChild(opt);
+      });
+      histSel.value = buyerVatHistorySelectedIdx || '';
+      histSel.addEventListener('change', () => {
+        buyerVatHistorySelectedIdx = histSel.value;
+        const idx = Number(histSel.value);
+        if (histSel.value !== '' && Number.isInteger(idx) && buyerVatHistory[idx]) {
+          applyBuyerVatProfileToForm(buyerVatHistory[idx]);
+          render();
+        }
+      });
+      fHist.appendChild(histSel);
+      leftCol.appendChild(fHist);
+    }
+
     // 1. Saved company selector (shown for Business invoices)
     if (!isIndividualBuyer) {
       const fSaved = el(doc, 'label', 'ops-field');
@@ -2813,8 +2957,10 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     const list = el(doc, 'div', 'ops-form-stack');
     for (const req of sliced.items) {
       const st = normalizeStatus(req.status);
+      const isCancelledOrd = Boolean(req.isOrderCancelled === true || req.orderCancelled === true || st === 'cancelled_order');
+      const isCancelledAfterIssue = Boolean(req.orderCancelledAfterIssue === true || (isCancelledOrd && st === 'issued'));
       const missingFields = isInvoiceMissingInfo(req);
-      const isMissing = st !== 'issued' && st !== 'rejected' && st !== 'withdrawn' && missingFields.length > 0;
+      const isMissing = st !== 'issued' && st !== 'rejected' && st !== 'withdrawn' && !isCancelledOrd && missingFields.length > 0;
       const comments = Array.isArray(req.comments) ? req.comments : [];
 
       const item = el(doc, 'article', 'ops-fin-m-card');
@@ -2824,8 +2970,11 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       let pillLabel = 'Chờ tiếp nhận';
       let pillTone = 'is-mint';
       if (st === 'issued') {
-        pillLabel = req.invoiceNumber ? `Đã xuất VAT · ${req.invoiceNumber}` : 'Đã xuất VAT';
+        pillLabel = req.invoiceNumber ? `Đã xuất VAT · ${req.invoiceNumber}` : 'Đã xuất VAT · Chưa nhập số HĐ';
         pillTone = 'is-mint';
+      } else if (isCancelledOrd) {
+        pillLabel = 'Đã hủy';
+        pillTone = 'is-peach';
       } else if (st === 'processing') {
         pillLabel = 'Đang xử lý';
         pillTone = 'is-mint';
@@ -2848,6 +2997,13 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       const stPillEl = el(doc, 'span', `ops-fin-pill-tag ${pillTone}`, pillLabel);
       stPillEl.setAttribute('data-vat-status', st);
       badgeWrap.appendChild(stPillEl);
+      if (isCancelledOrd) {
+        const cancelPill = el(doc, 'span', 'ops-fin-pill-tag is-peach', 'Đã hủy');
+        cancelPill.setAttribute('data-vat-order-cancelled', 'true');
+        cancelPill.style.background = '#FDE8EC';
+        cancelPill.style.color = '#B91C1C';
+        badgeWrap.appendChild(cancelPill);
+      }
       const cardBuyerType = normalizeVatBuyerType(req.buyerType);
       if (cardBuyerType === VAT_BUYER_TYPES.INDIVIDUAL) {
         const buyerPill = el(doc, 'span', 'ops-fin-pill-tag is-mint', VAT_BUYER_TYPE_LABELS.individual);
@@ -2890,6 +3046,78 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
         const recLine = el(doc, 'div', 'ops-help', amtText);
         recLine.setAttribute('data-vat-requested-amount', String(reqAmtVal || recVal));
         item.appendChild(recLine);
+      }
+
+      if (isCancelledAfterIssue) {
+        const warnLine = el(doc, 'div', 'ops-alert ops-alert-red', 'Cảnh báo: Đơn đã hủy sau khi xuất HĐ — giữ lịch sử để kiểm tra điều chỉnh/thay thế.');
+        warnLine.setAttribute('data-vat-cancelled-after-issue', 'true');
+        item.appendChild(warnLine);
+      } else if (isCancelledOrd) {
+        const stopLine = el(doc, 'div', 'ops-alert ops-alert-red', 'Đơn đã hủy — dừng xuất hóa đơn mới.');
+        stopLine.setAttribute('data-vat-cancelled-stop', 'true');
+        item.appendChild(stopLine);
+      }
+
+      if (st === 'issued') {
+        const invRow = el(doc, 'div', 'ops-help');
+        invRow.style.display = 'flex';
+        invRow.style.flexWrap = 'wrap';
+        invRow.style.alignItems = 'center';
+        invRow.style.gap = '6px';
+        if (String(req.invoiceNumber || '').trim()) {
+          invRow.setAttribute('data-vat-invoice-number', req.invoiceNumber);
+          invRow.textContent = `Số hóa đơn: ${req.invoiceSymbol ? `${req.invoiceSymbol}-` : ''}${req.invoiceNumber}`;
+        } else {
+          const missSpan = el(doc, 'span', '', 'Số hóa đơn: Chưa nhập số HĐ');
+          missSpan.setAttribute('data-vat-missing-invoice-no', req.orderCode || 'true');
+          missSpan.style.color = '#B91C1C';
+          missSpan.style.fontWeight = '600';
+          invRow.appendChild(missSpan);
+          if (isAccountant) {
+            const quickInp = doc.createElement('input');
+            quickInp.type = 'text';
+            quickInp.className = 'ops-input';
+            quickInp.style.maxWidth = '150px';
+            quickInp.style.padding = '3px 8px';
+            quickInp.placeholder = 'Nhập số HĐ...';
+            quickInp.setAttribute('data-vat-inline-invoice-no', req.orderCode || '');
+            quickInp.value = inlineInvNoDraftByOrder.get(req.orderCode) || '';
+            quickInp.addEventListener('input', () => {
+              inlineInvNoDraftByOrder.set(req.orderCode, quickInp.value);
+            });
+            const quickSave = el(doc, 'button', 'ops-btn ops-btn-primary ops-btn-sm', 'Lưu số HĐ');
+            quickSave.type = 'button';
+            quickSave.disabled = busy;
+            quickSave.setAttribute('data-vat-inline-invoice-save', req.orderCode || '');
+            quickSave.addEventListener('click', async () => {
+              const nextNo = String(inlineInvNoDraftByOrder.get(req.orderCode) || quickInp.value || '').trim();
+              if (!nextNo || /^[0\-\s._/]+$/.test(nextNo)) {
+                toast('Vui lòng nhập số hóa đơn hợp lệ.', 'error');
+                return;
+              }
+              busy = true;
+              render();
+              try {
+                const reqId = req.requestId || req.reqId || req.id || `VAT-${req.orderCode}`;
+                if (typeof ctx.client?.confirmVatIssued === 'function') {
+                  await ctx.client.confirmVatIssued({ orderCode: req.orderCode, requestId: reqId, invoiceNumber: nextNo });
+                } else if (typeof ctx.client?.verifyOrIssueInvoice === 'function') {
+                  await ctx.client.verifyOrIssueInvoice(reqId, { status: 'issued', invoiceNumber: nextNo });
+                }
+                req.invoiceNumber = nextNo;
+                inlineInvNoDraftByOrder.delete(req.orderCode);
+                toast(`Đã lưu số hóa đơn ${nextNo} cho đơn ${req.orderCode}.`, 'success');
+              } catch (err) {
+                toast(err?.message || 'Không thể lưu số hóa đơn.', 'error');
+              } finally {
+                busy = false;
+                if (!destroyed) render();
+              }
+            });
+            invRow.append(quickInp, quickSave);
+          }
+        }
+        item.appendChild(invRow);
       }
 
       if (req.invoiceContent) {
@@ -2961,7 +3189,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
         actWrap.appendChild(cardWithdrawBtn);
       }
 
-      if (isAccountant) {
+      if (isAccountant && !isCancelledOrd) {
         // Thẻ 31 M03: Explicit Tiếp nhận / Mở xử lý (NEVER auto-locks on list browse!)
         if (st === 'pending' || st === 'requested' || st === 'returned') {
           const acceptBtn = el(doc, 'button', 'ops-btn ops-btn-primary ops-btn-sm', 'Tiếp nhận / Mở xử lý');
@@ -3082,7 +3310,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     if (destroyed) return;
     container.innerHTML = '';
 
-    const head = el(doc, 'div', embeddedInReconcile ? 'ops-fin-m1-head is-embedded-reconcile' : 'ops-fin-m1-head');
+    const head = el(doc, 'div', embeddedInReconcile ? 'ops-fin-m1-head is-embedded-reconcile ops-vat-compact-desktop-head' : 'ops-fin-m1-head ops-vat-compact-desktop-head');
     if (embeddedInReconcile) {
       head.style.margin = '0';
       head.style.padding = '0';

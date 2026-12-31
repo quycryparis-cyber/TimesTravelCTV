@@ -559,7 +559,12 @@ export async function onRequestPost(context) {
   const memo = sanitizeOpsText(body.memo || body.description || body.transferContent || '', 500);
   const qrRef = sanitizeOpsText(body.qrRef || body.dynamicQrRef || body.vietQrRef || '', 80);
   const txDate = normalizeIsoDate(body.txDate || body.transactionDate, nowIso);
-  const payerName = sanitizeOpsText(body.payerName || body.remitterName || '', 160);
+  const bankPayerName = sanitizeOpsText(
+    body.bankPayerName || body.payerName || body.remitterName || body.senderName || body.counterpartyName || '',
+    160
+  );
+  const payerName = bankPayerName;
+  const payerVerificationStatus = bankPayerName ? 'verified_qr' : 'unverified_qr';
   const fundAccountGroup = resolveWebhookFundAccountGroup(body.accountGroup || body.fundAccountGroup || '', bankAccount, sysCfg);
   const isVerifiedDynamicQr = Boolean(
     body.isVerifiedDynamicQr === true
@@ -987,8 +992,10 @@ export async function onRequestPost(context) {
           allocatedAmount: 0,
           remainingAmount: amount,
           signedAmount: amount,
-          partyName: payerName || String(order?.guestRepName || order?.ctvName || ''),
-          payerName: payerName || String(order?.guestRepName || order?.ctvName || ''),
+          partyName: bankPayerName || String(order?.guestRepName || order?.ctvName || ''),
+          bankPayerName,
+          payerName: bankPayerName,
+          payerVerificationStatus,
           reason: memo || `Phiếu thu chờ từ webhook MB Bank (${classification.reasonCode})`,
           paymentMethod: 'bank_transfer',
           voucherDate: txDate,
@@ -1021,6 +1028,9 @@ export async function onRequestPost(context) {
           isVerifiedDynamicQr,
           txDate,
           description: memo,
+          bankPayerName,
+          payerName: bankPayerName,
+          payerVerificationStatus,
           sourceType: 'mb_vietqr_webhook',
           sourceTag,
           orderCode: order ? order.orderCode : '',
@@ -1176,7 +1186,7 @@ export async function onRequestPost(context) {
       };
       tx.set(OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, allocId, allocDoc);
 
-      const resolvedPayer = payerName || sanitizeOpsText(order.guestRepName || order.ctvName || '', 160);
+      const resolvedParty = bankPayerName || sanitizeOpsText(order.guestRepName || order.ctvName || '', 160);
       const ptDoc = {
         voucherNo: ptNo,
         voucherType: VOUCHER_TYPES.RECEIPT,
@@ -1211,8 +1221,10 @@ export async function onRequestPost(context) {
         remainingReceivableAfter,
         amount,
         signedAmount: amount,
-        partyName: resolvedPayer,
-        payerName: resolvedPayer,
+        partyName: resolvedParty,
+        bankPayerName,
+        payerName: bankPayerName,
+        payerVerificationStatus,
         receiverName: '',
         reason: `Thu tiền đơn hàng ${order.orderCode} qua MB Bank VietQR động (${qrRef})`,
         paymentMethod: 'bank_transfer',
@@ -1247,6 +1259,9 @@ export async function onRequestPost(context) {
         isVerifiedDynamicQr: true,
         txDate,
         description: memo,
+        bankPayerName,
+        payerName: bankPayerName,
+        payerVerificationStatus,
         sourceType: 'mb_vietqr_webhook',
         sourceTag: MB_WEBHOOK_DEFAULTS.sourceTagAutoReceipt,
         orderCode: order.orderCode,
@@ -1365,6 +1380,9 @@ export async function onRequestPost(context) {
         txDate,
         txId: bankTxDocId,
         canonicalTxCode: gdCode,
+        bankPayerName,
+        payerName: bankPayerName,
+        payerVerificationStatus,
         voucherNo: ptNo,
         voucherType: VOUCHER_TYPES.RECEIPT,
         sourceTag: MB_WEBHOOK_DEFAULTS.sourceTagAutoReceipt,
