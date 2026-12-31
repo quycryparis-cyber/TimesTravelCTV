@@ -5020,8 +5020,8 @@
 }
 
 @media (max-width: 1023.98px) {
-  #tt-ops-root .ops-fin-unified-topbar,
-  #tt-ops-root [data-finance-topbar="unified-1row"] {
+  #tt-ops-root .ops-fin-unified-bar > .ops-fin-unified-left,
+  #tt-ops-root .ops-fin-unified-bar > .ops-fin-unified-right {
     display: none;
   }
 }
@@ -5036,26 +5036,31 @@
     font-size: 12px;
   }
 
-  #tt-ops-root .ops-ov-zone-card {
+  #tt-ops-root .ops-ov-zone-card,
+  #tt-ops-root .ops-tax70-card {
     padding: 10px 9px;
   }
 
-  #tt-ops-root .ops-ov-zone-top {
+  #tt-ops-root .ops-ov-zone-top,
+  #tt-ops-root .ops-tax70-card-top {
     gap: 4px;
   }
 
-  #tt-ops-root .ops-ov-zone-head-left {
+  #tt-ops-root .ops-ov-zone-head-left,
+  #tt-ops-root .ops-tax70-card-left {
     gap: 6px;
   }
 
-  #tt-ops-root .ops-ov-zone-icon {
+  #tt-ops-root .ops-ov-zone-icon,
+  #tt-ops-root .ops-tax70-icon {
     width: 24px;
     height: 24px;
     border-radius: 7px;
     font-size: 12px;
   }
 
-  #tt-ops-root .ops-ov-zone-title {
+  #tt-ops-root .ops-ov-zone-title,
+  #tt-ops-root .ops-tax70-card-title {
     font-size: 12.5px;
     letter-spacing: -0.02em;
   }
