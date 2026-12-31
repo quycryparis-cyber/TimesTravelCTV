@@ -12505,6 +12505,41 @@ body.tt-ops-modal-open,
 }
 
 /* ============================================================================
+ * v6.11.78 Rev 2 — Global LIVE Pill Removal (0px reserved space) & Gentle .ops-main Top Padding Tightening
+ * Keeps mobile bottom-nav padding & #tt-app-version-badge clearance 100% intact.
+ * ============================================================================ */
+.ops-live-pill-fallback-bar,
+[data-ops-live-pill-slot="1"],
+.ops-live-pill-wrap,
+:where(#tt-ops-root) .ops-od-v64-env-pill.is-live {
+  display: none !important;
+}
+
+@media (max-width: 767px) {
+  .ops-main:has(.ops-quick-wrap, .ops-detailed-wrap, .ops-detail-wrap, .ops-qv9-shell, .ops-do-page, .ops-staff-page, .ops-loy-page, .ops-quyom-rooming-view, .ops-gl-page, .ops-gmail-guide-shell),
+  #tt-ops-root main.ops-main:has(.ops-quick-wrap, .ops-detailed-wrap, .ops-detail-wrap, .ops-qv9-shell, .ops-do-page, .ops-staff-page, .ops-loy-page, .ops-quyom-rooming-view, .ops-gl-page, .ops-gmail-guide-shell) {
+    padding-top: 4px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .ops-main:has(.ops-quick-wrap, .ops-detailed-wrap, .ops-detail-wrap, .ops-qv9-shell, .ops-do-page),
+  #tt-ops-root main.ops-main:has(.ops-quick-wrap, .ops-detailed-wrap, .ops-detail-wrap, .ops-qv9-shell, .ops-do-page) {
+    padding-top: 2px;
+  }
+
+  .ops-main:has(.ops-staff-page, .ops-loy-page, .ops-quyom-rooming-view, .ops-gl-page, .ops-gmail-guide-shell),
+  #tt-ops-root main.ops-main:has(.ops-staff-page, .ops-loy-page, .ops-quyom-rooming-view, .ops-gl-page, .ops-gmail-guide-shell) {
+    padding-top: 6px;
+  }
+
+  .ops-view-host:has(.ops-gl-page, .ops-gmail-guide-shell) {
+    max-width: 1360px;
+    width: 100%;
+  }
+}
+
+/* ============================================================================
  * v6.11.77 (Thẻ 36 — M24): GIAO DIỆN TẾT ĐINH MÙI 2027 KHU LÀM VIỆC SALES
  * Strictly isolated inside #tt-ops-root.tt-tet-2027 (ZERO CTV Portal impact,
  * pure GPU SVG + CSS @keyframes, pointer-events: none, z-index: 0, 0 Emoji)

@@ -6,7 +6,7 @@
   width: 100%;
   max-width: 1120px;
   margin: 0 auto;
-  padding: 2px 0 12px;
+  padding: 0 0 10px;
   color: #0f172a;
 }
 
@@ -15,7 +15,7 @@
 }
 
 .ops-qv9-header {
-  margin-bottom: 6px;
+  margin-bottom: 4px;
 }
 
 .ops-qv9-title {
@@ -38,10 +38,10 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
-  padding: 5px;
+  padding: 4px;
   background: #ebeae6;
   border-radius: 12px;
-  margin-bottom: 14px;
+  margin-bottom: 10px;
 }
 
 .ops-qv9-tabs.is-two-tabs {
@@ -95,7 +95,7 @@
   background: #ffffff;
   border: 1px solid #e5e4df;
   border-radius: 14px;
-  padding: 10px 12px;
+  padding: 8px 12px;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
 }
 
@@ -104,7 +104,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
 }
 
 .ops-qv9-card-title {
@@ -318,8 +318,8 @@
   grid-template-columns: minmax(104px, 1fr) minmax(0, 1.75fr);
   align-items: center;
   gap: 10px;
-  margin-top: 14px;
-  padding: 12px 14px;
+  margin-top: 10px;
+  padding: 10px 14px;
   background: #ffffff;
   border: 1px solid #e5e4df;
   border-radius: 16px;
@@ -871,7 +871,7 @@
     display: grid;
     grid-template-columns: minmax(420px, 1.9fr) minmax(240px, 1fr) minmax(240px, 1fr);
     gap: 12px;
-    padding: 8px 14px;
+    padding: 6px 14px;
     align-items: stretch;
   }
 
@@ -931,9 +931,9 @@
     border-radius: 10px;
   }
 
-  /* v6.11.65 / v6.11.68 — Compact Desktop 1366x768 vertical rhythm (Quick & Detailed fit 100% <= 768px, font >= 13px & NL/TE/EB preserved) */
+  /* v6.11.65 / v6.11.68 / v6.11.78 Rev 2 — Compact Desktop 1366x768 vertical rhythm (Quick & Detailed fit 100% <= 768px, font >= 13px & NL/TE/EB preserved) */
   .ops-main:has(.ops-quick-wrap, .ops-detailed-wrap) {
-    padding: 4px 18px 6px !important;
+    padding: 2px 18px 6px !important;
   }
 
   .ops-qv10-shell {
@@ -941,8 +941,8 @@
   }
 
   .ops-qv10-topbar {
-    margin-bottom: 2px;
-    min-height: 28px;
+    margin-bottom: 1px;
+    min-height: 24px;
   }
 
   .ops-qv10-topbar h1,
@@ -954,8 +954,8 @@
   }
 
   .ops-qv10-shell.ops-v58-quick .ops-qv10-controls-bar {
-    padding: 3px 10px;
-    margin-bottom: 4px;
+    padding: 2px 10px;
+    margin-bottom: 3px;
   }
 
   .ops-qv10-shell.ops-v58-quick .ops-qv10-layout,
@@ -964,7 +964,7 @@
   }
 
   .ops-qv10-shell.ops-v58-quick .ops-qv10-card {
-    padding: 5px 11px;
+    padding: 4px 11px;
   }
 
   .ops-qv10-shell.ops-v58-quick .ops-qv10-card-head {
@@ -1019,16 +1019,16 @@
   }
 
   .ops-do-wrap.ops-detailed-wrap .ops-do-controls-bar {
-    padding: 3px 10px;
+    padding: 2px 10px;
   }
 
   .ops-do-wrap.ops-detailed-wrap .ops-do-order-name-field {
-    padding: 2px 0;
+    padding: 1px 0;
   }
 
   .ops-do-wrap.ops-detailed-wrap .ops-do-card,
   .ops-do-wrap.ops-detailed-wrap .ops-do-summary-card {
-    padding: 5px 11px;
+    padding: 4px 11px;
   }
 
   .ops-do-wrap.ops-detailed-wrap .ops-do-card .ops-input,
