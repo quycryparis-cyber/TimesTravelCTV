@@ -132,6 +132,7 @@ const V6110_SCOPED_CSS = `
 .ops-comm-filter-strip { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .ops-comm-filter-strip .ops-input, .ops-comm-filter-strip .ops-select { min-height:38px; border-radius:10px; max-width:100%; }
 .ops-comm-filter-search { flex:1 1 200px; min-width:140px; }
+.ops-comm-filter-page-size { margin-left:auto; flex:0 0 auto; width:auto !important; }
 .ops-comm-status-pills { display:flex; flex-wrap:wrap; gap:6px; }
 .ops-comm-status-filter-btn { padding:6px 12px; border-radius:999px; border:1px solid #DCE2DF; background:#FFFFFF; color:#4D5E58; font-size:12.5px; font-weight:700; cursor:pointer; }
 .ops-comm-status-filter-btn.is-active { background:#FDF2F4; border-color:#9F1239; color:#9F1239; }
@@ -223,6 +224,48 @@ const V6110_SCOPED_CSS = `
 .ops-comm-6state-val { font-size:15.5px; font-weight:800; color:#113B2B; font-variant-numeric:tabular-nums; line-height:1.2; }
 .ops-comm-6state-val.is-amber { color:#B45309; font-size:13px; }
 .ops-comm-6state-sub { font-size:11px; color:#64748B; line-height:1.3; }
+@media (max-width: 1023px) {
+  .ops-comm-hero .ops-comm-main-tabs { order:3; flex:1 0 100%; width:100%; }
+}
+/* v6.11.68 Desktop Compactness (>= 1024px ONLY — matches 01-KPI-hoa-hong-desktop-gon.png; Mobile < 1024px untouched) */
+@media (min-width: 1024px) {
+  .ops-comm-page { gap:8px; }
+  .ops-comm-page .ops-form-stack { gap:8px; }
+  .ops-comm-hero { flex-wrap:nowrap; align-items:center; gap:10px; }
+  .ops-comm-hero-left { flex-wrap:nowrap; gap:10px; align-items:center; }
+  .ops-comm-hero-title { font-size:20px; white-space:nowrap; }
+  .ops-comm-hero-actions { margin-left:auto; flex-wrap:nowrap; gap:6px; }
+  .ops-comm-main-tabs { display:inline-flex; align-items:center; gap:6px; background:transparent; border:0; border-radius:0; padding:0; width:auto; }
+  .ops-comm-main-tab { padding:5px 14px; border-radius:8px; border:1px solid #DCE3DF; background:#FFFFFF; color:#1E293B; font-size:13px; font-weight:700; min-width:74px; }
+  .ops-comm-main-tab:hover { border-color:#9F1239; color:#9F1239; }
+  .ops-comm-main-tab.is-active { background:#FDF2F4; border-color:#F3C2D1; color:#9F1239; }
+
+  .ops-comm-filter-strip { flex-wrap:nowrap; align-items:center; gap:8px; }
+  .ops-comm-filter-strip input[type="month"] { width:150px !important; min-width:145px; max-width:160px; flex:0 0 150px; min-height:34px; padding:5px 10px; font-size:13px; border-radius:8px; }
+  .ops-comm-filter-strip .ops-select { width:175px !important; min-width:150px; max-width:195px; flex:0 0 175px; min-height:34px; padding:5px 10px; font-size:13px; border-radius:8px; }
+  .ops-comm-filter-strip .ops-comm-filter-search { width:auto !important; flex:1 1 220px; min-width:180px; min-height:34px; padding:5px 10px; font-size:13px; border-radius:8px; }
+  .ops-comm-filter-strip .ops-comm-btn { min-height:34px; padding:5px 12px; flex:0 0 auto; border-radius:8px; }
+  .ops-comm-filter-strip .ops-comm-filter-page-size { margin-left:auto; flex:0 0 auto; width:auto !important; min-height:34px; padding:5px 10px; border-radius:8px; }
+
+  .ops-comm-kpi-grid-4 { gap:0; background:#FFFFFF; border:1px solid #E2E7E4; border-radius:10px; overflow:hidden; }
+  .ops-comm-kpi-box { border:0; border-right:1px solid #EDF1EF; border-radius:0; padding:8px 12px; gap:2px; }
+  .ops-comm-kpi-box:last-child { border-right:0; }
+  .ops-comm-kpi-label { font-size:11.5px; }
+  .ops-comm-kpi-val { font-size:18px; line-height:1.2; }
+  .ops-comm-kpi-sub { font-size:11px; }
+
+  .ops-comm-meta-bar { font-size:12px; gap:6px; padding:0 2px; }
+  .ops-comm-table-card { border-radius:10px; }
+  .ops-comm-monthly-table { font-size:13px; }
+  .ops-comm-monthly-table thead th { padding:7px 12px; font-size:12px; background:#EBF1EE; }
+  .ops-comm-monthly-table tbody td { padding:6px 12px; line-height:1.25; }
+  .ops-comm-monthly-table tfoot td { padding:8px 12px; }
+  .ops-comm-staff-name { font-size:13px; }
+  .ops-comm-staff-branch { font-size:11px; margin-top:1px; }
+  .ops-comm-6states-wrap { padding:8px 12px; gap:6px; border-radius:10px; }
+  .ops-comm-6state-card { padding:7px 9px; border-radius:8px; }
+  .ops-comm-6state-val { font-size:14px; }
+}
 @media (max-width: 1100px) {
   .ops-comm-6states-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
 }
@@ -3014,7 +3057,8 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     unitLabel = 'nhân viên',
     extraSummary = '',
     onPageSizeChange,
-    onPageChange
+    onPageChange,
+    hidePageSizeSelect = false
   }) {
     const bar = el(doc, 'div', 'ops-comm-meta-bar');
     bar.setAttribute('data-server-pagination', 'true');
@@ -3025,19 +3069,21 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     }
 
     const right = el(doc, 'div', 'ops-comm-meta-right');
-    const sel = doc.createElement('select');
-    sel.className = 'ops-comm-page-select';
-    sel.setAttribute('data-server-page-size', 'true');
-    sel.setAttribute('aria-label', 'Số dòng hiển thị');
-    for (const opt of SERVER_PAGE_SIZE_OPTIONS) {
-      const o = doc.createElement('option');
-      o.value = opt.value;
-      o.textContent = opt.label;
-      if (String(pageSize) === opt.value) o.selected = true;
-      sel.appendChild(o);
+    if (!hidePageSizeSelect) {
+      const sel = doc.createElement('select');
+      sel.className = 'ops-comm-page-select';
+      sel.setAttribute('data-server-page-size', 'true');
+      sel.setAttribute('aria-label', 'Số dòng hiển thị');
+      for (const opt of SERVER_PAGE_SIZE_OPTIONS) {
+        const o = doc.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        if (String(pageSize) === opt.value) o.selected = true;
+        sel.appendChild(o);
+      }
+      sel.addEventListener('change', () => onPageSizeChange(sel.value));
+      right.appendChild(sel);
     }
-    sel.addEventListener('change', () => onPageSizeChange(sel.value));
-    right.appendChild(sel);
 
     if (totalPages > 1) {
       const prevBtn = el(doc, 'button', 'ops-comm-btn is-sm', '\u2039');
@@ -3500,6 +3546,24 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       render();
     });
     filterRow.appendChild(fBtn);
+
+    const kpiPageSel = doc.createElement('select');
+    kpiPageSel.className = 'ops-comm-page-select ops-comm-filter-page-size';
+    kpiPageSel.setAttribute('data-server-page-size', 'true');
+    kpiPageSel.setAttribute('aria-label', 'Số dòng hiển thị');
+    for (const opt of SERVER_PAGE_SIZE_OPTIONS) {
+      const o = doc.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      if (String(kpiPageSize) === opt.value) o.selected = true;
+      kpiPageSel.appendChild(o);
+    }
+    kpiPageSel.addEventListener('change', () => {
+      kpiPageSize = kpiPageSel.value;
+      kpiPage = 1;
+      loadBoard();
+    });
+    filterRow.appendChild(kpiPageSel);
     sec.appendChild(filterRow);
 
     if (kpiFilterOpen) {
@@ -3616,6 +3680,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       totalPages: paged.pagination.totalPages,
       unitLabel: 'nhân viên',
       extraSummary: `${achievedCnt} NV đạt · ${nearCnt} NV sát KPI · ${belowCnt} NV dưới 95%${unassignedCnt > 0 ? ` · ${unassignedCnt} Chưa giao KPI` : ''}`,
+      hidePageSizeSelect: true,
       onPageSizeChange: (nextSize) => {
         kpiPageSize = nextSize;
         kpiPage = 1;
@@ -4169,6 +4234,24 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       render();
     });
     filterStrip.appendChild(iSearch);
+
+    const commPageSel = doc.createElement('select');
+    commPageSel.className = 'ops-comm-page-select ops-comm-filter-page-size';
+    commPageSel.setAttribute('data-server-page-size', 'true');
+    commPageSel.setAttribute('aria-label', 'Số dòng hiển thị');
+    for (const opt of SERVER_PAGE_SIZE_OPTIONS) {
+      const o = doc.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      if (String(commPageSize) === opt.value) o.selected = true;
+      commPageSel.appendChild(o);
+    }
+    commPageSel.addEventListener('change', () => {
+      commPageSize = commPageSel.value;
+      commPage = 1;
+      loadBoard();
+    });
+    filterStrip.appendChild(commPageSel);
     sec.appendChild(filterStrip);
 
     // 4 KPI Summary Cards (M03-05 & M35.14: NEVER render fake 0đ when projectedCommission/eligibleCommission is null or all rows PENDING_FORMULA!)
@@ -4273,6 +4356,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       pageSize: commPageSize,
       totalPages: paged.pagination.totalPages,
       unitLabel: 'nhân viên',
+      hidePageSizeSelect: true,
       onPageSizeChange: (nextSize) => {
         commPageSize = nextSize;
         commPage = 1;
@@ -6138,8 +6222,9 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     const monthlyData = getEffectiveMonthlyData();
     const liveEnabled = isCommission2027LiveEnabled();
 
-    // Header (matching M03-01..M03-08 — ZERO "của tôi"!)
+    // Header (matching M03-01..M03-08 & v6.11.68 01-KPI-hoa-hong-desktop-gon.png — ZERO "của tôi"!)
     const hero = el(doc, 'div', 'ops-comm-hero');
+    hero.setAttribute('data-comm-compact-header', 'true');
     const hLeft = el(doc, 'div', 'ops-comm-hero-left');
     hLeft.appendChild(el(doc, 'h1', 'ops-comm-hero-title', 'KPI & Hoa hồng'));
     if (!liveEnabled) {
@@ -6148,33 +6233,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       hLeft.appendChild(lockBadge);
     }
 
-    const hActions = el(doc, 'div', 'ops-comm-hero-actions');
-    const helpBtn = el(doc, 'button', 'ops-comm-help-btn', '?');
-    helpBtn.type = 'button';
-    helpBtn.setAttribute('data-action', 'toggle-comm-help');
-    helpBtn.setAttribute('aria-label', 'Hướng dẫn cách tính KPI và Hoa hồng 2027');
-    helpBtn.setAttribute('aria-expanded', helpGuideOpen ? 'true' : 'false');
-    helpBtn.addEventListener('click', () => {
-      helpGuideOpen = !helpGuideOpen;
-      render();
-    });
-    hActions.appendChild(helpBtn);
-
-    if (isCompanyViewer && activeMainTab !== 'setup') {
-      const excelBtn = el(doc, 'button', 'ops-comm-btn is-sm', 'Xuất Excel');
-      excelBtn.type = 'button';
-      excelBtn.setAttribute('data-action', 'export-monthly-excel');
-      excelBtn.addEventListener('click', () => handleExportExcel());
-      hActions.appendChild(excelBtn);
-    }
-    hero.append(hLeft, hActions);
-    root.appendChild(hero);
-
-    if (helpGuideOpen) {
-      root.appendChild(renderHelpBox());
-    }
-
-    // Role-gated Main Tabs:
+    // Role-gated Main Tabs inline on Desktop (>= 1024px) & full-width row on Mobile (< 1024px):
     // - Founder: 3 tabs [KPI | Hoa hồng | Thiết lập]
     // - NV005 / Manager / Sales: 2 tabs [KPI | Hoa hồng] (ZERO "của tôi"!)
     const mainTabSpecs = isFounder
@@ -6208,7 +6267,32 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       });
       mainTabsEl.appendChild(btn);
     }
-    root.appendChild(mainTabsEl);
+
+    const hActions = el(doc, 'div', 'ops-comm-hero-actions');
+    const helpBtn = el(doc, 'button', 'ops-comm-help-btn', '?');
+    helpBtn.type = 'button';
+    helpBtn.setAttribute('data-action', 'toggle-comm-help');
+    helpBtn.setAttribute('aria-label', 'Hướng dẫn cách tính KPI và Hoa hồng 2027');
+    helpBtn.setAttribute('aria-expanded', helpGuideOpen ? 'true' : 'false');
+    helpBtn.addEventListener('click', () => {
+      helpGuideOpen = !helpGuideOpen;
+      render();
+    });
+    hActions.appendChild(helpBtn);
+
+    if (isCompanyViewer && activeMainTab !== 'setup') {
+      const excelBtn = el(doc, 'button', 'ops-comm-btn is-sm', 'Xuất Excel');
+      excelBtn.type = 'button';
+      excelBtn.setAttribute('data-action', 'export-monthly-excel');
+      excelBtn.addEventListener('click', () => handleExportExcel());
+      hActions.appendChild(excelBtn);
+    }
+    hero.append(hLeft, mainTabsEl, hActions);
+    root.appendChild(hero);
+
+    if (helpGuideOpen) {
+      root.appendChild(renderHelpBox());
+    }
 
     // Render active main tab content
     if (activeMainTab === 'setup' && isFounder) {

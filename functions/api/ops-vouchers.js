@@ -1878,6 +1878,13 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       ? ''
       : (linkedBankTx?.txDate ? normalizeIsoDate(linkedBankTx.txDate, '') : '');
     const serverStatementDateLabel = serverStatementDate || OUTSIDE_VOUCHER_STATUS_LABELS.waiting_statement;
+    const isReconciledLegacyPc = Boolean(
+      voucherType === VOUCHER_TYPES.PAYMENT
+      && !isOutsidePaymentVoucher
+      && !isSupplierFundOffset
+      && linkedBankTx
+      && serverStatementDate
+    );
     const voucherDoc = {
       voucherNo,
       voucherType,
@@ -1968,9 +1975,22 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
                 verificationStatus: 'unverified',
                 exportablePdf: false
               })
-        : {
-            exportablePdf: !isPendingReceipt
-          }),
+        : (voucherType === VOUCHER_TYPES.PAYMENT
+            ? {
+                isReconciled: isReconciledLegacyPc,
+                reconcileStatus: isReconciledLegacyPc ? 'reconciled' : 'pending',
+                isPaid: isReconciledLegacyPc,
+                paymentStatus: isReconciledLegacyPc ? 'paid' : 'unpaid',
+                isVerified: isReconciledLegacyPc,
+                verificationStatus: isReconciledLegacyPc ? 'verified' : 'pending',
+                actualPaidVnd: isReconciledLegacyPc ? amount : 0,
+                remainingToPayVnd: isReconciledLegacyPc ? 0 : amount,
+                waitingBankStatement: !isReconciledLegacyPc && !isSupplierFundOffset,
+                exportablePdf: true
+              }
+            : {
+                exportablePdf: !isPendingReceipt
+              })),
       ...(linkedBankTxIdRaw && !isPendingReceipt ? { linkedBankTxId: linkedBankTxIdRaw } : {}),
       ...(reconcileTxIdRaw ? { reconcileTxId: reconcileTxIdRaw } : {}),
       ...(reconcileIdemKeyRaw ? { reconcileIdemKey: reconcileIdemKeyRaw } : {}),
@@ -7822,6 +7842,10 @@ function buildDisbursementNotificationDoc({
     kind: type,
     group: 'disbursement',
     groupLabel: 'Duyệt chi',
+    label: 'Đề nghị chi',
+    typeLabel: 'Đề nghị chi',
+    badgeLabel: 'Đề nghị chi',
+    notificationLabel: 'Đề nghị chi',
     audience: 'internal',
     internalOnly: true,
     proposalId: cleanDnc,
@@ -9055,6 +9079,10 @@ async function executeDoubleLockedIssuePcForDnc({
       waitingBankStatement: true,
       appliedToOrderCash: false,
       actualPaidUpdated: false,
+      isReconciled: false,
+      reconcileStatus: 'pending',
+      isPaid: false,
+      paymentStatus: 'unpaid',
       isVerified: false,
       verificationStatus: 'pending',
       exportablePdf: true,
