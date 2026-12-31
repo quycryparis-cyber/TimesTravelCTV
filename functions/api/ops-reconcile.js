@@ -58,6 +58,8 @@ import {
   ALLOCATION_STATUSES,
   REVERSAL_MODES,
   RECONCILE_2027_CATEGORIES_30,
+  OFFICE_INCOME_CATEGORIES_4,
+  RECONCILE_2027_CATEGORIES_34,
   RECONCILE_2027_ROW_COLORS,
   RECONCILE_2027_V23_1_MAPPING,
   assertFinanceWriteAllowed,
@@ -67,6 +69,7 @@ import {
   normalizeAccountGroup,
   buildCanonicalTxFingerprints,
   computeFundLedgerDelta,
+  isOfficeIncomeCategory,
   normalizeReconcile2027Category,
   validateReconcile2027CategoryDirection,
   evaluateDirectorBookingReceiptException,
@@ -9651,6 +9654,7 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
   }
 
   // Also map semantic fields onto the tab's editable columns (dynamically resolved when headerRows provided)
+  let resolvedRowCategoryMeta = null;
   if (body?.confirmedCode !== undefined || body?.normalizedCellText !== undefined || body?.confirmedCodeCell !== undefined) {
     const codeVal = body.normalizedCellText !== undefined
       ? body.normalizedCellText
@@ -9670,6 +9674,21 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
           corsHeaders
         );
       }
+      if (body?.direction !== undefined && String(body.direction || '').trim() !== '') {
+        const dirCheck = validateReconcile2027CategoryDirection(normCat, normalizeDirection(body.direction));
+        if (!dirCheck.ok) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: dirCheck.errorCode || 'CATEGORY_DIRECTION_MISMATCH',
+              message: `Muc "${normCat.label}" khong hop le voi chieu giao dich ${normalizeDirection(body.direction)}.`
+            },
+            400,
+            corsHeaders
+          );
+        }
+      }
+      resolvedRowCategoryMeta = normCat;
       cellsToWrite.set(tabLayout.categoryCol, normCat.label);
     }
   }
@@ -9777,10 +9796,28 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
       const v = String(cellsToWrite.get(catCol) || '').trim();
       if (v) {
         const normCat = normalizeReconcile2027Category(v);
-        if (normCat) cellsToWrite.set(catCol, normCat.label);
+        if (normCat) {
+          cellsToWrite.set(catCol, normCat.label);
+          if (!resolvedRowCategoryMeta) resolvedRowCategoryMeta = normCat;
+        }
       }
     }
   }
+  const rowCategoryResponseMeta = resolvedRowCategoryMeta
+    ? (() => {
+        const isOff = isOfficeIncomeCategory(resolvedRowCategoryMeta);
+        const officeBranchCode = isOff ? String(resolvedRowCategoryMeta.officeBranchCode || '') : '';
+        return {
+          category30Id: resolvedRowCategoryMeta.id,
+          category30Label: resolvedRowCategoryMeta.label,
+          businessCategory: isOff
+            ? BUSINESS_CATEGORIES.OFFICE_INCOME
+            : (resolvedRowCategoryMeta.businessCategory || resolvedRowCategoryMeta.legacyBusinessCategory || ''),
+          isOfficeIncome: isOff,
+          ...(officeBranchCode ? { officeBranchCode, branchCode: officeBranchCode } : {})
+        };
+      })()
+    : {};
   if (cellsToWrite.has('AJ')) {
     const v = String(cellsToWrite.get('AJ') || '').trim();
     if (v) {
@@ -9828,6 +9865,7 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
       tabName: tabMeta.sheetTab,
       rowIndex,
       updatedColumns,
+      ...rowCategoryResponseMeta,
       ...(colorSpec ? { rowColorState: colorSpec.state, rowColorHex: colorSpec.hex, colorBatchUpdatePayload } : {}),
       ...(dynamicColumns ? { resolvedColumns: dynamicColumns } : {}),
       ...(headerCheck ? { headerCheck } : {}),
@@ -9924,6 +9962,7 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
     tabName: tabMeta.sheetTab,
     rowIndex,
     updatedColumns,
+    ...rowCategoryResponseMeta,
     ...(colorSpec ? { rowColorState: colorSpec.state, rowColorHex: colorSpec.hex, colorApplied, colorBatchUpdatePayload } : {}),
     ...(dynamicColumns ? { resolvedColumns: dynamicColumns } : {}),
     ...(headerCheck ? { headerCheck } : {}),
@@ -10016,6 +10055,25 @@ export function validateReconcile2027StatementRow(tabMetaOrId, rawValues = [], r
       if (!catCheck.ok) {
         return { ...base, ok: false, errorCode: catCheck.errorCode, rowColorState: 'red', statusLabel: 'Sai chiều mục Thu/Chi' };
       }
+      // v6.11.65 (Item #7): Non-order Office Income (4 office categories, IN-only) on col N / Y
+      // issues a standalone PT with businessCategory='OFFICE_INCOME' (NEVER ORDER_RECEIPT) & branchCode from officeBranchCode.
+      if (catCheck.category && isOfficeIncomeCategory(catCheck.category) && direction === BANK_TX_DIRECTIONS.IN) {
+        const officeBranchCode = String(catCheck.category.officeBranchCode || '');
+        return {
+          ...base,
+          ok: true,
+          isOfficeIncomeNonOrder: true,
+          officeIncomeCategory: catCheck.category,
+          category30Id: catCheck.category.id,
+          category30Label: catCheck.category.label,
+          businessCategory: BUSINESS_CATEGORIES.OFFICE_INCOME,
+          officeBranchCode,
+          branchCode: officeBranchCode,
+          errorCode: '',
+          rowColorState: 'white',
+          statusLabel: 'Thu văn phòng (ngoài đơn)'
+        };
+      }
     }
     return { ...base, ok: false, errorCode: 'MISSING_CONFIRMED_CODE', rowColorState: 'white', statusLabel: 'Chưa xác nhận mã' };
   }
@@ -10023,6 +10081,22 @@ export function validateReconcile2027StatementRow(tabMetaOrId, rawValues = [], r
     const catCheck = validateReconcile2027CategoryDirection(category30, direction);
     if (!catCheck.ok) {
       return { ...base, ok: false, errorCode: catCheck.errorCode, rowColorState: 'red', statusLabel: 'Sai chiều mục Thu/Chi' };
+    }
+    if (catCheck.category && isOfficeIncomeCategory(catCheck.category)) {
+      const officeBranchCode = String(catCheck.category.officeBranchCode || '');
+      return {
+        ...base,
+        ok: true,
+        officeIncomeCategory: catCheck.category,
+        category30Id: catCheck.category.id,
+        category30Label: catCheck.category.label,
+        businessCategory: BUSINESS_CATEGORIES.OFFICE_INCOME,
+        officeBranchCode,
+        branchCode: officeBranchCode,
+        errorCode: '',
+        rowColorState: 'white',
+        statusLabel: 'Đủ điều kiện kiểm mã'
+      };
     }
   }
 
@@ -10137,6 +10211,30 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
       }
       seenAccountTxRef.add(acctRefKey);
 
+      if (v.isOfficeIncomeNonOrder === true) {
+        const idemKey = await computeReconcile2027L1KeyAsync({
+          bankAccountKey: v.sourceGroup,
+          txRefNormalized: v.txRefNormalized,
+          txDateIso: v.txDateIso,
+          direction: v.direction,
+          amountVnd: v.amountVnd
+        });
+        const recLockDocId = cleanOpsDocId(`${targetEnv}_${idemKey}`, 120);
+        const qrLockKey = buildQrBankEventLockKey(v.sourceGroup, v.txRefNormalized);
+        lockCheckSpecs.push({ rowPos: scannedRows.length, idemKey, recLockDocId, qrLockKey });
+
+        scannedRows.push({
+          ...v,
+          ok: true,
+          outcome: 'CANDIDATE',
+          allocParse: { ok: true, allocations: [], singleCodeImplicit: false },
+          idemKey,
+          recLockDocId,
+          qrLockKey
+        });
+        continue;
+      }
+
       const allocParse = parseMultiTypeOrderAllocationCell(v.confirmedCodeCell, {
         expectedAmount: v.amountVnd,
         allowPartialSurplus: true,
@@ -10241,6 +10339,22 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
       row.requiresOpenPeriodAdjustment = true;
       row.rowColorState = 'red';
       row.statusLabel = 'Kỳ đã khóa — lập điều chỉnh kỳ mở chờ Founder duyệt';
+      continue;
+    }
+
+    // v6.11.65 (Item #7): Non-order Office Income row (Thu văn phòng - Trụ sở/HN/ĐN/PT) -> standalone PT, 0 booking order allocation
+    if (row.isOfficeIncomeNonOrder === true && row.officeIncomeCategory) {
+      row.resolvedAllocs = [];
+      row.totalAllocated = row.amountVnd;
+      row.surplusAmount = 0;
+      row.isPartialSurplus = false;
+      row.rowColorState = 'green';
+      row.outcome = 'ISSUED';
+      row.businessCategory = BUSINESS_CATEGORIES.OFFICE_INCOME;
+      row.officeBranchCode = String(row.officeIncomeCategory.officeBranchCode || '');
+      row.branchCode = row.officeBranchCode;
+      row.statusLabel = 'Đã khớp & lập PT (Thu văn phòng)';
+      readyToCommit.push(row);
       continue;
     }
 
@@ -10378,7 +10492,10 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
       const idxNames = collectOrderIndexDocNames(env, Array.from(liveOrdersMap.values()));
       if (idxNames.length) await tx.batchGet(idxNames);
 
-      const ptNeeded = readyToCommit.reduce((s, r) => s + (r.direction === BANK_TX_DIRECTIONS.IN ? r.resolvedAllocs.length : 0), 0);
+      const ptNeeded = readyToCommit.reduce((s, r) => {
+        if (r.isOfficeIncomeNonOrder === true) return s + 1;
+        return s + (r.direction === BANK_TX_DIRECTIONS.IN ? r.resolvedAllocs.length : 0);
+      }, 0);
       const pcNeeded = readyToCommit.reduce((s, r) => s + (r.direction === BANK_TX_DIRECTIONS.OUT ? r.resolvedAllocs.length : 0), 0);
       const ptcNeeded = readyToCommit.reduce((s, r) => s + (r.surplusAmount > 0 ? 1 : 0), 0);
 
@@ -10403,10 +10520,131 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
         }
         const gdCode = gdCodes[gdCursor++];
         const { accountGroup, fundAccountGroup, bit: accountGroupBit } = resolveAccountGroupBit(row.sourceGroup);
-        const catObj = row.category30 ? normalizeReconcile2027Category(row.category30) : null;
+        const catObj = row.officeIncomeCategory || (row.category30 ? normalizeReconcile2027Category(row.category30) : null);
+        const isRowOfficeIncome = isOfficeIncomeCategory(catObj);
+        const officeBranchCode = isRowOfficeIncome ? String(catObj.officeBranchCode || '') : '';
         const rowVoucherNos = [];
         const rowAllocIds = [];
         const isOut = row.direction === BANK_TX_DIRECTIONS.OUT;
+
+        if (row.isOfficeIncomeNonOrder === true && catObj && isRowOfficeIncome) {
+          const vNo = ptCodes[ptCursor++];
+          rowVoucherNos.push(vNo);
+          tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, vNo, {
+            voucherNo: vNo,
+            voucherType: VOUCHER_TYPES.RECEIPT,
+            voucherScope: VOUCHER_SCOPES.GENERAL_RECEIPT || 'general_receipt',
+            businessCategory: BUSINESS_CATEGORIES.OFFICE_INCOME,
+            isOfficeIncome: true,
+            category30: catObj.id,
+            category30Id: catObj.id,
+            category30Label: catObj.label,
+            officeBranchCode,
+            branchCode: officeBranchCode,
+            branch: officeBranchCode,
+            branchOffice: officeBranchCode,
+            accountGroup,
+            fundAccountGroup,
+            accountingImpact: ACCOUNTING_IMPACTS.CASH_ONLY,
+            dataEnv: targetEnv,
+            orderCode: '',
+            orderGuestRepName: '',
+            salesEmail: '',
+            bankTxId: gdCode,
+            linkedBankTxId: gdCode,
+            reconcileIdemKey: row.idemKey,
+            amount: row.amountVnd,
+            signedAmount: row.amountVnd,
+            partyName: catObj.label,
+            payerName: catObj.label,
+            receiverName: '',
+            reason: row.description || catObj.label,
+            paymentMethod: 'bank_transfer',
+            bankAccount: row.sourceGroup,
+            voucherDate: row.txDateIso,
+            txDate: row.txDateIso,
+            statementDate: row.txDateIso,
+            status: 'active',
+            isVerified: true,
+            verificationStatus: 'verified',
+            qrPointsAwarded: 0,
+            exportablePdf: true,
+            appliedToOrderCash: false,
+            createdBy: actor.email,
+            createdByName: actor.name,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+
+          const lockObj = {
+            lockId: row.recLockDocId,
+            reconcileIdemKey: row.idemKey,
+            dataEnv: targetEnv,
+            sourceGroup: row.sourceGroup,
+            sheetTab: row.sheetTab,
+            sheetRowIndex: row.rowIndex,
+            txRefNormalized: row.txRefNormalized,
+            txDateIso: row.txDateIso,
+            direction: row.direction,
+            amountVnd: row.amountVnd,
+            txId: gdCode,
+            voucherNo: vNo,
+            voucherNos: [vNo],
+            businessCategory: BUSINESS_CATEGORIES.OFFICE_INCOME,
+            category30Id: catObj.id,
+            category30Label: catObj.label,
+            officeBranchCode,
+            branchCode: officeBranchCode,
+            surplusPendingVoucherNo: '',
+            allocationIds: [],
+            createdBy: actor.email,
+            createdAt: nowIso
+          };
+          tx.set(RECONCILE_2027_LOCK_COLLECTION, row.recLockDocId, lockObj);
+          tx.set(OPS_COLLECTIONS.IDEMPOTENCY, cleanOpsDocId(`rec_l1_${targetEnv}_${row.idemKey}`, 120), lockObj);
+          tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, gdCode, {
+            txId: gdCode,
+            canonicalTxCode: gdCode,
+            dataEnv: targetEnv,
+            sourceType: 'reconcile_2027_sheet_sync',
+            sheetTab: row.sheetTab,
+            sourceTabGid: row.gid,
+            sheetRowIndex: row.rowIndex,
+            accountGroup,
+            fundAccountGroup,
+            direction: row.direction,
+            amount: row.amountVnd,
+            allocatedAmount: row.amountVnd,
+            remainingAmount: 0,
+            surplusPendingAmount: 0,
+            surplusPendingVoucherNo: '',
+            txDate: row.txDateIso,
+            txRef: row.txRefNormalized,
+            description: row.description,
+            confirmedCodeCell: '',
+            businessCategory: BUSINESS_CATEGORIES.OFFICE_INCOME,
+            isOfficeIncome: true,
+            category30Id: catObj.id,
+            category30Label: catObj.label,
+            lastSyncedSheetCategory: catObj.label,
+            officeBranchCode,
+            branchCode: officeBranchCode,
+            branch: officeBranchCode,
+            linkedVoucherNo: vNo,
+            linkedVoucherNos: [vNo],
+            rowColorState: row.rowColorState,
+            status: 'allocated',
+            createdBy: actor.email,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+
+          row.txId = gdCode;
+          row.voucherNo = vNo;
+          row.voucherNos = [vNo];
+          row.surplusPendingVoucherNo = '';
+          continue;
+        }
 
         for (let k = 0; k < row.resolvedAllocs.length; k += 1) {
           const line = row.resolvedAllocs[k];
@@ -10448,11 +10686,16 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
           });
 
           const payerName = sanitizeOpsText(curOrder.guestRepName || curOrder.ctvName || '', 160);
+          const resolvedOrderRowBizCat = isRowOfficeIncome
+            ? BUSINESS_CATEGORIES.OFFICE_INCOME
+            : (catObj?.businessCategory || catObj?.legacyBusinessCategory || (isOut ? BUSINESS_CATEGORIES.ORDER_SUPPLIER_PAYMENT : BUSINESS_CATEGORIES.ORDER_RECEIPT));
+          const resolvedOrderRowBranch = officeBranchCode || String(curOrder.branchCode || curOrder.branch || actor.branch || '');
           tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, vNo, {
             voucherNo: vNo,
             voucherType: isOut ? VOUCHER_TYPES.PAYMENT : VOUCHER_TYPES.RECEIPT,
-            voucherScope: VOUCHER_SCOPES.ORDER_PAYMENT,
-            businessCategory: catObj?.legacyBusinessCategory || (isOut ? BUSINESS_CATEGORIES.ORDER_SUPPLIER_PAYMENT : BUSINESS_CATEGORIES.ORDER_RECEIPT),
+            voucherScope: isRowOfficeIncome ? (VOUCHER_SCOPES.GENERAL_RECEIPT || 'general_receipt') : VOUCHER_SCOPES.ORDER_PAYMENT,
+            businessCategory: resolvedOrderRowBizCat,
+            ...(isRowOfficeIncome ? { isOfficeIncome: true, officeBranchCode } : {}),
             ...(catObj ? { category30: catObj.id, category30Id: catObj.id, category30Label: catObj.label } : {}),
             accountGroup,
             fundAccountGroup,
@@ -10461,7 +10704,8 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             orderCode: line.orderCode,
             orderGuestRepName: String(curOrder.guestRepName || ''),
             salesEmail: String(curOrder.salesEmail || ''),
-            branch: String(curOrder.branch || actor.branch || ''),
+            branchCode: resolvedOrderRowBranch,
+            branch: resolvedOrderRowBranch,
             bankTxId: gdCode,
             linkedBankTxId: gdCode,
             reconcileIdemKey: row.idemKey,
@@ -10750,6 +10994,11 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
       direction: r.direction || '',
       amountVnd: r.amountVnd || 0,
       confirmedCodeCell: r.confirmedCodeCell || '',
+      category30Id: r.category30Id || r.officeIncomeCategory?.id || '',
+      category30Label: r.category30Label || r.officeIncomeCategory?.label || '',
+      businessCategory: r.businessCategory || '',
+      officeBranchCode: r.officeBranchCode || '',
+      branchCode: r.branchCode || '',
       outcome: r.outcome,
       errorCode: r.errorCode || '',
       voucherNo: r.voucherNo || '',
@@ -11496,6 +11745,9 @@ async function handleListCashflowClassify(env, saToken, actor, config, body, fet
       disbursementStatus: String(linkedVoucher?.disbursementStatus || linkedVoucher?.status || t.status || ''),
       category30Id: rawCatId,
       category30Label: rawCatLabel,
+      businessCategory: String(t.businessCategory || linkedVoucher?.businessCategory || ''),
+      officeBranchCode: String(t.officeBranchCode || linkedVoucher?.officeBranchCode || ''),
+      branchCode: String(t.branchCode || t.branch || linkedVoucher?.branchCode || linkedVoucher?.branch || ''),
       sheetCategoryValue: String(t.lastSyncedSheetCategory ?? rawCatLabel ?? ''),
       note: String(t.classifyNote || t.note || ''),
       classifyNote: String(t.classifyNote || t.note || ''),
@@ -11506,13 +11758,14 @@ async function handleListCashflowClassify(env, saToken, actor, config, body, fet
 
   items.sort((a, b) => String(b.txDate).localeCompare(String(a.txDate)) || String(b.txId).localeCompare(String(a.txId)));
   const classifiedCount = items.filter((i) => i.isClassified).length;
-  const outCategories = RECONCILE_2027_CATEGORIES_30.filter((c) => Array.isArray(c.directions) && c.directions.includes('OUT'));
-  const inCategories = RECONCILE_2027_CATEGORIES_30.filter((c) => Array.isArray(c.directions) && c.directions.includes('IN'));
+  const outCategories = RECONCILE_2027_CATEGORIES_34.filter((c) => Array.isArray(c.directions) && c.directions.includes('OUT'));
+  const inCategories = RECONCILE_2027_CATEGORIES_34.filter((c) => Array.isArray(c.directions) && c.directions.includes('IN'));
 
   return jsonResponse({
     ok: true,
     dataEnv: targetEnv,
-    categories: RECONCILE_2027_CATEGORIES_30,
+    categories: RECONCILE_2027_CATEGORIES_34,
+    officeIncomeCategories: OFFICE_INCOME_CATEGORIES_4,
     outCategories,
     inCategories,
     items,
@@ -11669,22 +11922,28 @@ async function handleSaveCashflowClassify(env, saToken, actor, config, body, now
   }
 
   // Determine final winning category (keep_sheet adopts Sheet's category without overwriting Sheet!)
+  let finalCatObj = normalizedCat;
   let finalCategoryLabel = desiredWebCategory;
   let finalCategoryId = desiredWebCategoryId;
-  let finalBusinessCategory = normalizedCat?.legacyBusinessCategory || '';
   if (resolution === 'keep_sheet') {
     const normSheet = liveSheetCategory ? normalizeReconcile2027Category(liveSheetCategory) : null;
+    finalCatObj = normSheet;
     finalCategoryLabel = normSheet ? normSheet.label : liveSheetCategory;
     finalCategoryId = normSheet ? normSheet.id : '';
-    finalBusinessCategory = normSheet?.legacyBusinessCategory || '';
   }
+  const finalIsOfficeIncome = isOfficeIncomeCategory(finalCatObj);
+  const finalBusinessCategory = finalIsOfficeIncome
+    ? BUSINESS_CATEGORIES.OFFICE_INCOME
+    : (finalCatObj?.businessCategory || finalCatObj?.legacyBusinessCategory || '');
+  const finalOfficeBranchCode = finalIsOfficeIncome ? String(finalCatObj?.officeBranchCode || '') : '';
+  const finalBranchCode = finalOfficeBranchCode || '';
 
   const willWriteSheet = Boolean(shouldUseSheets && sheetReadOk && liveRowIndex && resolution !== 'keep_sheet');
   const initialSyncStatus = resolution === 'keep_sheet'
     ? 'synced'
     : (shouldUseSheets ? 'pending_writeback' : 'synced');
 
-  // Step 2 (Firestore-First): Update ONLY category metadata on bankTx (+ linked PC if exists).
+  // Step 2 (Firestore-First): Update ONLY category metadata on bankTx (+ linked PC/PT if exists).
   // STRICT INVARIANT: NEVER change amount, NEVER change status/disbursementStatus ("Đã chi"), NEVER create a new voucher!
   const linkedVoucherNo = cleanOpsDocId(
     String(bankTx.linkedVoucherNo || (Array.isArray(bankTx.linkedVoucherNos) ? bankTx.linkedVoucherNos[0] : '') || '').trim().toUpperCase(),
@@ -11702,6 +11961,9 @@ async function handleSaveCashflowClassify(env, saToken, actor, config, body, now
       ...latestTx,
       category30Id: finalCategoryId,
       category30Label: finalCategoryLabel,
+      ...(finalBusinessCategory ? { businessCategory: finalBusinessCategory } : {}),
+      isOfficeIncome: finalIsOfficeIncome,
+      ...(finalOfficeBranchCode ? { officeBranchCode: finalOfficeBranchCode, branchCode: finalBranchCode, branch: finalBranchCode } : {}),
       classifyNote,
       categoryCol,
       sourceTabGid: tabSpec.gid,
@@ -11724,6 +11986,13 @@ async function handleSaveCashflowClassify(env, saToken, actor, config, body, now
         category30Label: finalCategoryLabel,
         classifyNote,
         ...(finalBusinessCategory ? { businessCategory: finalBusinessCategory } : {}),
+        ...(finalIsOfficeIncome ? {
+          isOfficeIncome: true,
+          officeBranchCode: finalOfficeBranchCode,
+          branchCode: finalBranchCode,
+          branch: finalBranchCode,
+          branchOffice: finalBranchCode
+        } : {}),
         updatedAt: nowIso
       };
       tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, linkedVoucherNo, updatedVoucher);
@@ -11804,6 +12073,10 @@ async function handleSaveCashflowClassify(env, saToken, actor, config, body, now
     liveRowIndex,
     category30Id: finalCategoryId,
     category30Label: finalCategoryLabel,
+    businessCategory: finalBusinessCategory,
+    isOfficeIncome: finalIsOfficeIncome,
+    officeBranchCode: finalOfficeBranchCode,
+    branchCode: finalBranchCode,
     note: classifyNote,
     classifyNote,
     resolution: resolution || 'direct',
