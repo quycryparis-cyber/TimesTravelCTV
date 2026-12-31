@@ -3948,7 +3948,8 @@
   }
 
   #tt-ops-root .ops-vch-btn-statement::after {
-    content: ' 2027';
+    content: '2027';
+    margin-left: 4px;
   }
 
   #tt-ops-root .ops-rec-page {

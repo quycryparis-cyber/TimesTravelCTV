@@ -2887,11 +2887,55 @@
 
   .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2.is-compact-2row .tt-ol-field {
     order: 0 !important;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    height: 44px;
+    box-sizing: border-box;
+  }
+
+  .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2.is-compact-2row .tt-ol-field.tt-ol-date-group .tt-ol-label {
+    display: block !important;
+    font-size: 10.5px !important;
+    font-weight: 500 !important;
+    line-height: 1.15 !important;
+    color: #6B7280 !important;
+    margin: 0 !important;
+  }
+
+  .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2.is-compact-2row .tt-ol-drp-host {
+    display: block !important;
+    width: 100% !important;
+    min-height: 0 !important;
+  }
+
+  .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2.is-compact-2row .tt-ol-drp-host .tt-drp-trigger {
+    width: 100% !important;
+    height: 20px !important;
+    min-height: 20px !important;
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    font-size: 12.5px !important;
+    font-weight: 700 !important;
+    color: #111827 !important;
+    justify-content: space-between !important;
+  }
+
+  .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2.is-compact-2row .tt-ol-drp-host .tt-drp-trigger .tt-drp-icon,
+  .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2.is-compact-2row .tt-ol-drp-host .tt-drp-trigger svg:first-child {
+    display: none !important;
   }
 
   .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2.is-compact-2row .tt-ol-filter-actions {
     order: 99 !important;
-    margin-left: auto;
+    margin: 0 0 0 auto !important;
+    padding: 0 !important;
+    border: 0 !important;
+    height: 44px;
+    align-items: center;
   }
 
   .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-filter-apply-btn {
