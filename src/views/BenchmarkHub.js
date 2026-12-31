@@ -97,6 +97,11 @@ import {
   renderGuestHeroPromoSlide
 } from '../utils/AuthGatePromoCard.js';
 import {
+  isCtvTetThemeActive,
+  renderCtvTetHeroSlide,
+  CTV_TET_SLIDE_ID
+} from '../utils/CtvTetTheme.js';
+import {
   openHotelCompareModal,
   buildHotelCompareMatrix,
   detectHotelMarketScope,
@@ -2864,10 +2869,13 @@ export function createBenchmarkHub(host, opts) {
   function renderHeroSlider() {
     const design = state.siteContent.design || {};
     const baseSlides = (design.heroSlides || []).filter(Boolean);
+    const showCtvTet = isCtvTetThemeActive();
     const showGuestPromo = isGuestCodePromoSlideEnabled();
-    const slides = showGuestPromo
-      ? [{ __guestPromoSlide: true, id: 'guest-member-promo' }, ...baseSlides]
-      : baseSlides;
+    const slides = [
+      ...(showCtvTet ? [{ __ctvTet2027Slide: true, id: CTV_TET_SLIDE_ID }] : []),
+      ...(showGuestPromo ? [{ __guestPromoSlide: true, id: 'guest-member-promo' }] : []),
+      ...baseSlides
+    ];
     if (design.heroEnabled === false || !slides.length) return null;
     if (!Number.isInteger(state.slideIndex) || state.slideIndex < 0 || state.slideIndex >= slides.length) {
       state.slideIndex = 0;
@@ -2881,6 +2889,15 @@ export function createBenchmarkHub(host, opts) {
       stage.replaceChildren();
       ensureFontsLoaded(['be_vietnam_pro', ...collectDesignFontTokens(design)], document);
       const s = slides[state.slideIndex] || slides[0];
+      if (s && s.__ctvTet2027Slide) {
+        const tetSlide = renderCtvTetHeroSlide({ doc: document });
+        if (tetSlide) {
+          tagSlot(tetSlide, 'hero-slide', CTV_TET_SLIDE_ID);
+          stage.append(tetSlide);
+        }
+        applyStructuralOverrides(stage, state.siteContent?.design?.layerOverrides || {}, { scope: 'home' });
+        return;
+      }
       if (s && s.__guestPromoSlide) {
         const promoSlide = renderGuestHeroPromoSlide({
           doc: document,
@@ -9229,6 +9246,10 @@ export function createBenchmarkHub(host, opts) {
         allotmentLoaded = true;
       }
       state.slideIndex = preservedSlideIndex;
+      draw();
+    },
+    refreshTetSlide() {
+      state.slideIndex = 0;
       draw();
     },
     setVoucherGroupFilter(groupKey) {
