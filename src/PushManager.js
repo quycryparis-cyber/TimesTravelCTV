@@ -2,6 +2,7 @@
 // Zero-KB CTV Isolation: NEVER statically import OpsClient.js or src/views/ops/* here;
 // call /api/ops-push and /api/ops-config directly via fetch() with Bearer ID token.
 const DEFAULT_SDK = 'https://www.gstatic.com/firebasejs/11.10.0/firebase-messaging.js';
+const DEFAULT_APP_SDK = 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
 export const PUSH_TOKEN_STORAGE_KEY = 'tt_ops_push_token_v1';
 export const PUSH_BOUND_UID_STORAGE_KEY = 'tt_push_bound_uid_v1';
 const iosMessage = 'Trên iPhone/iPad (bắt buộc iOS 16.4+), KHÔNG bật trực tiếp trong Zalo hay tab Safari. Mở ctv.timestravel.vn bằng Safari -> bấm Chia sẻ -> Thêm vào MH chính -> mở App Times CTV từ màn hình chính rồi vào Quản lý -> Thông báo điện thoại để bật.';
@@ -268,6 +269,26 @@ export async function unregisterOpsPushDevice({
   return { ok: true, unregistered, hadToken: Boolean(effectiveToken) };
 }
 
+async function resolveFirebaseAppForPush({ firebaseApp = null, fetcher = globalThis.fetch } = {}) {
+  if (firebaseApp) return firebaseApp;
+  if (globalThis.__TT_FIREBASE_APP__) return globalThis.__TT_FIREBASE_APP__;
+  if (typeof fetcher !== 'function') return null;
+  try {
+    const res = await fetcher('./firebase-client-config.json', { cache: 'default' });
+    if (!res?.ok) return null;
+    const cfg = await res.json().catch(() => null);
+    if (!cfg?.app?.apiKey || !cfg?.app?.projectId) return null;
+    const core = await import(DEFAULT_APP_SDK);
+    const existing = typeof core.getApps === 'function' ? core.getApps() : [];
+    const found = Array.isArray(existing) && existing.length ? existing[0] : null;
+    const app = found || core.initializeApp(cfg.app, 'TimesTravelCTV-Push');
+    try { globalThis.__TT_FIREBASE_APP__ = app; } catch (_) {}
+    return app;
+  } catch (_) {
+    return null;
+  }
+}
+
 async function enableAfterPermission({
   firebaseApp,
   vapidKey,
@@ -278,6 +299,7 @@ async function enableAfterPermission({
   win,
   notifications,
   messagingSdk,
+  fetcher,
   storage
 }) {
   const supported = supportPush({ nav, win, notifications });
@@ -285,6 +307,10 @@ async function enableAfterPermission({
   // Request permission before awaiting any SDK/network work, within the button's user activation.
   const permission = await notifications.requestPermission();
   if (permission !== 'granted') return { ok: false, reason: 'PERMISSION_NOT_GRANTED', message: 'Chưa bật thông báo trên thiết bị.' };
+  const resolvedApp = await resolveFirebaseAppForPush({ firebaseApp, fetcher });
+  if (!resolvedApp) {
+    return { ok: false, reason: 'FIREBASE_APP_UNAVAILABLE', message: 'Chưa khởi tạo được kết nối Firebase trên trình duyệt. Vui lòng tải lại trang rồi thử lại.' };
+  }
   const sdk = messagingSdk ?? await import(DEFAULT_SDK);
   if (!await sdk.isSupported()) return { ok: false, reason: 'FCM_UNSUPPORTED', message: 'Thiết bị chưa hỗ trợ Firebase Messaging.' };
   const serviceWorkerRegistration = await nav.serviceWorker.ready;
@@ -292,7 +318,7 @@ async function enableAfterPermission({
   if (scope.origin !== win.location.origin || !win.location.pathname.startsWith(scope.pathname)) {
     throw Error('WRONG_PUSH_WORKER');
   }
-  const messaging = sdk.getMessaging(firebaseApp);
+  const messaging = sdk.getMessaging(resolvedApp);
   const token = await sdk.getToken(messaging, { vapidKey, serviceWorkerRegistration });
   if (typeof token !== 'string' || !token) throw Error('MISSING_PUSH_TOKEN');
   const result = await register({ token, platform: supported.platform, deviceName });
@@ -320,7 +346,7 @@ export function enablePush({
   const effectiveRegister = typeof register === 'function'
     ? register
     : (idToken ? (dev) => registerOpsPushDevice({ ...dev, idToken, fetcher, endpoint, storage }) : null);
-  if (!firebaseApp || typeof effectiveRegister !== 'function' || typeof vapidKey !== 'string' || !/^[a-zA-Z0-9_=-]{20,256}$/.test(vapidKey)) {
+  if (typeof effectiveRegister !== 'function' || typeof vapidKey !== 'string' || !/^[a-zA-Z0-9_=-]{20,256}$/.test(vapidKey)) {
     return Promise.resolve({
       ok: false,
       reason: 'PUSH_NOT_CONFIGURED',
@@ -328,7 +354,7 @@ export function enablePush({
     });
   }
   return enableAfterPermission({
-    firebaseApp,
+    firebaseApp: firebaseApp || globalThis.__TT_FIREBASE_APP__ || null,
     vapidKey,
     register: effectiveRegister,
     deviceName,
@@ -337,6 +363,7 @@ export function enablePush({
     win,
     notifications,
     messagingSdk,
+    fetcher,
     storage
   }).catch(() => ({ ok: false, reason: 'PUSH_REGISTER_FAILED', message: 'Chưa đăng ký được thiết bị. Thử lại sau.' }));
 }

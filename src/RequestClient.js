@@ -77,6 +77,7 @@ export class RequestClient {
    const existingApps=typeof core.getApps==='function'?core.getApps():[];
    const matchedApp=Array.isArray(existingApps)?existingApps.find(a=>a&&a.name===this.appName):null;
    this.app=matchedApp||core.initializeApp(appCfg,this.appName);
+   if(!this.roleplay&&this.app){try{globalThis.__TT_FIREBASE_APP__=this.app;}catch(_){}}
    this.mod=mod;
    this.auth=mod.getAuth(this.app);
    await this._applyPersistence(this.remember);

@@ -1,7 +1,7 @@
 {
-  "version": "6.11.78",
-  "releasedAt": "2026-12-31T13:02:00Z",
-  "build": "v6.11.78-pro-1",
-  "notes": "v6.11.78 (Thẻ 36 Rev1): Sửa triệt để đồng bộ TIMESBK4326 (List/Detail/Dashboard/Báo cáo nhanh), tách chi phí chờ chuyển khỏi LN dự kiến, sửa công thức Sheet 2027 0 #N/A, sửa vị trí Chào Xuân Đinh Mùi 2027 + pháo hoa canvas thật, rút gọn khoảng trống dọc desktop/mobile, khóa M18 server & xuất đủ 6 file Excel kiểm chứng.",
-  "updatedAt": "2026-12-31T21:20:00+07:00"
+  "version": "6.11.79",
+  "releasedAt": "2026-12-31T15:48:00Z",
+  "build": "v6.11.79-pro-1",
+  "notes": "v6.11.79: Sửa lỗi firebaseApp=null khi bấm Bật thông báo điện thoại trong /KLV (lộ globalThis.__TT_FIREBASE_APP__ từ RequestClient.js, tự khởi tạo fallback trong PushManager.js và nạp mới /api/ops-config khi bấm Kiểm tra lại cấu hình), đồng bộ FCM_WEB_PUSH_VAPID_KEY dạng secret_text trên Cloudflare Pages Production & quyền Firebase Cloud Messaging API Admin trên Google Cloud IAM.",
+  "updatedAt": "2026-12-31T22:48:00+07:00"
 }

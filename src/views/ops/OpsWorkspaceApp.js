@@ -3289,10 +3289,15 @@ export async function openOpsWorkspace({
       const idToken = typeof getToken === 'function'
         ? String(await getToken().catch(() => '') || '')
         : (typeof client?.getToken === 'function' ? String(await client.getToken().catch(() => '') || '') : '');
-      let vapidKey = String(bootstrapData?.webPush?.vapidPublicKey || bootstrapData?.config?.webPush?.vapidPublicKey || '').trim();
+      let vapidKey = pushUiState.state === 'not_configured'
+        ? ''
+        : String(bootstrapData?.webPush?.vapidPublicKey || bootstrapData?.config?.webPush?.vapidPublicKey || '').trim();
       if (!vapidKey && typeof mod.fetchWebPushConfig === 'function' && idToken) {
         const cfg = await mod.fetchWebPushConfig({ idToken }).catch(() => null);
         vapidKey = String(cfg?.vapidPublicKey || '').trim();
+        if (cfg && bootstrapData && typeof bootstrapData === 'object') {
+          bootstrapData.webPush = { enabled: Boolean(cfg.enabled && vapidKey), vapidPublicKey: vapidKey, mode: cfg.mode || (vapidKey ? 'configured' : 'not_configured') };
+        }
       }
       const boundUid = String(effectiveActor?.uid || '').trim();
       const res = await mod.enablePush({
