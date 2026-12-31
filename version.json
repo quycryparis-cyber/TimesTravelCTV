@@ -1,6 +1,6 @@
 {
-  "version": "6.11.62",
-  "releasedAt": "2026-12-31T00:28:00+07:00",
-  "build": "v6.11.62-pro-1",
-  "notes": "v6.11.62 (Hoàn tất trọn bộ 19 mục Thẻ 35 M35.01–M35.19): Tài chính 2027 (Đối soát 2 chiều 4 tab + TK PL AC/AD + màu 3 trạng thái, Xuất file dấu phẩy số nguyên, KPI 12/2026 + cột AY 13 NV = 430tr, Hoa hồng 11 cột giữ hiệu lực 01/01/2027 + TEST 7 bước + Zero-Wipe retention, Quỹ dự phòng KTTH sửa/tạo/phân bổ, Lọc Loại thu/Loại chi); Nguồn hàng NCC (SĐT 3 tầng giữ text, NCC mới Web->Sheet 2-phase, Phụ trách content cột H chốt Q1A/Q2A + fix GAS route); Landtour Đà Nẵng 2027 (6 tour giá/giờ mới, lịch nghỉ & phụ thu Tết, Rừng Dừa ngừng bán giữ lịch sử); Khách sạn yêu thích Trang chủ CTV (3 ảnh chốt) + vá nhãn version Mobile; Menu Desktop 1366px không cắt chữ & chuyển Thông báo điện thoại vào Quản lý; Bộ 11 mẫu chốt Danh sách đơn KTTH, 6 Nguồn khách, Tạo nhanh, Tạo chi tiết, Sửa đơn, Tạo khách mới, Chặn vượt Lịch TT NCC, VAT Tra MST/Cá nhân-DN & Bấm chữ VAT xem tại chỗ."
+  "version": "6.11.63",
+  "releasedAt": "2026-12-31T07:42:00+07:00",
+  "build": "v6.11.63-pro-1",
+  "notes": "v6.11.63 (Chỉnh sửa phản hồi nghiệm thu Thẻ 35 của Chị Linh): M35.17 nới khung Sửa đơn Desktop 1340–1360px không bó 980px & không cắt tên NVPT (giữ nguyên Mobile Tạo nhanh & Tạo chi tiết đã chốt đạt), loại lựa chọn Đại lý trùng thứ 3 (chỉ còn Khách lẻ & CTV/Đại lý), tự đồng bộ Nguồn khách theo hồ sơ khách đã chọn (rỗng yêu cầu bổ sung, 0 tự gán, giữ nguyên nguồn đơn cũ); M35.14 nút TEST 7 bước Hoa hồng 2027 hiển thị trọn vẹn chi tiết 7 bước + số liệu tính toán + xác nhận dọn sạch 0% chạm Live (sửa triệt để lỗi HTTP_200); M35.12 Excel loại đơn ĐÃ HỦY (TIMESBK3726) khỏi dòng TỔNG bằng SUMIF giữ nguyên lịch sử khớp Dashboard 100%; M35.01 tự đồng bộ SĐT NCC theo TTL 30p (VOCO KS0007 G367 = 0236 3886 999) + 403 Fail-Closed Zero-Wipe; M35.11/M35.18 bổ sung chẩn đoán kết nối Sheet Đối soát 2027."
 }
