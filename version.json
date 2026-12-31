@@ -1,6 +1,6 @@
 {
-  "version": "6.11.63",
-  "releasedAt": "2026-12-31T07:42:00+07:00",
-  "build": "v6.11.63-pro-1",
-  "notes": "v6.11.63 (Chỉnh sửa phản hồi nghiệm thu Thẻ 35 của Chị Linh): M35.17 nới khung Sửa đơn Desktop 1340–1360px không bó 980px & không cắt tên NVPT (giữ nguyên Mobile Tạo nhanh & Tạo chi tiết đã chốt đạt), loại lựa chọn Đại lý trùng thứ 3 (chỉ còn Khách lẻ & CTV/Đại lý), tự đồng bộ Nguồn khách theo hồ sơ khách đã chọn (rỗng yêu cầu bổ sung, 0 tự gán, giữ nguyên nguồn đơn cũ); M35.14 nút TEST 7 bước Hoa hồng 2027 hiển thị trọn vẹn chi tiết 7 bước + số liệu tính toán + xác nhận dọn sạch 0% chạm Live (sửa triệt để lỗi HTTP_200); M35.12 Excel loại đơn ĐÃ HỦY (TIMESBK3726) khỏi dòng TỔNG bằng SUMIF giữ nguyên lịch sử khớp Dashboard 100%; M35.01 tự đồng bộ SĐT NCC theo TTL 30p (VOCO KS0007 G367 = 0236 3886 999) + 403 Fail-Closed Zero-Wipe; M35.11/M35.18 bổ sung chẩn đoán kết nối Sheet Đối soát 2027."
+  "version": "6.11.64",
+  "releasedAt": "2026-12-31T08:36:00+07:00",
+  "build": "v6.11.64-pro-1",
+  "notes": "v6.11.64 (Khớp 1:1 bộ 5 ảnh mẫu chốt 31/12/2026 của Chị Linh): (1) Tạo nhanh Desktop rộng 1340–1360px, 8 cột Khách hàng với 3 ô NL/TE/EB đủ rộng +/-, + Thêm dịch vụ full-width xanh rừng, Email NCC (TO/CC+Gấp) ngang hàng Ghi chú NCC & Ghi chú nội bộ, Tổng đơn + Tạo QR nổi bật; (2) Tạo chi tiết Desktop đồng bộ 1:1 cùng khung 8 cột ngang + giữ Tên đơn hàng + Đặt lịch NCC (giữ nguyên 100% Mobile Tạo nhanh & Tạo chi tiết đã chốt); (3) Sửa đơn Desktop gộp header đầu đơn 1 hàng duy nhất, tiêu đề dịch vụ căn trái, 3 stepper NL/TE/EB rộng + Tuổi bé/Ngày sinh inline khi có trẻ, Gửi NCC/Gửi khách/Mẫu bàn giao CODE + Tổng đơn/QR/VAT/Lịch NCC/Ghi chú kế toán 1 hàng gọn; (4) Nút Bình luận trên Danh sách đơn mở popup ngay tại danh sách (Desktop giữa màn hình, Mobile bottom-sheet từ dưới lên), chỉ hiện mã đơn + tin nhắn cũ->mới + nhóm ngày + ô nhập/Gửi cố định, 0 chuyển trang và giữ nguyên vị trí dòng."
 }

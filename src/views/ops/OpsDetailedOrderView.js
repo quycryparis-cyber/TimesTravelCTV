@@ -1418,8 +1418,8 @@ function ensureDetailedDesktopT30Styles(doc) {
     '.ops-do-card .ops-label{font-size:11.5px;font-weight:600;color:#475569;margin:0 0 4px;line-height:1.25}',
     '.ops-do-card .ops-input,.ops-do-card .ops-select{height:38px;min-height:38px;padding:4px 10px;font-size:13px;border-radius:9px;border-color:#DDD7CE;background:#F5F2EE}',
     '.ops-do-card .ops-input:focus,.ops-do-card .ops-select:focus{background:#FFFFFF}',
-    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-card{display:grid;grid-template-columns:minmax(96px,.88fr) minmax(126px,1.2fr) minmax(136px,1.32fr) minmax(104px,.96fr) minmax(130px,1.22fr) minmax(114px,.92fr) minmax(114px,.92fr) minmax(114px,.92fr);column-gap:10px;row-gap:10px;align-items:end}',
-    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-card>.ops-do-guest-editor,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-pax-wrap,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row>.ops-do-guest-row1,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row>.ops-do-guest-row2,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-guest-pax-row{display:contents!important}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-card{display:grid!important;grid-template-columns:minmax(96px,.88fr) minmax(126px,1.2fr) minmax(136px,1.32fr) minmax(104px,.96fr) minmax(130px,1.22fr) minmax(114px,.92fr) minmax(114px,.92fr) minmax(114px,.92fr);column-gap:10px;row-gap:10px;align-items:end}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-card>.ops-do-guest-editor,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-pax-wrap,.ops-do-wrap.ops-detailed-wrap [data-guest-pax-section="true"],.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row>.ops-do-guest-row1,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row>.ops-do-guest-row2,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-guest-pax-row{display:contents!important}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-order-name-field{grid-column:1 / -1;grid-row:1;order:0;display:grid!important;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:14px;padding-bottom:10px;border-bottom:1px solid #ECEAE4}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-order-name-field .ops-label{margin:0;font-size:13px;font-weight:700;color:#475569;white-space:nowrap}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-order-name-req{display:inline-flex;font-size:12px;font-weight:700;color:#9B1D3D;white-space:nowrap}',
@@ -3856,6 +3856,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
 
   // V10 Customer Pax Row (NL / TE / EB -> ONLY renders exact N child age & M infant age slots when > 0)
   const guestPaxWrap = doc.createElement('div');
+  guestPaxWrap.className = 'ops-do-guest-pax-wrap';
   guestPaxWrap.setAttribute('data-guest-pax-section', 'true');
   const guestPaxRow = doc.createElement('div');
   guestPaxRow.className = 'ops-do-guest-pax-row';
