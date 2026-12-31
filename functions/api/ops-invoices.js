@@ -100,8 +100,91 @@ const VAT_STATUS_LABELS_VI = Object.freeze({
   issued: 'Đã xuất HĐ',
   rejected: 'Từ chối',
   withdrawn: 'Đã rút yêu cầu',
+  cancelled_order: 'Đơn đã hủy',
   unrequested: 'TK Công ty chưa yêu cầu VAT'
 });
+
+function isOrderStatusCancelled(rawStatus) {
+  const st = String(rawStatus || '').trim().toLowerCase();
+  return st === 'cancelled' || st === 'canceled';
+}
+
+function isAdosSalesActor(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  return normalizeEmail(actor.email || '') === 'ados@timestravel.vn';
+}
+
+function normalizePhoneDigits(raw) {
+  return String(raw || '').replace(/\D+/g, '').slice(-12);
+}
+
+function buildBuyerVatProfileDedupKey(profile = {}) {
+  const tax = normalizeTaxCode(profile.taxCode || profile.mst || '');
+  if (tax) return `mst:${tax.toLowerCase()}`;
+  const bType = normalizeBuyerType(profile.buyerType);
+  const nameFold = foldVi(profile.companyName || profile.buyerName || '');
+  const emailNorm = normalizeEmail(profile.email || profile.buyerEmail || '');
+  return `name:${bType}:${nameFold}:${emailNorm}`;
+}
+
+function normalizeBuyerVatHistoryEntry(raw = {}, nowIso = '', savedBy = '') {
+  if (!raw || typeof raw !== 'object') return null;
+  const buyerType = normalizeBuyerType(raw.buyerType);
+  const companyName = sanitizeOpsText(raw.companyName || raw.buyerName || raw.name || '', 200);
+  const taxCode = normalizeTaxCode(raw.taxCode || raw.mst || '');
+  const companyAddress = sanitizeOpsText(raw.companyAddress || raw.address || '', 320);
+  const buyerEmail = normalizeEmail(raw.buyerEmail || raw.email || raw.receiverEmail || '');
+  if (!companyName && !taxCode) return null;
+  const verificationStatus = String(raw.verificationStatus || '').trim().toLowerCase() === VERIFICATION_STATUSES.VERIFIED_GDT || raw.verifiedGdt === true
+    ? VERIFICATION_STATUSES.VERIFIED_GDT
+    : VERIFICATION_STATUSES.UNVERIFIED_MANUAL;
+  const updatedAt = sanitizeOpsText(raw.updatedAt || raw.savedAt || nowIso || '', 64);
+  const key = buildBuyerVatProfileDedupKey({ buyerType, companyName, taxCode, buyerEmail });
+  const id = sanitizeOpsText(
+    raw.id || raw.companyId || cleanOpsDocId(`vatp_${taxCode || foldVi(companyName).replace(/[^a-z0-9]+/g, '_')}`, 64),
+    80
+  );
+  return {
+    id,
+    buyerType,
+    companyName,
+    buyerName: companyName,
+    taxCode,
+    address: companyAddress,
+    companyAddress,
+    email: buyerEmail,
+    buyerEmail,
+    verificationStatus,
+    verifiedGdt: Boolean(taxCode && verificationStatus === VERIFICATION_STATUSES.VERIFIED_GDT),
+    updatedAt,
+    savedAt: updatedAt,
+    ...(savedBy || raw.savedBy ? { savedBy: sanitizeOpsText(raw.savedBy || savedBy, 120) } : {}),
+    _dedupKey: key
+  };
+}
+
+function upsertBuyerVatHistoryList(prevList = [], incoming = null, { nowIso = '', savedBy = '', maxItems = 20 } = {}) {
+  const normalizedIncoming = incoming ? normalizeBuyerVatHistoryEntry(incoming, nowIso, savedBy) : null;
+  const out = [];
+  const seen = new Set();
+  if (normalizedIncoming) {
+    seen.add(normalizedIncoming._dedupKey);
+    const { _dedupKey, ...clean } = normalizedIncoming;
+    out.push(clean);
+  }
+  const orderedPrev = (Array.isArray(prevList) ? prevList : [])
+    .map((item) => normalizeBuyerVatHistoryEntry(item, '', ''))
+    .filter(Boolean)
+    .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  for (const item of orderedPrev) {
+    if (seen.has(item._dedupKey)) continue;
+    seen.add(item._dedupKey);
+    const { _dedupKey, ...clean } = item;
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out.slice(0, maxItems);
+}
 
 function buildCorsHeaders(origin) {
   if (!origin) return {};
@@ -281,6 +364,7 @@ async function loadStaffBranchByEmail(env, saToken, fetcher) {
 function hasVatRequestPermission(actor) {
   if (!actor || typeof actor !== 'object') return false;
   if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return true;
+  if (isAdosSalesActor(actor)) return true;
   return Boolean(
     actor.canRequestVatInvoice === true
     || actor.permissions?.canRequestVatInvoice === true
@@ -323,6 +407,15 @@ function canActorViewOrderOrRequest(actor, rec, opts = {}) {
     ...rec,
     createdByEmail: rec.createdByEmail || rec.requestedBy || rec.createdBy || ''
   };
+  // v6.11.68 (Item 10): ADOS (ados@timestravel.vn) can view & request VAT like Sales on her own orders (cannot issue VAT)
+  if (isAdosSalesActor(actor)) {
+    const actorEmail = normalizeEmail(actor.email || '');
+    const reqBy = normalizeEmail(rec.requestedBy || rec.createdByEmail || rec.createdBy || '');
+    if (isOwnOrderForActor(actor, rec) || (actorEmail && reqBy && actorEmail === reqBy)) {
+      return true;
+    }
+    return canActorViewScopedRecord(actor, normalized, opts);
+  }
   // v6.11.58: Payment Accountant (NV007) with BX=TRUE (canRequestVatInvoice) can view/request VAT
   // within her assigned dataScope ('all' / 'branch' / 'own') independently of BK=FALSE.
   // When BX is NOT ticked -> strictly return false; NEVER enables BK / verify / issue / tax export!
@@ -422,9 +515,10 @@ function canActorVerifyOrIssueInvoice(actor, config = null) {
   if (!actor || typeof actor !== 'object') return false;
   const subrole = resolveAccountingSubrole(actor);
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
-  // Hard-block Sales, Payment Accountant, Manager, Operator, Product, CTV (real & Persona)
+  // Hard-block Sales, ADOS, Payment Accountant, Manager, Operator, Product, CTV (real & Persona)
   if (
-    subrole === ACCOUNTING_SUBROLES.PAYMENT
+    isAdosSalesActor(actor)
+    || subrole === ACCOUNTING_SUBROLES.PAYMENT
     || role === 'sales'
     || role === 'manager'
     || role === 'ops_manager'
@@ -783,7 +877,10 @@ async function buildVatQueuesData(env, saToken, actor, body, config, fetcher, no
     const amt = Math.max(0, Math.round(Number(v.amount ?? v.allocatedAmount ?? v.amountVnd) || 0));
     const grp = normalizeAccountGroup(v.accountGroup);
     const payer = sanitizeOpsText(
-      v.payerName || v.bankPayerName || v.senderName || v.remitterName || v.counterpartyName || '',
+      v.bankPayerName
+        || (String(v.payerVerificationStatus || '').toLowerCase() === 'unverified_qr'
+          ? ''
+          : (v.payerName || v.senderName || v.remitterName || v.counterpartyName || '')),
       160
     );
 
@@ -874,15 +971,41 @@ async function buildVatQueuesData(env, saToken, actor, body, config, fetcher, no
       })
       : null;
 
+    const isOrderCancelled = Boolean(
+      isOrderStatusCancelled(order?.status)
+      || d.orderCancelled === true
+      || isOrderStatusCancelled(d.orderStatus)
+      || st === 'cancelled_order'
+    );
+    const isIssued = st === INVOICE_STATUSES.ISSUED;
+    const orderCancelledAfterIssue = Boolean(d.orderCancelledAfterIssue === true || (isOrderCancelled && isIssued));
+    const canIssueNewVat = !isOrderCancelled && !isIssued;
+    const effectiveOrderStatus = isOrderCancelled
+      ? 'cancelled'
+      : String(order?.status || d.orderStatus || 'confirmed').trim().toLowerCase();
+    const effectiveStatus = (isOrderCancelled && !isIssued) ? 'cancelled_order' : st;
+    const resolvedInvoiceNumber = sanitizeOpsText(d.invoiceNumber || order?.invoiceNumber || '', 80);
+    const cancelWarning = orderCancelledAfterIssue
+      ? 'Đơn đã hủy sau khi xuất HĐ'
+      : (isOrderCancelled ? 'Đơn đã hủy — dừng xuất hóa đơn mới' : '');
+
     const item = {
       ...d,
       requestId: d.requestId || row.id,
       dataEnv: recEnv,
       orderCode,
+      orderStatus: effectiveOrderStatus,
+      orderStatusLabelVi: safeOrderProjection?.orderStatusLabelVi || (isOrderCancelled ? 'Đã hủy' : 'Đã xác nhận'),
+      isOrderCancelled,
+      orderCancelled: isOrderCancelled,
+      orderCancelledAfterIssue,
+      canIssueNewVat,
+      cancelWarning,
+      invoiceNumber: resolvedInvoiceNumber,
       buyerType,
       buyerName: companyName,
-      status: st,
-      vatStatus: st,
+      status: effectiveStatus,
+      vatStatus: effectiveStatus,
       vatBucket,
       resubmittedAfterReturn: d.resubmittedAfterReturn === true,
       diffReasonChecked: d.diffReasonChecked === true,
@@ -901,6 +1024,12 @@ async function buildVatQueuesData(env, saToken, actor, body, config, fetcher, no
         240
       ),
       roomCountDisplay: safeOrderProjection?.roomCountDisplay ?? '',
+      supplierCodeDisplay: safeOrderProjection?.supplierCodeDisplay || '',
+      payerEntity: safeOrderProjection?.payerEntity || null,
+      payerEntityDisplay: safeOrderProjection?.payerEntityDisplay || '',
+      needsVatWarning: safeOrderProjection?.needsVatWarning === true,
+      isInternational: safeOrderProjection?.isInternational === true,
+      orderDisplayName: safeOrderProjection?.orderDisplayName || '',
       guestRepName,
       companyName,
       totalReceivable: Math.max(0, Math.round(Number(order?.totalReceivable ?? d.totalReceivable) || 0)),
@@ -1042,14 +1171,15 @@ async function buildVatQueuesData(env, saToken, actor, body, config, fetcher, no
 
   const counts = {
     requestedTotal: requestedQueue.length,
-    requestedPending: requestedQueue.filter((r) => r.status === 'pending' || r.status === 'requested' || r.status === 'processing' || r.status === 'returned' || r.status === 'verified').length,
-    requestedProcessing: requestedQueue.filter((r) => r.status === 'processing').length,
-    requestedReturned: requestedQueue.filter((r) => r.status === 'returned').length,
+    requestedPending: requestedQueue.filter((r) => !r.isOrderCancelled && (r.status === 'pending' || r.status === 'requested' || r.status === 'processing' || r.status === 'returned' || r.status === 'verified')).length,
+    requestedProcessing: requestedQueue.filter((r) => !r.isOrderCancelled && r.status === 'processing').length,
+    requestedReturned: requestedQueue.filter((r) => !r.isOrderCancelled && r.status === 'returned').length,
     requestedIssued: requestedQueue.filter((r) => r.status === 'issued').length,
+    requestedCancelledOrder: requestedQueue.filter((r) => r.isOrderCancelled && r.status !== 'issued').length,
     companyBankUnrequested: companyBankUnrequestedQueue.length,
     payerMismatchCount: [...requestedQueue, ...companyBankUnrequestedQueue].filter((r) => r.payerMismatchWarning).length,
-    overdueCount: [...requestedQueue, ...companyBankUnrequestedQueue].filter((r) => r.overdue).length,
-    dueSoonCount: [...requestedQueue, ...companyBankUnrequestedQueue].filter((r) => r.dueSoon).length
+    overdueCount: [...requestedQueue, ...companyBankUnrequestedQueue].filter((r) => !r.isOrderCancelled && r.overdue).length,
+    dueSoonCount: [...requestedQueue, ...companyBankUnrequestedQueue].filter((r) => !r.isOrderCancelled && r.dueSoon).length
   };
 
   return {
@@ -1099,7 +1229,23 @@ async function handleList(env, saToken, actor, body, config, fetcher, corsHeader
     if (readBlock) return readBlock;
   }
 
-  const rows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, fetcher);
+  const [rows, orderRows] = await Promise.all([
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, fetcher),
+    orderCodeFilter
+      ? Promise.resolve([])
+      : listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher).catch(() => [])
+  ]);
+  const ordersByCode = new Map();
+  if (orderScopeDoc) {
+    ordersByCode.set(orderCodeFilter, orderScopeDoc);
+  }
+  for (const orow of orderRows) {
+    const od = orow?.data || {};
+    const oEnv = od.dataEnv === 'live' ? 'live' : 'pilot';
+    if (oEnv !== targetEnv) continue;
+    const oCode = cleanOpsDocId(od.orderCode || orow.id || '', 40).toUpperCase();
+    if (oCode) ordersByCode.set(oCode, { ...od, orderCode: oCode });
+  }
   const needsBranchLookup = !staffBranchByEmail
     && (orderCodeFilter ? isBranchScopedOrderViewer(actor) : isBranchScopedVatActor(actor))
     && rows.some((r) => !formatCanonicalBranchCode(r?.data?.branchCode || r?.data?.branch || ''));
@@ -1114,7 +1260,8 @@ async function handleList(env, saToken, actor, body, config, fetcher, corsHeader
     verified: 0,
     issued: 0,
     rejected: 0,
-    withdrawn: 0
+    withdrawn: 0,
+    cancelled_order: 0
   };
   const matched = [];
   let forbiddenOrderMatch = false;
@@ -1125,22 +1272,46 @@ async function handleList(env, saToken, actor, body, config, fetcher, corsHeader
     if (recEnv !== targetEnv) continue;
     const buyerType = normalizeBuyerType(d.buyerType);
     const resolvedCompanyName = sanitizeOpsText(d.companyName || d.buyerName || '', 200);
+    const rowOrderCode = cleanOpsDocId(d.orderCode || '', 40).toUpperCase();
+    const linkedOrder = rowOrderCode ? (ordersByCode.get(rowOrderCode) || null) : null;
+    const rawSt = String(d.status || INVOICE_STATUSES.REQUESTED).toLowerCase();
+    const isOrderCancelled = Boolean(
+      isOrderStatusCancelled(linkedOrder?.status)
+      || d.orderCancelled === true
+      || isOrderStatusCancelled(d.orderStatus)
+      || rawSt === 'cancelled_order'
+    );
+    const isIssued = rawSt === INVOICE_STATUSES.ISSUED;
+    const effStatus = (isOrderCancelled && !isIssued) ? 'cancelled_order' : rawSt;
+    const orderCancelledAfterIssue = Boolean(d.orderCancelledAfterIssue === true || (isOrderCancelled && isIssued));
+    const resolvedInvoiceNumber = sanitizeOpsText(d.invoiceNumber || linkedOrder?.invoiceNumber || '', 80);
     const reqObj = {
       ...d,
       requestId: d.requestId || row.id,
       dataEnv: recEnv,
+      orderCode: rowOrderCode,
+      orderStatus: isOrderCancelled ? 'cancelled' : String(linkedOrder?.status || d.orderStatus || 'confirmed').trim().toLowerCase(),
+      isOrderCancelled,
+      orderCancelled: isOrderCancelled,
+      orderCancelledAfterIssue,
+      canIssueNewVat: !isOrderCancelled && !isIssued,
+      cancelWarning: orderCancelledAfterIssue
+        ? 'Đơn đã hủy sau khi xuất HĐ'
+        : (isOrderCancelled ? 'Đơn đã hủy — dừng xuất hóa đơn mới' : ''),
+      invoiceNumber: resolvedInvoiceNumber,
       buyerType,
       buyerName: resolvedCompanyName,
       companyName: resolvedCompanyName,
-      status: String(d.status || INVOICE_STATUSES.REQUESTED).toLowerCase(),
-      vatBucket: resolveVatOpenQueueBucket(d, null),
+      status: effStatus,
+      vatStatus: effStatus,
+      vatBucket: resolveVatOpenQueueBucket({ ...d, status: effStatus, orderCancelled: isOrderCancelled }, linkedOrder),
       resubmittedAfterReturn: d.resubmittedAfterReturn === true,
       diffReasonChecked: d.diffReasonChecked === true,
       requestedBySales: d.requestedBySales !== false,
-      internalDeadline: resolveEffectiveInternalDeadline(d, null).isoDate,
-      dueState: resolveEffectiveInternalDeadline(d, null).dueState,
+      internalDeadline: resolveEffectiveInternalDeadline(d, linkedOrder).isoDate,
+      dueState: resolveEffectiveInternalDeadline(d, linkedOrder).dueState,
       lockVersion: Math.max(0, Math.floor(Number(d.lockVersion) || 0)),
-      canEditBySales: canEditVatRequestBySales(d),
+      canEditBySales: isOrderCancelled ? false : canEditVatRequestBySales(d),
       fieldsComplete: d.fieldsComplete !== undefined ? Boolean(d.fieldsComplete) : computeFieldsComplete({ ...d, buyerType, companyName: resolvedCompanyName }),
       verificationStatus: d.verificationStatus || VERIFICATION_STATUSES.UNVERIFIED_MANUAL
     };
@@ -1304,13 +1475,26 @@ async function handleGetOrderVatSummary(env, saToken, actor, body, config, fetch
     : null;
   const totalReceivable = Math.max(0, Math.round(Number(order?.totalReceivable ?? vatDoc?.totalReceivable) || 0));
 
+  const isOrderCancelled = Boolean(
+    isOrderStatusCancelled(order?.status)
+    || vatDoc?.orderCancelled === true
+    || isOrderStatusCancelled(vatDoc?.orderStatus)
+    || effectiveStatus === 'cancelled_order'
+  );
+  const orderCancelledAfterIssue = Boolean(vatDoc?.orderCancelledAfterIssue === true || (isOrderCancelled && effectiveStatus === INVOICE_STATUSES.ISSUED));
   const summary = {
     orderCode,
     requestId: vatDoc?.requestId || requestId,
     hasRequest: Boolean(vatDoc),
-    status: effectiveStatus,
-    vatStatus: effectiveStatus,
-    statusLabelVi: VAT_STATUS_LABELS_VI[effectiveStatus] || 'Chưa yêu cầu VAT',
+    status: (isOrderCancelled && effectiveStatus !== INVOICE_STATUSES.ISSUED) ? 'cancelled_order' : effectiveStatus,
+    vatStatus: (isOrderCancelled && effectiveStatus !== INVOICE_STATUSES.ISSUED) ? 'cancelled_order' : effectiveStatus,
+    orderStatus: isOrderCancelled ? 'cancelled' : String(order?.status || vatDoc?.orderStatus || 'confirmed').trim().toLowerCase(),
+    isOrderCancelled,
+    orderCancelledAfterIssue,
+    canIssueNewVat: !isOrderCancelled && effectiveStatus !== INVOICE_STATUSES.ISSUED,
+    statusLabelVi: (isOrderCancelled && effectiveStatus !== INVOICE_STATUSES.ISSUED)
+      ? 'Đơn đã hủy'
+      : (VAT_STATUS_LABELS_VI[effectiveStatus] || 'Chưa yêu cầu VAT'),
     buyerType,
     buyerTypeLabelVi: buyerType === BUYER_TYPES.INDIVIDUAL ? 'Cá nhân' : 'Doanh nghiệp',
     recipientName,
@@ -1335,11 +1519,16 @@ async function handleGetOrderVatSummary(env, saToken, actor, body, config, fetch
       requestId: vatDoc.requestId || requestId,
       dataEnv: vatEnv,
       orderCode,
+      orderStatus: summary.orderStatus,
+      isOrderCancelled,
+      orderCancelledAfterIssue,
+      canIssueNewVat: summary.canIssueNewVat,
+      invoiceNumber: summary.invoiceNumber,
       buyerType,
       buyerName: recipientName,
       companyName: recipientName,
-      status: effectiveStatus,
-      vatStatus: effectiveStatus,
+      status: summary.status,
+      vatStatus: summary.vatStatus,
       lockVersion: Math.max(0, Math.floor(Number(vatDoc.lockVersion) || 0)),
       canEditBySales: canEditVatRequestBySales(vatDoc),
       fieldsComplete: vatDoc.fieldsComplete !== undefined
@@ -1392,14 +1581,33 @@ async function handleGetInvoice(env, saToken, actor, body, config, fetcher, cors
   }
   const buyerType = normalizeBuyerType(d.buyerType);
   const resolvedCompanyName = sanitizeOpsText(d.companyName || d.buyerName || '', 200);
+  const ordCodeForGet = cleanOpsDocId(d.orderCode || orderCode || '', 40).toUpperCase();
+  const linkedOrderSnap = ordCodeForGet
+    ? await fsGetDoc(env, saToken, OPS_COLLECTIONS.ORDERS, ordCodeForGet, fetcher).catch(() => null)
+    : null;
+  const linkedOrd = linkedOrderSnap?.data || null;
+  const rawStGet = String(d.status || INVOICE_STATUSES.REQUESTED).toLowerCase();
+  const isOrdCancelledGet = Boolean(
+    isOrderStatusCancelled(linkedOrd?.status)
+    || d.orderCancelled === true
+    || isOrderStatusCancelled(d.orderStatus)
+    || rawStGet === 'cancelled_order'
+  );
+  const effStGet = (isOrdCancelledGet && rawStGet !== INVOICE_STATUSES.ISSUED) ? 'cancelled_order' : rawStGet;
   const reqObj = {
     ...d,
     requestId: d.requestId || requestId,
     dataEnv: recEnv,
+    orderStatus: isOrdCancelledGet ? 'cancelled' : String(linkedOrd?.status || d.orderStatus || 'confirmed').trim().toLowerCase(),
+    isOrderCancelled: isOrdCancelledGet,
+    orderCancelled: isOrdCancelledGet,
+    orderCancelledAfterIssue: Boolean(d.orderCancelledAfterIssue === true || (isOrdCancelledGet && rawStGet === INVOICE_STATUSES.ISSUED)),
+    canIssueNewVat: !isOrdCancelledGet && rawStGet !== INVOICE_STATUSES.ISSUED,
+    invoiceNumber: sanitizeOpsText(d.invoiceNumber || linkedOrd?.invoiceNumber || '', 80),
     buyerType,
     buyerName: resolvedCompanyName,
     companyName: resolvedCompanyName,
-    status: String(d.status || INVOICE_STATUSES.REQUESTED).toLowerCase(),
+    status: effStGet,
     lockVersion: Math.max(0, Math.floor(Number(d.lockVersion) || 0)),
     canEditBySales: canEditVatRequestBySales(d),
     fieldsComplete: d.fieldsComplete !== undefined ? Boolean(d.fieldsComplete) : computeFieldsComplete({ ...d, buyerType, companyName: resolvedCompanyName }),
@@ -1554,13 +1762,15 @@ async function handleExportVatExcel2Tabs(env, saToken, actor, body, config, fetc
     salesName: sanitizeExcelCellValue(b.salesName, 120)
   }));
 
-  // Tab 2: CHI TIẾT XUẤT HÓA ĐƠN — ONLY active VAT requests (requestedBySales !== false, not rejected/withdrawn)
+  // Tab 2: CHI TIẾT XUẤT HÓA ĐƠN — ONLY active VAT requests (requestedBySales !== false, not rejected/withdrawn, EXCLUDING unissued cancelled orders!)
   const tab2Source = queues.requestedQueue.filter((r) => (
     r.requestedBySales !== false
     && r.status !== INVOICE_STATUSES.REJECTED
     && r.status !== 'withdrawn'
     && r.status !== 'cancelled'
+    && r.status !== 'cancelled_order'
     && r.status !== 'voided'
+    && !(r.isOrderCancelled === true && r.status !== INVOICE_STATUSES.ISSUED)
   ));
   const tab2Rows = tab2Source.map((r, idx) => {
     const totalAmount = Math.max(0, Math.round(Number(r.requestedInvoiceAmount ?? r.totalAmount ?? r.invoiceAmount ?? r.totalReceivable) || 0));
@@ -1571,10 +1781,13 @@ async function handleExportVatExcel2Tabs(env, saToken, actor, body, config, fetc
       ? Math.round(totalAmount / (1 + vatRatePct / 100))
       : totalAmount;
     const vatAmount = Math.max(0, totalAmount - amountPreTax);
-    const invoiceContent = sanitizeOpsText(
+    const baseContent = sanitizeOpsText(
       r.invoiceContent || r.note || (r.serviceSummary ? `Dịch vụ lưu trú/du lịch: ${r.serviceSummary}` : 'Dịch vụ du lịch'),
       260
     );
+    const invoiceContent = r.orderCancelledAfterIssue
+      ? (baseContent.includes('Đơn đã hủy sau khi xuất HĐ') ? baseContent : `${baseContent} (Đơn đã hủy sau khi xuất HĐ)`)
+      : baseContent;
 
     return {
       stt: idx + 1,
@@ -1628,7 +1841,18 @@ async function handleInvoiceSummary(env, saToken, actor, body, config, fetcher, 
   const targetEnv = body?.dataEnv === 'live'
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
-  const rows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, fetcher);
+  const [rows, orderRows] = await Promise.all([
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, fetcher),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher).catch(() => [])
+  ]);
+  const cancelledOrderSet = new Set();
+  for (const orow of orderRows) {
+    const od = orow?.data || {};
+    const oEnv = od.dataEnv === 'live' ? 'live' : 'pilot';
+    if (oEnv !== targetEnv) continue;
+    const oCode = cleanOpsDocId(od.orderCode || orow.id || '', 40).toUpperCase();
+    if (oCode && isOrderStatusCancelled(od.status)) cancelledOrderSet.add(oCode);
+  }
   const needsBranchLookup = isBranchScopedVatActor(actor)
     && rows.some((r) => !formatCanonicalBranchCode(r?.data?.branchCode || r?.data?.branch || ''));
   const staffBranchByEmail = needsBranchLookup
@@ -1642,15 +1866,24 @@ async function handleInvoiceSummary(env, saToken, actor, body, config, fetcher, 
     verified: 0,
     issued: 0,
     rejected: 0,
-    withdrawn: 0
+    withdrawn: 0,
+    cancelled_order: 0
   };
   for (const row of rows) {
     const d = row?.data || {};
     const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
     if (recEnv !== targetEnv) continue;
-    const st = String(d.status || INVOICE_STATUSES.REQUESTED).toLowerCase();
-    if (st === 'voided') continue;
+    const rawSt = String(d.status || INVOICE_STATUSES.REQUESTED).toLowerCase();
+    if (rawSt === 'voided') continue;
     if (!canActorViewOrderOrRequest(actor, d, { staffBranchByEmail })) continue;
+    const oCode = cleanOpsDocId(d.orderCode || '', 40).toUpperCase();
+    const isCancelledOrd = Boolean(
+      (oCode && cancelledOrderSet.has(oCode))
+      || d.orderCancelled === true
+      || isOrderStatusCancelled(d.orderStatus)
+      || rawSt === 'cancelled_order'
+    );
+    const st = (isCancelledOrd && rawSt !== INVOICE_STATUSES.ISSUED) ? 'cancelled_order' : rawSt;
     if (st in summary) summary[st] += 1;
   }
   const pendingVatCount = summary.pending + summary.requested + summary.processing + summary.returned + summary.verified;
@@ -1760,7 +1993,10 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
       }
     }
 
-    const customerId = explicitCustomerId || cleanOpsDocId(order.customerId || '', 96);
+    const phoneDigits = normalizePhoneDigits(order.guestPhone || order.customerPhone || '');
+    const customerId = explicitCustomerId
+      || cleanOpsDocId(order.customerId || order.agencyId || '', 96)
+      || (phoneDigits.length >= 8 ? cleanOpsDocId(`cust_phone_${phoneDigits}`, 64) : '');
     let customerSnap = customerId ? snapMap.get(fsDocName(env, OPS_COLLECTIONS.CUSTOMERS, customerId)) : null;
     if (customerId && !customerSnap) {
       const custDocName = fsDocName(env, OPS_COLLECTIONS.CUSTOMERS, customerId);
@@ -1990,37 +2226,50 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
 
     tx.set(OPS_COLLECTIONS.INVOICE_REQUESTS, requestId, requestDoc);
 
-    // NEVER save unverified or TEST/placeholder company records into verified customer/company directory
+    // v6.11.68 (Item 10): Persist/upsert buyer VAT profile on EVERY successful VAT request (not only verified_gdt!),
+    // deduped by taxCode or normalized name+email, most recent first, max 20. Skip only fake/test placeholder names.
     let savedCompanyAdded = false;
+    let buyerVatHistorySaved = false;
     if (
-      buyerType === BUYER_TYPES.BUSINESS
-      && taxCode
-      && customerId
-      && customerData
-      && verificationStatus === VERIFICATION_STATUSES.VERIFIED_GDT
+      customerId
+      && companyName
       && !isTestOrPlaceholderCompanyName(companyName)
     ) {
-      const existsInSaved = savedList.some((c) => normalizeTaxCode(c?.taxCode || '') === taxCode);
-      if (!existsInSaved) {
-        const nextSaved = [
-          ...savedList,
-          {
-            taxCode,
-            companyName,
-            companyAddress,
-            buyerEmail,
-            verificationStatus: VERIFICATION_STATUSES.VERIFIED_GDT,
-            verifiedGdt: true,
-            savedAt: nowIso,
-            savedBy: actor.email
-          }
-        ].slice(-20);
-        tx.set(OPS_COLLECTIONS.CUSTOMERS, customerId, {
-          ...customerData,
-          savedInvoiceCompanies: nextSaved,
-          updatedBy: actor.email,
-          updatedAt: nowIso
-        });
+      const wasVerifiedAlreadySaved = Boolean(
+        taxCode && savedList.some((c) => normalizeTaxCode(c?.taxCode || '') === taxCode && (c?.verifiedGdt === true || c?.verificationStatus === VERIFICATION_STATUSES.VERIFIED_GDT))
+      );
+      const nextSaved = upsertBuyerVatHistoryList(
+        savedList,
+        {
+          buyerType,
+          companyName,
+          taxCode,
+          companyAddress,
+          buyerEmail,
+          verificationStatus: taxCode ? verificationStatus : VERIFICATION_STATUSES.UNVERIFIED_MANUAL,
+          verifiedGdt: Boolean(taxCode && verificationStatus === VERIFICATION_STATUSES.VERIFIED_GDT)
+        },
+        { nowIso, savedBy: actor.email, maxItems: 20 }
+      );
+      tx.set(OPS_COLLECTIONS.CUSTOMERS, customerId, {
+        ...(customerData || {
+          customerId,
+          dataEnv,
+          name: sanitizeOpsText(order.guestRepName || companyName, 160),
+          phone: sanitizeOpsText(order.guestPhone || order.customerPhone || '', 32),
+          createdAt: nowIso
+        }),
+        savedInvoiceCompanies: nextSaved,
+        updatedBy: actor.email,
+        updatedAt: nowIso
+      });
+      buyerVatHistorySaved = true;
+      if (
+        buyerType === BUYER_TYPES.BUSINESS
+        && taxCode
+        && verificationStatus === VERIFICATION_STATUSES.VERIFIED_GDT
+        && !wasVerifiedAlreadySaved
+      ) {
         savedCompanyAdded = true;
       }
     }
@@ -2074,7 +2323,7 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
       }
     });
 
-    return { request: requestDoc, order: syncedOrder, savedCompanyAdded, isUpdate };
+    return { request: requestDoc, order: syncedOrder, savedCompanyAdded, buyerVatHistorySaved, isUpdate };
   }, { fetcher });
 
   const payload = sanitizeResponseForActor({
@@ -2082,10 +2331,121 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
     request: txResult.request,
     order: txResult.order,
     savedCompanyAdded: txResult.savedCompanyAdded,
+    buyerVatHistorySaved: txResult.buyerVatHistorySaved,
     isUpdate: txResult.isUpdate
   }, actor);
 
   return jsonResponse(payload, txResult.isUpdate ? 200 : 201, corsHeaders);
+}
+
+/**
+ * v6.11.68 (Item 10): Buyer VAT Profile History lookup by customerId / agencyId / phone / orderCode.
+ * Accessible to Sales, ADOS, Manager, Operator, and KT (does NOT require crmEnabledLive).
+ * Strictly returns buyer legal profile fields ONLY — NEVER returns amount or invoiceContent/description!
+ */
+async function handleGetBuyerVatHistory(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const role = String(actor?.staffRole || actor?.role || '').trim().toLowerCase();
+  if (!actor || actor.isCtv === true || role === 'ctv') {
+    return jsonResponse({ ok: false, error: 'BUYER_VAT_HISTORY_FORBIDDEN' }, 403, corsHeaders);
+  }
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  let customerId = cleanOpsDocId(body?.customerId || '', 96);
+  let agencyId = cleanOpsDocId(body?.agencyId || '', 96);
+  let phoneDigits = normalizePhoneDigits(body?.phone || body?.guestPhone || '');
+
+  if (orderCode) {
+    const orderSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.ORDERS, orderCode, fetcher).catch(() => null);
+    if (orderSnap?.data) {
+      const ord = { ...orderSnap.data, orderCode };
+      const staffBranchByEmail = isBranchScopedOrderViewer(actor) && !formatCanonicalBranchCode(ord.branchCode || ord.branch || '')
+        ? await loadStaffBranchByEmail(env, saToken, fetcher)
+        : null;
+      if (!canActorViewOrderForVatReadOnly(actor, ord, { staffBranchByEmail })) {
+        return jsonResponse({ ok: false, error: 'ORDER_FORBIDDEN' }, 403, corsHeaders);
+      }
+      if (!customerId && ord.customerId) customerId = cleanOpsDocId(ord.customerId, 96);
+      if (!agencyId && ord.agencyId) agencyId = cleanOpsDocId(ord.agencyId, 96);
+      if (!phoneDigits && (ord.guestPhone || ord.customerPhone)) {
+        phoneDigits = normalizePhoneDigits(ord.guestPhone || ord.customerPhone || '');
+      }
+    }
+  }
+
+  const candidateCustomerIds = Array.from(new Set([
+    customerId,
+    agencyId,
+    phoneDigits.length >= 8 ? cleanOpsDocId(`cust_phone_${phoneDigits}`, 64) : ''
+  ].filter(Boolean)));
+
+  const collected = [];
+  if (candidateCustomerIds.length > 0) {
+    const snaps = await Promise.all(
+      candidateCustomerIds.map((cid) => fsGetDoc(env, saToken, OPS_COLLECTIONS.CUSTOMERS, cid, fetcher).catch(() => null))
+    );
+    for (const snap of snaps) {
+      if (snap?.data && Array.isArray(snap.data.savedInvoiceCompanies)) {
+        collected.push(...snap.data.savedInvoiceCompanies);
+      }
+    }
+  }
+
+  if (phoneDigits.length >= 8 || candidateCustomerIds.length > 0) {
+    const [custRows, invRows] = await Promise.all([
+      phoneDigits.length >= 8
+        ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.CUSTOMERS, fetcher, 2, 300).catch(() => [])
+        : Promise.resolve([]),
+      listCollectionBounded(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, fetcher, 2, 300).catch(() => [])
+    ]);
+
+    for (const crow of custRows) {
+      const cd = crow?.data || {};
+      const cPhone = normalizePhoneDigits(cd.phone || cd.guestPhone || cd.mobile || '');
+      if (cPhone && cPhone === phoneDigits && Array.isArray(cd.savedInvoiceCompanies)) {
+        collected.push(...cd.savedInvoiceCompanies);
+        if (!customerId) customerId = cleanOpsDocId(cd.customerId || crow.id || '', 96);
+      }
+    }
+
+    for (const irow of invRows) {
+      const d = irow?.data || {};
+      const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+      if (recEnv !== targetEnv) continue;
+      const st = String(d.status || '').trim().toLowerCase();
+      if (st === 'voided' || st === 'rejected') continue;
+      const dCustId = cleanOpsDocId(d.customerId || d.agencyId || '', 96);
+      const dPhone = normalizePhoneDigits(d.guestPhone || d.customerPhone || '');
+      const matchesCustomer = Boolean(
+        (dCustId && candidateCustomerIds.includes(dCustId))
+        || (phoneDigits.length >= 8 && dPhone && dPhone === phoneDigits)
+      );
+      if (!matchesCustomer) continue;
+      if (isTestOrPlaceholderCompanyName(d.companyName || d.buyerName || '')) continue;
+      collected.push({
+        buyerType: d.buyerType,
+        companyName: d.companyName || d.buyerName || '',
+        taxCode: d.taxCode || '',
+        companyAddress: d.companyAddress || '',
+        buyerEmail: d.buyerEmail || d.receiverEmail || '',
+        verificationStatus: d.verificationStatus,
+        verifiedGdt: d.verifiedGdt,
+        updatedAt: d.updatedAt || d.createdAt || ''
+      });
+    }
+  }
+
+  const profiles = upsertBuyerVatHistoryList(collected, null, { maxItems: 20 });
+  const payload = sanitizeResponseForActor({
+    ok: true,
+    dataEnv: targetEnv,
+    customerId: customerId || agencyId || '',
+    profiles,
+    savedInvoiceCompanies: profiles,
+    total: profiles.length
+  }, actor);
+  return jsonResponse(payload, 200, corsHeaders);
 }
 
 const DEFAULT_ALLOWED_MST_HOSTS = ['api.vietqr.io', 'esgoo.net'];
@@ -2649,6 +3009,19 @@ async function handleVerifyOrIssue(env, saToken, actor, body, config, fetcher, c
       orderSnap = orderMap.get(orderDocName) || null;
     }
     const orderData = orderSnap?.exists && orderSnap.data ? orderSnap.data : null;
+    const curStatusLower = String(cur.status || '').trim().toLowerCase();
+    const isLinkedOrderCancelled = Boolean(
+      isOrderStatusCancelled(orderData?.status)
+      || cur.orderCancelled === true
+      || isOrderStatusCancelled(cur.orderStatus)
+      || curStatusLower === 'cancelled_order'
+    );
+    if (isLinkedOrderCancelled && curStatusLower !== INVOICE_STATUSES.ISSUED) {
+      throw Object.assign(
+        new Error('Đơn hàng đã hủy — dừng xuất hóa đơn VAT mới.'),
+        { status: 400, code: 'ORDER_CANCELLED_VAT_STOPPED' }
+      );
+    }
     const orderTotalReceivable = Math.max(0, Math.round(Number(orderData?.totalReceivable ?? cur.totalReceivable) || 0));
 
     const explicitAmountRaw = body?.totalAmount ?? body?.invoiceAmount;
@@ -3560,10 +3933,42 @@ async function handleConfirmVatIssued(env, saToken, actor, body, config, fetcher
     const curStatus = String(existingVat?.status || '').trim().toLowerCase();
     const curLockVersion = Math.max(0, Math.floor(Number(existingVat?.lockVersion) || 0));
 
-    // Idempotent guard: already confirmed/issued -> return 200 without duplicating notification or history
+    // Idempotent guard: already confirmed/issued -> allow quick inline invoiceNumber update if provided,
+    // otherwise return 200 without duplicating notification or history
     if (existingVat && curStatus === INVOICE_STATUSES.ISSUED) {
+      const incomingInvNo = body?.invoiceNumber !== undefined ? sanitizeOpsText(body.invoiceNumber, 80) : '';
+      const incomingInvSym = body?.invoiceSymbol !== undefined ? sanitizeOpsText(body.invoiceSymbol, 40) : '';
+      const incomingIssuedDate = body?.issuedDate !== undefined ? normalizeIsoDate(body.issuedDate) : '';
+      const shouldPatchInvoiceNo = Boolean(
+        (incomingInvNo && incomingInvNo !== String(existingVat.invoiceNumber || ''))
+        || (incomingInvSym && incomingInvSym !== String(existingVat.invoiceSymbol || ''))
+        || (incomingIssuedDate && incomingIssuedDate !== String(existingVat.issuedDate || ''))
+      );
+      const nextIssuedReq = shouldPatchInvoiceNo
+        ? {
+          ...existingVat,
+          requestId,
+          ...(incomingInvNo ? { invoiceNumber: incomingInvNo } : {}),
+          ...(incomingInvSym ? { invoiceSymbol: incomingInvSym } : {}),
+          ...(incomingIssuedDate ? { issuedDate: incomingIssuedDate } : {}),
+          lockVersion: curLockVersion + 1,
+          canEditBySales: false,
+          updatedBy: actor.email,
+          updatedByName: actor.name || actor.email,
+          updatedAt: nowIso
+        }
+        : {
+          ...existingVat,
+          requestId,
+          invoiceNumber: sanitizeOpsText(existingVat.invoiceNumber || orderData?.invoiceNumber || '', 80),
+          lockVersion: curLockVersion,
+          canEditBySales: false
+        };
+      if (shouldPatchInvoiceNo) {
+        tx.set(OPS_COLLECTIONS.INVOICE_REQUESTS, requestId, nextIssuedReq);
+      }
       let syncedOrder = orderData;
-      if (resolvedOrderCode && orderData && orderData.invoiceStatus !== INVOICE_STATUSES.ISSUED) {
+      if (resolvedOrderCode && orderData && (orderData.invoiceStatus !== INVOICE_STATUSES.ISSUED || shouldPatchInvoiceNo)) {
         syncedOrder = await syncOrderAndIndexInTx(tx, env, {
           ...orderData,
           orderCode: resolvedOrderCode,
@@ -3573,25 +3978,36 @@ async function handleConfirmVatIssued(env, saToken, actor, body, config, fetcher
           vatConfirmedAt: existingVat.vatConfirmedAt || existingVat.issuedAt || nowIso,
           vatConfirmedBy: existingVat.vatConfirmedBy || existingVat.issuedBy || actor.email,
           vatConfirmedByName: existingVat.vatConfirmedByName || existingVat.issuedByName || actor.name || actor.email,
+          ...(nextIssuedReq.invoiceNumber ? { invoiceNumber: nextIssuedReq.invoiceNumber } : {}),
+          ...(nextIssuedReq.invoiceSymbol ? { invoiceSymbol: nextIssuedReq.invoiceSymbol } : {}),
+          ...(nextIssuedReq.issuedDate ? { invoiceIssuedDate: nextIssuedReq.issuedDate } : {}),
           updatedAt: nowIso
         }, { isNew: false });
       }
       return {
         alreadyConfirmed: true,
+        invoiceNumberUpdated: shouldPatchInvoiceNo,
         notificationSent: false,
-        request: {
-          ...existingVat,
-          requestId,
-          lockVersion: curLockVersion,
-          canEditBySales: false
-        },
+        request: nextIssuedReq,
         order: syncedOrder
       };
     }
 
-    if (orderData && (orderData.isDeleted === true || orderData.status === 'deleted' || orderData.status === 'cancelled')) {
+    const isCancelledForConfirm = Boolean(
+      (orderData && isOrderStatusCancelled(orderData.status))
+      || existingVat?.orderCancelled === true
+      || isOrderStatusCancelled(existingVat?.orderStatus)
+      || curStatus === 'cancelled_order'
+    );
+    if (isCancelledForConfirm) {
       throw Object.assign(
-        new Error('Không thể xác nhận xuất VAT cho đơn hàng đã hủy hoặc đã xóa.'),
+        new Error('Đơn hàng đã hủy — dừng xuất hóa đơn VAT mới.'),
+        { status: 400, code: 'ORDER_CANCELLED_VAT_STOPPED' }
+      );
+    }
+    if (orderData && (orderData.isDeleted === true || orderData.status === 'deleted')) {
+      throw Object.assign(
+        new Error('Không thể xác nhận xuất VAT cho đơn hàng đã xóa.'),
         { status: 409, code: 'ORDER_NOT_ELIGIBLE_FOR_INVOICE' }
       );
     }
@@ -4834,6 +5250,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'get_order_vat_summary') {
       return await handleGetOrderVatSummary(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'get_buyer_vat_history') {
+      return await handleGetBuyerVatHistory(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     if (action === 'get' || action === 'get_invoice' || action === 'detail') {
       return await handleGetInvoice(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);

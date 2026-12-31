@@ -284,10 +284,30 @@ function normalizeQueueItem(raw = {}, todayIso = getVnTodayIso()) {
     ? clean.payerNames.filter(Boolean)
     : (clean.payerNamesLabel ? String(clean.payerNamesLabel).split(',').map((s) => s.trim()).filter(Boolean) : []);
 
+  const isOrderCancelled = Boolean(
+    clean.isOrderCancelled === true
+    || clean.orderCancelled === true
+    || String(clean.orderStatus || '').trim().toLowerCase() === 'cancelled'
+    || String(clean.orderStatus || '').trim().toLowerCase() === 'canceled'
+    || String(clean.status || '').trim().toLowerCase() === 'cancelled_order'
+  );
+  const isIssuedItem = bucketInfo.bucket === 'issued';
+  const orderCancelledAfterIssue = Boolean(clean.orderCancelledAfterIssue === true || (isOrderCancelled && isIssuedItem));
+  const canIssueNewVat = clean.canIssueNewVat !== undefined
+    ? Boolean(clean.canIssueNewVat)
+    : (!isOrderCancelled && !isIssuedItem);
+  const resolvedInvoiceNumber = String(clean.invoiceNumber || clean.orderInvoiceNumber || '').trim();
+
   return {
     ...clean,
     orderCode,
     requestId,
+    orderStatus: isOrderCancelled ? 'cancelled' : String(clean.orderStatus || 'confirmed').trim().toLowerCase(),
+    isOrderCancelled,
+    orderCancelled: isOrderCancelled,
+    orderCancelledAfterIssue,
+    canIssueNewVat,
+    invoiceNumber: resolvedInvoiceNumber,
     requestedBySales,
     companyName: String(clean.companyName || clean.buyerName || clean.customerOrCompanyName || clean.guestRepName || '').trim(),
     guestRepName: String(clean.guestRepName || clean.customerName || '').trim(),
@@ -474,6 +494,8 @@ export async function renderOpsTaxQueueView(hostEl, ctx = {}, params = {}) {
   const openDiffOrderCodes = new Set();
   const openReturnOrderCodes = new Set();
   const confirmingOrderCodes = new Set();
+  const confirmInvNoDraftByOrder = new Map();
+  const inlineInvNoDraftByOrder = new Map();
   const busyActionKeys = new Set();
   const diffNoteDraftByOrder = new Map();
   const diffCheckedDraftByOrder = new Map();
@@ -931,16 +953,22 @@ export async function renderOpsTaxQueueView(hostEl, ctx = {}, params = {}) {
       const res = await client.confirmVatIssued({
         orderCode: code,
         ...(requestId ? { requestId } : {}),
-        ...(expectedLockVersion !== undefined ? { expectedLockVersion } : {})
+        ...(expectedLockVersion !== undefined ? { expectedLockVersion } : {}),
+        ...(String(confirmInvNoDraftByOrder.get(code) || '').trim()
+          ? { invoiceNumber: String(confirmInvNoDraftByOrder.get(code)).trim() }
+          : {})
       });
       if (destroyed) return;
       const srv = res?.request && typeof res.request === 'object' ? res.request : {};
+      const confirmedInvNo = String(srv.invoiceNumber || confirmInvNoDraftByOrder.get(code) || '').trim();
+      confirmInvNoDraftByOrder.delete(code);
       const nowIso = srv.vatConfirmedAt || new Date().toISOString();
       const existsInQueue = queueItems.some((x) => x.orderCode === code);
       if (existsInQueue) {
         updateLocalItem(code, (cur) => ({
           ...cur,
           ...srv,
+          invoiceNumber: confirmedInvNo || cur.invoiceNumber || '',
           status: 'issued',
           vatStatus: 'issued',
           resubmittedAfterReturn: false,
@@ -953,6 +981,7 @@ export async function renderOpsTaxQueueView(hostEl, ctx = {}, params = {}) {
           ...srv,
           orderCode: code,
           requestId: srv.requestId || `VAT-${code}`,
+          invoiceNumber: confirmedInvNo,
           requestedBySales: srv.requestedBySales !== undefined ? srv.requestedBySales : requestedBySales,
           status: 'issued',
           vatStatus: 'issued',
@@ -976,6 +1005,52 @@ export async function renderOpsTaxQueueView(hostEl, ctx = {}, params = {}) {
       if (!destroyed) toast(err?.message || `Không thể xác nhận đã xuất VAT cho đơn ${code}.`, 'error');
     } finally {
       confirmingOrderCodes.delete(code);
+      if (!destroyed) render();
+    }
+  }
+
+  async function handleSaveInlineInvoiceNumber(itemOrRow, nextNumberRaw, { fromOutputTab = false } = {}) {
+    const code = String(itemOrRow?.orderCode || '').trim().toUpperCase();
+    const nextNumber = String(nextNumberRaw || '').trim();
+    if (!allowMutate || !code) return;
+    if (!nextNumber || /^[0\-\s._/]+$/.test(nextNumber)) {
+      toast('Vui lòng nhập số hóa đơn hợp lệ (không bỏ trống hoặc toàn số 0).', 'error');
+      return;
+    }
+    const busyKey = `invno_${code}`;
+    if (busyActionKeys.has(busyKey)) return;
+    busyActionKeys.add(busyKey);
+    render();
+    try {
+      if (typeof client.upsertTaxOutputInvoice === 'function') {
+        await client.upsertTaxOutputInvoice({
+          requestId: itemOrRow.requestId || `VAT-${code}`,
+          orderCode: code,
+          invoiceNumber: nextNumber,
+          buyerName: itemOrRow.buyerName || itemOrRow.companyName || '',
+          taxCode: itemOrRow.taxCode || ''
+        });
+      } else if (typeof client.confirmVatIssued === 'function') {
+        await client.confirmVatIssued({
+          orderCode: code,
+          requestId: itemOrRow.requestId || `VAT-${code}`,
+          invoiceNumber: nextNumber
+        });
+      } else {
+        throw new Error('Chưa kết nối API lưu số hóa đơn.');
+      }
+      if (destroyed) return;
+      inlineInvNoDraftByOrder.delete(code);
+      updateLocalItem(code, (cur) => ({ ...cur, invoiceNumber: nextNumber }));
+      outputInvoices = outputInvoices.map((r) => (
+        String(r.orderCode || '').toUpperCase() === code ? { ...r, invoiceNumber: nextNumber } : r
+      ));
+      if (!fromOutputTab) outputLoaded = false;
+      toast(`Đã lưu số hóa đơn ${nextNumber} cho đơn ${code}.`, 'success');
+    } catch (err) {
+      if (!destroyed) toast(err?.message || 'Không thể lưu số hóa đơn.', 'error');
+    } finally {
+      busyActionKeys.delete(busyKey);
       if (!destroyed) render();
     }
   }
@@ -1242,6 +1317,47 @@ export async function renderOpsTaxQueueView(hostEl, ctx = {}, params = {}) {
     addKv(kvLeft, 'Địa chỉ', item.companyAddress || '—');
     addKv(kvLeft, 'Email nhận HĐ', item.buyerEmail || '—');
     addKv(kvLeft, 'Nội dung hóa đơn', item.invoiceContent || item.serviceSummary || '—');
+    kvLeft.appendChild(el(doc, 'div', 'ops-tax-kv-label', 'Số hóa đơn'));
+    const invNoValCell = el(doc, 'div', 'ops-tax-kv-val');
+    if (item.invoiceNumber) {
+      invNoValCell.setAttribute('data-tax-detail-invoice-no', item.invoiceNumber);
+      invNoValCell.textContent = item.invoiceNumber;
+    } else if (isIssued) {
+      const missSpan = el(doc, 'span', '', 'Chưa nhập số HĐ');
+      missSpan.setAttribute('data-tax-missing-invoice-no', item.orderCode);
+      missSpan.style.color = '#B91C1C';
+      missSpan.style.fontWeight = '600';
+      invNoValCell.appendChild(missSpan);
+      if (allowMutate) {
+        const inlineWrap = el(doc, 'div', 'ops-tax-action-group');
+        inlineWrap.style.marginTop = '4px';
+        const inlineInp = el(doc, 'input', 'ops-tax-input');
+        inlineInp.type = 'text';
+        inlineInp.style.maxWidth = '150px';
+        inlineInp.placeholder = 'Nhập số HĐ...';
+        inlineInp.value = inlineInvNoDraftByOrder.get(item.orderCode) || '';
+        inlineInp.setAttribute('data-tax-inline-invoice-no', item.orderCode);
+        inlineInp.addEventListener('input', () => {
+          inlineInvNoDraftByOrder.set(item.orderCode, inlineInp.value);
+        });
+        const inlineSaveBtn = el(
+          doc,
+          'button',
+          'ops-tax-btn ops-tax-btn--primary',
+          busyActionKeys.has(`invno_${item.orderCode}`) ? 'Đang lưu...' : 'Lưu số HĐ'
+        );
+        inlineSaveBtn.type = 'button';
+        inlineSaveBtn.disabled = busyActionKeys.has(`invno_${item.orderCode}`);
+        inlineSaveBtn.setAttribute('data-tax-inline-invoice-save', item.orderCode);
+        inlineSaveBtn.addEventListener('click', () => handleSaveInlineInvoiceNumber(item, inlineInvNoDraftByOrder.get(item.orderCode) || inlineInp.value));
+        inlineWrap.appendChild(inlineInp);
+        inlineWrap.appendChild(inlineSaveBtn);
+        invNoValCell.appendChild(inlineWrap);
+      }
+    } else {
+      invNoValCell.textContent = '—';
+    }
+    kvLeft.appendChild(invNoValCell);
     addKv(kvLeft, 'Chi nhánh / Sales', [item.branchLabel || item.branchCode, item.salesName].filter(Boolean).join(' · ') || '—');
     addKv(kvLeft, 'Check-in / Check-out', item.checkIn || item.checkOut ? `${formatDateVi(item.checkIn)} — ${formatDateVi(item.checkOut)}` : (item.serviceDate ? `Ngày DV: ${formatDateVi(item.serviceDate)}` : '—'));
     addKv(kvLeft, 'Ghi chú Sales', item.note || '—');
@@ -1428,12 +1544,22 @@ export async function renderOpsTaxQueueView(hostEl, ctx = {}, params = {}) {
       panel.appendChild(retBox);
     }
 
+    if (item.orderCancelledAfterIssue) {
+      const warnBan = el(doc, 'div', 'ops-tax-banner-err', 'Cảnh báo: Đơn đã hủy sau khi xuất HĐ — giữ lịch sử để Kế toán Thuế xử lý điều chỉnh/thay thế.');
+      warnBan.setAttribute('data-tax-cancelled-after-issue', item.orderCode);
+      panel.appendChild(warnBan);
+    } else if (item.isOrderCancelled) {
+      const stopBan = el(doc, 'div', 'ops-tax-banner-err', 'Đã hủy — Đơn hàng đã hủy, dừng xuất hóa đơn VAT mới.');
+      stopBan.setAttribute('data-tax-cancelled-stop', item.orderCode);
+      panel.appendChild(stopBan);
+    }
+
     // Action Bar
     const actionBar = el(doc, 'div', 'ops-tax-action-bar');
     const leftGroup = el(doc, 'div', 'ops-tax-action-group');
     const rightGroup = el(doc, 'div', 'ops-tax-action-group');
 
-    if (!isIssued && (bKey === 'unaccepted' || bKey === 'sales_updated')) {
+    if (!isIssued && !item.isOrderCancelled && (bKey === 'unaccepted' || bKey === 'sales_updated')) {
       const acceptBtn = el(doc, 'button', 'ops-tax-btn ops-tax-btn--soft');
       acceptBtn.type = 'button';
       acceptBtn.appendChild(createTaxIconSvg(doc, 'lock'));
@@ -1445,7 +1571,7 @@ export async function renderOpsTaxQueueView(hostEl, ctx = {}, params = {}) {
       leftGroup.appendChild(acceptBtn);
     }
 
-    if (!isIssued && item.requestedBySales) {
+    if (!isIssued && !item.isOrderCancelled && item.requestedBySales) {
       const returnBtn = el(doc, 'button', 'ops-tax-btn ops-tax-btn--warn', 'Trả Sales bổ sung');
       returnBtn.type = 'button';
       returnBtn.disabled = !allowMutate;
@@ -1477,9 +1603,21 @@ export async function renderOpsTaxQueueView(hostEl, ctx = {}, params = {}) {
       leftGroup.appendChild(openOrdBtn);
     }
 
-    // Single 1-click button "Xác nhận đã xuất VAT" (NO invoiceNumber / invoiceDate / PDF gate)
-    if (!isIssued) {
+    // Single 1-click button "Xác nhận đã xuất VAT" with optional inline Số hóa đơn input (NO required gate)
+    if (!isIssued && !item.isOrderCancelled) {
       const isConfirming = confirmingOrderCodes.has(item.orderCode);
+      const optInvInput = el(doc, 'input', 'ops-tax-input');
+      optInvInput.type = 'text';
+      optInvInput.style.maxWidth = '150px';
+      optInvInput.placeholder = 'Số HĐ (tùy chọn)';
+      optInvInput.value = confirmInvNoDraftByOrder.get(item.orderCode) || item.invoiceNumber || '';
+      optInvInput.disabled = !allowMutate || isConfirming;
+      optInvInput.setAttribute('data-tax-confirm-invoice-no', item.orderCode);
+      optInvInput.addEventListener('input', () => {
+        confirmInvNoDraftByOrder.set(item.orderCode, optInvInput.value);
+      });
+      rightGroup.appendChild(optInvInput);
+
       const confirmBtn = el(doc, 'button', OPS_TAX_CSS_CLASSES.confirmIssuedBtn);
       confirmBtn.type = 'button';
       confirmBtn.appendChild(createTaxIconSvg(doc, 'check'));
@@ -1494,6 +1632,10 @@ export async function renderOpsTaxQueueView(hostEl, ctx = {}, params = {}) {
         requestedBySales: item.requestedBySales
       }));
       rightGroup.appendChild(confirmBtn);
+    } else if (!isIssued && item.isOrderCancelled) {
+      const stoppedPill = el(doc, 'span', 'ops-tax-pill ops-tax-pill--overdue', 'Đã hủy · Dừng xuất');
+      stoppedPill.setAttribute('data-tax-order-cancelled', 'true');
+      rightGroup.appendChild(stoppedPill);
     } else {
       const donePill = el(doc, 'span', 'ops-tax-pill ops-tax-pill--issued', 'Đã xác nhận xuất VAT');
       donePill.setAttribute('data-tax-confirmed-badge', item.orderCode);
@@ -1662,8 +1804,8 @@ export async function renderOpsTaxQueueView(hostEl, ctx = {}, params = {}) {
       root.appendChild(retailBox);
     }
 
-    // Filter Toolbar + Dedicated Export Excel (1-tab ONLY VAT-requested orders)
-    const toolbar = el(doc, 'div', 'ops-tax-toolbar');
+    // Filter Toolbar + Dedicated Export Excel (compact 2-row Desktop filter)
+    const toolbar = el(doc, 'div', 'ops-tax-toolbar ops-tax-filter-2row');
 
     const searchWrap = el(doc, 'div', 'ops-tax-search-wrap');
     const searchInput = el(doc, 'input', 'ops-tax-search-input');
@@ -1786,6 +1928,11 @@ export async function renderOpsTaxQueueView(hostEl, ctx = {}, params = {}) {
       codeRow.appendChild(el(doc, 'span', 'ops-tax-order-code', item.orderCode));
       const badge = renderVatBadge(item);
       if (badge) codeRow.appendChild(badge);
+      if (item.isOrderCancelled) {
+        const cBadge = el(doc, 'span', 'ops-tax-pill ops-tax-pill--overdue', 'Đã hủy');
+        cBadge.setAttribute('data-tax-order-cancelled', 'true');
+        codeRow.appendChild(cBadge);
+      }
       c1.appendChild(codeRow);
       c1.appendChild(el(doc, 'div', 'ops-tax-submeta', [item.branchLabel || item.branchCode, item.salesName].filter(Boolean).join(' · ') || '—'));
 
@@ -2000,7 +2147,39 @@ export async function renderOpsTaxQueueView(hostEl, ctx = {}, params = {}) {
       const tr = doc.createElement('tr');
       tr.appendChild(el(doc, 'td', '', r.orderCode || '—'));
       tr.appendChild(el(doc, 'td', '', normalizeBranchLabel(r.branchName || r.branchCode) || '—'));
-      tr.appendChild(el(doc, 'td', '', r.invoiceNumber || '—'));
+      const invTd = doc.createElement('td');
+      if (String(r.invoiceNumber || '').trim()) {
+        invTd.setAttribute('data-tax-output-invoice-no', r.invoiceNumber);
+        invTd.textContent = r.invoiceNumber;
+      } else {
+        const missLbl = el(doc, 'div', '', 'Chưa nhập số HĐ');
+        missLbl.setAttribute('data-tax-output-missing-invoice-no', r.orderCode || '1');
+        missLbl.style.color = '#B91C1C';
+        missLbl.style.fontWeight = '600';
+        invTd.appendChild(missLbl);
+        if (allowMutate && r.orderCode) {
+          const qRow = el(doc, 'div', 'ops-tax-action-group');
+          qRow.style.marginTop = '4px';
+          const qInp = el(doc, 'input', 'ops-tax-input');
+          qInp.type = 'text';
+          qInp.style.maxWidth = '115px';
+          qInp.placeholder = 'Số HĐ...';
+          qInp.value = inlineInvNoDraftByOrder.get(r.orderCode) || '';
+          qInp.setAttribute('data-tax-output-inline-invoice-no', r.orderCode);
+          qInp.addEventListener('input', () => {
+            inlineInvNoDraftByOrder.set(r.orderCode, qInp.value);
+          });
+          const qSave = el(doc, 'button', 'ops-tax-btn ops-tax-btn--primary', 'Lưu');
+          qSave.type = 'button';
+          qSave.disabled = busyActionKeys.has(`invno_${r.orderCode}`);
+          qSave.setAttribute('data-tax-output-inline-invoice-save', r.orderCode);
+          qSave.addEventListener('click', () => handleSaveInlineInvoiceNumber(r, inlineInvNoDraftByOrder.get(r.orderCode) || qInp.value, { fromOutputTab: true }));
+          qRow.appendChild(qInp);
+          qRow.appendChild(qSave);
+          invTd.appendChild(qRow);
+        }
+      }
+      tr.appendChild(invTd);
       tr.appendChild(el(doc, 'td', '', formatDateVi(r.issuedDate || r.invoiceDate || r.vatConfirmedAt)));
       tr.appendChild(el(doc, 'td', '', r.buyerName || r.companyName || '—'));
       tr.appendChild(el(doc, 'td', '', r.taxCode || '—'));
@@ -2339,8 +2518,8 @@ export async function renderOpsTaxQueueView(hostEl, ctx = {}, params = {}) {
     wrap.setAttribute('data-ops-tax-queue-view', '1');
     wrap.setAttribute('data-tax-scope', scopeFilter);
 
-    // Header
-    const header = el(doc, 'div', 'ops-tax-header');
+    // Header (compact Desktop header, Mobile untouched)
+    const header = el(doc, 'div', 'ops-tax-header ops-tax-header--compact');
     const titleWrap = el(doc, 'div', '');
     titleWrap.appendChild(el(doc, 'h2', 'ops-tax-header-title', 'Hóa đơn VAT'));
     titleWrap.appendChild(el(doc, 'p', 'ops-tax-header-sub', 'Quản lý yêu cầu xuất VAT, hóa đơn đầu ra và chứng từ hóa đơn đầu vào NCC.'));

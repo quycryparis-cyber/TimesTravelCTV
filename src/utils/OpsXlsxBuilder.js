@@ -1368,7 +1368,21 @@ const TAX_STYLE = Object.freeze({
   GROUP_TEXT: 22,
   GROUP_NUM: 23,
   GROUP_CENTER: 24,
-  TOTAL_CENTER: 25
+  TOTAL_CENTER: 25,
+  TEXT_AT: 26,
+  TEXT_AT_ZEBRA: 27,
+  CODE_BOLD: 28,
+  CODE_BOLD_ZEBRA: 29,
+  WAIT_CODE: 30,
+  WAIT_CODE_ZEBRA: 31,
+  INTL_BURGUNDY: 32,
+  INTL_BURGUNDY_ZEBRA: 33,
+  BADGE_RED: 34,
+  BADGE_GREEN: 35,
+  BADGE_AMBER: 36,
+  SUBTITLE_GREY: 37,
+  TEXT_AT_CENTER: 38,
+  TEXT_AT_CENTER_ZEBRA: 39
 });
 
 function xmlEscapeFormula(expr) {
@@ -1437,26 +1451,36 @@ function buildTaxFormulaNumCell(ref, formulaExpr, cachedNumber, styleIdx) {
 function buildTaxStylesXml() {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
     + `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
-    + `<numFmts count="4">`
+    + `<numFmts count="5">`
     + `<numFmt numFmtId="164" formatCode="${ACCOUNTING_NUMBER_FORMAT_CODE}"/>`
     + `<numFmt numFmtId="165" formatCode="dd/mm/yy"/>`
     + `<numFmt numFmtId="166" formatCode="dd/mm/yyyy"/>`
     + `<numFmt numFmtId="167" formatCode="0%"/>`
+    + `<numFmt numFmtId="168" formatCode="@"/>`
     + `</numFmts>`
-    + `<fonts count="6">`
+    + `<fonts count="12">`
     + `<font><sz val="11"/><color rgb="FF111827"/><name val="Calibri"/></font>`
     + `<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>`
     + `<font><b/><sz val="11"/><color rgb="FF111827"/><name val="Calibri"/></font>`
-    + `<font><b/><sz val="14"/><color rgb="FF17483E"/><name val="Calibri"/></font>`
-    + `<font><b/><sz val="11"/><color rgb="FF17483E"/><name val="Calibri"/></font>`
+    + `<font><b/><sz val="14"/><color rgb="FF174A3B"/><name val="Calibri"/></font>`
+    + `<font><b/><sz val="11"/><color rgb="FF174A3B"/><name val="Calibri"/></font>`
     + `<font><i/><sz val="10"/><color rgb="FF4B5563"/><name val="Calibri"/></font>`
+    + `<font><b/><sz val="11"/><color rgb="FFB45309"/><name val="Calibri"/></font>`
+    + `<font><b/><sz val="11"/><color rgb="FF9B1C31"/><name val="Calibri"/></font>`
+    + `<font><b/><sz val="11"/><color rgb="FFB91C1C"/><name val="Calibri"/></font>`
+    + `<font><b/><sz val="11"/><color rgb="FF166534"/><name val="Calibri"/></font>`
+    + `<font><b/><sz val="11"/><color rgb="FF92400E"/><name val="Calibri"/></font>`
+    + `<font><sz val="10.5"/><color rgb="FF4B5563"/><name val="Calibri"/></font>`
     + `</fonts>`
-    + `<fills count="5">`
+    + `<fills count="8">`
     + `<fill><patternFill patternType="none"/></fill>`
     + `<fill><patternFill patternType="gray125"/></fill>`
-    + `<fill><patternFill patternType="solid"><fgColor rgb="FF17483E"/></patternFill></fill>`
+    + `<fill><patternFill patternType="solid"><fgColor rgb="FF174A3B"/></patternFill></fill>`
     + `<fill><patternFill patternType="solid"><fgColor rgb="FFF4F8F5"/></patternFill></fill>`
     + `<fill><patternFill patternType="solid"><fgColor rgb="FFE8F3EE"/></patternFill></fill>`
+    + `<fill><patternFill patternType="solid"><fgColor rgb="FFFDE8EC"/></patternFill></fill>`
+    + `<fill><patternFill patternType="solid"><fgColor rgb="FFDCFCE7"/></patternFill></fill>`
+    + `<fill><patternFill patternType="solid"><fgColor rgb="FFFEF3C7"/></patternFill></fill>`
     + `</fills>`
     + `<borders count="2">`
     + `<border><left/><right/><top/><bottom/><diagonal/></border>`
@@ -1469,7 +1493,7 @@ function buildTaxStylesXml() {
     + `</border>`
     + `</borders>`
     + `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>`
-    + `<cellXfs count="26">`
+    + `<cellXfs count="40">`
     + `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>`
     + `<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>`
     + `<xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>`
@@ -1496,13 +1520,27 @@ function buildTaxStylesXml() {
     + `<xf numFmtId="164" fontId="2" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
     + `<xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
     + `<xf numFmtId="0" fontId="2" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
+    + `<xf numFmtId="168" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>`
+    + `<xf numFmtId="168" fontId="0" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>`
+    + `<xf numFmtId="0" fontId="2" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>`
+    + `<xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>`
+    + `<xf numFmtId="0" fontId="6" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>`
+    + `<xf numFmtId="0" fontId="6" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>`
+    + `<xf numFmtId="0" fontId="7" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>`
+    + `<xf numFmtId="0" fontId="7" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>`
+    + `<xf numFmtId="0" fontId="8" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>`
+    + `<xf numFmtId="0" fontId="9" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>`
+    + `<xf numFmtId="0" fontId="10" fillId="7" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>`
+    + `<xf numFmtId="0" fontId="11" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>`
+    + `<xf numFmtId="168" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
+    + `<xf numFmtId="168" fontId="0" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
     + `</cellXfs></styleSheet>`;
 }
 
-const TAX_TAB1_HEADERS = Object.freeze([
+export const TAX_TAB1_19_HEADERS = Object.freeze([
   'Mã đơn',
-  'Nhân viên',
-  'Ngày đặt',
+  'CODE NCC',
+  'Nhân viên phụ trách',
   'Check-in',
   'Check-out',
   'Dịch vụ / NCC',
@@ -1512,84 +1550,156 @@ const TAX_TAB1_HEADERS = Object.freeze([
   'Đã thu',
   'Nguồn thu',
   'Tên khách / đơn vị',
-  'Tên người chuyển',
-  'Yêu cầu VAT',
+  'Tên người / đơn vị chuyển tiền',
+  'Trạng thái VAT',
   'Tiền yêu cầu VAT',
+  'Số hóa đơn',
   'Ghi chú',
-  'Trạng thái VAT'
+  'Tên đơn hàng',
+  'Trạng thái đơn'
 ]);
 
 const TAX_TAB1_WIDTHS = Object.freeze([
-  3, 16, 20, 12, 12, 12, 26, 18, 10, 16, 16, 16, 24, 22, 13, 16, 28, 16
+  16, 14, 18, 13, 13, 24, 20, 10, 16, 16, 14, 22, 26, 18, 16, 15, 22, 24, 16
 ]);
 
-function buildTaxTab1WorksheetXml(rows = [], { periodLabel = '', subtitle = 'Tình trạng đơn', isFirstSheet = true } = {}) {
+function formatTaxSubtitleBanner(periodLabel = '') {
+  const clean = String(periodLabel || '').trim();
+  if (!clean) return 'Tháng hiện tại (VND) · Bảng tình trạng đơn phục vụ theo dõi hóa đơn VAT';
+  if (/^(?:Tháng|Kỳ)\b/i.test(clean)) {
+    return `${clean} (VND) · Bảng tình trạng đơn phục vụ theo dõi hóa đơn VAT`;
+  }
+  const ymMatch = /^(\d{4})-(\d{2})$/.exec(clean);
+  if (ymMatch) {
+    return `Tháng ${ymMatch[2]}/${ymMatch[1]} (VND) · Bảng tình trạng đơn phục vụ theo dõi hóa đơn VAT`;
+  }
+  return `Tháng ${clean} (VND) · Bảng tình trạng đơn phục vụ theo dõi hóa đơn VAT`;
+}
+
+function resolveVatStatusCellStyle(vatStatusLabel, isZebra) {
+  const lbl = String(vatStatusLabel || '').trim();
+  if (/Dừng xuất|Cần xuất VAT/i.test(lbl)) return TAX_STYLE.BADGE_RED;
+  if (/^Đã xuất$/i.test(lbl)) return TAX_STYLE.BADGE_GREEN;
+  if (/Chờ tiếp nhận|Sales đã bổ sung|Đang xử lý|Chờ Sales|Trả lại/i.test(lbl)) return TAX_STYLE.BADGE_AMBER;
+  return isZebra ? TAX_STYLE.CENTER_ZEBRA : TAX_STYLE.CENTER;
+}
+
+function resolveOrderStatusCellStyle(orderStatusLabel, isZebra) {
+  const lbl = String(orderStatusLabel || '').trim();
+  if (/^Đã hủy$/i.test(lbl)) return TAX_STYLE.BADGE_RED;
+  if (/^Đã xác nhận$|^Hoàn tất$/i.test(lbl)) return TAX_STYLE.BADGE_GREEN;
+  if (/Chờ duyệt hủy|Hủy một phần|Chờ xác nhận/i.test(lbl)) return TAX_STYLE.BADGE_AMBER;
+  return isZebra ? TAX_STYLE.CENTER_ZEBRA : TAX_STYLE.CENTER;
+}
+
+function buildTaxTab1WorksheetXml(rows = [], { periodLabel = '', subtitle = 'TÌNH TRẠNG ĐƠN', isFirstSheet = true } = {}) {
   const safeRows = Array.isArray(rows) ? rows : [];
-  const lastRow = Math.max(8, safeRows.length + 7);
-  const bannerText = periodLabel
-    ? `Kỳ ${String(periodLabel).trim()} (VND) - Bảng tình trạng đơn phục vụ theo dõi hóa đơn VAT`
-    : 'Bảng tình trạng đơn phục vụ theo dõi hóa đơn VAT (VND)';
+  const lastRow = Math.max(4, safeRows.length + 3);
+  const titleUpper = String(subtitle || 'TÌNH TRẠNG ĐƠN').trim().toUpperCase();
+  const titleText = `TIMES TRAVEL | ${titleUpper}`;
+  const bannerText = formatTaxSubtitleBanner(periodLabel);
 
   const xmlRows = [];
-  xmlRows.push('<row r="1" ht="10" customHeight="1"/>');
-  xmlRows.push(`<row r="2" ht="26" customHeight="1">${buildTaxTextCell('B2', `TIMES TRAVEL - ${subtitle}`, TAX_STYLE.TITLE)}</row>`);
-  xmlRows.push(`<row r="3" ht="20" customHeight="1">${buildTaxTextCell('B3', subtitle, TAX_STYLE.SUBTITLE)}</row>`);
-  xmlRows.push('<row r="4" ht="8" customHeight="1"/>');
-  xmlRows.push(
-    `<row r="5" ht="22" customHeight="1">`
-    + buildTaxTextCell('B5', bannerText, TAX_STYLE.BANNER)
-    + Array.from({ length: 16 }, (_, idx) => `<c r="${colIndexToLetter(idx + 2)}5" s="${TAX_STYLE.BANNER}"/>`).join('')
-    + `</row>`
-  );
-  xmlRows.push('<row r="6" ht="8" customHeight="1"/>');
-
-  const hdrCells = TAX_TAB1_HEADERS.map((hdr, idx) =>
-    buildTaxTextCell(`${colIndexToLetter(idx + 1)}7`, hdr, TAX_STYLE.HEADER)
+  // Row 1: TIMES TRAVEL | TÌNH TRẠNG ĐƠN (A1:S1)
+  xmlRows.push(`<row r="1" ht="26" customHeight="1">${buildTaxTextCell('A1', titleText, TAX_STYLE.TITLE)}</row>`);
+  // Row 2: Tháng MM/YYYY (VND) · Bảng tình trạng đơn phục vụ theo dõi hóa đơn VAT (A2:S2)
+  xmlRows.push(`<row r="2" ht="20" customHeight="1">${buildTaxTextCell('A2', bannerText, TAX_STYLE.SUBTITLE_GREY)}</row>`);
+  // Row 3: Dark forest green #174A3B white bold headers A3:S3
+  const hdrCells = TAX_TAB1_19_HEADERS.map((hdr, idx) =>
+    buildTaxTextCell(`${colIndexToLetter(idx)}3`, hdr, TAX_STYLE.HEADER)
   ).join('');
-  xmlRows.push(`<row r="7" ht="28" customHeight="1">${hdrCells}</row>`);
+  xmlRows.push(`<row r="3" ht="30" customHeight="1">${hdrCells}</row>`);
 
   safeRows.forEach((rawRow, rIdx) => {
     const r = rawRow && typeof rawRow === 'object' ? rawRow : {};
-    const rowNum = 8 + rIdx;
-    const isZebra = rIdx % 2 === 0;
+    const rowNum = 4 + rIdx;
+    const isZebra = rIdx % 2 === 1;
     const sText = isZebra ? TAX_STYLE.TEXT_ZEBRA : TAX_STYLE.TEXT;
     const sCenter = isZebra ? TAX_STYLE.CENTER_ZEBRA : TAX_STYLE.CENTER;
     const sNum = isZebra ? TAX_STYLE.NUM_ZEBRA : TAX_STYLE.NUM;
     const sNumBold = isZebra ? TAX_STYLE.NUM_BOLD_ZEBRA : TAX_STYLE.NUM_BOLD;
-    const sDate = isZebra ? TAX_STYLE.DATE_SHORT_ZEBRA : TAX_STYLE.DATE_SHORT;
+    const sDate = isZebra ? TAX_STYLE.DATE_LONG_ZEBRA : TAX_STYLE.DATE_LONG;
+    const sCode = isZebra ? TAX_STYLE.CODE_BOLD_ZEBRA : TAX_STYLE.CODE_BOLD;
+    const sWaitCode = isZebra ? TAX_STYLE.WAIT_CODE_ZEBRA : TAX_STYLE.WAIT_CODE;
+    const sTextAt = isZebra ? TAX_STYLE.TEXT_AT_ZEBRA : TAX_STYLE.TEXT_AT;
+    const sTextAtCenter = isZebra ? TAX_STYLE.TEXT_AT_CENTER_ZEBRA : TAX_STYLE.TEXT_AT_CENTER;
+    const sIntl = isZebra ? TAX_STYLE.INTL_BURGUNDY_ZEBRA : TAX_STYLE.INTL_BURGUNDY;
 
-    const paymentSrcLabel = r.paymentSourcesLabel !== undefined
-      ? r.paymentSourcesLabel
-      : (Array.isArray(r.paymentSources) ? r.paymentSources.join(', ') : '');
-    const payerLabel = r.payerNamesLabel !== undefined
-      ? r.payerNamesLabel
-      : (Array.isArray(r.payerNames) ? r.payerNames.join(', ') : '');
-    const vatReqLabel = r.vatRequestLabel || (r.hasVatRequest === true ? 'Có' : 'Không');
+    const supplierCode = String(r.supplierCodeDisplay || r.supplierCodeRef || '').trim() || 'Chờ CODE';
+    const isWaitCode = supplierCode === 'Chờ CODE';
+    const serviceDisplay = String(r.serviceSummaryMultiline || r.serviceSummary || r.serviceName || '').trim();
+    const roomDisplay = String(r.roomSummaryMultiline || r.roomSummary || r.roomName || '').trim() || '\u2014';
     const roomNum = toTaxOptNum(r.roomCountDisplay);
     const roomCell = (roomNum !== null && Math.floor(roomNum) > 0)
-      ? `<c r="I${rowNum}" s="${sCenter}"><v>${Math.floor(roomNum)}</v></c>`
-      : `<c r="I${rowNum}" s="${sCenter}"/>`;
+      ? `<c r="H${rowNum}" s="${sCenter}"><v>${Math.floor(roomNum)}</v></c>`
+      : buildTaxTextCell(`H${rowNum}`, '\u2014', sCenter);
+
+    const paymentSrcLabel = (
+      r.paymentSourcesLabel !== undefined
+        ? String(r.paymentSourcesLabel || '').trim()
+        : (Array.isArray(r.paymentSources) ? r.paymentSources.join(', ') : '')
+    ) || '\u2014';
+
+    const payerDisplay = String(
+      r.payerEntityDisplay
+      || (r.payerEntity && r.payerEntity.displayText)
+      || (r.payerNamesLabel !== undefined ? r.payerNamesLabel : (Array.isArray(r.payerNames) ? r.payerNames.join('\n') : ''))
+      || (Number(r.actualReceived) > 0 ? 'Chưa xác minh\nngười chuyển' : 'Chưa thu')
+    ).trim();
+
+    const vatStatusLabel = String(r.vatStatusLabel || 'Chưa yêu cầu').trim();
+    const vatStyle = resolveVatStatusCellStyle(vatStatusLabel, isZebra);
+
+    const reqAmtNum = toTaxOptNum(r.requestedInvoiceAmount);
+    const reqAmtCell = reqAmtNum !== null
+      ? buildTaxNumCell(`O${rowNum}`, reqAmtNum, sNum)
+      : buildTaxTextCell(`O${rowNum}`, '\u2014', sCenter);
+
+    const invNoStr = String(r.invoiceNumber || '').trim();
+    const invNoCell = invNoStr
+      ? buildTaxTextCell(`P${rowNum}`, invNoStr, sTextAt)
+      : buildTaxTextCell(`P${rowNum}`, '\u2014', sTextAtCenter);
+
+    const noteDisplay = String(r.effectiveNote ?? r.note ?? '').trim() || '\u2014';
+
+    const orderNameRaw = String(r.orderDisplayName || r.orderName || serviceDisplay || r.orderCode || '').trim();
+    const isIntl = Boolean(r.isInternational === true || /^NƯỚC NGOÀI\b/i.test(orderNameRaw));
+    const orderNameDisplay = isIntl && !/^NƯỚC NGOÀI\b/i.test(orderNameRaw)
+      ? `NƯỚC NGOÀI - ${orderNameRaw}`
+      : orderNameRaw;
+
+    const orderStatusLabel = String(
+      r.orderStatusLabelVi
+      || (r.isOrderCancelled === true || String(r.orderStatus || '').toLowerCase() === 'cancelled' ? 'Đã hủy' : 'Đã xác nhận')
+    ).trim();
+    const orderStatusStyle = resolveOrderStatusCellStyle(orderStatusLabel, isZebra);
+
+    const hasMultiline = [supplierCode, serviceDisplay, roomDisplay, payerDisplay, vatStatusLabel, noteDisplay, orderNameDisplay]
+      .some((v) => String(v || '').includes('\n'));
+    const rowHeight = hasMultiline ? 34 : 24;
 
     const cells = [
-      buildTaxTextCell(`B${rowNum}`, r.orderCode || '', sText),
+      buildTaxTextCell(`A${rowNum}`, r.orderCode || '', sCode),
+      buildTaxTextCell(`B${rowNum}`, supplierCode, isWaitCode ? sWaitCode : sText),
       buildTaxTextCell(`C${rowNum}`, r.createdByName || r.createdBy || r.staffName || '', sText),
-      buildTaxDateCell(`D${rowNum}`, r.bookedDate || r.bookingDate || '', sDate, sCenter),
-      buildTaxDateCell(`E${rowNum}`, r.checkIn || '', sDate, sCenter),
-      buildTaxDateCell(`F${rowNum}`, r.checkOut || '', sDate, sCenter),
-      buildTaxTextCell(`G${rowNum}`, r.serviceSummary || r.serviceName || '', sText),
-      buildTaxTextCell(`H${rowNum}`, r.roomSummary || r.roomName || '', sText),
+      buildTaxDateCell(`D${rowNum}`, r.checkIn || '', sDate, sCenter),
+      buildTaxDateCell(`E${rowNum}`, r.checkOut || '', sDate, sCenter),
+      buildTaxTextCell(`F${rowNum}`, serviceDisplay, sText),
+      buildTaxTextCell(`G${rowNum}`, roomDisplay, roomDisplay === '\u2014' ? sCenter : sText),
       roomCell,
-      buildTaxNumCell(`J${rowNum}`, r.totalReceivable ?? 0, sNumBold),
-      buildTaxNumCell(`K${rowNum}`, r.actualReceived ?? 0, sNum),
-      buildTaxTextCell(`L${rowNum}`, paymentSrcLabel, sText),
-      buildTaxTextCell(`M${rowNum}`, r.customerOrCompanyName || r.companyName || r.guestRepName || '', sText),
-      buildTaxTextCell(`N${rowNum}`, payerLabel, sText),
-      buildTaxTextCell(`O${rowNum}`, vatReqLabel, sCenter),
-      buildTaxNumCell(`P${rowNum}`, r.requestedInvoiceAmount, sNum),
-      buildTaxTextCell(`Q${rowNum}`, r.effectiveNote ?? r.note ?? '', sText),
-      buildTaxTextCell(`R${rowNum}`, r.vatStatusLabel || 'Chưa yêu cầu', sCenter)
+      buildTaxNumCell(`I${rowNum}`, r.totalReceivable ?? 0, sNumBold),
+      buildTaxNumCell(`J${rowNum}`, r.actualReceived ?? 0, sNumBold),
+      buildTaxTextCell(`K${rowNum}`, paymentSrcLabel, paymentSrcLabel === '\u2014' ? sCenter : sText),
+      buildTaxTextCell(`L${rowNum}`, r.customerOrCompanyName || r.companyName || r.guestRepName || '', sText),
+      buildTaxTextCell(`M${rowNum}`, payerDisplay, sText),
+      buildTaxTextCell(`N${rowNum}`, vatStatusLabel, vatStyle),
+      reqAmtCell,
+      invNoCell,
+      buildTaxTextCell(`Q${rowNum}`, noteDisplay, noteDisplay === '\u2014' ? sCenter : sText),
+      buildTaxTextCell(`R${rowNum}`, orderNameDisplay, isIntl ? sIntl : sText),
+      buildTaxTextCell(`S${rowNum}`, orderStatusLabel, orderStatusStyle)
     ].join('');
-    xmlRows.push(`<row r="${rowNum}" ht="22" customHeight="1">${cells}</row>`);
+    xmlRows.push(`<row r="${rowNum}" ht="${rowHeight}" customHeight="1">${cells}</row>`);
   });
 
   const colsXml = TAX_TAB1_WIDTHS.map((w, idx) =>
@@ -1598,11 +1708,11 @@ function buildTaxTab1WorksheetXml(rows = [], { periodLabel = '', subtitle = 'Tì
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
     + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
-    + `<sheetViews><sheetView${isFirstSheet ? ' tabSelected="1"' : ''} workbookViewId="0"><pane ySplit="7" topLeftCell="A8" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
+    + `<sheetViews><sheetView${isFirstSheet ? ' tabSelected="1"' : ''} workbookViewId="0"><pane ySplit="3" topLeftCell="A4" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
     + `<cols>${colsXml}</cols>`
     + `<sheetData>${xmlRows.join('')}</sheetData>`
-    + `<autoFilter ref="B7:R${lastRow}"/>`
-    + `<mergeCells count="2"><mergeCell ref="B2:R2"/><mergeCell ref="B5:R5"/></mergeCells>`
+    + `<autoFilter ref="A3:S${lastRow}"/>`
+    + `<mergeCells count="2"><mergeCell ref="A1:S1"/><mergeCell ref="A2:S2"/></mergeCells>`
     + `</worksheet>`;
 }
 
@@ -1683,13 +1793,14 @@ function buildTaxTab3InputWorksheetXml(inputInvoiceRows = [], { periodLabel = ''
     const cachedTotal = (amtBefore !== null && cachedVat !== null) ? Math.round(amtBefore) + cachedVat : null;
     const docStatusLabel = r.docStatusLabel || (String(r.docStatus || '').toLowerCase() === 'received' ? 'Đã nhận' : 'Thiếu chứng từ');
 
+    const sTextAt = isZebra ? TAX_STYLE.TEXT_AT_ZEBRA : TAX_STYLE.TEXT_AT;
     const cells = [
       buildTaxTextCell(`B${rowNum}`, r.orderCode || '', sText),
       buildTaxTextCell(`C${rowNum}`, r.branchName || r.branchCode || '', sText),
       buildTaxTextCell(`D${rowNum}`, r.supplierName || '', sText),
-      buildTaxTextCell(`E${rowNum}`, r.invoiceNumber || '', sText),
+      buildTaxTextCell(`E${rowNum}`, r.invoiceNumber || '', sTextAt),
       buildTaxDateCell(`F${rowNum}`, r.invoiceDate || '', sDate, sCenter),
-      buildTaxTextCell(`G${rowNum}`, r.supplierTaxCode || r.taxCode || '', sText),
+      buildTaxTextCell(`G${rowNum}`, r.supplierTaxCode || r.taxCode || '', sTextAt),
       buildTaxTextCell(`H${rowNum}`, r.description || '', sText),
       buildTaxNumCell(`I${rowNum}`, amtBefore, sNum),
       buildTaxPctCell(`J${rowNum}`, rateDec, sPct),
@@ -1765,13 +1876,14 @@ function buildTaxTab4OutputWorksheetXml(outputInvoiceRows = [], { periodLabel = 
       cachedTotal = totalInt;
     }
 
+    const sTextAt = isZebra ? TAX_STYLE.TEXT_AT_ZEBRA : TAX_STYLE.TEXT_AT;
     const cells = [
       buildTaxTextCell(`B${rowNum}`, r.orderCode || '', sText),
       buildTaxTextCell(`C${rowNum}`, r.branchName || r.branchCode || '', sText),
-      buildTaxTextCell(`D${rowNum}`, r.invoiceNumber || '', sText),
+      buildTaxTextCell(`D${rowNum}`, r.invoiceNumber || '', sTextAt),
       buildTaxDateCell(`E${rowNum}`, r.issuedDate || r.invoiceDate || '', sDate, sCenter),
       buildTaxTextCell(`F${rowNum}`, r.buyerName || r.companyName || '', sText),
-      buildTaxTextCell(`G${rowNum}`, r.taxCode || '', sText),
+      buildTaxTextCell(`G${rowNum}`, r.taxCode || '', sTextAt),
       buildTaxTextCell(`H${rowNum}`, r.description || r.invoiceContent || '', sText),
       buildTaxNumCell(`I${rowNum}`, amtBefore, sNum),
       buildTaxPctCell(`J${rowNum}`, rateDec, sPct),
@@ -1807,7 +1919,7 @@ function buildTaxTab2SummaryWorksheetXml({
   const safeInputs = Array.isArray(inputInvoiceRows) ? inputInvoiceRows : [];
   const safeOutputs = Array.isArray(outputInvoiceRows) ? outputInvoiceRows : [];
 
-  const lastOrderRow = Math.max(8, safeOrders.length + 7);
+  const lastOrderRow = Math.max(4, safeOrders.length + 3);
   const lastInputRow = Math.max(8, safeInputs.length + 7);
   const lastOutputRow = Math.max(8, safeOutputs.length + 7);
 
@@ -1854,7 +1966,15 @@ function buildTaxTab2SummaryWorksheetXml({
   let totalUnissuedVatReq = 0;
 
   const unissuedRowsXml = unissuedSpecs.map((spec) => {
-    const matched = safeOrders.filter((o) => (o?.vatStatusLabel || 'Chưa yêu cầu') === spec.status);
+    const isUnreq = spec.status === 'Chưa yêu cầu';
+    const criteriaStr = isUnreq ? 'Chưa yêu cầu*' : spec.status;
+    const matched = safeOrders.filter((o) => {
+      if (o?.isOrderCancelled === true || String(o?.orderStatusLabelVi || '') === 'Đã hủy' || String(o?.orderStatus || '').toLowerCase() === 'cancelled') {
+        return false;
+      }
+      const lbl = String(o?.vatStatusLabel || 'Chưa yêu cầu');
+      return isUnreq ? lbl.startsWith('Chưa yêu cầu') : lbl === spec.status;
+    });
     const cnt = matched.length;
     const recv = matched.reduce((s, o) => s + (toTaxOptNum(o?.totalReceivable) !== null ? Math.round(toTaxOptNum(o.totalReceivable)) : 0), 0);
     const vatReq = spec.includeVatReq
@@ -1868,7 +1988,7 @@ function buildTaxTab2SummaryWorksheetXml({
     const eCell = spec.includeVatReq
       ? buildTaxFormulaNumCell(
         `E${spec.row}`,
-        `SUMIFS('Tình trạng đơn'!P8:P${lastOrderRow},'Tình trạng đơn'!R8:R${lastOrderRow},"${spec.status}")`,
+        `SUMIFS('Tình trạng đơn'!O4:O${lastOrderRow},'Tình trạng đơn'!N4:N${lastOrderRow},"${criteriaStr}",'Tình trạng đơn'!S4:S${lastOrderRow},"<>Đã hủy")`,
         vatReq,
         TAX_STYLE.NUM
       )
@@ -1876,8 +1996,8 @@ function buildTaxTab2SummaryWorksheetXml({
 
     return `<row r="${spec.row}" ht="22" customHeight="1">`
       + buildTaxTextCell(`B${spec.row}`, spec.label, TAX_STYLE.TEXT)
-      + buildTaxFormulaNumCell(`C${spec.row}`, `COUNTIFS('Tình trạng đơn'!R8:R${lastOrderRow},"${spec.status}")`, cnt, TAX_STYLE.NUM)
-      + buildTaxFormulaNumCell(`D${spec.row}`, `SUMIFS('Tình trạng đơn'!J8:J${lastOrderRow},'Tình trạng đơn'!R8:R${lastOrderRow},"${spec.status}")`, recv, TAX_STYLE.NUM)
+      + buildTaxFormulaNumCell(`C${spec.row}`, `COUNTIFS('Tình trạng đơn'!N4:N${lastOrderRow},"${criteriaStr}",'Tình trạng đơn'!S4:S${lastOrderRow},"<>Đã hủy")`, cnt, TAX_STYLE.NUM)
+      + buildTaxFormulaNumCell(`D${spec.row}`, `SUMIFS('Tình trạng đơn'!I4:I${lastOrderRow},'Tình trạng đơn'!N4:N${lastOrderRow},"${criteriaStr}",'Tình trạng đơn'!S4:S${lastOrderRow},"<>Đã hủy")`, recv, TAX_STYLE.NUM)
       + eCell
       + buildTaxTextCell(`F${spec.row}`, spec.note, TAX_STYLE.TEXT)
       + `</row>`;
@@ -2020,8 +2140,107 @@ function buildTaxWorkbookZip(sheetDefs) {
   return buildZipStore(entries);
 }
 
+const VAT_DETAIL_13_HEADERS = Object.freeze([
+  'STT',
+  'Mã booking',
+  'Tên công ty',
+  'MST',
+  'Địa chỉ',
+  'Email nhận HĐĐT',
+  'Nội dung HĐ',
+  'Tiền trước thuế',
+  'Thuế suất',
+  'Tiền thuế VAT',
+  'Tổng thanh toán',
+  'Ký hiệu HĐ',
+  'Số HĐ'
+]);
+
+const VAT_DETAIL_13_WIDTHS = Object.freeze([
+  6, 18, 28, 16, 32, 24, 30, 16, 12, 16, 18, 14, 16
+]);
+
+function buildVatDetail13WorksheetXml(detailRows = [], { periodLabel = '' } = {}) {
+  const safeRows = Array.isArray(detailRows) ? detailRows : [];
+  const lastRow = Math.max(4, safeRows.length + 3);
+  const bannerText = periodLabel
+    ? `${formatTaxSubtitleBanner(periodLabel).split('·')[0].trim()} · Chi tiết xuất hóa đơn VAT`
+    : 'Chi tiết xuất hóa đơn VAT (VND)';
+
+  const xmlRows = [];
+  xmlRows.push(`<row r="1" ht="26" customHeight="1">${buildTaxTextCell('A1', 'TIMES TRAVEL | CHI TIẾT XUẤT HÓA ĐƠN', TAX_STYLE.TITLE)}</row>`);
+  xmlRows.push(`<row r="2" ht="20" customHeight="1">${buildTaxTextCell('A2', bannerText, TAX_STYLE.SUBTITLE_GREY)}</row>`);
+  const hdrCells = VAT_DETAIL_13_HEADERS.map((hdr, idx) =>
+    buildTaxTextCell(`${colIndexToLetter(idx)}3`, hdr, TAX_STYLE.HEADER)
+  ).join('');
+  xmlRows.push(`<row r="3" ht="30" customHeight="1">${hdrCells}</row>`);
+
+  safeRows.forEach((rawRow, rIdx) => {
+    const r = rawRow && typeof rawRow === 'object' ? rawRow : {};
+    const rowNum = 4 + rIdx;
+    const isZebra = rIdx % 2 === 1;
+    const sText = isZebra ? TAX_STYLE.TEXT_ZEBRA : TAX_STYLE.TEXT;
+    const sCenter = isZebra ? TAX_STYLE.CENTER_ZEBRA : TAX_STYLE.CENTER;
+    const sNum = isZebra ? TAX_STYLE.NUM_ZEBRA : TAX_STYLE.NUM;
+    const sNumBold = isZebra ? TAX_STYLE.NUM_BOLD_ZEBRA : TAX_STYLE.NUM_BOLD;
+    const sTextAt = isZebra ? TAX_STYLE.TEXT_AT_ZEBRA : TAX_STYLE.TEXT_AT;
+
+    const cells = [
+      buildTaxNumCell(`A${rowNum}`, r.stt ?? (rIdx + 1), sCenter),
+      buildTaxTextCell(`B${rowNum}`, r.orderCode || '', sText),
+      buildTaxTextCell(`C${rowNum}`, r.companyName || r.buyerName || '', sText),
+      buildTaxTextCell(`D${rowNum}`, r.taxCode || '', sTextAt),
+      buildTaxTextCell(`E${rowNum}`, r.companyAddress || '', sText),
+      buildTaxTextCell(`F${rowNum}`, r.receiverEmail || r.buyerEmail || '', sText),
+      buildTaxTextCell(`G${rowNum}`, r.invoiceContent || r.description || '', sText),
+      buildTaxNumCell(`H${rowNum}`, r.amountPreTax ?? r.amountBeforeVat ?? null, sNum),
+      buildTaxNumCell(`I${rowNum}`, r.vatRatePct ?? null, sCenter),
+      buildTaxNumCell(`J${rowNum}`, r.vatAmount ?? null, sNum),
+      buildTaxNumCell(`K${rowNum}`, r.totalAmount ?? null, sNumBold),
+      buildTaxTextCell(`L${rowNum}`, r.invoiceSymbol || '', sTextAt),
+      buildTaxTextCell(`M${rowNum}`, r.invoiceNumber || '', sTextAt)
+    ].join('');
+    xmlRows.push(`<row r="${rowNum}" ht="24" customHeight="1">${cells}</row>`);
+  });
+
+  const colsXml = VAT_DETAIL_13_WIDTHS.map((w, idx) =>
+    `<col min="${idx + 1}" max="${idx + 1}" width="${w}" customWidth="1"/>`
+  ).join('');
+
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+    + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
+    + `<sheetViews><sheetView workbookViewId="0"><pane ySplit="3" topLeftCell="A4" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
+    + `<cols>${colsXml}</cols>`
+    + `<sheetData>${xmlRows.join('')}</sheetData>`
+    + `<autoFilter ref="A3:M${lastRow}"/>`
+    + `<mergeCells count="2"><mergeCell ref="A1:M1"/><mergeCell ref="A2:M2"/></mergeCells>`
+    + `</worksheet>`;
+}
+
 /**
- * Build 1-tab Tax Order Status .xlsx Uint8Array matching Mau-Bao-cao-thue-Times-Travel.xlsx Tab 1 (B7:Q7, 16 cols).
+ * Build 2-tab VAT Excel .xlsx Uint8Array (v6.11.68 Item 9):
+ *   Sheet 1: Tình trạng đơn (exact 19 cols A:S matching 02-Excel-Tinh-trang-don-19-cot-CHOT.png)
+ *   Sheet 2: CHI TIẾT XUẤT HÓA ĐƠN (exact 13 cols A:M, excluding unissued cancelled orders)
+ */
+export function buildVatExcel2TabsXlsx({
+  periodLabel = '',
+  orderStatusRows = [],
+  detailRows = []
+} = {}) {
+  return buildTaxWorkbookZip([
+    {
+      name: 'Tình trạng đơn',
+      xml: buildTaxTab1WorksheetXml(orderStatusRows, { periodLabel, subtitle: 'TÌNH TRẠNG ĐƠN', isFirstSheet: true })
+    },
+    {
+      name: 'CHI TIẾT XUẤT HÓA ĐƠN',
+      xml: buildVatDetail13WorksheetXml(detailRows, { periodLabel })
+    }
+  ]);
+}
+
+/**
+ * Build 1-tab Tax Order Status .xlsx Uint8Array matching 02-Excel-Tinh-trang-don-19-cot-CHOT.png (A3:S3, 19 cols).
  */
 export function buildTaxOrderStatus1TabXlsx({
   rows = [],
@@ -2038,8 +2257,8 @@ export function buildTaxOrderStatus1TabXlsx({
 }
 
 /**
- * Build 4-tab Tax Report .xlsx Uint8Array matching Mau-Bao-cao-thue-Times-Travel.xlsx:
- *   Tab 1: Tình trạng đơn | Tab 2: Tổng hợp | Tab 3: Đầu vào | Tab 4: Đầu ra
+ * Build 4-tab Tax Report .xlsx Uint8Array:
+ *   Tab 1: Tình trạng đơn (19 cols A:S) | Tab 2: Tổng hợp | Tab 3: Đầu vào | Tab 4: Đầu ra
  */
 export function buildTaxReport4TabsXlsx({
   periodLabel = '',
@@ -2050,7 +2269,7 @@ export function buildTaxReport4TabsXlsx({
   return buildTaxWorkbookZip([
     {
       name: 'Tình trạng đơn',
-      xml: buildTaxTab1WorksheetXml(orderStatusRows, { periodLabel, subtitle: 'Tình trạng đơn', isFirstSheet: true })
+      xml: buildTaxTab1WorksheetXml(orderStatusRows, { periodLabel, subtitle: 'TÌNH TRẠNG ĐƠN', isFirstSheet: true })
     },
     {
       name: 'Tổng hợp',
