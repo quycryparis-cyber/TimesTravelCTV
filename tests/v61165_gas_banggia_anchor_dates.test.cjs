@@ -602,20 +602,36 @@ test('v6.11.65 [5/6] Zero internal leak in programs[] and sheetMirror when malic
   const { TimesSheet, CTVSync } = loadMergedGasContext();
   const fixture = buildExact54RowTmsFixture();
 
-  // Inject malicious internal rows at the end
+  // Inject malicious internal rows at the end (including plural WHOLESALES, bare NET, đại lý/CTV NET, and general hoa hồng)
   fixture.rows.push(
     makeRow([makeCell('Giá NET wholesale nội bộ: 1.750.000', { bold: true })]),
     makeRow([makeCell('BẢNG GIÁ WHOLESALE NỘI BỘ 2027', { bold: true })]),
     makeRow(['Chứng từ thanh toán số tài khoản ngân hàng 999888777']),
-    makeRow(['CHƯƠNG TRÌNH WHOLESALE HOA HỒNG 15%'])
+    makeRow(['CHƯƠNG TRÌNH WHOLESALE HOA HỒNG 15%']),
+    makeRow([makeCell('Wholesales rate 2027: 1.500.000', { bold: true })]),
+    makeRow([makeCell('BẢNG GIÁ KHÁCH SẠN — WHOLESALES NET 2027', { bold: true })]),
+    makeRow([makeCell('BẢNG GIÁ KHÁCH SẠN — WHOLESALES HOA HỒNG 15%', { bold: true })]),
+    makeRow(['Giá NET 1.200.000']),
+    makeRow(['Giá NET đại lý 1.150.000']),
+    makeRow(['Giá NET CTV 1.250.000']),
+    makeRow(['hoa hồng 20%'])
   );
 
   const parsed = TimesSheet.parse(fixture);
   const pub = CTVSync.publicModel(parsed, 189729657, null, { skipDriveExtraction: true });
   const serialized = JSON.stringify(pub);
 
-  assert.doesNotMatch(serialized, /1\.750\.000|Giá NET wholesale|WHOLESALE NỘI BỘ|999888777|HOA HỒNG 15%/i);
+  assert.doesNotMatch(
+    serialized,
+    /1\.750\.000|Giá NET wholesale|WHOLESALE NỘI BỘ|999888777|HOA HỒNG 15%|Wholesales rate 2027|1\.500\.000|WHOLESALES NET 2027|Giá NET 1\.200\.000|Giá NET đại lý|1\.150\.000|Giá NET CTV|1\.250\.000|hoa hồng 20%/i
+  );
   assert.equal(pub.programs.length, 2, 'Malicious wholesale headings must NOT spawn extra programs');
+  assert.equal(CTVSync.isPrivateMirrorText_('VND 2,650,000 Net/người lớn'), false, 'Public Net/người lớn gala text must remain allowed');
+  assert.equal(CTVSync.isPrivateMirrorText_('BẢNG GIÁ KHÁCH SẠN — WHOLESALES TACTICAL OFFER 2027'), false, 'Public WHOLESALES TACTICAL OFFER banner must remain allowed');
+  assert.equal(CTVSync.isPrivateMirrorText_('Wholesales rate 2027: 1.500.000'), true, 'Plural bare Wholesales rate must be blocked');
+  assert.equal(CTVSync.isPrivateMirrorText_('Giá NET 1.200.000'), true, 'Bare Giá NET must be blocked');
+  assert.equal(CTVSync.isPrivateMirrorText_('Giá NET đại lý 1.150.000'), true, 'Giá NET đại lý must be blocked');
+  assert.equal(CTVSync.isPrivateMirrorText_('hoa hồng 20%'), true, 'General hoa hồng must be blocked');
 });
 
 // ============================================================================
