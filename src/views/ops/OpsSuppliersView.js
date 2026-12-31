@@ -1341,12 +1341,10 @@ const SUPPLIERS_6GRID_SCOPED_CSS = `
   text-overflow: ellipsis;
 }
 .tt-ops-ls-wrap.tt-sup-root .tt-sup-live-pill-slot {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
+  display: none !important;
 }
 .tt-ops-ls-wrap.tt-sup-root .tt-sup-live-pill-slot:empty {
-  display: none;
+  display: none !important;
 }
 .tt-ops-ls-wrap.tt-sup-root .tt-sup-subtitle {
   margin: 3px 0 0;
@@ -1638,12 +1636,12 @@ const SUPPLIERS_6GRID_SCOPED_CSS = `
 .tt-sup-unpriced-subtabs {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-  margin-bottom: 6px;
+  gap: 5px;
+  margin-bottom: 4px;
 }
 .tt-sup-unpriced-subtab {
   min-height: 32px;
-  padding: 5px 8px;
+  padding: 4px 8px;
   border-radius: 10px;
   border: 1px solid #E5E7EB;
   background: #FFFFFF;
@@ -1671,9 +1669,9 @@ const SUPPLIERS_6GRID_SCOPED_CSS = `
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 6px;
-  padding: 6px 10px;
+  gap: 5px;
+  margin-bottom: 5px;
+  padding: 5px 9px;
   border-radius: 11px;
   background: #F8FAFC;
   border: 1px solid #E5E7EB;
@@ -1681,22 +1679,22 @@ const SUPPLIERS_6GRID_SCOPED_CSS = `
 .tt-sup-unpriced-summary-pills {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
   align-items: center;
 }
 .tt-sup-email-subhead {
   font-size: 13.5px;
   font-weight: 800;
   color: #111827;
-  margin: 6px 0 4px;
+  margin: 4px 0 3px;
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
 .tt-sup-tech-queue-box {
-  margin-top: 8px;
-  padding: 8px 10px;
+  margin-top: 6px;
+  padding: 7px 9px;
   border-radius: 12px;
   border: 1px solid #FDE68A;
   background: #FFFBEB;
@@ -2273,40 +2271,40 @@ const SUPPLIERS_6GRID_SCOPED_CSS = `
   background: #F8FAFC;
   border: 1px solid #E5E7EB;
   border-radius: 12px;
-  padding: 12px;
-  margin-bottom: 12px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
 }
 .tt-m06-audit-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 .tt-m06-audit-card {
   background: #FFFFFF;
   border: 1px solid #E5E7EB;
   border-radius: 10px;
-  padding: 10px;
+  padding: 7px 9px;
 }
 .tt-m06-audit-title {
   font-size: 12.5px;
   font-weight: 700;
   color: #111827;
-  margin-bottom: 8px;
+  margin-bottom: 5px;
 }
 .tt-m06-group-pills {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  gap: 5px;
 }
 .tt-m06-pill-btn {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
-  padding: 7px 8px;
+  padding: 5px 8px;
   border-radius: 8px;
   border: 1px solid #E5E7EB;
   background: #FFFFFF;
@@ -2327,13 +2325,46 @@ const SUPPLIERS_6GRID_SCOPED_CSS = `
   font-variant-numeric: tabular-nums;
 }
 .tt-m06-scope-note {
-  padding: 8px 10px;
+  padding: 6px 9px;
   border-radius: 8px;
   background: #FFFBEB;
   border: 1px solid #FDE68A;
   color: #78350F;
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.4;
+}
+/* v6.11.78 Rev 2: Subtle vertical tightening strictly scoped to Quỹ & Voucher and Cấn trừ NCC (ZERO touch on Danh mục NCC or Commit/Top ACC) */
+.tt-ops-ls-wrap.tt-sup-root [data-supplier-subview="fund_voucher"] .tt-m07-shell,
+.tt-ops-ls-wrap.tt-sup-root [data-supplier-subview="credit_offset"] .tt-m07-shell {
+  gap: 5px;
+}
+.tt-ops-ls-wrap.tt-sup-root [data-supplier-subview="fund_voucher"] .tt-m07-header-row,
+.tt-ops-ls-wrap.tt-sup-root [data-supplier-subview="credit_offset"] .tt-m07-header-row {
+  padding: 4px 8px;
+  gap: 6px;
+}
+.tt-ops-ls-wrap.tt-sup-root [data-supplier-subview="fund_voucher"] .tt-m07-card,
+.tt-ops-ls-wrap.tt-sup-root [data-supplier-subview="credit_offset"] .tt-m07-card {
+  padding: 7px 10px;
+}
+.tt-ops-ls-wrap.tt-sup-root [data-supplier-subview="fund_voucher"] .tt-m07-divider,
+.tt-ops-ls-wrap.tt-sup-root [data-supplier-subview="credit_offset"] .tt-m07-divider {
+  margin: 5px 0;
+}
+.tt-ops-ls-wrap.tt-sup-root [data-supplier-subview="fund_voucher"] .tt-m07-status-pair,
+.tt-ops-ls-wrap.tt-sup-root [data-supplier-subview="credit_offset"] .tt-m07-status-pair,
+.tt-ops-ls-wrap.tt-sup-root [data-supplier-subview="fund_voucher"] .tt-m07-card-list,
+.tt-ops-ls-wrap.tt-sup-root [data-supplier-subview="credit_offset"] .tt-m07-card-list {
+  gap: 5px;
+}
+.tt-ops-ls-wrap.tt-sup-root [data-supplier-subview="fund_voucher"] .tt-m07-status-tile,
+.tt-ops-ls-wrap.tt-sup-root [data-supplier-subview="credit_offset"] .tt-m07-status-tile {
+  padding: 6px 9px;
+}
+.tt-ops-ls-wrap.tt-sup-root [data-supplier-subview="fund_voucher"] .tt-m07-filter-bar,
+.tt-ops-ls-wrap.tt-sup-root [data-supplier-subview="credit_offset"] .tt-m07-filter-bar {
+  padding: 5px 9px;
+  gap: 5px;
 }
 @media (max-width: 640px) {
   .tt-m06-audit-grid {
@@ -3554,10 +3585,8 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   titleRow.appendChild(el(doc, 'h1', 'tt-sup-title-single', 'Nhà cung cấp'));
   const livePillSlot = el(doc, 'span', 'tt-sup-live-pill-slot');
   livePillSlot.setAttribute('data-ops-live-pill-slot', '1');
-  if (typeof ctx.renderLiveStatusPill === 'function') {
-    const initialPill = ctx.renderLiveStatusPill({ alignRight: false });
-    if (initialPill) livePillSlot.appendChild(initialPill);
-  }
+  livePillSlot.hidden = true;
+  livePillSlot.style.display = 'none';
   titleRow.appendChild(livePillSlot);
   headLeft.appendChild(titleRow);
   headLeft.appendChild(el(doc, 'p', 'tt-sup-subtitle', 'Quản lý sản phẩm & nguồn hàng'));

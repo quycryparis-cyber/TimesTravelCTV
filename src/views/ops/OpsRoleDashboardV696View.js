@@ -301,6 +301,9 @@ const V696_SCOPED_CSS = `
   gap: 8px;
   flex-shrink: 0;
 }
+.ops-r696-live-slot {
+  display: none !important;
+}
 .ops-r696-updated {
   font-size: 11.5px;
   font-weight: 600;
@@ -2536,10 +2539,8 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
     const right = el(doc, 'div', 'ops-r696-header-right');
     const liveSlot = el(doc, 'span', 'ops-r696-live-slot');
     liveSlot.setAttribute('data-ops-live-pill-slot', '1');
-    if (typeof ctx.renderLiveStatusPill === 'function') {
-      const initialPill = ctx.renderLiveStatusPill({ alignRight: false });
-      if (initialPill) liveSlot.appendChild(initialPill);
-    }
+    liveSlot.hidden = true;
+    liveSlot.style.display = 'none';
     right.appendChild(liveSlot);
     const upd = el(doc, 'span', 'ops-r696-updated', `Cập nhật ${formatVnTime(lastUpdatedMs)}`);
     upd.setAttribute('data-dash-updated-at', 'true');
@@ -3452,25 +3453,24 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
 
     const activeEnv = String(ctx?.bootstrap?.config?.activeDataEnv || 'live').trim().toLowerCase();
     const isLiveEnv = activeEnv === 'live';
-    const envLabel = isLiveEnv ? 'LIVE' : 'PILOT';
 
-    // Desktop sub-header bar ("Dashboard" | "LIVE") & Mobile selector bar ("Dashboard" | "LIVE" | "v")
+    // Desktop sub-header bar ("Dashboard" | "PILOT" in Pilot only; LIVE badge removed) & Mobile selector bar
     const deskBar = el(doc, 'div', 'ops-tax70-desk-bar');
     deskBar.setAttribute('data-finance-topbar', 'role-overview');
-    deskBar.append(
-      el(doc, 'span', 'ops-tax70-desk-title', 'Dashboard'),
-      el(doc, 'span', `ops-tax70-env-pill${isLiveEnv ? '' : ' is-pilot'}`, envLabel)
-    );
+    deskBar.append(el(doc, 'span', 'ops-tax70-desk-title', 'Dashboard'));
+    if (!isLiveEnv) {
+      deskBar.append(el(doc, 'span', 'ops-tax70-env-pill is-pilot', 'PILOT'));
+    }
     wrap.appendChild(deskBar);
 
     const mobBar = el(doc, 'button', 'ops-tax70-mob-bar');
     mobBar.type = 'button';
     mobBar.setAttribute('data-action', 'tax-mobile-nav-trigger');
     const mobRight = el(doc, 'span', 'ops-tax70-mob-right');
-    mobRight.append(
-      el(doc, 'span', `ops-tax70-env-pill${isLiveEnv ? '' : ' is-pilot'}`, envLabel),
-      el(doc, 'span', '', '\u25be')
-    );
+    if (!isLiveEnv) {
+      mobRight.append(el(doc, 'span', 'ops-tax70-env-pill is-pilot', 'PILOT'));
+    }
+    mobRight.append(el(doc, 'span', '', '\u25be'));
     mobBar.append(el(doc, 'span', '', 'Dashboard'), mobRight);
     mobBar.addEventListener('click', () => callNavigate('invoices', { initialSubTab: 'requests' }));
     wrap.appendChild(mobBar);

@@ -5942,11 +5942,13 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     if (!isMobileLayout) {
       const envNorm = String(order.dataEnv || ctx?.bootstrap?.config?.activeDataEnv || 'live').trim().toLowerCase();
       const isLiveEnv = envNorm === 'live';
-      const envPill = doc.createElement('span');
-      envPill.className = `ops-od-v64-env-pill ${isLiveEnv ? 'is-live' : 'is-test'}`;
-      envPill.setAttribute('data-order-env-pill', isLiveEnv ? 'live' : 'test');
-      envPill.textContent = isLiveEnv ? 'LIVE' : 'TEST';
-      idRight.appendChild(envPill);
+      if (!isLiveEnv) {
+        const envPill = doc.createElement('span');
+        envPill.className = 'ops-od-v64-env-pill is-test';
+        envPill.setAttribute('data-order-env-pill', 'test');
+        envPill.textContent = 'TEST';
+        idRight.appendChild(envPill);
+      }
     }
 
     // Compact ops utility bar (Desktop: inline inside idRow on ONE single row; Mobile: below idRow)

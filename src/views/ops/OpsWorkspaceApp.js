@@ -70,14 +70,12 @@ const PILOT_ENV_STORAGE_KEY = 'tt_ops_pilot_env';
 const OPS_LIVE_PILL_STYLE_ID = 'tt-ops-live-pill-style-v6104';
 
 const OPS_LIVE_PILL_CSS = `
-.ops-live-pill-fallback-bar {
-  display: flex; align-items: center; justify-content: flex-end;
-  padding: 6px 14px 0; max-width: 1400px; margin: 0 auto; width: 100%; box-sizing: border-box;
+.ops-live-pill-fallback-bar,
+[data-ops-live-pill-slot="1"],
+.ops-live-pill-wrap {
+  display: none !important;
 }
 .ops-live-pill-fallback-bar[hidden] { display: none !important; }
-.ops-live-pill-wrap {
-  position: relative; display: inline-flex; align-items: center; flex-shrink: 0;
-}
 .ops-live-pill-btn {
   display: inline-flex; align-items: center; gap: 6px;
   height: 30px; padding: 0 11px; border-radius: 999px;
@@ -164,77 +162,10 @@ export function resolvePre2027LiveSoftLaunchInfo(bootstrapData) {
   return { env, gmailMode, accountingStart, isPre2027LiveSoftLaunch };
 }
 
-export function renderOpsLiveStatusPill({ doc, bootstrapData, actor, alignRight = false } = {}) {
-  const d = doc || globalThis.document;
-  if (!d || !canSeeLiveStatusPill(actor)) return null;
-  const info = resolvePre2027LiveSoftLaunchInfo(bootstrapData);
-  if (!info.isPre2027LiveSoftLaunch) return null;
-  ensureOpsLivePillStyles(d);
-
-  const wrap = d.createElement('div');
-  wrap.className = 'ops-live-pill-wrap';
-  wrap.setAttribute('data-ops-live-pill', '1');
-
-  const btn = d.createElement('button');
-  btn.type = 'button';
-  btn.className = 'ops-live-pill-btn';
-  btn.setAttribute('data-action', 'toggle-ops-live-pill');
-  btn.setAttribute('aria-expanded', 'false');
-  btn.setAttribute('aria-haspopup', 'dialog');
-  btn.setAttribute('aria-label', 'Xem chi tiết trạng thái LIVE');
-
-  const dot = d.createElement('span');
-  dot.className = 'ops-live-pill-dot';
-  dot.setAttribute('aria-hidden', 'true');
-
-  const lbl = d.createElement('span');
-  lbl.textContent = 'LIVE';
-
-  const chev = d.createElementNS ? d.createElementNS('http://www.w3.org/2000/svg', 'svg') : d.createElement('svg');
-  chev.setAttribute('class', 'ops-live-pill-chevron');
-  chev.setAttribute('viewBox', '0 0 16 16');
-  chev.setAttribute('fill', 'none');
-  chev.setAttribute('aria-hidden', 'true');
-  const p = d.createElementNS ? d.createElementNS('http://www.w3.org/2000/svg', 'path') : d.createElement('path');
-  p.setAttribute('d', 'M4 6l4 4 4-4');
-  p.setAttribute('stroke', 'currentColor');
-  p.setAttribute('stroke-width', '1.8');
-  p.setAttribute('stroke-linecap', 'round');
-  p.setAttribute('stroke-linejoin', 'round');
-  chev.appendChild(p);
-  btn.append(dot, lbl, chev);
-
-  const pop = d.createElement('div');
-  pop.className = `ops-live-pill-pop${alignRight ? ' is-align-right' : ''}`;
-  pop.setAttribute('role', 'dialog');
-  pop.setAttribute('aria-label', 'Chi tiết trạng thái LIVE');
-  pop.setAttribute('data-ops-live-pill-detail', '1');
-  pop.hidden = true;
-
-  const title = d.createElement('div');
-  title.className = 'ops-live-pill-pop-title';
-  const titleDot = d.createElement('span');
-  titleDot.className = 'ops-live-pill-dot';
-  titleDot.setAttribute('aria-hidden', 'true');
-  const titleTxt = d.createElement('span');
-  titleTxt.textContent = 'LIVE \u00b7 CHẠY THỬ TRƯỚC 01/01/2027';
-  title.append(titleDot, titleTxt);
-
-  const desc = d.createElement('p');
-  desc.className = 'ops-live-pill-pop-desc';
-  desc.textContent = 'Hệ thống đã bật LIVE thật (Gmail, Tingee QR, Đồng bộ Sheet) — các đơn test trước 01/01/2027 được phép xóa và dọn sạch 1 chạm khi sang kỳ kế toán 01/01/2027.';
-
-  pop.append(title, desc);
-
-  btn.addEventListener('click', (ev) => {
-    ev.stopPropagation();
-    const willOpen = pop.hidden;
-    pop.hidden = !willOpen;
-    btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
-  });
-
-  wrap.append(btn, pop);
-  return wrap;
+// v6.11.78 Rev 2: Globally suppress LIVE status pill across all KLV Desktop & Mobile views
+// (Live mode & Quản lý -> Cài đặt & Go-Live remain 100% intact).
+export function renderOpsLiveStatusPill() {
+  return null;
 }
 
 function persistOpsPilotEnvFlag(env) {
@@ -2466,11 +2397,12 @@ export async function openOpsWorkspace({
   pilotBanner.className = 'ops-pilot-banner';
   pilotBanner.hidden = true;
 
-  // 2a. Compact LIVE pill fallback strip for /KLV screens without an inline [data-ops-live-pill-slot="1"]
+  // 2a. Compact LIVE pill fallback strip (kept permanently hidden with 0px reserved height in v6.11.78 Rev 2)
   const livePillFallbackBar = doc.createElement('div');
   livePillFallbackBar.className = 'ops-live-pill-fallback-bar';
   livePillFallbackBar.setAttribute('data-ops-live-pill-fallback-bar', '1');
   livePillFallbackBar.hidden = true;
+  livePillFallbackBar.style.display = 'none';
 
   // 2b. Pilot Persona Switcher Bar (strictly activeDataEnv === 'pilot' && SuperAdmin)
   const personaBar = doc.createElement('div');
@@ -4158,24 +4090,14 @@ export async function openOpsWorkspace({
 
   function syncLiveStatusPill() {
     const slots = viewHost.querySelectorAll('[data-ops-live-pill-slot="1"]');
-    for (const s of slots) s.innerHTML = '';
+    for (const s of slots) {
+      s.innerHTML = '';
+      s.hidden = true;
+      s.style.display = 'none';
+    }
     livePillFallbackBar.innerHTML = '';
     livePillFallbackBar.hidden = true;
-
-    if (!canSeeLiveStatusPill(effectiveActor)) return;
-    const { isPre2027LiveSoftLaunch } = resolvePre2027LiveSoftLaunchInfo(bootstrapData);
-    if (!isPre2027LiveSoftLaunch) return;
-
-    if (slots.length > 0) {
-      const pill = renderOpsLiveStatusPill({ doc, bootstrapData, actor: effectiveActor, alignRight: false });
-      if (pill) slots[0].appendChild(pill);
-    } else {
-      const pill = renderOpsLiveStatusPill({ doc, bootstrapData, actor: effectiveActor, alignRight: true });
-      if (pill) {
-        livePillFallbackBar.appendChild(pill);
-        livePillFallbackBar.hidden = false;
-      }
-    }
+    livePillFallbackBar.style.display = 'none';
   }
 
   function updateActiveNav(route) {
