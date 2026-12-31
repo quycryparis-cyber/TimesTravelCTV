@@ -123,6 +123,7 @@ import {
 } from './ops-suppliers.js';
 import { issueSupplierVouchersOnSendInTx } from '../_lib/supplierVoucherTx.js';
 import { assertRealEmailSendAllowed } from '../_lib/opsFinanceSchema.js';
+import { bumpNotifStamp } from '../_lib/opsCtvNotificationBridge.js';
 import { formatChildrenEmailLine } from '../../src/utils/ChildAgeBirthdateParser.js';
 
 const COMPANY_DOMAIN = '@timestravel.vn';
@@ -5474,6 +5475,36 @@ async function processSupplierReplyThreads({
     }, { fetcher }).catch(() => null);
     updatedCount += lightWrites.filter((w) => w.collection === OPS_COLLECTIONS.ORDER_ITEMS).length;
   }
+
+  // ---- 9. Bump per-recipient notification stamp for inbound NCC bell notifications (Web + Bell ONLY, 0 duplicate email) ----
+  const envByThreadDocId = new Map();
+  for (const t of threads) {
+    if (t?.threadDocId) envByThreadDocId.set(t.threadDocId, t.dataEnv === 'live' ? 'live' : 'pilot');
+  }
+  const stampEmailsByEnv = new Map();
+  for (const r of results) {
+    if (!r?.bellNotificationId || !r?.salesAlertEmail) continue;
+    const envKey = envByThreadDocId.get(r.threadDocId) || 'pilot';
+    if (!stampEmailsByEnv.has(envKey)) stampEmailsByEnv.set(envKey, new Set());
+    stampEmailsByEnv.get(envKey).add(String(r.salesAlertEmail).trim().toLowerCase());
+  }
+  for (const [envKey, emailSet] of stampEmailsByEnv.entries()) {
+    const recipientIdentities = Array.from(emailSet).filter(Boolean).map((email) => ({ email }));
+    if (recipientIdentities.length > 0) {
+      await bumpNotifStamp(
+        env,
+        saToken,
+        {
+          dataEnv: envKey,
+          recipientIdentities,
+          includeFounderRole: true,
+          eventType: 'supplier_reply_bell'
+        },
+        fetcher
+      ).catch(() => null);
+    }
+  }
+
   return { results, updatedCount };
 }
 
@@ -5970,6 +6001,20 @@ async function handleGasSubmitOcrText({ env, saToken, body, fetcher }) {
     processedMessageIds: nextProcessed,
     lastProcessedInternalDateMs: Number(thread.lastProcessedInternalDateMs) || Date.now()
   });
+
+  if (out.bellNotificationId && out.salesAlertEmail) {
+    await bumpNotifStamp(
+      env,
+      saToken,
+      {
+        dataEnv,
+        recipientIdentities: [{ email: String(out.salesAlertEmail).trim().toLowerCase() }],
+        includeFounderRole: true,
+        eventType: 'supplier_reply_bell'
+      },
+      fetcher
+    ).catch(() => null);
+  }
 
   await fsPatchDoc(
     env,

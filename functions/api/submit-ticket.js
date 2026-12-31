@@ -79,6 +79,10 @@ import {
   buildPublicTrackUrl
 } from '../_lib/opsCtvNotificationBridge.js';
 import {
+  pickPreferredCompanySalesEmail,
+  lookupCompanyEmailFromIdentityMapping
+} from '../_lib/fcmEdgePush.js';
+import {
   handleCtvConfirmRequest,
   handleCtvReplyRequest,
   handleGetPublicTrackRequest
@@ -573,7 +577,7 @@ async function lookupSalesByReferralStaffCode(env, saToken, rawRefCode, fetcher)
     rawRecords.push({
       ...d,
       staffId: normalizeCanonicalStaffId(d.staffId || doc.id || ''),
-      email: sanitizeOpsText(d.klvEmail || d.loginEmail || d.email || d.workEmail || d.companyEmail || '', 160).toLowerCase()
+      email: pickPreferredCompanySalesEmail(d)
     });
   }
   for (const doc of (adminsRes?.docs || [])) {
@@ -606,7 +610,7 @@ async function lookupSalesByReferralStaffCode(env, saToken, rawRefCode, fetcher)
     }
     return {
       departed: false,
-      email: sanitizeOpsText(src.klvEmail || src.loginEmail || src.email || src.workEmail || '', 160).toLowerCase(),
+      email: pickPreferredCompanySalesEmail(src),
       name: sanitizeNfcNoNetText(src.fullName || src.name || src.displayName || src.email || '', 100),
       staffId: normalizeCanonicalStaffId(src.staffId || ''),
       uid: String(src.uid || (Array.isArray(src.linkedUids) ? src.linkedUids[0] : '') || '').trim(),
@@ -868,16 +872,11 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher, 
           routingSource: routingSource || 'staff_profile_departed'
         };
       }
-      const latestEmail = sanitizeOpsText(
-        staffProf.data.klvEmail
-        || staffProf.data.loginEmail
-        || staffProf.data.email
-        || staffProf.data.workEmail
-        || staffProf.data.companyEmail
-        || staffProf.data.verifiedWorkEmail
-        || '',
-        160
-      ).toLowerCase();
+      let latestEmail = pickPreferredCompanySalesEmail(staffProf.data, candidateEmail);
+      if ((!latestEmail || !latestEmail.endsWith('@timestravel.vn')) && candidateStaffId) {
+        const mappedCompanyEmail = await lookupCompanyEmailFromIdentityMapping(env, saToken, candidateStaffId, fetcher);
+        if (mappedCompanyEmail) latestEmail = mappedCompanyEmail;
+      }
       if (latestEmail && latestEmail.includes('@')) {
         candidateEmail = latestEmail;
       }
@@ -930,6 +929,25 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher, 
       }
       if (!candidateUid && adminDoc.data.uid) {
         candidateUid = String(adminDoc.data.uid || '').trim();
+      }
+      if (!candidateEmail.endsWith('@timestravel.vn')) {
+        const adminPreferred = pickPreferredCompanySalesEmail(adminDoc.data, candidateEmail);
+        if (adminPreferred && adminPreferred.endsWith('@timestravel.vn')) {
+          candidateEmail = adminPreferred;
+        }
+      }
+    }
+    if (!candidateEmail.endsWith('@timestravel.vn') && candidateStaffId) {
+      const profForEmail = await fsGetDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, candidateStaffId, fetcher).catch(() => null);
+      if (profForEmail?.data && !isDepartedOrInactiveAdmin(profForEmail.data)) {
+        const profPreferred = pickPreferredCompanySalesEmail(profForEmail.data, candidateEmail);
+        if (profPreferred && profPreferred.endsWith('@timestravel.vn')) {
+          candidateEmail = profPreferred;
+        }
+      }
+      if (!candidateEmail.endsWith('@timestravel.vn')) {
+        const mappedEmail = await lookupCompanyEmailFromIdentityMapping(env, saToken, candidateStaffId, fetcher);
+        if (mappedEmail) candidateEmail = mappedEmail;
       }
     }
     return {

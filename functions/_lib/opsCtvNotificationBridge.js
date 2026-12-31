@@ -23,6 +23,7 @@ import {
   fsDocName,
   fsGetDoc,
   fsListCollection,
+  fsPatchDoc,
   loadOpsSystemConfig,
   runFirestoreTransaction
 } from './opsFirestore.js';
@@ -33,6 +34,7 @@ import {
   refreshGmailAccessToken
 } from './opsGmailAdapter.js';
 import {
+  buildCtvRequestPushCopy,
   buildOpsCtvRequestNotificationDoc,
   normalizeCtvRequestPushEventKind,
   resolveSalesOwnerIdentity,
@@ -62,9 +64,11 @@ const SYSTEM_MAILBOX_PRIORITY_EMAILS = Object.freeze([
 ]);
 
 const STAMP_RAM_CACHE = new Map();
+const EMAIL_INFLIGHT_LOCKS = new Set();
 
 export function clearNotifStampCacheForTest() {
   STAMP_RAM_CACHE.clear();
+  EMAIL_INFLIGHT_LOCKS.clear();
 }
 
 function normalizeDataEnv(dataEnv, isPilot) {
@@ -694,12 +698,28 @@ function buildCtvNotificationEmailContent({
   requestId = '',
   shortCode = '',
   sourceType = '',
+  pushSourceType = '',
+  actorName = '',
+  ctvName = '',
+  customerName = '',
+  guestName = '',
   serviceTitle = '',
   summaryText = '',
   linkedOrderCode = ''
 }) {
   const normKind = normalizeCtvRequestPushEventKind(eventKind);
-  const label = CTV_EMAIL_SUBJECT_LABELS[normKind] || CTV_EMAIL_SUBJECT_LABELS.created;
+  let label = CTV_EMAIL_SUBJECT_LABELS[normKind] || CTV_EMAIL_SUBJECT_LABELS.created;
+  if (normKind === 'created') {
+    const pushCopy = buildCtvRequestPushCopy({
+      eventKind: 'created',
+      actorName,
+      ctvName,
+      customerName,
+      guestName,
+      sourceType: pushSourceType || sourceType
+    });
+    label = pushCopy?.title || 'Yêu cầu mới – CTV gửi yêu cầu';
+  }
   const codeDisplay = cleanOpsDocId(String(shortCode || requestId || 'HO-SO').trim().toUpperCase(), 48);
   const subject = `${subjectPrefix}${label} | [${codeDisplay}]`;
   const klvUrl = requestId
@@ -787,8 +807,12 @@ export function dispatchCtvRequest3ChannelNotification(
       stamp: { channel: 'stamp', status: 'pending', rev: 0, at: nowIso }
     };
 
-    // --- Channel 1: Company Email (strict 0 Cc, Pilot Firewall) ---
+    // --- Channel 1: Company Email (strict 0 Cc, Pilot Firewall, atomic ops_idempotency lock) ---
     const emailTask = (async () => {
+      const emailIdemDocId = cleanOpsDocId(`ctv_email_${cleanEventId || 'unknown'}`, 120);
+      const inFlightKey = `${String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || '')}:${normEnv}:${emailIdemDocId}`;
+      let acquiredInFlight = false;
+      let acquiredDbLock = false;
       try {
         const gate = evaluateNotificationEmailGate({
           dataEnv: normEnv,
@@ -823,16 +847,80 @@ export function dispatchCtvRequest3ChannelNotification(
           return;
         }
 
+        // Synchronous in-isolate guard + atomic Firestore ops_idempotency lock to prevent concurrent/retried duplicates
+        if (EMAIL_INFLIGHT_LOCKS.has(inFlightKey)) {
+          deliveryLog.email = {
+            channel: 'email',
+            status: 'deduped_already_sent',
+            sent: false,
+            idempotent: true,
+            to: targetEmail,
+            idempotencyDocId: emailIdemDocId,
+            at: nowIso
+          };
+          return;
+        }
+        EMAIL_INFLIGHT_LOCKS.add(inFlightKey);
+        acquiredInFlight = true;
+
+        const idemDocName = fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, emailIdemDocId);
+        const lockRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+          const snapMap = await tx.batchGet([idemDocName]);
+          const existing = snapMap.get(idemDocName);
+          if (existing?.exists && existing.data) {
+            const st = String(existing.data.status || '').trim().toLowerCase();
+            if (st === 'sent' || st === 'sending') {
+              return { acquired: false, existing: existing.data };
+            }
+          }
+          tx.set(OPS_COLLECTIONS.IDEMPOTENCY, emailIdemDocId, {
+            idempotencyId: emailIdemDocId,
+            kind: 'ctv_notification_email',
+            dataEnv: normEnv,
+            eventId: cleanEventId,
+            eventKind: normKind,
+            requestId: cleanRequestId,
+            to: targetEmail,
+            status: 'sending',
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+          return { acquired: true };
+        }, { fetcher });
+
+        if (!lockRes?.acquired) {
+          deliveryLog.email = {
+            channel: 'email',
+            status: 'deduped_already_sent',
+            sent: false,
+            idempotent: true,
+            to: targetEmail,
+            idempotencyDocId: emailIdemDocId,
+            gmailMessageId: lockRes?.existing?.gmailMessageId || '',
+            at: nowIso
+          };
+          return;
+        }
+        acquiredDbLock = true;
+
         const cred = mailboxRes.cred;
         const { payload: tokenData } = await decryptSecretPayloadWithMeta(cred.encryptedTokens, env);
         const refreshToken = String(tokenData?.refreshToken || tokenData?.refresh_token || '').trim();
         const refreshed = await refreshGmailAccessToken(env, refreshToken, fetcher);
+        const emailActorName = payload.pushActorName !== undefined
+          ? payload.pushActorName
+          : (payload.actorName || '');
         const emailContent = buildCtvNotificationEmailContent({
           subjectPrefix: gate.subjectPrefix,
           eventKind: normKind,
           requestId: cleanRequestId,
           shortCode: cleanShortCode,
           sourceType: payload.sourceType || '',
+          pushSourceType: payload.pushSourceType || '',
+          actorName: emailActorName,
+          ctvName: payload.ctvName || '',
+          customerName: payload.customerName || '',
+          guestName: payload.guestName || '',
           serviceTitle: payload.serviceTitle || '',
           summaryText: payload.summaryText || '',
           linkedOrderCode: payload.linkedOrderCode || ''
@@ -845,6 +933,21 @@ export function dispatchCtvRequest3ChannelNotification(
           bodyHtml: emailContent.bodyHtml
         });
         const sentRes = await gmailSendRawMessage(refreshed.accessToken, { raw: mime.raw }, fetcher);
+        await fsPatchDoc(
+          env,
+          saToken,
+          OPS_COLLECTIONS.IDEMPOTENCY,
+          emailIdemDocId,
+          {
+            status: 'sent',
+            from: cred.companyEmail,
+            gmailMessageId: sentRes.id || '',
+            gmailThreadId: sentRes.threadId || '',
+            updatedAt: new Date().toISOString()
+          },
+          ['status', 'from', 'gmailMessageId', 'gmailThreadId', 'updatedAt'],
+          fetcher
+        ).catch(() => null);
         deliveryLog.email = {
           channel: 'email',
           status: 'sent',
@@ -855,9 +958,25 @@ export function dispatchCtvRequest3ChannelNotification(
           subject: mime.subject,
           gmailMessageId: sentRes.id,
           gmailThreadId: sentRes.threadId,
+          idempotencyDocId: emailIdemDocId,
           at: nowIso
         };
       } catch (err) {
+        if (acquiredDbLock) {
+          await fsPatchDoc(
+            env,
+            saToken,
+            OPS_COLLECTIONS.IDEMPOTENCY,
+            emailIdemDocId,
+            {
+              status: 'failed',
+              lastError: String(err?.message || 'EMAIL_DISPATCH_ERROR').slice(0, 180),
+              updatedAt: new Date().toISOString()
+            },
+            ['status', 'lastError', 'updatedAt'],
+            fetcher
+          ).catch(() => null);
+        }
         deliveryLog.email = {
           channel: 'email',
           status: 'error',
@@ -866,6 +985,8 @@ export function dispatchCtvRequest3ChannelNotification(
           error: String(err?.message || 'EMAIL_DISPATCH_ERROR').slice(0, 180),
           at: nowIso
         };
+      } finally {
+        if (acquiredInFlight) EMAIL_INFLIGHT_LOCKS.delete(inFlightKey);
       }
     })();
 

@@ -716,6 +716,21 @@ function isSuspectStaleZeroNetOrder(order) {
   return !Number.isFinite(net) || net <= 0;
 }
 
+function hasExplicitNetFieldsOnItems(items = []) {
+  if (!Array.isArray(items) || items.length === 0) return false;
+  return items.some((it) => {
+    if (!it || typeof it !== 'object') return false;
+    if (it.isCancelled === true || it.isDeleted === true) return false;
+    const itSt = String(it.itemStatus || it.status || '').trim().toLowerCase();
+    if (itSt === OPS_ITEM_STATUSES.CANCELLED || itSt === 'deleted') return false;
+    if (Array.isArray(it.roomLines) && it.roomLines.length > 0) return true;
+    if (Array.isArray(it.surcharges) && it.surcharges.length > 0) return true;
+    if (String(it.netStatus || '').trim().toLowerCase() === 'missing' || Number(it.netMissingCount || 0) > 0) return true;
+    const netCandidates = [it.netAmount, it.unitNet, it.itemNetTotal, it.lineNetTotal, it.totalNet, it.netTotal];
+    return netCandidates.some((v) => v !== undefined);
+  });
+}
+
 export function reconcileReportOrderFromItems(order, rawItems = null) {
   if (!order || typeof order !== 'object') return order;
   const items = Array.isArray(rawItems) && rawItems.length > 0
@@ -731,18 +746,50 @@ export function reconcileReportOrderFromItems(order, rawItems = null) {
     : String(order.primarySupplierCodeRef || '').trim();
   const hasValidSale = hasValidSellPrice(order);
   const resolvedProfit = (!hasValidSale || !fin.hasCompleteNet) ? null : fin.orderProfit;
+  const actualPaid = Math.max(0, Math.round(Number(order.actualPaid) || 0));
+  const creditOffset = Math.max(0, Math.round(Number(order.creditOffsetVnd) || 0));
+  const reconciledPayable = Math.max(0, Math.round(Number(fin.totalPayable ?? fin.totalNet) || 0));
+  const resolvedRemainingPayable = fin.hasCompleteNet
+    ? Math.max(0, reconciledPayable - actualPaid - creditOffset)
+    : 0;
+  const prevNetStatus = String(order.netStatus || '').trim().toLowerCase();
+  const nextNetStatus = fin.hasCompleteNet
+    ? (prevNetStatus === 'missing' ? '' : (order.netStatus || ''))
+    : 'missing';
   return {
     ...order,
     items: normItems,
     totalNet: fin.totalNet,
     totalPayable: fin.totalPayable,
+    remainingPayable: resolvedRemainingPayable,
     hasCompleteNet: fin.hasCompleteNet,
     netMissingCount: fin.netMissingCount,
+    netStatus: nextNetStatus,
     orderProfit: resolvedProfit,
     ...(reconciledCode && !String(order.primarySupplierCodeRef || '').trim()
       ? { primarySupplierCodeRef: reconciledCode }
       : {})
   };
+}
+
+function reconcileOrderForExportOrReport(order, rawItems = null) {
+  if (!order || typeof order !== 'object') return order;
+  if (isOrderExcludedFromReporting(order)) return order;
+  const items = Array.isArray(rawItems) && rawItems.length > 0
+    ? rawItems
+    : (Array.isArray(order.items) && order.items.length > 0 ? order.items : []);
+  if (items.length > 0 && (isSuspectStaleZeroNetOrder(order) || hasExplicitNetFieldsOnItems(items))) {
+    return reconcileReportOrderFromItems(order, items);
+  }
+  if (isSuspectStaleZeroNetOrder(order)) {
+    return {
+      ...order,
+      hasCompleteNet: false,
+      netMissingCount: Math.max(1, Number(order.netMissingCount) || 1),
+      orderProfit: null
+    };
+  }
+  return order;
 }
 
 async function batchLoadReportItemsForOrders(env, saToken, targetOrders = [], fetcher = fetch) {
@@ -2159,7 +2206,24 @@ async function handleExcelExportData(env, saToken, actor, body, config, fetcher,
     );
   }
 
-  const orderExportRows = filteredOrders.map((o) => {
+  const itemsByOrder = collectItemsByOrder(itemRows);
+  for (const ord of filteredOrders) {
+    if (!itemsByOrder.has(ord.orderCode) && Array.isArray(ord.items) && ord.items.length > 0) {
+      itemsByOrder.set(ord.orderCode, ord.items);
+    }
+  }
+  const suspectExcelOrders = filteredOrders.filter(
+    (o) => isSuspectStaleZeroNetOrder(o) && !(itemsByOrder.get(o.orderCode)?.length > 0)
+  );
+  if (suspectExcelOrders.length > 0) {
+    const extraItems = await batchLoadReportItemsForOrders(env, saToken, suspectExcelOrders, fetcher);
+    for (const [oc, its] of extraItems.entries()) {
+      if (its && its.length > 0) itemsByOrder.set(oc, its);
+    }
+  }
+  const reconciledOrders = filteredOrders.map((o) => reconcileOrderForExportOrReport(o, itemsByOrder.get(o.orderCode) || []));
+
+  const orderExportRows = reconciledOrders.map((o) => {
     const tr = Math.max(0, Math.round(Number(o.totalReceivable) || 0));
     const ar = Math.max(0, Math.round(Number(o.actualReceived) || 0));
     const baseRow = {
@@ -2205,14 +2269,8 @@ async function handleExcelExportData(env, saToken, actor, body, config, fetcher,
   });
 
   // Sheet 2: Hotel Room-Nights by actual stayed month
-  const itemsByOrder = collectItemsByOrder(itemRows);
-  for (const ord of filteredOrders) {
-    if (!itemsByOrder.has(ord.orderCode) && Array.isArray(ord.items) && ord.items.length > 0) {
-      itemsByOrder.set(ord.orderCode, ord.items);
-    }
-  }
   const { activeReportingOrders: activeExcelOrders, cancelledOrdersSummary } = buildReportingDataset(
-    filteredOrders,
+    reconciledOrders,
     itemsByOrder,
     perms.canSeeActualPaid
   );
@@ -5286,11 +5344,12 @@ export function buildSalesExport14Model(orders = [], {
       : (SALES_14_DATE_KEYS.has(c.key) ? 'date' : 'string')
   }));
 
-  const rows = sortedOrders.map((o) => {
-    const code = o._pureCode;
+  const rows = sortedOrders.map((rawOrder) => {
+    const code = rawOrder._pureCode;
     const orderItems = itemsByOrder instanceof Map
       ? (itemsByOrder.get(code) || [])
-      : (Array.isArray(itemsByOrder?.[code]) ? itemsByOrder[code] : (Array.isArray(o.items) ? o.items : []));
+      : (Array.isArray(itemsByOrder?.[code]) ? itemsByOrder[code] : (Array.isArray(rawOrder.items) ? rawOrder.items : []));
+    const o = reconcileOrderForExportOrReport(rawOrder, orderItems);
     const activeItems = orderItems.filter((it) => it && it.itemStatus !== 'cancelled' && it.status !== 'cancelled');
 
     const supplierNames = Array.from(new Set(
@@ -5575,11 +5634,12 @@ export function buildKieuGiang23ExportModel(orders = [], {
   let sumProfit = 0;
   let missingNetOrdersCount = 0;
 
-  const rows = sortedOrders.map((o, idx) => {
-    const code = o._pureCode;
+  const rows = sortedOrders.map((rawOrder, idx) => {
+    const code = rawOrder._pureCode;
     const orderItems = itemsByOrder instanceof Map
       ? (itemsByOrder.get(code) || [])
-      : (Array.isArray(itemsByOrder?.[code]) ? itemsByOrder[code] : (Array.isArray(o.items) ? o.items : []));
+      : (Array.isArray(itemsByOrder?.[code]) ? itemsByOrder[code] : (Array.isArray(rawOrder.items) ? rawOrder.items : []));
+    const o = reconcileOrderForExportOrReport(rawOrder, orderItems);
     const activeItems = orderItems.filter((it) => it && it.itemStatus !== 'cancelled' && it.status !== 'cancelled');
 
     const serviceName = activeItems.length
@@ -5613,19 +5673,24 @@ export function buildKieuGiang23ExportModel(orders = [], {
     const ar = Math.max(0, Math.round(Number(o.actualReceived) || 0));
     const remRec = Math.max(0, Math.round(Number(o.remainingReceivable ?? Math.max(0, tr - ar)) || 0));
 
-    const hasMissingNet = Number(o.netMissingCount || 0) > 0
-      || (o.totalPayable === undefined && o.totalNet === undefined && (o.orderProfit === null || o.orderProfit === undefined));
+    const isCancelledOrder = isCancelledOrderForExport(o);
+    const hasMissingNet = !isCancelledOrder && (
+      o.hasCompleteNet === false
+      || Number(o.netMissingCount || 0) > 0
+      || String(o.netStatus || '').trim().toLowerCase() === 'missing'
+      || o.orderProfit === null
+      || (o.totalPayable === undefined && o.totalNet === undefined && (o.orderProfit === null || o.orderProfit === undefined))
+    );
     const netNum = hasMissingNet ? '' : Math.max(0, Math.round(Number(o.totalNet ?? o.totalPayable) || 0));
     const apNum = Math.max(0, Math.round(Number(o.actualPaid) || 0));
+    const creditOffsetNum = Math.max(0, Math.round(Number(o.creditOffsetVnd) || 0));
     const actualPaid = canSeeActualPaid ? apNum : '';
     const remainingPayable = canSeeActualPaid
-      ? (hasMissingNet ? '' : Math.max(0, Math.round(Number(o.remainingPayable ?? Math.max(0, Number(netNum) - apNum)) || 0)))
+      ? (hasMissingNet ? '' : Math.max(0, Math.round(Number(o.remainingPayable ?? Math.max(0, Number(netNum) - apNum - creditOffsetNum)) || 0)))
       : '';
     const orderProfit = hasMissingNet
       ? ''
       : Math.round(Number(o.orderProfit !== undefined && o.orderProfit !== null ? o.orderProfit : (tr - Number(netNum))) || 0);
-
-    const isCancelledOrder = isCancelledOrderForExport(o);
     const hasManualNoteKey = Object.prototype.hasOwnProperty.call(notesMap, code);
     const rawNote = hasManualNoteKey
       ? sanitizeOpsText(notesMap[code] ?? '', 300)
@@ -6613,25 +6678,31 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
     }
   }
 
+  const reconciledMatchedOrders = matchedOrders.map((o) => {
+    const orderItems = itemsByOrder.get(o.orderCode) || [];
+    const reconciled = reconcileOrderForExportOrReport(o, orderItems);
+    return stripActualPaidForActor(reconciled, actor);
+  });
+
   const exportActor = { ...actor, canSeeActualPaid: canActorSeeActualPaid(actor) };
 
   // Mode 1: xlsx_data (returns spec for OpsXlsxBuilder with strict RBAC columns)
   if (mode === 'xlsx_data') {
     const spec = isSales14
-      ? buildSalesExport14Model(matchedOrders, {
+      ? buildSalesExport14Model(reconciledMatchedOrders, {
         ym,
         itemsByOrder,
         financeLiveConfig: config.financeLiveConfig || {}
       })
       : (isKieuGiang23
-        ? buildKieuGiang23ExportModel(matchedOrders, {
+        ? buildKieuGiang23ExportModel(reconciledMatchedOrders, {
           actor: exportActor,
           ym,
           itemsByOrder,
           existingManualNotesByOrderCode: manualNotesPatch
         })
         : buildMonthlyMyOrdersExportSpec({
-          orders: matchedOrders,
+          orders: reconciledMatchedOrders,
           itemsByOrder,
           actor: exportActor,
           ym,
@@ -6692,7 +6763,7 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
         isSales14,
         financeLiveConfig: config.financeLiveConfig || {},
         staffProfileSnap,
-        matchedOrders,
+        matchedOrders: reconciledMatchedOrders,
         itemsByOrder,
         exportActor,
         ym,
@@ -6755,20 +6826,20 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
 
     const mergedNotes = { ...prevNotes, ...manualNotesPatch };
     const spec = isSales14
-      ? buildSalesExport14Model(matchedOrders, {
+      ? buildSalesExport14Model(reconciledMatchedOrders, {
         ym,
         itemsByOrder,
         financeLiveConfig: config.financeLiveConfig || {}
       })
       : (isKieuGiang23
-        ? buildKieuGiang23ExportModel(matchedOrders, {
+        ? buildKieuGiang23ExportModel(reconciledMatchedOrders, {
           actor: exportActor,
           ym,
           itemsByOrder,
           existingManualNotesByOrderCode: mergedNotes
         })
         : buildMonthlyMyOrdersExportSpec({
-          orders: matchedOrders,
+          orders: reconciledMatchedOrders,
           itemsByOrder,
           actor: exportActor,
           ym,
@@ -6970,7 +7041,7 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
   }
 
   // 1. Orders: Revenue & Gross Profit + Voucher/CTV discounts (Marketing)
-  const filteredOrders = [];
+  const rawFilteredOrders = [];
   let voucherDiscountVnd = 0;
   let ctvLoyaltyPointsVnd = 0;
   let totalOrderGrossProfit = 0;
@@ -6987,8 +7058,19 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
     if (isOrderInactive(order)) continue;
     const refDate = toVnIsoDate(order.checkIn || order.bookedDate || order.createdAt || '');
     if (!matchesPeriod(refDate, period)) continue;
-    filteredOrders.push(order);
+    rawFilteredOrders.push(order);
+  }
 
+  const suspect2027Orders = rawFilteredOrders.filter(isSuspectStaleZeroNetOrder);
+  const itemsByOrder2027 = suspect2027Orders.length > 0
+    ? await batchLoadReportItemsForOrders(env, saToken, suspect2027Orders, fetcher)
+    : null;
+  const filteredOrders = rawFilteredOrders.map((order) => reconcileOrderForExportOrReport(
+    order,
+    itemsByOrder2027 ? (itemsByOrder2027.get(order.orderCode) || null) : null
+  ));
+
+  for (const order of filteredOrders) {
     const colKey = mapBranchTo2027Col(order.branchCode || order.branch || '');
     const gp = (Number(order.netMissingCount || 0) === 0 && order.orderProfit !== null && order.orderProfit !== undefined)
       ? Math.round(Number(order.orderProfit) || 0)
@@ -11574,6 +11656,7 @@ async function loadV696OrdersFromIndex({
   filters,
   needFullYear = false,
   allowOrdersFallback = false,
+  reconcileSuspectZeroNet = true,
   fetcher
 }) {
   const envTag = dataEnv === 'live' ? 'live' : 'pilot';
@@ -11643,7 +11726,18 @@ async function loadV696OrdersFromIndex({
     }
   }
 
-  return Array.from(ordersByCode.values());
+  const orders = Array.from(ordersByCode.values());
+  if (reconcileSuspectZeroNet && env && saToken && orders.length > 0) {
+    const suspectOrders = orders.filter(isSuspectStaleZeroNetOrder);
+    if (suspectOrders.length > 0) {
+      const itemsByOrder = await batchLoadReportItemsForOrders(env, saToken, suspectOrders, fetcher);
+      return orders.map((o) => {
+        if (!isSuspectStaleZeroNetOrder(o)) return o;
+        return reconcileOrderForExportOrReport(o, itemsByOrder.get(o.orderCode) || null);
+      });
+    }
+  }
+  return orders;
 }
 
 function evaluateV696OrderMetrics(order) {
@@ -11857,6 +11951,7 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
         filters,
         needFullYear: false,
         allowOrdersFallback: false,
+        reconcileSuspectZeroNet: false,
         fetcher
       }),
       listCollectionBounded(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, fetcher, 2, 400).catch(() => [])
