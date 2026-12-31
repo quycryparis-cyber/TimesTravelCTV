@@ -1,6 +1,6 @@
 {
-  "version": "6.11.64",
-  "releasedAt": "2026-12-31T08:36:00+07:00",
-  "build": "v6.11.64-pro-1",
-  "notes": "v6.11.64 (Khớp 1:1 bộ 5 ảnh mẫu chốt 31/12/2026 của Chị Linh): (1) Tạo nhanh Desktop rộng 1340–1360px, 8 cột Khách hàng với 3 ô NL/TE/EB đủ rộng +/-, + Thêm dịch vụ full-width xanh rừng, Email NCC (TO/CC+Gấp) ngang hàng Ghi chú NCC & Ghi chú nội bộ, Tổng đơn + Tạo QR nổi bật; (2) Tạo chi tiết Desktop đồng bộ 1:1 cùng khung 8 cột ngang + giữ Tên đơn hàng + Đặt lịch NCC (giữ nguyên 100% Mobile Tạo nhanh & Tạo chi tiết đã chốt); (3) Sửa đơn Desktop gộp header đầu đơn 1 hàng duy nhất, tiêu đề dịch vụ căn trái, 3 stepper NL/TE/EB rộng + Tuổi bé/Ngày sinh inline khi có trẻ, Gửi NCC/Gửi khách/Mẫu bàn giao CODE + Tổng đơn/QR/VAT/Lịch NCC/Ghi chú kế toán 1 hàng gọn; (4) Nút Bình luận trên Danh sách đơn mở popup ngay tại danh sách (Desktop giữa màn hình, Mobile bottom-sheet từ dưới lên), chỉ hiện mã đơn + tin nhắn cũ->mới + nhóm ngày + ô nhập/Gửi cố định, 0 chuyển trang và giữ nguyên vị trí dòng."
+  "version": "6.11.65",
+  "releasedAt": "2026-12-31T10:36:00+07:00",
+  "build": "v6.11.65-pro-1",
+  "notes": "v6.11.65: Chuẩn hóa toàn bộ điểm neo BẢNG GIÁ (phân tách rạch ròi bảng giá phòng vs bảng giá phụ thu/trẻ em vs khối văn bản GIÁ BAO GỒM/Lưu ý, giữ trọn tiêu đề HỢP ĐỒNG WHOLESALE / WHOLESALES TACTICAL OFFER kể cả multi-line >200 ký tự mà vẫn khóa tuyệt đối NET/nội bộ/giá vốn/hoa hồng), kế thừa ô gộp dọc bảng phụ thu 5 cột, quét chuẩn danh sách ngày có năm ở cuối (01/01; 05–09/02; ...; 31/12/2027), khớp GIÁ LỄ/TẾT + (trừ ngày lễ) blackout, phụ thu Lễ Tết đúng theo hạng phòng và đồng bộ nâng cấp vận hành v6.11.65."
 }
