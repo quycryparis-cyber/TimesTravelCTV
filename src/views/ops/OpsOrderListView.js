@@ -831,6 +831,167 @@ function ensureCompactOrderListStyles(doc) {
   if (target) target.appendChild(style);
 }
 
+const COMMENTS_MODAL_STYLE_ID = 'tt-ol-v61164-comments-modal-style';
+
+const ORDER_COMMENT_ROLE_LABELS = Object.freeze({
+  sales: 'Sales',
+  accountant_general: 'Kế toán',
+  accountant_payment: 'Kế toán',
+  accountant_tax: 'Kế toán thuế',
+  accountant: 'Kế toán',
+  manager: 'Quản lý',
+  branch_manager: 'Quản lý',
+  founder: 'Founder',
+  super_admin: 'Quản trị',
+  ceo: 'Ban giám đốc',
+  operator: 'Điều hành'
+});
+
+function foldCommentTextForCompare(raw) {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function formatOrderCommentTimeHHmm(iso) {
+  const ms = Date.parse(String(iso || ''));
+  if (!Number.isFinite(ms)) return '';
+  const vn = new Date(ms + 7 * 3600_000);
+  const hh = String(vn.getUTCHours()).padStart(2, '0');
+  const mi = String(vn.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mi}`;
+}
+
+export function formatOrderCommentDateGroupLabel(iso, nowMs = Date.now()) {
+  const ms = Date.parse(String(iso || ''));
+  if (!Number.isFinite(ms)) return '';
+  const vn = new Date(ms + 7 * 3600_000);
+  const dd = String(vn.getUTCDate()).padStart(2, '0');
+  const mm = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const yyyy = String(vn.getUTCFullYear());
+
+  const refMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const vnNow = new Date(refMs + 7 * 3600_000);
+  const dayUtc = Date.UTC(vn.getUTCFullYear(), vn.getUTCMonth(), vn.getUTCDate());
+  const nowDayUtc = Date.UTC(vnNow.getUTCFullYear(), vnNow.getUTCMonth(), vnNow.getUTCDate());
+  const diffDays = Math.round((nowDayUtc - dayUtc) / 86_400_000);
+
+  if (diffDays === 0) return `Hôm nay, ${dd}/${mm}`;
+  if (diffDays === 1) return `Hôm qua, ${dd}/${mm}`;
+  return `${dd}/${mm}/${yyyy}`;
+}
+
+export function sortOrderCommentsAsc(comments = []) {
+  const list = Array.isArray(comments) ? comments : [];
+  return list
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => {
+      const ma = Date.parse(String(a.item?.createdAt || ''));
+      const mb = Date.parse(String(b.item?.createdAt || ''));
+      const fa = Number.isFinite(ma);
+      const fb = Number.isFinite(mb);
+      if (fa && fb && ma !== mb) return ma - mb;
+      if (fa && !fb) return -1;
+      if (!fa && fb) return 1;
+      const sa = String(a.item?.createdAt || '');
+      const sb = String(b.item?.createdAt || '');
+      if (sa !== sb) return sa.localeCompare(sb);
+      const ida = String(a.item?.commentId || a.item?.id || '');
+      const idb = String(b.item?.commentId || b.item?.id || '');
+      if (ida !== idb) return ida.localeCompare(idb);
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.item);
+}
+
+export function formatOrderCommentAuthorLabel(comment = {}) {
+  const cType = String(comment?.commentType || 'user_comment').trim().toLowerCase();
+  if (cType === 'system_diff') return 'Hệ thống';
+  const rawName = String(
+    comment?.authorName || comment?.authorDisplayName || comment?.authorEmail || 'Nhân sự'
+  ).trim();
+  const roleKey = String(comment?.authorRole || '').trim().toLowerCase();
+  const roleLabel = String(comment?.authorRoleLabel || '').trim()
+    || ORDER_COMMENT_ROLE_LABELS[roleKey]
+    || '';
+  if (!roleLabel) return rawName;
+  if (rawName.includes('\u00b7')) return rawName;
+  const foldedName = foldCommentTextForCompare(rawName);
+  const foldedRole = foldCommentTextForCompare(roleLabel);
+  if (foldedRole && foldedName.includes(foldedRole)) return rawName;
+  return `${rawName} \u00b7 ${roleLabel}`;
+}
+
+export function isOrderCommentFromSelf(comment = {}, actor = {}) {
+  if (!comment || typeof comment !== 'object') return false;
+  const cType = String(comment.commentType || 'user_comment').trim().toLowerCase();
+  if (cType === 'system_diff') return false;
+  if (comment.isSelf === true) return true;
+  const actorEmail = String(actor?.email || '').trim().toLowerCase();
+  const authorEmail = String(comment.authorEmail || '').trim().toLowerCase();
+  if (actorEmail && authorEmail && actorEmail === authorEmail) return true;
+  const actorStaffId = String(actor?.staffId || '').trim().toUpperCase();
+  const authorStaffId = String(comment.authorStaffId || '').trim().toUpperCase();
+  if (actorStaffId && authorStaffId && actorStaffId === authorStaffId) return true;
+  return false;
+}
+
+function ensureOrderCommentsModalStyles(doc) {
+  if (!doc || typeof doc.getElementById !== 'function') return;
+  if (doc.getElementById(COMMENTS_MODAL_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = COMMENTS_MODAL_STYLE_ID;
+  style.textContent = [
+    '.tt-ol-cmt-backdrop{position:fixed;inset:0;z-index:1200;background:rgba(15,23,42,0.45);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;}',
+    '.tt-ol-cmt-dialog{position:relative;display:flex;flex-direction:column;width:calc(100vw - 32px);max-width:560px;max-height:82vh;min-height:360px;background:#FFFFFF;border-radius:18px;box-shadow:0 24px 60px rgba(15,23,42,0.24);overflow:hidden;box-sizing:border-box;font-family:"Inter","Be Vietnam Pro",system-ui,-apple-system,sans-serif;}',
+    '.tt-ol-cmt-drag-pill{display:none;width:44px;height:4px;border-radius:999px;background:#CBD5E1;margin:10px auto 2px;flex:0 0 auto;}',
+    '.tt-ol-cmt-head{flex:0 0 auto;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:18px 20px 14px;border-bottom:1px solid #E5E7EB;background:#FFFFFF;}',
+    '.tt-ol-cmt-head-info{display:flex;flex-direction:column;gap:3px;min-width:0;}',
+    '.tt-ol-cmt-title{margin:0;font-size:22px;line-height:1.25;font-weight:800;color:#134E3A;letter-spacing:-0.01em;}',
+    '.tt-ol-cmt-code{font-size:14px;line-height:1.3;font-weight:700;color:#64748B;letter-spacing:0.01em;}',
+    '.tt-ol-cmt-close{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;padding:0;border-radius:10px;border:1px solid #E2E8F0;background:#FFFFFF;color:#475569;font-size:20px;line-height:1;font-weight:600;cursor:pointer;}',
+    '.tt-ol-cmt-close:hover{background:#F8FAFC;border-color:#CBD5E1;color:#0F172A;}',
+    '.tt-ol-cmt-close:focus-visible{outline:2px solid #9B1D3D;outline-offset:2px;}',
+    '.tt-ol-cmt-feed{flex:1 1 auto;overflow-y:auto;padding:16px 20px;display:flex;flex-direction:column;gap:14px;background:#FFFFFF;min-height:180px;}',
+    '.tt-ol-cmt-date-sep{align-self:center;text-align:center;font-size:12.5px;line-height:1.3;font-weight:500;color:#64748B;margin:4px 0;}',
+    '.tt-ol-cmt-msg{display:flex;flex-direction:column;gap:6px;max-width:84%;min-width:0;}',
+    '.tt-ol-cmt-msg.is-other{align-self:flex-start;}',
+    '.tt-ol-cmt-msg.is-self{align-self:flex-end;}',
+    '.tt-ol-cmt-msg-meta{display:flex;align-items:baseline;justify-content:space-between;gap:14px;padding:0 2px;}',
+    '.tt-ol-cmt-msg-author{font-size:13.5px;line-height:1.3;font-weight:700;color:#134E3A;overflow-wrap:anywhere;}',
+    '.tt-ol-cmt-msg.is-self .tt-ol-cmt-msg-author{color:#9B1D3D;}',
+    '.tt-ol-cmt-msg-time{flex:0 0 auto;font-size:12.5px;line-height:1.3;font-weight:500;color:#64748B;font-variant-numeric:tabular-nums;white-space:nowrap;}',
+    '.tt-ol-cmt-bubble{padding:12px 15px;border-radius:14px;background:#F3F4F6;color:#111827;font-size:14.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word;}',
+    '.tt-ol-cmt-msg.is-self .tt-ol-cmt-bubble{background:#E6F4EC;}',
+    '.tt-ol-cmt-state{margin:auto 0;padding:28px 12px;text-align:center;font-size:14px;color:#64748B;display:flex;flex-direction:column;align-items:center;gap:10px;}',
+    '.tt-ol-cmt-state.is-error{color:#B91C1C;}',
+    '.tt-ol-cmt-retry{padding:6px 14px;border-radius:8px;border:1px solid #D1D5DB;background:#FFFFFF;color:#111827;font-size:13px;font-weight:600;cursor:pointer;}',
+    '.tt-ol-cmt-foot{flex:0 0 auto;padding:12px 20px 14px;border-top:1px solid #E5E7EB;background:#FFFFFF;display:flex;flex-direction:column;gap:8px;}',
+    '.tt-ol-cmt-send-err{font-size:12.5px;color:#B91C1C;font-weight:600;}',
+    '.tt-ol-cmt-composer{display:flex;align-items:center;gap:10px;}',
+    '.tt-ol-cmt-input{flex:1 1 auto;min-width:0;height:46px;min-height:46px;max-height:110px;padding:11px 14px;border-radius:12px;border:1px solid #D1D5DB;background:#F9FAFB;color:#111827;font-family:inherit;font-size:14.5px;line-height:1.4;resize:none;box-sizing:border-box;}',
+    '.tt-ol-cmt-input::placeholder{color:#64748B;}',
+    '.tt-ol-cmt-input:focus{outline:none;background:#FFFFFF;border-color:#9B1D3D;box-shadow:0 0 0 3px rgba(155,29,61,0.12);}',
+    '.tt-ol-cmt-send-btn{flex:0 0 auto;height:46px;min-width:74px;padding:0 20px;border:0;border-radius:12px;background:#9B1D3D;color:#FFFFFF;font-family:inherit;font-size:14.5px;font-weight:700;cursor:pointer;white-space:nowrap;}',
+    '.tt-ol-cmt-send-btn:hover:not(:disabled){background:#7F1531;}',
+    '.tt-ol-cmt-send-btn:disabled{opacity:0.6;cursor:not-allowed;}',
+    '.tt-ol-cmt-foot-note{font-size:12px;line-height:1.3;color:#64748B;font-weight:500;}',
+    '.tt-ol-cmt-backdrop.is-mobile-sheet{padding:0;align-items:flex-end;justify-content:stretch;}',
+    '.tt-ol-cmt-backdrop.is-mobile-sheet .tt-ol-cmt-dialog{position:fixed;left:0;right:0;bottom:0;width:100%;max-width:none;max-height:86vh;min-height:52vh;border-radius:20px 20px 0 0;box-shadow:0 -10px 36px rgba(15,23,42,0.2);}',
+    '.tt-ol-cmt-backdrop.is-mobile-sheet .tt-ol-cmt-drag-pill{display:block;}',
+    '.tt-ol-cmt-backdrop.is-mobile-sheet .tt-ol-cmt-head{padding:10px 18px 14px;}',
+    '.tt-ol-cmt-backdrop.is-mobile-sheet .tt-ol-cmt-feed{padding:14px 18px;}',
+    '.tt-ol-cmt-backdrop.is-mobile-sheet .tt-ol-cmt-foot{padding:12px 18px calc(14px + env(safe-area-inset-bottom,0px));}',
+    '@media (max-width:767.98px){.tt-ol-cmt-backdrop{padding:0;align-items:flex-end;justify-content:stretch;}.tt-ol-cmt-dialog{position:fixed;left:0;right:0;bottom:0;width:100%;max-width:none;max-height:86vh;min-height:52vh;border-radius:20px 20px 0 0;box-shadow:0 -10px 36px rgba(15,23,42,0.2);}.tt-ol-cmt-drag-pill{display:block;}.tt-ol-cmt-head{padding:10px 18px 14px;}.tt-ol-cmt-feed{padding:14px 18px;}.tt-ol-cmt-foot{padding:12px 18px calc(14px + env(safe-area-inset-bottom,0px));}}'
+  ].join('\n');
+  const target = doc.head || doc.documentElement || doc.body;
+  if (target) target.appendChild(style);
+}
+
 export function buildSalesExport14WorkbookSpec(rawRows = [], { tabName = 'EXPORT' } = {}) {
   const rows = (Array.isArray(rawRows) ? rawRows : []).map((r = {}) => {
     const hasMissingNet = Number(r.netMissingCount || 0) > 0
@@ -2446,6 +2607,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   const doc = ctx.doc || hostEl.ownerDocument || document;
   ensureCompactOrderListStyles(doc);
   ensureV6104HeaderStyles(doc);
+  ensureOrderCommentsModalStyles(doc);
   const actor = ctx?.bootstrap?.actor || ctx?.actor || {};
   const client = ctx?.client || null;
   const roleFlags = resolveRoleContext(actor);
@@ -2597,6 +2759,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   let openMenuEl = null;
   let openQuickCodeEl = null;
   let activeModalEl = null;
+  let activeModalOnClose = null;
   let exportMenuWrapEl = null;
   let exportMenuTriggerEl = null;
   let exportPopoverEl = null;
@@ -2638,6 +2801,11 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     }
     activeModalEl = null;
     lockBackgroundScroll(false);
+    const onClose = activeModalOnClose;
+    activeModalOnClose = null;
+    if (typeof onClose === 'function') {
+      try { onClose(); } catch (_) {}
+    }
   }
 
   const handleGlobalDocClick = (ev) => {
@@ -2715,7 +2883,14 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         next.hasUnreadComments = next.unreadCommentsCount > 0;
       }
       allOrders[idx] = next;
-      renderResults();
+      if (
+        d.source === 'list-comments-modal'
+        || (activeModalEl && activeModalEl.getAttribute('data-order-comments-modal') === 'true')
+      ) {
+        updateOrderRowCommentButtonsInPlace(next);
+      } else {
+        renderResults();
+      }
     }
   };
   if (win && typeof win.addEventListener === 'function') {
@@ -2837,6 +3012,445 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       vatRecord: hasInlineDetails ? inlineSummary : null,
       client
     });
+  }
+
+  function updateOrderRowCommentButtonsInPlace(order) {
+    if (!order?.orderCode || !resultsSlot) return;
+    const commentState = resolveOrderCommentBadgeState(order);
+    const count = commentState.displayCount;
+    const containers = resultsSlot.querySelectorAll(`[data-order-code="${order.orderCode}"]`);
+    containers.forEach((container) => {
+      const buttons = container.querySelectorAll('button[data-action="open-order-comments"]');
+      buttons.forEach((btn) => {
+        if (btn.classList.contains('tt-ol-ktth-comment-btn')) {
+          btn.classList.toggle('is-has-new-comment', commentState.hasNewComment);
+          if (commentState.hasNewComment) {
+            btn.setAttribute('data-has-new-comment', 'true');
+            btn.setAttribute('data-unread-comments', String(commentState.unreadCount));
+          } else {
+            btn.removeAttribute('data-has-new-comment');
+            btn.removeAttribute('data-unread-comments');
+          }
+          let badge = btn.querySelector('.tt-ol-ktth-comment-count[data-comment-badge="true"]');
+          if (count > 0) {
+            if (!badge) {
+              badge = el(doc, 'span', 'tt-ol-ktth-comment-count', String(count));
+              badge.setAttribute('data-comment-badge', 'true');
+              btn.appendChild(badge);
+            } else {
+              badge.textContent = String(count);
+            }
+          } else if (badge && badge.parentNode) {
+            badge.parentNode.removeChild(badge);
+          }
+          return;
+        }
+
+        if (btn.classList.contains('tt-ol-comment-link')) {
+          btn.classList.toggle('is-has-new-comment', commentState.hasNewComment);
+          if (commentState.hasNewComment) {
+            btn.setAttribute('data-has-new-comment', 'true');
+            btn.setAttribute('data-unread-comments', String(commentState.unreadCount));
+          } else {
+            btn.removeAttribute('data-has-new-comment');
+            btn.removeAttribute('data-unread-comments');
+          }
+          let dot = btn.querySelector('.tt-ol-comment-dot');
+          if (commentState.hasNewComment && !dot) {
+            dot = el(doc, 'span', 'tt-ol-comment-dot');
+            const firstSpan = btn.querySelector('span');
+            if (firstSpan) btn.insertBefore(dot, firstSpan);
+            else btn.appendChild(dot);
+          } else if (!commentState.hasNewComment && dot && dot.parentNode) {
+            dot.parentNode.removeChild(dot);
+          }
+          let badge = btn.querySelector('.tt-ol-comment-count[data-comment-badge="true"]');
+          if (commentState.badgeText) {
+            if (!badge) {
+              badge = el(doc, 'span', 'tt-ol-comment-count', commentState.badgeText);
+              badge.setAttribute('data-comment-badge', 'true');
+              btn.appendChild(badge);
+            } else {
+              badge.textContent = commentState.badgeText;
+            }
+          } else if (badge && badge.parentNode) {
+            badge.parentNode.removeChild(badge);
+          }
+          return;
+        }
+
+        if (btn.classList.contains('tt-ol-pill-comment') && !btn.getAttribute('data-edit-req')) {
+          btn.classList.toggle('is-has-new-comment', commentState.hasNewComment);
+          if (commentState.hasNewComment) btn.setAttribute('data-has-new-comment', 'true');
+          else btn.removeAttribute('data-has-new-comment');
+          const spans = btn.querySelectorAll('span:not(.tt-ol-comment-dot)');
+          const labelSpan = spans.length ? spans[spans.length - 1] : null;
+          const nextLabel = count > 0 ? `Bình luận \u00b7 ${count}` : 'Bình luận';
+          if (labelSpan) labelSpan.textContent = nextLabel;
+          else btn.textContent = nextLabel;
+        }
+      });
+
+      if (
+        buttons.length === 0
+        && count > 0
+        && container.classList.contains('tt-ol-card')
+        && !container.classList.contains('is-ktth-t35')
+      ) {
+        const badgesRow = container.querySelector('.tt-ol-card-badges');
+        const pill = buildCommentOrEditPill(order, { desktop: false });
+        if (badgesRow && pill) badgesRow.appendChild(pill);
+      }
+    });
+  }
+
+  function dispatchOrderCommentsUiEvent(eventName, detail = {}) {
+    try {
+      if (win && typeof win.dispatchEvent === 'function' && typeof win.CustomEvent === 'function') {
+        win.dispatchEvent(new win.CustomEvent(eventName, { detail }));
+      }
+    } catch (_) {}
+  }
+
+  function openOrderCommentsModal(order, triggerEl = null) {
+    if (!order?.orderCode) return;
+    closeActionMenu();
+    closeQuickCodePopover();
+    closeExportMenu();
+    closeInlineModal();
+
+    const orderCode = String(order.orderCode).trim().toUpperCase();
+    const savedScrollTop = readScrollPos(scroller);
+    const savedTriggerEl = triggerEl || doc.activeElement || null;
+    state.scrollTop = savedScrollTop;
+
+    const isMobileViewport = () => Number(win?.innerWidth || 1366) < 768;
+    let modalClosed = false;
+    let comments = [];
+    let loading = true;
+    let loadError = '';
+    let sending = false;
+
+    const backdrop = el(doc, 'div', `tt-ol-cmt-backdrop${isMobileViewport() ? ' is-mobile-sheet' : ''}`);
+    backdrop.setAttribute('data-order-comments-modal', 'true');
+    backdrop.setAttribute('data-order-code', orderCode);
+    backdrop.setAttribute('data-modal-layout', isMobileViewport() ? 'mobile-sheet' : 'desktop-modal');
+
+    const dialog = el(doc, 'div', 'tt-ol-cmt-dialog');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-label', `Bình luận ${orderCode}`);
+    dialog.setAttribute('data-comments-dialog', 'true');
+
+    const dragPill = el(doc, 'div', 'tt-ol-cmt-drag-pill');
+    dragPill.setAttribute('data-comments-drag-pill', 'true');
+    dragPill.setAttribute('aria-hidden', 'true');
+    dialog.appendChild(dragPill);
+
+    // Minimalist Header: Title "Bình luận" + Order code ONLY + Close button ×
+    const head = el(doc, 'div', 'tt-ol-cmt-head');
+    const headInfo = el(doc, 'div', 'tt-ol-cmt-head-info');
+    headInfo.appendChild(el(doc, 'h2', 'tt-ol-cmt-title', 'Bình luận'));
+    const codeEl = el(doc, 'div', 'tt-ol-cmt-code', orderCode);
+    codeEl.setAttribute('data-comments-order-code', 'true');
+    headInfo.appendChild(codeEl);
+
+    const closeBtn = el(doc, 'button', 'tt-ol-cmt-close', '\u00d7');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', 'Đóng bình luận');
+    closeBtn.setAttribute('data-action', 'close-order-comments');
+    closeBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      closeInlineModal();
+    });
+    head.append(headInfo, closeBtn);
+    dialog.appendChild(head);
+
+    // Scrollable Feed
+    const feed = el(doc, 'div', 'tt-ol-cmt-feed');
+    feed.setAttribute('data-comments-feed', 'true');
+    dialog.appendChild(feed);
+
+    // Fixed Footer
+    const foot = el(doc, 'div', 'tt-ol-cmt-foot');
+    const sendErrEl = el(doc, 'div', 'tt-ol-cmt-send-err', '');
+    sendErrEl.setAttribute('role', 'alert');
+    sendErrEl.setAttribute('data-comments-send-error', 'true');
+    sendErrEl.hidden = true;
+
+    const composerRow = el(doc, 'div', 'tt-ol-cmt-composer');
+    const inputEl = doc.createElement('textarea');
+    inputEl.className = 'tt-ol-cmt-input';
+    inputEl.rows = 1;
+    inputEl.placeholder = 'Nhập bình luận...';
+    inputEl.setAttribute('aria-label', 'Nhập bình luận');
+    inputEl.setAttribute('data-field', 'order-comment-input');
+
+    const sendBtn = el(doc, 'button', 'tt-ol-cmt-send-btn', 'Gửi');
+    sendBtn.type = 'button';
+    sendBtn.setAttribute('data-action', 'send-order-comment');
+    composerRow.append(inputEl, sendBtn);
+
+    const footNote = el(doc, 'div', 'tt-ol-cmt-foot-note', 'Trao đổi nội bộ');
+    footNote.setAttribute('data-comments-foot-note', 'true');
+    foot.append(sendErrEl, composerRow, footNote);
+    dialog.appendChild(foot);
+
+    backdrop.appendChild(dialog);
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) closeInlineModal();
+    });
+
+    const handleModalResize = () => {
+      if (modalClosed || destroyed) return;
+      const mob = isMobileViewport();
+      backdrop.classList.toggle('is-mobile-sheet', mob);
+      backdrop.setAttribute('data-modal-layout', mob ? 'mobile-sheet' : 'desktop-modal');
+    };
+    if (win && typeof win.addEventListener === 'function') {
+      win.addEventListener('resize', handleModalResize, { passive: true });
+    }
+
+    const syncOrderCountLocal = (nextCount) => {
+      const idx = allOrders.findIndex((o) => o.orderCode === orderCode);
+      if (idx < 0) return;
+      const safeCount = Math.max(0, Number(nextCount) || 0);
+      const updatedOrder = {
+        ...allOrders[idx],
+        commentCount: safeCount,
+        commentsCount: safeCount,
+        unreadCommentsCount: 0,
+        hasUnreadComments: false
+      };
+      allOrders[idx] = updatedOrder;
+      updateOrderRowCommentButtonsInPlace(updatedOrder);
+    };
+
+    const scrollFeedToBottom = () => {
+      try {
+        feed.scrollTop = feed.scrollHeight;
+      } catch (_) {}
+    };
+
+    const renderFeed = () => {
+      if (modalClosed || destroyed) return;
+      feed.innerHTML = '';
+
+      if (loading) {
+        const st = el(doc, 'div', 'tt-ol-cmt-state', 'Đang tải bình luận...');
+        st.setAttribute('data-comments-state', 'loading');
+        feed.appendChild(st);
+        return;
+      }
+
+      if (loadError) {
+        const st = el(doc, 'div', 'tt-ol-cmt-state is-error');
+        st.setAttribute('data-comments-state', 'error');
+        st.appendChild(el(doc, 'div', '', loadError));
+        const retryBtn = el(doc, 'button', 'tt-ol-cmt-retry', 'Thử lại');
+        retryBtn.type = 'button';
+        retryBtn.addEventListener('click', () => loadComments());
+        st.appendChild(retryBtn);
+        feed.appendChild(st);
+        return;
+      }
+
+      if (!comments.length) {
+        const st = el(doc, 'div', 'tt-ol-cmt-state', 'Chưa có bình luận nào.');
+        st.setAttribute('data-comments-state', 'empty');
+        feed.appendChild(st);
+        return;
+      }
+
+      const ordered = sortOrderCommentsAsc(comments);
+      const nowMs = Date.now();
+      let lastDateLabel = '';
+
+      for (const cmt of ordered) {
+        const dateLabel = formatOrderCommentDateGroupLabel(cmt?.createdAt, nowMs);
+        if (dateLabel && dateLabel !== lastDateLabel) {
+          lastDateLabel = dateLabel;
+          const sep = el(doc, 'div', 'tt-ol-cmt-date-sep', dateLabel);
+          sep.setAttribute('data-comments-date-group', dateLabel);
+          feed.appendChild(sep);
+        }
+
+        const isSelf = isOrderCommentFromSelf(cmt, actor);
+        const msg = el(doc, 'div', `tt-ol-cmt-msg ${isSelf ? 'is-self' : 'is-other'}`);
+        msg.setAttribute('data-comment-item', 'true');
+        msg.setAttribute('data-comment-side', isSelf ? 'self' : 'other');
+        if (cmt?.commentId || cmt?.id) {
+          msg.setAttribute('data-comment-id', String(cmt.commentId || cmt.id));
+        }
+
+        const meta = el(doc, 'div', 'tt-ol-cmt-msg-meta');
+        const authorEl = el(doc, 'span', 'tt-ol-cmt-msg-author', formatOrderCommentAuthorLabel(cmt));
+        authorEl.setAttribute('data-comment-author', 'true');
+        const timeEl = el(doc, 'span', 'tt-ol-cmt-msg-time', formatOrderCommentTimeHHmm(cmt?.createdAt));
+        timeEl.setAttribute('data-comment-time', 'true');
+        meta.append(authorEl, timeEl);
+
+        const bodyText = String(cmt?.body ?? cmt?.content ?? cmt?.text ?? cmt?.message ?? '');
+        const bubble = el(doc, 'div', 'tt-ol-cmt-bubble', bodyText);
+        bubble.setAttribute('data-comment-body', 'true');
+
+        msg.append(meta, bubble);
+        feed.appendChild(msg);
+      }
+
+      scrollFeedToBottom();
+    };
+
+    const loadComments = async () => {
+      loading = true;
+      loadError = '';
+      renderFeed();
+      try {
+        let res = null;
+        if (typeof client?.listOrderComments === 'function') {
+          res = await client.listOrderComments(orderCode);
+        } else if (typeof client?.getOrderComments === 'function') {
+          res = await client.getOrderComments(orderCode);
+        } else if (typeof client?._request === 'function') {
+          res = await client._request('/api/ops-comments', {
+            method: 'POST',
+            body: { action: 'list', orderCode }
+          });
+        } else {
+          throw new Error('Chưa kết nối API tải bình luận.');
+        }
+        if (modalClosed || destroyed) return;
+        const rawList = Array.isArray(res)
+          ? res
+          : (Array.isArray(res?.comments)
+            ? res.comments
+            : (Array.isArray(res?.items) ? res.items : (Array.isArray(res?.data) ? res.data : [])));
+        comments = sortOrderCommentsAsc(rawList);
+        loading = false;
+        loadError = '';
+        renderFeed();
+        syncOrderCountLocal(comments.length);
+        if (typeof client?.markOpsNotificationsRead === 'function') {
+          client.markOpsNotificationsRead({ orderCode }).then(() => {
+            if (!destroyed) {
+              dispatchOrderCommentsUiEvent(OPS_UI_EVENTS.NOTIFICATIONS_SYNC, { orderCode });
+            }
+          }).catch(() => null);
+        }
+      } catch (err) {
+        if (modalClosed || destroyed) return;
+        loading = false;
+        loadError = err?.payload?.message || err?.message || 'Không thể tải bình luận.';
+        renderFeed();
+      }
+    };
+
+    const submitComment = async () => {
+      if (sending || modalClosed || destroyed) return;
+      const content = String(inputEl.value || '').trim();
+      if (!content) {
+        if (typeof inputEl.focus === 'function') inputEl.focus();
+        return;
+      }
+      sending = true;
+      sendBtn.disabled = true;
+      sendErrEl.hidden = true;
+      sendErrEl.textContent = '';
+
+      try {
+        let res = null;
+        if (typeof client?.addOrderComment === 'function') {
+          if (client.addOrderComment.length >= 2) {
+            res = await client.addOrderComment(orderCode, content);
+          } else {
+            res = await client.addOrderComment({ orderCode, body: content });
+          }
+        } else if (typeof client?._request === 'function') {
+          res = await client._request('/api/ops-comments', {
+            method: 'POST',
+            body: { action: 'add', orderCode, body: content }
+          });
+        } else {
+          throw new Error('Chưa kết nối API gửi bình luận.');
+        }
+        if (modalClosed || destroyed) return;
+
+        const created = (res?.comment && typeof res.comment === 'object')
+          ? res.comment
+          : {
+            commentId: String(res?.commentId || `local_${Date.now()}`),
+            orderCode,
+            body: content,
+            authorEmail: String(actor?.email || ''),
+            authorStaffId: String(actor?.staffId || ''),
+            authorName: String(actor?.name || actor?.displayName || actor?.email || 'Bạn'),
+            authorRole: String(actor?.staffRole || ''),
+            isSelf: true,
+            createdAt: String(res?.createdAt || new Date().toISOString())
+          };
+
+        const cid = String(created.commentId || created.id || '');
+        if (!cid || !comments.some((c) => String(c?.commentId || c?.id || '') === cid)) {
+          comments = sortOrderCommentsAsc([...comments, created]);
+        }
+        inputEl.value = '';
+        loading = false;
+        loadError = '';
+        renderFeed();
+        syncOrderCountLocal(comments.length);
+        dispatchOrderCommentsUiEvent(OPS_UI_EVENTS.COMMENTS_UPDATED, {
+          source: 'list-comments-modal',
+          orderCode,
+          commentId: cid,
+          commentCount: comments.length,
+          unreadCount: 0
+        });
+        dispatchOrderCommentsUiEvent(OPS_UI_EVENTS.NOTIFICATIONS_SYNC, { orderCode });
+      } catch (err) {
+        if (modalClosed || destroyed) return;
+        const msg = err?.payload?.message || err?.message || 'Không thể gửi bình luận.';
+        sendErrEl.textContent = msg;
+        sendErrEl.hidden = false;
+        ctx.onToast?.(msg, 'error');
+      } finally {
+        sending = false;
+        if (!modalClosed && !destroyed) {
+          sendBtn.disabled = false;
+        }
+      }
+    };
+
+    sendBtn.addEventListener('click', () => submitComment());
+    inputEl.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !ev.shiftKey) {
+        ev.preventDefault();
+        submitComment();
+      }
+    });
+
+    activeModalOnClose = () => {
+      modalClosed = true;
+      if (win && typeof win.removeEventListener === 'function') {
+        win.removeEventListener('resize', handleModalResize);
+      }
+      if (!destroyed) {
+        writeScrollPos(scroller, savedScrollTop);
+        if (savedTriggerEl && savedTriggerEl.isConnected && typeof savedTriggerEl.focus === 'function') {
+          try {
+            savedTriggerEl.focus({ preventScroll: true });
+          } catch (_) {
+            try { savedTriggerEl.focus(); } catch (__) {}
+          }
+        }
+        writeScrollPos(scroller, savedScrollTop);
+      }
+    };
+
+    const mountRoot = doc.getElementById('tt-ops-root') || hostEl;
+    mountRoot.appendChild(backdrop);
+    activeModalEl = backdrop;
+    lockBackgroundScroll(true);
+    loadComments();
   }
 
   async function handleToggleOrderLock(order) {
@@ -6621,7 +7235,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       }
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        openOrderDetail(order.orderCode, { openComments: true });
+        openOrderCommentsModal(order, btn);
       });
       return btn;
     }
@@ -6643,7 +7257,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       btn.appendChild(el(doc, 'span', '', count > 0 ? `Bình luận \u00b7 ${count}` : 'Bình luận'));
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        openOrderDetail(order.orderCode, { openComments: true });
+        openOrderCommentsModal(order, btn);
       });
       return btn;
     }
@@ -6657,7 +7271,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       btn.setAttribute('data-action', 'open-order-comments');
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        openOrderDetail(order.orderCode, { openComments: true });
+        openOrderCommentsModal(order, btn);
       });
       return btn;
     }
@@ -6669,7 +7283,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       btn.setAttribute('data-action', 'open-order-comments');
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        openOrderDetail(order.orderCode, { openComments: true });
+        openOrderCommentsModal(order, btn);
       });
       return btn;
     }
@@ -6688,7 +7302,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       btn.appendChild(el(doc, 'span', '', label));
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        openOrderDetail(order.orderCode, { openComments: true });
+        openOrderCommentsModal(order, btn);
       });
       return btn;
     }
@@ -6725,7 +7339,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     }
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      openOrderDetail(order.orderCode, { openComments: true });
+      openOrderCommentsModal(order, btn);
     });
     return btn;
   }
