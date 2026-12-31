@@ -1859,7 +1859,7 @@ function normalizeProposalStatus(raw) {
   const s = String(raw || '').trim().toLowerCase();
   if (s === 'draft') return 'draft';
   if (s === 'returned' || s === 'rejected') return 'returned';
-  if (s === 'approved_pending_transfer' || s === 'approved_waiting_payment' || s === 'approved') {
+  if (s === 'approved_pending_transfer' || s === 'approved_waiting_payment' || s === 'approved' || s === 'pending_transfer') {
     return 'approved_pending_transfer';
   }
   if (s === 'waiting_reconcile' || s === 'transferred_waiting_statement' || s === 'partial_paid') {
@@ -2039,8 +2039,8 @@ function normalizeProposalRecord(raw = {}) {
     kind,
     orderCode,
     supplierCode: String(p.supplierCode || '').trim().toUpperCase(),
-    supplierName: String(p.supplierName || p.supplierShortName || (kind === 'outside_order' ? 'Chi nội bộ' : 'Nhà cung cấp')).trim(),
-    supplierShortName: String(p.supplierShortName || p.supplierName || '').trim(),
+    supplierName: String(p.supplierName || p.supplierShortName || p.beneficiaryName || p.recipientName || (kind === 'outside_order' ? 'Chi nội bộ' : 'Nhà cung cấp')).trim(),
+    supplierShortName: String(p.supplierShortName || p.supplierName || p.beneficiaryName || p.recipientName || '').trim(),
     amountVnd,
     paidBeforeVnd,
     actualPaidVnd,

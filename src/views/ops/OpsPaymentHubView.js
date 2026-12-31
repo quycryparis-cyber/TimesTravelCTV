@@ -716,7 +716,7 @@ function normalizeVoucherRow(raw = {}, { stripForNv007 = false } = {}) {
     dncNo,
     orderCode,
     kind: String(base.disbursementKind || base.kind || (orderCode ? 'order' : 'outside_order')).trim().toLowerCase(),
-    supplierName: String(base.supplierName || base.partyName || base.receiverName || '—').trim(),
+    supplierName: String(base.supplierName || base.beneficiaryName || base.recipientName || base.partyName || base.receiverName || '—').trim(),
     content: String(base.content || base.reason || base.description || '—').trim(),
     fundAccountGroup: normalizeSourceKey(base.fundAccountGroup || base.sourceGroup || base.accountGroup || 'COMPANY_BANK'),
     amountVnd,
