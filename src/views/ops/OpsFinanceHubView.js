@@ -1329,17 +1329,23 @@ export function resolveZoneAndSubTab(rawSection, rawSubTab, actor = {}, rawParam
     && (rawParams.workflowTab || rawParams.codBucket || rawParams.legacyPaymentHub === true)
   );
 
-  // NV006 Tax Accountant: strictly VAT invoices only — Payment Hub, Đề nghị chi, Phân loại chi, Director Debt, Reserve Funds & P&L hidden
+  // NV006 Tax Accountant: strictly VAT overview (hub) or VAT invoices only —
+  // Payment Hub, Đề nghị chi, Phân loại chi, Director Debt, Reserve Funds & P&L strictly hidden
   if (accSubrole === 'accountant_tax') {
+    if (!sec || sec === 'hub' || sec === 'overview' || sec === 'dashboard' || sec === 'home' || sec === 'finance') {
+      return { zone: 'hub', subTab: '' };
+    }
     return { zone: 'reconcile', subTab: 'vat_invoices' };
   }
 
-  // NV007 / AGM Payment Accountant (v6.11.65 Item #12 + v6.11.68):
-  // Always lands straight on Thanh toán -> tab 'Chờ chuyển' (pending_transfer / E01) when entering Finance by default
-  // (!sec || sec === 'overview' || sec === 'hub' || sec === 'finance' || sec === 'payment'),
-  // while still permitting explicit navigation to Đề nghị chi, Công nợ Khách & NCC, or Đối soát.
+  // NV007 / AGM Payment Accountant (v6.11.70 AGM Overview + v6.11.68 Payment Hub):
+  // Explicit section='hub' renders the AGM Payment Overview (AGM-desktop/mobile);
+  // default empty/'overview'/'payment' preserves pending_transfer (E01) compatibility.
   if (accSubrole === 'accountant_payment') {
-    if (!sec || sec === 'overview' || sec === 'hub' || sec === 'home' || sec === 'finance') {
+    if (sec === 'hub' || sec === 'agm_overview' || sec === 'role_overview') {
+      return { zone: 'hub', subTab: '' };
+    }
+    if (!sec || sec === 'overview' || sec === 'home' || sec === 'finance') {
       return { zone: 'payment', subTab: 'pending_transfer' };
     }
     if (sec === 'disbursement' || sec === 'disbursement_proposals' || sec === 'de_nghi_chi' || sec === 'dnc') {
@@ -1424,6 +1430,64 @@ export function resolveZoneAndSubTab(rawSection, rawSubTab, actor = {}, rawParam
   }
   return { zone: 'hub', subTab: '' };
 }
+
+/**
+ * Pure extractor for Finance Overview (Founder & KTT) reading 100% directly from
+ * getUnifiedSummaryReport payload — ZERO custom revenue/cost/profit formulas!
+ */
+export function extractOverviewMetricsFromUnifiedReport(report, office = 'ALL') {
+  const safeOffice = String(office || 'ALL').trim().toUpperCase();
+  const colKey = ['VPPT', 'VPDN', 'VPHN', 'HQ'].includes(safeOffice) ? safeOffice : 'TOTAL';
+  const groups = Array.isArray(report?.groups) ? report.groups : [];
+  const hasData = report?.hasData !== false && groups.length > 0;
+  const byId = new Map(groups.map((g) => [g.id, g]));
+  const pickVal = (obj) => {
+    if (!hasData || !obj || typeof obj !== 'object') return null;
+    const raw = obj[colKey];
+    if (raw === null || raw === undefined) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : null;
+  };
+  const g1 = byId.get('GROUP_I_REVENUE');
+  const g2 = byId.get('GROUP_II_COSTS');
+  const g2Subs = Array.isArray(g2?.subRows) ? g2.subRows : [];
+  const g2Paid = g2Subs.find((s) => s.key === 'paid');
+  const g2Rem = g2Subs.find((s) => s.key === 'remaining_payable');
+  const g4 = byId.get('GROUP_IV_REMAINING_RECEIVABLE');
+  const g7 = byId.get('GROUP_VII_COMPANY_NET_PL');
+
+  return {
+    colKey,
+    hasData,
+    groupsById: byId,
+    thu: { groupId: 'GROUP_I_REVENUE', projected: pickVal(g1?.projected), actual: pickVal(g1?.actual) },
+    chiPhi: { groupId: 'GROUP_II_COSTS', projected: pickVal(g2?.projected), actual: pickVal(g2?.actual) },
+    daChi: { groupId: 'GROUP_II_COSTS', projected: pickVal(g2Paid?.projected), actual: pickVal(g2Paid?.actual) },
+    conPhaiThu: { groupId: 'GROUP_IV_REMAINING_RECEIVABLE', projected: pickVal(g4?.projected), actual: pickVal(g4?.actual) },
+    conPhaiChi: { groupId: 'GROUP_II_COSTS', projected: pickVal(g2Rem?.projected), actual: pickVal(g2Rem?.actual) },
+    laiLo: { groupId: 'GROUP_VII_COMPANY_NET_PL', projected: pickVal(g7?.projected), actual: pickVal(g7?.actual) }
+  };
+}
+
+function buildOverviewMonthOptions() {
+  const opts = [];
+  for (const yr of [2026, 2027]) {
+    for (let m = 1; m <= 12; m += 1) {
+      const mm = String(m).padStart(2, '0');
+      opts.push({ key: `${yr}-${mm}`, label: `Tháng ${mm}/${yr}` });
+    }
+  }
+  return opts;
+}
+
+const OVERVIEW_MONTH_OPTIONS = Object.freeze(buildOverviewMonthOptions());
+const OVERVIEW_OFFICE_OPTIONS = Object.freeze([
+  { key: 'ALL', label: 'Toàn công ty' },
+  { key: 'VPPT', label: 'VP Phú Thọ' },
+  { key: 'VPDN', label: 'VP Đà Nẵng' },
+  { key: 'VPHN', label: 'VP Hà Nội' },
+  { key: 'HQ', label: 'Trụ sở' }
+]);
 
 function normalizeHubSummary(res = {}) {
   const s = (res && typeof res === 'object') ? (res.summary || res.data || res) : {};
@@ -1707,6 +1771,129 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     data: null
   };
 
+  // v6.11.70 Overview state (100% shared getUnifiedSummaryReport for Founder/KTT; role-scoped for AGM/THUE)
+  const initOvPeriodKey = /^\d{4}-\d{2}$/.test(String(params?.periodKey || params?.ym || '').trim())
+    ? String(params.periodKey || params.ym).trim()
+    : '2026-12';
+  let overviewState = {
+    periodKey: initOvPeriodKey,
+    office: String(params?.office || params?.branch || 'ALL').trim().toUpperCase() || 'ALL',
+    loading: false,
+    reportData: null,
+    agmStats: {
+      loaded: false,
+      pendingTransfer: null,
+      uncSent: null,
+      waitingReconcile: null,
+      verifiedPaid: null
+    },
+    taxStats: {
+      loaded: false,
+      companyUnrequested: null,
+      pendingVat: null,
+      missingInvoiceNo: null,
+      issuedInMonth: null,
+      priorityItems: []
+    },
+    exportingTaxExcel: false
+  };
+
+  async function loadOverviewData() {
+    if (destroyed) return;
+    overviewState.loading = true;
+    try {
+      if (accountingSubrole === 'accountant_tax') {
+        // STRICT RBAC: Tax Accountant ONLY reads tax dashboard / VAT invoice data (ZERO NET/profit/payment/disbursement)
+        let res = null;
+        if (ctx.client && typeof ctx.client.getRoleDashboardV696 === 'function') {
+          res = await ctx.client.getRoleDashboardV696({
+            roleKey: 'accountant_tax',
+            period: 'this_month',
+            ym: overviewState.periodKey
+          }).catch(() => null);
+        }
+        if (destroyed) return;
+        if (res && typeof res === 'object') {
+          const kpi = res.kpiCards || {};
+          const rec = res.orderReconciliation || {};
+          const invOv = res.invoiceOverview || {};
+          const pickCount = (v) => (v !== null && v !== undefined && Number.isFinite(Number(v)) ? Math.max(0, Math.round(Number(v))) : null);
+          overviewState.taxStats = {
+            loaded: true,
+            companyUnrequested: pickCount(rec.companyBankUnrequestedCount ?? invOv.missingVatInfoOrders),
+            pendingVat: pickCount(kpi.openAllPeriodsCount ?? invOv.pendingVatRequests),
+            missingInvoiceNo: pickCount(invOv.pendingDocChecks ?? rec.companyBankUnissuedCount),
+            issuedInMonth: pickCount(invOv.issuedInvoices),
+            priorityItems: Array.isArray(res.priorityToday) ? res.priorityToday : []
+          };
+        }
+        return;
+      }
+
+      if (accountingSubrole === 'accountant_payment') {
+        // STRICT RBAC: AGM / Payment Accountant ONLY reads payment/disbursement workflow data (ZERO VAT/profit/approval)
+        const [payRes, dncRes] = await Promise.all([
+          ctx.client && typeof ctx.client.listPaymentHub === 'function'
+            ? ctx.client.listPaymentHub({ ym: overviewState.periodKey }).catch(() => null)
+            : Promise.resolve(null),
+          ctx.client && typeof ctx.client.listDisbursementProposals === 'function'
+            ? ctx.client.listDisbursementProposals({ ym: overviewState.periodKey }).catch(() => null)
+            : Promise.resolve(null)
+        ]);
+        if (destroyed) return;
+        if (payRes || dncRes) {
+          const pendingArr = Array.isArray(payRes?.pendingTransfer) ? payRes.pendingTransfer : null;
+          const waitingArr = Array.isArray(payRes?.transferredWaitingStatement) ? payRes.transferredWaitingStatement : null;
+          const recArr = Array.isArray(payRes?.reconciledOnStatement) ? payRes.reconciledOnStatement : null;
+          const propsArr = Array.isArray(dncRes?.proposals) ? dncRes.proposals : (Array.isArray(dncRes?.myProposals) ? dncRes.myProposals : []);
+          const approvedPc = propsArr.filter((p) => String(p?.status || '').toLowerCase() === 'approved_pending_transfer');
+          const uncSentCount = waitingArr !== null
+            ? waitingArr.length
+            : (approvedPc.length ? approvedPc.filter((p) => p.uncSent === true).length : null);
+          const pendingCount = pendingArr !== null
+            ? pendingArr.length
+            : (dncRes ? approvedPc.length : null);
+          const waitRecCount = waitingArr !== null
+            ? waitingArr.length
+            : (payRes ? 0 : null);
+          const verifiedCount = recArr !== null
+            ? recArr.length
+            : null;
+          overviewState.agmStats = {
+            loaded: true,
+            pendingTransfer: pendingCount,
+            uncSent: uncSentCount,
+            waitingReconcile: waitRecCount,
+            verifiedPaid: verifiedCount
+          };
+        }
+        return;
+      }
+
+      // Founder & KTT (accountant_general): 100% shared data from getUnifiedSummaryReport — ZERO custom formulas!
+      const q = {
+        periodType: 'month',
+        periodKey: overviewState.periodKey,
+        office: overviewState.office,
+        mode: 'compare'
+      };
+      let res = null;
+      if (ctx.client && typeof ctx.client.getUnifiedSummaryReport === 'function') {
+        res = await ctx.client.getUnifiedSummaryReport(q).catch(() => null);
+      } else if (ctx.client && typeof ctx.client._request === 'function') {
+        res = await ctx.client._request('/api/ops-reports', {
+          method: 'POST',
+          body: { action: 'unified_summary_report', ...q }
+        }).catch(() => null);
+      }
+      if (destroyed) return;
+      overviewState.reportData = (res && Array.isArray(res.groups) && res.groups.length > 0) ? res : null;
+    } finally {
+      overviewState.loading = false;
+      if (!destroyed && activeZone === 'hub') renderHub();
+    }
+  }
+
   host.innerHTML = '';
   const root = el(doc, 'div', 'ops-fin-hub-page');
   root.setAttribute('data-ops-finance-hub', 'v6836');
@@ -1738,14 +1925,14 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
     try {
       const [sumRes, qrPtsRes] = await Promise.all([
-        ctx.client && typeof ctx.client.getFinanceHubSummary === 'function'
+        (accountingSubrole !== 'accountant_tax' && ctx.client && typeof ctx.client.getFinanceHubSummary === 'function')
           ? ctx.client.getFinanceHubSummary({})
           : Promise.resolve({}),
-        ctx.client && typeof ctx.client.getQrStaffPointsSummary === 'function'
+        (accountingSubrole !== 'accountant_tax' && ctx.client && typeof ctx.client.getQrStaffPointsSummary === 'function')
           ? ctx.client.getQrStaffPointsSummary({}).catch(() => null)
-          : (ctx.client && typeof ctx.client.listQrStaffPoints === 'function'
+          : ((accountingSubrole !== 'accountant_tax' && ctx.client && typeof ctx.client.listQrStaffPoints === 'function')
               ? ctx.client.listQrStaffPoints({}).catch(() => null)
-              : (ctx.client && typeof ctx.client._request === 'function'
+              : ((accountingSubrole !== 'accountant_tax' && ctx.client && typeof ctx.client._request === 'function')
                   ? ctx.client._request('/api/ops-vouchers', { method: 'POST', body: { action: 'qr_staff_points_summary' } }).catch(() => null)
                   : Promise.resolve(null)))
       ]);
@@ -1820,6 +2007,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       runChildCleanup();
       renderHub();
       loadSummary();
+      loadOverviewData();
     } else {
       mountSubSection(activeZone, activeSubTab, activeSubParams);
     }
@@ -4556,16 +4744,23 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     paint();
   }
 
-  function getAuthorizedMobileFinanceModules() {
+  function getAuthorizedMobileFinanceModules(currentId = '') {
+    if (accountingSubrole === 'accountant_tax') {
+      if (currentId === 'hub') {
+        return [
+          { id: 'hub', label: 'Dashboard', params: {} },
+          { id: 'orders_nav', label: 'Danh sách đơn', navRoute: 'orders', params: { tab: 'all' } },
+          { id: 'reconcile', label: 'Hóa đơn VAT', params: { subTab: 'vat_invoices' } }
+        ];
+      }
+      return [{ id: 'reconcile', label: 'Đối soát', params: { subTab: 'vat_invoices' } }];
+    }
     const visibleZones = FINANCE_HUB_4_ZONES.filter((z) => {
-      if (accountingSubrole === 'accountant_tax') return z.id === 'reconcile';
       if (accountingSubrole === 'accountant_payment') return z.id === 'reconcile' || z.id === 'debts';
       return true;
     });
     const list = [];
-    if (accountingSubrole !== 'accountant_payment' && accountingSubrole !== 'accountant_tax') {
-      list.push({ id: 'hub', label: 'Tổng quan', params: {} });
-    }
+    list.push({ id: 'hub', label: accountingSubrole === 'accountant_payment' ? 'Tổng quan' : 'Tổng quan', params: {} });
     if (allowPaymentHub) {
       list.push({ id: 'payment', label: 'Thanh toán', params: { workflowTab: 'pending_transfer' } });
     }
@@ -4583,7 +4778,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
   function openFinanceMobileMenuSheet(currentId) {
     closeModal();
-    const modules = getAuthorizedMobileFinanceModules();
+    const modules = getAuthorizedMobileFinanceModules(currentId);
     const backdrop = el(doc, 'div', 'ops-fin-mobile-sheet-backdrop');
     backdrop.setAttribute('data-finance-mobile-menu-modal', 'true');
     activeModalBackdrop = backdrop;
@@ -4596,7 +4791,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     sheet.appendChild(el(doc, 'div', 'ops-fin-mobile-sheet-handle'));
 
     const head = el(doc, 'div', 'ops-fin-mobile-sheet-head');
-    head.appendChild(el(doc, 'h3', 'ops-fin-mobile-sheet-title', 'Tài chính'));
+    head.appendChild(el(doc, 'h3', 'ops-fin-mobile-sheet-title', accountingSubrole === 'accountant_tax' ? 'Kế toán thuế' : 'Tài chính'));
     const closeBtn = el(doc, 'button', 'ops-fin-mobile-sheet-close', '\u00d7');
     closeBtn.type = 'button';
     closeBtn.setAttribute('aria-label', 'Đóng menu Tài chính');
@@ -4621,6 +4816,11 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       card.append(txtWrap, el(doc, 'span', 'ops-fin-mobile-sheet-card-chev', '\u203A'));
       card.addEventListener('click', () => {
         closeModal();
+        if (mod.navRoute) {
+          const navFn = typeof ctx.onNavigate === 'function' ? ctx.onNavigate : ctx.navigate;
+          if (typeof navFn === 'function') navFn(mod.navRoute, mod.params || {});
+          return;
+        }
         if (mod.id !== currentId) {
           openSection(mod.id, mod.params || {});
         }
@@ -4639,7 +4839,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   function buildMobileFinanceShellRow(currentId, currentLabel, extraCls = '') {
     const row = el(doc, 'div', `ops-fin-mobile-shell-row${extraCls ? ` ${extraCls}` : ''}`);
     row.setAttribute('data-finance-mobile-bar', 'true');
-    if (accountingSubrole !== 'accountant_payment' && accountingSubrole !== 'accountant_tax') {
+    if (currentId !== 'hub' && accountingSubrole !== 'accountant_tax') {
       const backPill = el(doc, 'button', 'ops-fin-mobile-back-pill', '\u2039 Tổng quan');
       backPill.type = 'button';
       backPill.setAttribute('data-action', 'back-to-finance-hub-mobile');
@@ -4714,7 +4914,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     unifiedBar.setAttribute('data-finance-zone-nav', 'true');
 
     const barLeft = el(doc, 'div', 'ops-fin-unified-left');
-    if (accountingSubrole !== 'accountant_payment' && accountingSubrole !== 'accountant_tax') {
+    if (accountingSubrole !== 'accountant_tax') {
       const backBtn = el(doc, 'button', 'ops-fin-unified-back');
       backBtn.type = 'button';
       backBtn.setAttribute('data-action', 'back-to-finance-hub');
@@ -4898,163 +5098,666 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     }
   }
 
+  function callHostNavigate(route, navParams = {}) {
+    const fn = typeof ctx.onNavigate === 'function' ? ctx.onNavigate : ctx.navigate;
+    if (typeof fn === 'function') fn(route, navParams);
+  }
+
+  async function handleOverviewTaxExportExcel() {
+    if (overviewState.exportingTaxExcel) return;
+    if (!ctx.client || typeof ctx.client.exportTaxReport4Tabs !== 'function') {
+      toast('Chưa sẵn sàng kết nối API Báo cáo thuế 4 tab.', 'warn');
+      return;
+    }
+    overviewState.exportingTaxExcel = true;
+    renderHub();
+    try {
+      const ym = overviewState.periodKey || '2026-12';
+      const [yy, mm] = ym.split('-').map(Number);
+      const lastDay = (yy && mm) ? new Date(Date.UTC(yy, mm, 0)).getUTCDate() : 31;
+      const res = await ctx.client.exportTaxReport4Tabs({
+        period: 'this_month',
+        ym,
+        dateFrom: `${ym}-01`,
+        dateTo: `${ym}-${String(lastDay).padStart(2, '0')}`,
+        branch: ''
+      });
+      if (destroyed) return;
+      const tabs = res?.tabs && typeof res.tabs === 'object' ? res.tabs : {};
+      const orderStatusRows = Array.isArray(tabs.orderStatusRows) ? tabs.orderStatusRows : (Array.isArray(res?.orderStatusRows) ? res.orderStatusRows : []);
+      const inputInvoiceRows = Array.isArray(tabs.inputInvoiceRows) ? tabs.inputInvoiceRows : (Array.isArray(res?.inputInvoiceRows) ? res.inputInvoiceRows : []);
+      const outputInvoiceRows = Array.isArray(tabs.outputInvoiceRows) ? tabs.outputInvoiceRows : (Array.isArray(res?.outputInvoiceRows) ? res.outputInvoiceRows : []);
+      const periodLabel = String(res?.periodLabel || ym).trim();
+      const fileName = String(res?.fileName || `BaoCaoThue_TimesTravel_${periodLabel.replace(/[^0-9A-Za-z_-]+/g, '_') || 'ky'}.xlsx`).trim();
+      if (typeof OpsXlsxBuilderMod.buildTaxReport4TabsXlsx === 'function') {
+        const bytes = OpsXlsxBuilderMod.buildTaxReport4TabsXlsx({
+          periodLabel,
+          orderStatusRows,
+          inputInvoiceRows,
+          outputInvoiceRows
+        });
+        triggerXlsxDownload(bytes, fileName);
+      }
+      toast(`Đã xuất Báo cáo thuế 4 tab (${orderStatusRows.length} đơn · ${outputInvoiceRows.length} HĐ đầu ra · ${inputInvoiceRows.length} HĐ đầu vào).`, 'success');
+    } catch (err) {
+      if (!destroyed) toast(err?.message || 'Không thể xuất Báo cáo thuế 4 tab.', 'error');
+    } finally {
+      overviewState.exportingTaxExcel = false;
+      if (!destroyed && activeZone === 'hub') renderHub();
+    }
+  }
+
   function renderHub() {
     if (destroyed) return;
     ensureReserveFundM02Styles(doc);
     root.innerHTML = '';
 
-    // Unified Mobile Finance Shell row also available on Overview (< 1024px)
-    root.appendChild(buildMobileFinanceShellRow('hub', 'Tổng quan', 'ops-fin-mobile-hub-bar'));
+    const isLiveEnv = activeEnv === 'live';
+    const envLabel = isLiveEnv ? 'LIVE' : 'PILOT';
+    const ovRole = accountingSubrole === 'accountant_tax'
+      ? 'accountant_tax'
+      : (accountingSubrole === 'accountant_payment'
+        ? 'accountant_payment'
+        : (accountingSubrole === 'accountant_general' ? 'accountant_general' : 'founder'));
 
-    // 1. Top Header
-    const head = el(doc, 'div', 'ops-fin-m1-head');
-    const headLeft = el(doc, 'div', 'ops-fin-m1-head-left');
-    headLeft.append(
-      el(doc, 'h1', 'ops-fin-m1-title', 'Tài chính'),
-      el(doc, 'p', 'ops-fin-m1-sub', 'Quản lý đối soát, công nợ, lương hoa hồng và báo cáo theo quyền tài khoản')
-    );
+    root.setAttribute('data-finance-overview-role', ovRole);
+    root.setAttribute('data-finance-overview-version', 'v61170');
 
-    const headRight = el(doc, 'div', 'ops-fin-m1-head-actions');
-    if (canCreateOutsideVoucher) {
-      const quickPtBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', '+ Lập phiếu thu');
-      quickPtBtn.type = 'button';
-      quickPtBtn.setAttribute('data-action', 'open-outside-voucher-pt');
-      quickPtBtn.setAttribute('data-outside-voucher-btn', 'PT');
-      quickPtBtn.addEventListener('click', () => {
-        openOutsideVoucherModal({
-          voucherType: 'PT',
-          client: ctx.client,
-          actor,
-          doc,
-          hostEl: rootModalHost,
-          toast,
-          dataEnv: activeEnv,
-          onSaved: () => { loadSummary(); }
-        });
+    const wrap = el(doc, 'div', 'ops-ov-wrap');
+    wrap.setAttribute('data-finance-overview-container', ovRole);
+
+    // Helper: Build Month <select> (data-overview-month)
+    const buildMonthSelect = () => {
+      const sel = doc.createElement('select');
+      sel.className = 'ops-ov-select';
+      sel.setAttribute('data-overview-month', 'true');
+      sel.setAttribute('aria-label', 'Chọn tháng thống kê');
+      for (const opt of OVERVIEW_MONTH_OPTIONS) {
+        const o = doc.createElement('option');
+        o.value = opt.key;
+        o.textContent = opt.label;
+        if (overviewState.periodKey === opt.key) o.selected = true;
+        sel.appendChild(o);
+      }
+      sel.value = overviewState.periodKey;
+      sel.addEventListener('change', () => {
+        overviewState.periodKey = sel.value;
+        unifiedReportState.periodType = 'month';
+        unifiedReportState.periodKey = sel.value;
+        loadOverviewData();
       });
+      return sel;
+    };
 
-      const quickPcBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', '+ Lập phiếu chi');
-      quickPcBtn.type = 'button';
-      quickPcBtn.setAttribute('data-action', 'open-outside-voucher-pc');
-      quickPcBtn.setAttribute('data-outside-voucher-btn', 'PC');
-      quickPcBtn.addEventListener('click', () => {
-        openOutsideVoucherModal({
-          voucherType: 'PC',
-          client: ctx.client,
-          actor,
-          doc,
-          hostEl: rootModalHost,
-          toast,
-          dataEnv: activeEnv,
-          onSaved: () => { loadSummary(); }
-        });
+    // Helper: Build Office <select> (data-overview-office, Desktop only)
+    const buildOfficeSelect = () => {
+      const sel = doc.createElement('select');
+      sel.className = 'ops-ov-select ops-ov-desktop-only-ctrl';
+      sel.setAttribute('data-overview-office', 'true');
+      sel.setAttribute('aria-label', 'Chọn phạm vi đơn vị');
+      for (const opt of OVERVIEW_OFFICE_OPTIONS) {
+        const o = doc.createElement('option');
+        o.value = opt.key;
+        o.textContent = opt.label;
+        if (overviewState.office === opt.key) o.selected = true;
+        sel.appendChild(o);
+      }
+      sel.value = overviewState.office;
+      sel.addEventListener('change', () => {
+        overviewState.office = sel.value;
+        unifiedReportState.office = sel.value;
+        loadOverviewData();
       });
-      headRight.append(quickPtBtn, quickPcBtn);
-    }
-    if (allowPaymentHub) {
-      const paymentShortcutBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Thanh toán');
-      paymentShortcutBtn.type = 'button';
-      paymentShortcutBtn.setAttribute('data-finance-payment-tab', 'true');
-      paymentShortcutBtn.setAttribute('data-finance-tab', 'payment');
-      paymentShortcutBtn.addEventListener('click', () => openSection('payment', {}));
-      headRight.appendChild(paymentShortcutBtn);
-    }
-    if (allowDisbursement) {
-      const disbShortcutBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Đề nghị chi');
-      disbShortcutBtn.type = 'button';
-      disbShortcutBtn.setAttribute('data-finance-disbursement-tab', 'true');
-      disbShortcutBtn.setAttribute('data-finance-tab', 'disbursement');
-      disbShortcutBtn.addEventListener('click', () => openSection('disbursement', {}));
-      headRight.appendChild(disbShortcutBtn);
-    }
-    if (allowClassify) {
-      const cfShortcutBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Phân loại chi');
-      cfShortcutBtn.type = 'button';
-      cfShortcutBtn.setAttribute('data-finance-classify-tab', 'true');
-      cfShortcutBtn.setAttribute('data-finance-tab', 'cashflow_classify');
-      cfShortcutBtn.addEventListener('click', () => openSection('cashflow_classify', {}));
-      headRight.appendChild(cfShortcutBtn);
-    }
-    if (canSeedPilot) {
-      const seedBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm ops-fin-seed-btn');
-      seedBtn.type = 'button';
-      seedBtn.disabled = seeding;
-      seedBtn.setAttribute('data-action', 'seed-pilot-the14');
-      seedBtn.append(
-        createHubIconSvg(doc, 'seed'),
-        el(doc, 'span', '', seeding ? 'Đang nạp 14 kịch bản...' : 'Nạp dữ liệu mẫu Thẻ 14 (14 kịch bản)')
+      return sel;
+    };
+
+    // Helper: Dark VIỆC CỦA TÔI pill + expandable task breakdown
+    const buildTasksPill = ({ countText, taskItems = [] }) => {
+      const tasksWrap = el(doc, 'div', 'ops-ov-tasks-wrap');
+      const hero = el(doc, 'section', 'ops-ov-tasks-pill');
+      hero.setAttribute('data-finance-hero', 'my-tasks');
+
+      const topBar = el(doc, 'div', 'ops-ov-tasks-bar');
+      const txtWrap = el(doc, 'div', 'ops-ov-tasks-text');
+      txtWrap.append(
+        el(doc, 'span', 'ops-ov-tasks-kicker', 'VIỆC CỦA TÔI'),
+        el(doc, 'span', 'ops-ov-tasks-title', countText)
       );
-      seedBtn.addEventListener('click', () => handleSeedPilotThe14());
-      headRight.appendChild(seedBtn);
-    }
 
-    const refreshBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm');
-    refreshBtn.type = 'button';
-    refreshBtn.disabled = loadingSummary;
-    refreshBtn.setAttribute('aria-label', 'Làm mới tổng quan Tài chính');
-    refreshBtn.append(createHubIconSvg(doc, 'refresh'), el(doc, 'span', '', 'Làm mới'));
-    refreshBtn.addEventListener('click', () => loadSummary());
-    headRight.appendChild(refreshBtn);
-
-    head.append(headLeft, headRight);
-    root.appendChild(head);
-
-    if (!canMutate) {
-      const roBadge = el(doc, 'div', 'ops-fin-readonly-strip');
-      roBadge.setAttribute('data-readonly-finance', 'true');
-      roBadge.append(
-        createHubIconSvg(doc, 'lock'),
-        el(
-          doc,
-          'span',
-          '',
-          isPersonaReadOnly
-            ? 'Chế độ Chỉ xem — Đang xem thử vai Persona (chỉ Kế toán thực được lập/điều chỉnh phiếu)'
-            : 'Chế độ Chỉ xem (chỉ Kế toán được lập/điều chỉnh phiếu)'
-        )
-      );
-      root.appendChild(roBadge);
-    }
-
-    // 2. Dark Navy Hero Card: VIỆC CỦA TÔI
-    const hero = el(doc, 'section', 'ops-fin-m1-hero');
-    hero.setAttribute('data-finance-hero', 'my-tasks');
-
-    const heroTop = el(doc, 'div', 'ops-fin-m1-hero-row');
-    const heroLeft = el(doc, 'div', 'ops-fin-m1-hero-left');
-    heroLeft.append(
-      el(doc, 'div', 'ops-fin-m1-hero-kicker', 'VIỆC CỦA TÔI'),
-      el(
+      const ctaBtn = el(
         doc,
-        'div',
-        'ops-fin-m1-hero-count',
-        loadingSummary ? 'Đang tổng hợp...' : `${summary.totalPendingTasks} việc cần xử lý`
-      )
-    );
+        'button',
+        'ops-ov-tasks-cta',
+        tasksExpanded ? 'Thu gọn \u2039' : 'Mở danh sách \u203a'
+      );
+      ctaBtn.type = 'button';
+      ctaBtn.setAttribute('data-action', 'toggle-my-tasks');
+      ctaBtn.addEventListener('click', () => {
+        tasksExpanded = !tasksExpanded;
+        renderHub();
+      });
+      topBar.append(txtWrap, ctaBtn);
+      hero.appendChild(topBar);
 
-    const openTasksBtn = el(doc, 'button', 'ops-fin-m1-hero-cta', tasksExpanded ? 'Thu gọn danh sách' : 'Mở danh sách');
-    openTasksBtn.type = 'button';
-    openTasksBtn.setAttribute('data-action', 'toggle-my-tasks');
-    openTasksBtn.addEventListener('click', () => {
-      tasksExpanded = !tasksExpanded;
-      renderHub();
-    });
+      if (tasksExpanded && taskItems.length > 0) {
+        const list = el(doc, 'div', 'ops-ov-tasks-list');
+        for (const item of taskItems) {
+          const row = el(doc, 'button', 'ops-fin-m1-task-row');
+          row.type = 'button';
+          row.setAttribute('data-hub-task', item.key);
+          const leftTxt = el(doc, 'span', 'ops-fin-m1-task-lbl', item.label);
+          const rightWrap = el(doc, 'span', 'ops-fin-m1-task-right');
+          if (item.meta) {
+            rightWrap.appendChild(el(doc, 'span', 'ops-fin-m1-task-meta', item.meta));
+          }
+          if (item.count !== null && item.count !== undefined) {
+            const pill = el(
+              doc,
+              'span',
+              `ops-fin-m1-task-badge${item.count > 0 ? ' is-active' : ''}`,
+              String(item.count)
+            );
+            rightWrap.appendChild(pill);
+          }
+          rightWrap.appendChild(createHubIconSvg(doc, 'chevron'));
+          row.append(leftTxt, rightWrap);
+          row.addEventListener('click', item.onClick);
+          list.appendChild(row);
+        }
+        hero.appendChild(list);
+      }
 
-    heroTop.append(heroLeft, openTasksBtn);
-    hero.appendChild(heroTop);
+      tasksWrap.appendChild(hero);
+      return tasksWrap;
+    };
 
-    const taskBreakdown = [
+    const fmtOverviewVnd = (val) => {
+      if (val === null || val === undefined || !Number.isFinite(Number(val))) return '\u2014';
+      return formatReserveCommaVnd(val);
+    };
+
+    const fmtOverviewCount = (val) => {
+      if (val === null || val === undefined || !Number.isFinite(Number(val))) return '\u2014';
+      return formatReserveCommaNumber(val);
+    };
+
+    const openUnifiedFromOverview = (groupId = '') => {
+      const report = overviewState.reportData;
+      if (groupId && report && Array.isArray(report.groups)) {
+        const grp = report.groups.find((g) => g.id === groupId);
+        const drillItems = Array.isArray(report.drilldownByGroup?.[groupId]) ? report.drilldownByGroup[groupId] : [];
+        if (grp && drillItems.length > 0 && groupId !== 'GROUP_VII_COMPANY_NET_PL') {
+          openUnifiedGroupDrilldownModal(report, grp);
+          return;
+        }
+      }
+      unifiedReportState.periodType = 'month';
+      unifiedReportState.periodKey = overviewState.periodKey;
+      unifiedReportState.office = overviewState.office;
+      unifiedReportState.mode = 'compare';
+      openSection('reports', {
+        subTab: 'unified_summary',
+        periodType: 'month',
+        periodKey: overviewState.periodKey,
+        office: overviewState.office,
+        mode: 'compare',
+        ...(groupId ? { focusGroupId: groupId } : {})
+      });
+    };
+
+    // =========================================================================
+    // ROLE A: KẾ TOÁN THUẾ (accountant_tax — THUE-desktop.png & THUE-mobile.png)
+    // ZERO NET / profit / payment / disbursement / commission / director debt!
+    // =========================================================================
+    if (ovRole === 'accountant_tax') {
+      wrap.setAttribute('data-tax-overview-v70', 'true');
+      wrap.appendChild(buildMobileFinanceShellRow('hub', 'Dashboard', 'ops-fin-mobile-hub-bar'));
+
+      const deskBar = el(doc, 'div', 'ops-ov-role-topbar');
+      deskBar.setAttribute('data-finance-topbar', 'role-overview');
+      deskBar.append(
+        el(doc, 'span', 'ops-ov-role-topbar-title', 'Dashboard'),
+        el(doc, 'span', `ops-ov-env-pill${isLiveEnv ? '' : ' is-pilot'}`, envLabel)
+      );
+      wrap.appendChild(deskBar);
+
+      const ts = overviewState.taxStats;
+      const taxPendingCnt = ts.pendingVat !== null ? ts.pendingVat : null;
+
+      // Row 1: 3 action buttons + dark VIỆC CỦA TÔI pill
+      const row1 = el(doc, 'div', 'ops-ov-row1');
+      const acts = el(doc, 'div', 'ops-ov-actions is-3');
+
+      const btnOrders = el(doc, 'button', 'ops-ov-btn is-primary', 'Danh sách đơn');
+      btnOrders.type = 'button';
+      btnOrders.setAttribute('data-action', 'tax-open-orders');
+      btnOrders.addEventListener('click', () => callHostNavigate('orders', { tab: 'all' }));
+
+      const btnVat = el(doc, 'button', 'ops-ov-btn', 'Hóa đơn VAT');
+      btnVat.type = 'button';
+      btnVat.setAttribute('data-action', 'tax-open-vat');
+      btnVat.addEventListener('click', () => openSection('invoices', { initialSubTab: 'requests' }));
+
+      const btnExcel = el(doc, 'button', 'ops-ov-btn', overviewState.exportingTaxExcel ? 'Đang xuất...' : 'Xuất Excel');
+      btnExcel.type = 'button';
+      btnExcel.disabled = overviewState.exportingTaxExcel;
+      btnExcel.setAttribute('data-action', 'tax-export-excel');
+      btnExcel.addEventListener('click', () => handleOverviewTaxExportExcel());
+
+      acts.append(btnOrders, btnVat, btnExcel);
+
+      const taxTasks = [
+        {
+          key: 'tax_company_unreq',
+          label: 'Đơn công ty chưa yêu cầu VAT',
+          count: ts.companyUnrequested,
+          onClick: () => callHostNavigate('orders', { hasVatRequest: 'no', vatFilter: 'not_requested', paymentSources: ['company'] })
+        },
+        {
+          key: 'tax_pending_vat',
+          label: 'Yêu cầu VAT chờ tiếp nhận / xử lý',
+          count: ts.pendingVat,
+          onClick: () => openSection('invoices', { initialSubTab: 'requests', initialBucket: 'all_open' })
+        },
+        {
+          key: 'tax_missing_no',
+          label: 'Hóa đơn chưa nhập số',
+          count: ts.missingInvoiceNo,
+          onClick: () => openSection('invoices', { initialSubTab: 'issued', missingInvoiceNo: true })
+        }
+      ];
+      row1.append(
+        acts,
+        buildTasksPill({
+          countText: taxPendingCnt !== null && taxPendingCnt > 0 ? `${taxPendingCnt} việc cần xử lý` : 'Việc cần xử lý',
+          taskItems: taxTasks
+        })
+      );
+      wrap.appendChild(row1);
+
+      // Row 2: KẾ TOÁN THUẾ (4 cards)
+      wrap.appendChild(el(doc, 'div', 'ops-ov-sec-kicker', 'KẾ TOÁN THUẾ'));
+      const taxGrid = el(doc, 'div', 'ops-ov-zones-grid');
+      taxGrid.setAttribute('data-tax-overview-cards', '4');
+
+      const taxCards = [
+        {
+          key: 'unrequested',
+          icon: '=',
+          title: 'Chưa yêu cầu',
+          sub: 'Đơn cần rà VAT',
+          onClick: () => callHostNavigate('orders', { hasVatRequest: 'no', vatFilter: 'not_requested' })
+        },
+        {
+          key: 'unaccepted',
+          icon: '+',
+          title: 'Chờ tiếp nhận',
+          sub: 'Yêu cầu mới',
+          onClick: () => openSection('invoices', { initialSubTab: 'requests', initialBucket: 'unaccepted' })
+        },
+        {
+          key: 'returned',
+          icon: '%',
+          title: 'Chờ bổ sung',
+          sub: 'Sales cần bổ sung',
+          onClick: () => openSection('invoices', { initialSubTab: 'requests', initialBucket: 'returned' })
+        },
+        {
+          key: 'issued',
+          icon: '\u203a',
+          title: 'Đã xuất VAT',
+          sub: 'Tra cứu số hóa đơn',
+          onClick: () => openSection('invoices', { initialSubTab: 'issued' })
+        }
+      ];
+      for (const c of taxCards) {
+        const cardWrap = el(doc, 'div', 'ops-ov-zone-wrap');
+        const btn = el(doc, 'button', 'ops-ov-zone-card');
+        btn.type = 'button';
+        btn.setAttribute('data-tax-card', c.key);
+        const top = el(doc, 'div', 'ops-ov-zone-top');
+        const left = el(doc, 'div', 'ops-ov-zone-head-left');
+        left.append(
+          el(doc, 'span', 'ops-ov-zone-icon', c.icon),
+          el(doc, 'span', 'ops-ov-zone-title', c.title)
+        );
+        top.append(left, el(doc, 'span', 'ops-ov-zone-chev', '\u203a'));
+        const body = el(doc, 'div', 'ops-ov-zone-body');
+        body.appendChild(el(doc, 'span', 'ops-ov-zone-sub', c.sub));
+        btn.append(top, body);
+        btn.addEventListener('click', c.onClick);
+        cardWrap.appendChild(btn);
+        taxGrid.appendChild(cardWrap);
+      }
+      wrap.appendChild(taxGrid);
+
+      // Row 3: TÌNH HÌNH HÓA ĐƠN VAT (Tháng 12/2026 | Theo kỳ)
+      const vatSec = el(doc, 'section', 'ops-ov-report-sec');
+      vatSec.setAttribute('data-overview-vat-section', 'true');
+      const vatHead = el(doc, 'div', 'ops-ov-report-head');
+      vatHead.appendChild(el(doc, 'h2', 'ops-ov-report-heading', 'TÌNH HÌNH HÓA ĐƠN VAT'));
+      const vatCtrls = el(doc, 'div', 'ops-ov-report-controls');
+      vatCtrls.append(buildMonthSelect(), el(doc, 'span', 'ops-ov-scope-pill', 'Theo kỳ'));
+      vatHead.appendChild(vatCtrls);
+      vatSec.appendChild(vatHead);
+      vatSec.appendChild(el(doc, 'div', 'ops-ov-mobile-scope-caption', 'Theo kỳ'));
+
+      const taxMetricRows = [
+        {
+          key: 'company_unrequested',
+          label: 'Đơn công ty cần rà',
+          val: fmtOverviewCount(ts.companyUnrequested),
+          onClick: () => callHostNavigate('orders', { hasVatRequest: 'no', vatFilter: 'not_requested', paymentSources: ['company'] })
+        },
+        {
+          key: 'pending_vat',
+          label: 'Yêu cầu VAT chưa xử lý',
+          val: fmtOverviewCount(ts.pendingVat),
+          onClick: () => openSection('invoices', { initialSubTab: 'requests', initialBucket: 'all_open' })
+        },
+        {
+          key: 'missing_invoice_no',
+          label: 'Hóa đơn chưa nhập số',
+          val: fmtOverviewCount(ts.missingInvoiceNo),
+          onClick: () => openSection('invoices', { initialSubTab: 'issued', missingInvoiceNo: true })
+        },
+        {
+          key: 'issued_in_month',
+          label: 'Đã xuất trong tháng',
+          val: fmtOverviewCount(ts.issuedInMonth),
+          onClick: () => openSection('invoices', { initialSubTab: 'issued', ym: overviewState.periodKey })
+        }
+      ];
+
+      // Desktop 3-col table
+      const dCard = el(doc, 'div', 'ops-ov-report-card-desktop');
+      const tbl = el(doc, 'table', 'ops-ov-table');
+      tbl.setAttribute('data-overview-vat-table', 'desktop');
+      const thead = doc.createElement('thead');
+      const hr = doc.createElement('tr');
+      hr.append(el(doc, 'th', '', 'Chỉ tiêu'), el(doc, 'th', 'is-right', 'Số liệu'), el(doc, 'th', 'is-right', 'Chi tiết'));
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+      const tbody = doc.createElement('tbody');
+      for (const r of taxMetricRows) {
+        const tr = doc.createElement('tr');
+        tr.setAttribute('data-tax-metric', r.key);
+        const tdVal = el(doc, 'td', `is-right is-val${r.val === '\u2014' ? ' is-empty' : ''}`, r.val);
+        const tdAct = el(doc, 'td', 'is-right');
+        const linkBtn = el(doc, 'button', 'ops-ov-detail-link', 'Xem chi tiết \u203a');
+        linkBtn.type = 'button';
+        linkBtn.addEventListener('click', r.onClick);
+        tdAct.appendChild(linkBtn);
+        tr.append(el(doc, 'td', 'is-label', r.label), tdVal, tdAct);
+        tbody.appendChild(tr);
+      }
+      tbl.appendChild(tbody);
+      dCard.appendChild(tbl);
+      vatSec.appendChild(dCard);
+
+      // Mobile 4-row card
+      const mCard = el(doc, 'div', 'ops-ov-report-card-mobile');
+      mCard.setAttribute('data-overview-vat-list', 'mobile');
+      for (const r of taxMetricRows) {
+        const rowBtn = el(doc, 'button', 'ops-ov-m-row');
+        rowBtn.type = 'button';
+        rowBtn.setAttribute('data-tax-mobile-metric', r.key);
+        const right = el(doc, 'span', 'ops-ov-m-right');
+        right.append(
+          el(doc, 'span', 'ops-ov-m-val is-forest', r.val),
+          el(doc, 'span', 'ops-ov-m-chev', '\u203a')
+        );
+        rowBtn.append(el(doc, 'span', 'ops-ov-m-lbl', r.label), right);
+        rowBtn.addEventListener('click', r.onClick);
+        mCard.appendChild(rowBtn);
+      }
+      vatSec.appendChild(mCard);
+
+      wrap.appendChild(vatSec);
+      root.appendChild(wrap);
+      return;
+    }
+
+    // =========================================================================
+    // ROLE B: KẾ TOÁN THANH TOÁN / AGM (accountant_payment — AGM-desktop/mobile)
+    // ZERO VAT / disbursement-approval / profit / commission / director debt!
+    // =========================================================================
+    if (ovRole === 'accountant_payment') {
+      wrap.setAttribute('data-agm-overview-v70', 'true');
+      wrap.appendChild(buildMobileFinanceShellRow('hub', 'Thanh toán', 'ops-fin-mobile-hub-bar'));
+
+      const deskBar = el(doc, 'div', 'ops-ov-role-topbar');
+      deskBar.setAttribute('data-finance-topbar', 'role-overview');
+      deskBar.append(
+        el(doc, 'span', 'ops-ov-role-topbar-title', 'Thanh toán'),
+        el(doc, 'span', `ops-ov-env-pill${isLiveEnv ? '' : ' is-pilot'}`, envLabel)
+      );
+      wrap.appendChild(deskBar);
+
+      const agm = overviewState.agmStats;
+      const agmPendingCount = agm.pendingTransfer !== null ? agm.pendingTransfer : null;
+
+      // Row 1: 3 action buttons + dark VIỆC CỦA TÔI pill
+      const row1 = el(doc, 'div', 'ops-ov-row1');
+      const acts = el(doc, 'div', 'ops-ov-actions is-3');
+
+      const btnPending = el(doc, 'button', 'ops-ov-btn is-primary', 'Chờ chuyển');
+      btnPending.type = 'button';
+      btnPending.setAttribute('data-finance-payment-tab', 'true');
+      btnPending.setAttribute('data-action', 'agm-open-pending-transfer');
+      btnPending.addEventListener('click', () => openSection('payment', { workflowTab: 'pending_transfer' }));
+
+      const btnDnc = el(doc, 'button', 'ops-ov-btn', 'Đề nghị chi');
+      btnDnc.type = 'button';
+      btnDnc.setAttribute('data-finance-disbursement-tab', 'true');
+      btnDnc.setAttribute('data-action', 'agm-open-disbursement');
+      btnDnc.addEventListener('click', () => openSection('disbursement', {}));
+
+      const btnUnc = el(doc, 'button', 'ops-ov-btn', 'Chứng từ');
+      btnUnc.type = 'button';
+      btnUnc.setAttribute('data-action', 'agm-open-unc');
+      btnUnc.addEventListener('click', () => openSection('payment', { workflowTab: 'waiting_statement' }));
+
+      acts.append(btnPending, btnDnc, btnUnc);
+
+      const agmTasks = [
+        {
+          key: 'agm_pending_transfer',
+          label: 'Phiếu chi chờ chuyển',
+          count: agm.pendingTransfer,
+          onClick: () => openSection('payment', { workflowTab: 'pending_transfer' })
+        },
+        {
+          key: 'agm_unc_sent',
+          label: 'Chứng từ đã gửi UNC chờ đối soát',
+          count: agm.uncSent,
+          onClick: () => openSection('payment', { workflowTab: 'waiting_statement' })
+        },
+        {
+          key: 'agm_payable_schedule',
+          label: 'Lịch thanh toán NCC',
+          count: summary.overdueDebtCount > 0 ? summary.overdueDebtCount : null,
+          onClick: () => openSection('debts', { debtSide: 'supplier', debtTab: 'PAYABLE', debtType: 'supplier_payable' })
+        }
+      ];
+      row1.append(
+        acts,
+        buildTasksPill({
+          countText: agmPendingCount !== null && agmPendingCount > 0 ? `${agmPendingCount} việc cần xử lý` : 'Việc cần xử lý',
+          taskItems: agmTasks
+        })
+      );
+      wrap.appendChild(row1);
+
+      if (canActorReceivePaymentDueReminder(actor) && summary.paymentDueReminder24hCount > 0) {
+        const rem24Banner = el(doc, 'div', 'ops-alert ops-alert-amber');
+        rem24Banner.setAttribute('data-payment-due-reminder-24h', 'true');
+        rem24Banner.style.display = 'flex';
+        rem24Banner.style.alignItems = 'center';
+        rem24Banner.style.justifyContent = 'space-between';
+        rem24Banner.style.gap = '8px';
+        rem24Banner.appendChild(
+          el(doc, 'span', '', `Nhắc hạn thanh toán trước 24h: ${summary.paymentDueReminder24hCount} khoản sắp đến hạn cần thanh toán.`)
+        );
+        const openPayBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Mở Công nợ NCC');
+        openPayBtn.type = 'button';
+        openPayBtn.addEventListener('click', () => openSection('debts', { debtTab: 'PAYABLE', debtFilter: 'DUE_SOON' }));
+        rem24Banner.appendChild(openPayBtn);
+        wrap.appendChild(rem24Banner);
+      }
+
+      // Row 2: KẾ TOÁN THANH TOÁN (4 cards)
+      wrap.appendChild(el(doc, 'div', 'ops-ov-sec-kicker', 'KẾ TOÁN THANH TOÁN'));
+      const agmGrid = el(doc, 'div', 'ops-ov-zones-grid');
+      agmGrid.setAttribute('data-agm-overview-cards', '4');
+
+      const agmCards = [
+        {
+          key: 'pending_transfer',
+          icon: '=',
+          title: 'Chờ chuyển',
+          sub: 'Phiếu chi đã duyệt',
+          onClick: () => openSection('payment', { workflowTab: 'pending_transfer' })
+        },
+        {
+          key: 'disbursement',
+          icon: '+',
+          title: 'Đề nghị chi',
+          sub: 'Theo dõi yêu cầu',
+          onClick: () => openSection('disbursement', {})
+        },
+        {
+          key: 'payment_schedule',
+          icon: '%',
+          title: 'Lịch thanh toán',
+          sub: 'Các hạn chi theo NCC',
+          onClick: () => openSection('debts', { debtSide: 'supplier', debtTab: 'PAYABLE', debtType: 'supplier_payable' })
+        },
+        {
+          key: 'unc_vouchers',
+          icon: '\u203a',
+          title: 'Chứng từ UNC',
+          sub: 'Gửi UNC · xem trạng thái',
+          onClick: () => openSection('payment', { workflowTab: 'waiting_statement' })
+        }
+      ];
+      for (const c of agmCards) {
+        const cardWrap = el(doc, 'div', 'ops-ov-zone-wrap');
+        const btn = el(doc, 'button', 'ops-ov-zone-card');
+        btn.type = 'button';
+        btn.setAttribute('data-agm-card', c.key);
+        const top = el(doc, 'div', 'ops-ov-zone-top');
+        const left = el(doc, 'div', 'ops-ov-zone-head-left');
+        left.append(
+          el(doc, 'span', 'ops-ov-zone-icon', c.icon),
+          el(doc, 'span', 'ops-ov-zone-title', c.title)
+        );
+        top.append(left, el(doc, 'span', 'ops-ov-zone-chev', '\u203a'));
+        const body = el(doc, 'div', 'ops-ov-zone-body');
+        body.appendChild(el(doc, 'span', 'ops-ov-zone-sub', c.sub));
+        btn.append(top, body);
+        btn.addEventListener('click', c.onClick);
+        cardWrap.appendChild(btn);
+        agmGrid.appendChild(cardWrap);
+      }
+      wrap.appendChild(agmGrid);
+
+      // Row 3: THANH TOÁN CẦN XỬ LÝ (Tháng 12/2026 | Theo quyền)
+      const paySec = el(doc, 'section', 'ops-ov-report-sec');
+      paySec.setAttribute('data-overview-payment-section', 'true');
+      const payHead = el(doc, 'div', 'ops-ov-report-head');
+      payHead.appendChild(el(doc, 'h2', 'ops-ov-report-heading', 'THANH TOÁN CẦN XỬ LÝ'));
+      const payCtrls = el(doc, 'div', 'ops-ov-report-controls');
+      payCtrls.append(buildMonthSelect(), el(doc, 'span', 'ops-ov-scope-pill', 'Theo quyền'));
+      payHead.appendChild(payCtrls);
+      paySec.appendChild(payHead);
+      paySec.appendChild(el(doc, 'div', 'ops-ov-mobile-scope-caption', 'Theo quyền'));
+
+      const agmRows = [
+        {
+          key: 'pending_transfer',
+          label: 'Chờ chuyển',
+          val: fmtOverviewCount(agm.pendingTransfer),
+          onClick: () => openSection('payment', { workflowTab: 'pending_transfer' })
+        },
+        {
+          key: 'unc_sent',
+          label: 'Đã gửi UNC',
+          val: fmtOverviewCount(agm.uncSent),
+          onClick: () => openSection('payment', { workflowTab: 'waiting_statement' })
+        },
+        {
+          key: 'waiting_reconcile',
+          label: 'Chờ đối soát',
+          val: fmtOverviewCount(agm.waitingReconcile),
+          onClick: () => openSection('reconcile', { subTab: 'reconcile_2027', tab: 'PC' })
+        },
+        {
+          key: 'verified_paid',
+          label: 'Đã chi xác minh',
+          val: fmtOverviewCount(agm.verifiedPaid),
+          onClick: () => openSection('payment', { workflowTab: 'reconciled' })
+        }
+      ];
+
+      const dCard = el(doc, 'div', 'ops-ov-report-card-desktop');
+      const tbl = el(doc, 'table', 'ops-ov-table');
+      tbl.setAttribute('data-overview-payment-table', 'desktop');
+      const thead = doc.createElement('thead');
+      const hr = doc.createElement('tr');
+      hr.append(el(doc, 'th', '', 'Chỉ tiêu'), el(doc, 'th', 'is-right', 'Số liệu'), el(doc, 'th', 'is-right', 'Chi tiết'));
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+      const tbody = doc.createElement('tbody');
+      for (const r of agmRows) {
+        const tr = doc.createElement('tr');
+        tr.setAttribute('data-agm-metric', r.key);
+        const tdVal = el(doc, 'td', `is-right is-val${r.val === '\u2014' ? ' is-empty' : ''}`, r.val);
+        const tdAct = el(doc, 'td', 'is-right');
+        const linkBtn = el(doc, 'button', 'ops-ov-detail-link', 'Xem chi tiết \u203a');
+        linkBtn.type = 'button';
+        linkBtn.addEventListener('click', r.onClick);
+        tdAct.appendChild(linkBtn);
+        tr.append(el(doc, 'td', 'is-label', r.label), tdVal, tdAct);
+        tbody.appendChild(tr);
+      }
+      tbl.appendChild(tbody);
+      dCard.appendChild(tbl);
+      paySec.appendChild(dCard);
+
+      const mCard = el(doc, 'div', 'ops-ov-report-card-mobile');
+      mCard.setAttribute('data-overview-payment-list', 'mobile');
+      for (const r of agmRows) {
+        const rowBtn = el(doc, 'button', 'ops-ov-m-row');
+        rowBtn.type = 'button';
+        rowBtn.setAttribute('data-agm-mobile-metric', r.key);
+        const right = el(doc, 'span', 'ops-ov-m-right');
+        right.append(
+          el(doc, 'span', 'ops-ov-m-val is-forest', r.val),
+          el(doc, 'span', 'ops-ov-m-chev', '\u203a')
+        );
+        rowBtn.append(el(doc, 'span', 'ops-ov-m-lbl', r.label), right);
+        rowBtn.addEventListener('click', r.onClick);
+        mCard.appendChild(rowBtn);
+      }
+      paySec.appendChild(mCard);
+
+      wrap.appendChild(paySec);
+      root.appendChild(wrap);
+      return;
+    }
+
+    // =========================================================================
+    // SHARED METRICS FOR FOUNDER & KTT (100% from getUnifiedSummaryReport!)
+    // =========================================================================
+    const ovMetrics = extractOverviewMetricsFromUnifiedReport(overviewState.reportData, overviewState.office);
+
+    const commonTaskBreakdown = [
       {
         key: 'recheck',
         label: 'Đơn chờ kiểm lại (Cần sửa)',
         count: summary.recheckOrdersCount,
-        onClick: () => {
-          if (typeof ctx.navigate === 'function') {
-            ctx.navigate('orders', { needFixOnly: true });
-          } else if (typeof ctx.onNavigate === 'function') {
-            ctx.onNavigate('orders', { needFixOnly: true });
-          }
-        }
+        onClick: () => callHostNavigate('orders', { needFixOnly: true })
       },
       {
         key: 'ptc',
@@ -5089,334 +5792,547 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       }
     ];
 
-    if (tasksExpanded) {
-      const taskList = el(doc, 'div', 'ops-fin-m1-task-list');
-      for (const item of taskBreakdown) {
-        const row = el(doc, 'button', 'ops-fin-m1-task-row');
-        row.type = 'button';
-        row.setAttribute('data-hub-task', item.key);
-        const leftTxt = el(doc, 'span', 'ops-fin-m1-task-lbl', item.label);
-        const rightWrap = el(doc, 'span', 'ops-fin-m1-task-right');
-        if (item.meta) {
-          rightWrap.appendChild(el(doc, 'span', 'ops-fin-m1-task-meta', item.meta));
-        }
-        const pill = el(
-          doc,
-          'span',
-          `ops-fin-m1-task-badge${item.count > 0 ? ' is-active' : ''}`,
-          String(item.count)
-        );
-        rightWrap.append(pill, createHubIconSvg(doc, 'chevron'));
-        row.append(leftTxt, rightWrap);
-        row.addEventListener('click', item.onClick);
-        taskList.appendChild(row);
-      }
-      hero.appendChild(taskList);
-    }
-    root.appendChild(hero);
+    // =========================================================================
+    // ROLE C: KẾ TOÁN TỔNG HỢP (accountant_general — KTT-desktop/mobile)
+    // =========================================================================
+    if (ovRole === 'accountant_general') {
+      wrap.setAttribute('data-ktt-overview-v70', 'true');
+      wrap.appendChild(buildMobileFinanceShellRow('hub', 'Tổng quan', 'ops-fin-mobile-hub-bar'));
 
-    if (canActorReceivePaymentDueReminder(actor) && summary.paymentDueReminder24hCount > 0) {
-      const rem24Banner = el(doc, 'div', 'ops-alert ops-alert-amber');
-      rem24Banner.setAttribute('data-payment-due-reminder-24h', 'true');
-      rem24Banner.style.display = 'flex';
-      rem24Banner.style.alignItems = 'center';
-      rem24Banner.style.justifyContent = 'space-between';
-      rem24Banner.style.gap = '8px';
-      rem24Banner.appendChild(
-        el(
-          doc,
-          'span',
-          '',
-          `Nhắc hạn thanh toán trước 24h (Kế toán thanh toán): ${summary.paymentDueReminder24hCount} khoản sắp đến hạn cần thanh toán.`
-        )
+      const deskBar = el(doc, 'div', 'ops-ov-role-topbar');
+      deskBar.setAttribute('data-finance-topbar', 'role-overview');
+      deskBar.append(
+        el(doc, 'span', 'ops-ov-role-topbar-title', 'Tổng quan'),
+        el(doc, 'span', `ops-ov-env-pill${isLiveEnv ? '' : ' is-pilot'}`, envLabel)
       );
-      const openPayBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Mở Công nợ NCC');
-      openPayBtn.type = 'button';
-      openPayBtn.addEventListener('click', () => openSection('debts', { debtTab: 'PAYABLE', debtFilter: 'DUE_SOON' }));
-      rem24Banner.appendChild(openPayBtn);
-      root.appendChild(rem24Banner);
+      wrap.appendChild(deskBar);
+
+      // Row 1: 3 action buttons ([Thanh toán], [Phiếu thu/chi], [Phân loại chi]) + dark VIỆC CỦA TÔI pill
+      const row1 = el(doc, 'div', 'ops-ov-row1');
+      const acts = el(doc, 'div', 'ops-ov-actions is-3');
+
+      const btnPay = el(doc, 'button', 'ops-ov-btn is-primary', 'Thanh toán');
+      btnPay.type = 'button';
+      btnPay.setAttribute('data-finance-payment-tab', 'true');
+      btnPay.setAttribute('data-finance-tab', 'payment');
+      btnPay.addEventListener('click', () => openSection('payment', { workflowTab: 'pending_transfer' }));
+
+      const btnVch = el(doc, 'button', 'ops-ov-btn', 'Phiếu thu/chi');
+      btnVch.type = 'button';
+      btnVch.setAttribute('data-action', 'ktt-open-vouchers');
+      btnVch.addEventListener('click', () => openSection('reconcile', { subTab: 'reconcile_2027' }));
+
+      const btnClassify = el(doc, 'button', 'ops-ov-btn', 'Phân loại chi');
+      btnClassify.type = 'button';
+      btnClassify.setAttribute('data-finance-classify-tab', 'true');
+      btnClassify.setAttribute('data-finance-tab', 'cashflow_classify');
+      btnClassify.addEventListener('click', () => openSection('cashflow_classify', {}));
+
+      acts.append(btnPay, btnVch, btnClassify);
+      row1.append(
+        acts,
+        buildTasksPill({
+          countText: loadingSummary
+            ? 'Việc cần xử lý'
+            : (summary.totalPendingTasks > 0 ? `${summary.totalPendingTasks} việc cần xử lý` : 'Việc cần xử lý'),
+          taskItems: commonTaskBreakdown
+        })
+      );
+      wrap.appendChild(row1);
+
+      if (summaryError) {
+        const warn = el(doc, 'div', 'ops-alert ops-alert-amber', `Lưu ý: ${summaryError}. Bạn vẫn có thể mở trực tiếp từng khu bên dưới.`);
+        warn.style.marginBottom = '0';
+        wrap.appendChild(warn);
+      }
+
+      // Row 2: KẾ TOÁN TỔNG HỢP (4 cards)
+      wrap.appendChild(el(doc, 'div', 'ops-ov-sec-kicker', 'KẾ TOÁN TỔNG HỢP'));
+      const kttGrid = el(doc, 'div', 'ops-ov-zones-grid');
+      kttGrid.setAttribute('data-finance-zones-count', '4');
+
+      const kttZones = [
+        {
+          zoneId: 'reconcile',
+          legacyModuleKey: 'thuchi',
+          icon: '=',
+          title: 'Đối soát',
+          sub: 'Thu / Chi · Sao kê',
+          vatSubLink: summary.pendingVatCount > 0 ? `Hóa đơn VAT (${summary.pendingVatCount} chờ)` : ''
+        },
+        {
+          zoneId: 'debts',
+          legacyModuleKey: 'congno',
+          icon: '+',
+          title: 'Công nợ',
+          sub: 'Khách · NCC · Giám đốc'
+        },
+        {
+          zoneId: 'payroll_commissions',
+          legacyModuleKey: 'commissions',
+          icon: '%',
+          title: 'Lương & hoa hồng',
+          sub: 'KPI · Lương · Hoa hồng'
+        },
+        {
+          zoneId: 'reports',
+          legacyModuleKey: 'reports',
+          icon: '\u203a',
+          title: 'Báo cáo',
+          sub: 'Tổng hợp · Quỹ dự phòng'
+        }
+      ];
+
+      for (const z of kttZones) {
+        const zoneWrap = el(doc, 'div', 'ops-ov-zone-wrap');
+        zoneWrap.setAttribute('data-finance-zone', z.zoneId);
+
+        const card = el(doc, 'div', 'ops-ov-zone-card ops-fin-m1-card');
+        card.setAttribute('role', 'button');
+        card.setAttribute('tabindex', '0');
+        card.setAttribute('data-finance-module', z.legacyModuleKey);
+
+        const top = el(doc, 'div', 'ops-ov-zone-top');
+        const left = el(doc, 'div', 'ops-ov-zone-head-left');
+        left.append(
+          el(doc, 'span', 'ops-ov-zone-icon', z.icon),
+          el(doc, 'span', 'ops-ov-zone-title', z.title)
+        );
+        top.append(left, el(doc, 'span', 'ops-ov-zone-chev', '\u203a'));
+
+        const body = el(doc, 'div', 'ops-ov-zone-body');
+        body.appendChild(el(doc, 'span', 'ops-ov-zone-sub', z.sub));
+        if (z.vatSubLink) {
+          const vatLink = el(doc, 'button', 'ops-ov-zone-sublink', z.vatSubLink);
+          vatLink.type = 'button';
+          vatLink.setAttribute('data-finance-subtab', 'vat_invoices');
+          vatLink.setAttribute('data-finance-module', 'invoices');
+          vatLink.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            openSection('invoices', {});
+          });
+          body.appendChild(vatLink);
+        }
+
+        card.append(top, body);
+        card.addEventListener('click', () => openSection(z.zoneId, {}));
+        card.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            openSection(z.zoneId, {});
+          }
+        });
+
+        zoneWrap.appendChild(card);
+        kttGrid.appendChild(zoneWrap);
+      }
+      wrap.appendChild(kttGrid);
+
+      // Row 3: TÌNH HÌNH TÀI CHÍNH (shared getUnifiedSummaryReport — 5 rows)
+      const finSec = el(doc, 'section', 'ops-ov-report-sec');
+      finSec.setAttribute('data-overview-financial-section', 'true');
+      const finHead = el(doc, 'div', 'ops-ov-report-head');
+      finHead.appendChild(el(doc, 'h2', 'ops-ov-report-heading', 'TÌNH HÌNH TÀI CHÍNH'));
+      const finCtrls = el(doc, 'div', 'ops-ov-report-controls');
+      finCtrls.append(buildMonthSelect(), buildOfficeSelect());
+      finHead.appendChild(finCtrls);
+      finSec.appendChild(finHead);
+
+      const curOfficeLabel = (OVERVIEW_OFFICE_OPTIONS.find((o) => o.key === overviewState.office) || OVERVIEW_OFFICE_OPTIONS[0]).label;
+      finSec.appendChild(el(doc, 'div', 'ops-ov-mobile-scope-caption', curOfficeLabel));
+
+      const kttRows = [
+        { key: 'thuc_thu', label: 'Thực thu', rawVal: ovMetrics.thu.actual, groupId: ovMetrics.thu.groupId, tone: 'is-forest' },
+        { key: 'thuc_chi', label: 'Thực chi', rawVal: ovMetrics.daChi.actual, groupId: ovMetrics.daChi.groupId, tone: '' },
+        { key: 'con_phai_thu', label: 'Còn phải thu', rawVal: ovMetrics.conPhaiThu.actual, groupId: ovMetrics.conPhaiThu.groupId, tone: 'is-amber' },
+        { key: 'con_phai_chi', label: 'Còn phải chi', rawVal: ovMetrics.conPhaiChi.actual, groupId: ovMetrics.conPhaiChi.groupId, tone: 'is-amber' },
+        { key: 'lai_lo', label: 'Lãi / lỗ thực tế', rawVal: ovMetrics.laiLo.actual, groupId: ovMetrics.laiLo.groupId, tone: (ovMetrics.laiLo.actual !== null && ovMetrics.laiLo.actual < 0) ? 'is-neg' : 'is-forest' }
+      ];
+
+      // Desktop 3-col table (Chỉ tiêu | Số liệu | Chi tiết)
+      const dCard = el(doc, 'div', 'ops-ov-report-card-desktop');
+      const tbl = el(doc, 'table', 'ops-ov-table');
+      tbl.setAttribute('data-overview-quick-table', 'desktop');
+      const thead = doc.createElement('thead');
+      const hr = doc.createElement('tr');
+      hr.append(el(doc, 'th', '', 'Chỉ tiêu'), el(doc, 'th', 'is-right', 'Số liệu'), el(doc, 'th', 'is-right', 'Chi tiết'));
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+      const tbody = doc.createElement('tbody');
+      for (const r of kttRows) {
+        const tr = doc.createElement('tr');
+        tr.setAttribute('data-overview-row', r.key);
+        const formatted = fmtOverviewVnd(r.rawVal);
+        const tdVal = el(
+          doc,
+          'td',
+          `is-right is-val${formatted === '\u2014' ? ' is-empty' : (r.rawVal < 0 ? ' is-neg' : '')}`,
+          formatted
+        );
+        const tdAct = el(doc, 'td', 'is-right');
+        const linkBtn = el(doc, 'button', 'ops-ov-detail-link', 'Xem chi tiết \u203a');
+        linkBtn.type = 'button';
+        linkBtn.addEventListener('click', () => openUnifiedFromOverview(r.groupId));
+        tdAct.appendChild(linkBtn);
+        tr.append(el(doc, 'td', 'is-label', r.label), tdVal, tdAct);
+        tbody.appendChild(tr);
+      }
+      tbl.appendChild(tbody);
+      dCard.appendChild(tbl);
+      finSec.appendChild(dCard);
+
+      // Mobile 5-row card
+      const mCard = el(doc, 'div', 'ops-ov-report-card-mobile');
+      mCard.setAttribute('data-overview-quick-list', 'mobile');
+      for (const r of kttRows) {
+        const rowBtn = el(doc, 'button', 'ops-ov-m-row');
+        rowBtn.type = 'button';
+        rowBtn.setAttribute('data-overview-mobile-row', r.key);
+        const formatted = fmtOverviewVnd(r.rawVal);
+        const right = el(doc, 'span', 'ops-ov-m-right');
+        right.append(
+          el(doc, 'span', `ops-ov-m-val${formatted === '\u2014' ? ' is-forest' : (r.tone ? ` ${r.tone}` : '')}`, formatted),
+          el(doc, 'span', 'ops-ov-m-chev', '\u203a')
+        );
+        rowBtn.append(el(doc, 'span', 'ops-ov-m-lbl', r.label), right);
+        rowBtn.addEventListener('click', () => openUnifiedFromOverview(r.groupId));
+        mCard.appendChild(rowBtn);
+      }
+      finSec.appendChild(mCard);
+
+      wrap.appendChild(finSec);
+      root.appendChild(wrap);
+      return;
     }
+
+    // =========================================================================
+    // ROLE D: FOUNDER / MANAGER OVERVIEW (10-desktop.png & 09-mobile.png)
+    // NO verbose subtitle, NO Chỉ xem badge/banner (RBAC mutation guards kept!)
+    // =========================================================================
+    // Top bar: Desktop 1-row unified nav (Tổng quan active + 7 tabs + LIVE pill) + Mobile trigger bar
+    const unifiedTopBar = el(doc, 'div', 'ops-fin-unified-bar');
+    unifiedTopBar.setAttribute('data-finance-topbar', 'unified-1row');
+    unifiedTopBar.setAttribute('data-finance-zone-nav', 'true');
+
+    const barLeft = el(doc, 'div', 'ops-fin-unified-left');
+    const pillsWrap = el(doc, 'div', 'ops-fin-unified-pills');
+
+    const ovTabBtn = el(doc, 'button', 'ops-fin-unified-pill is-active', 'Tổng quan');
+    ovTabBtn.type = 'button';
+    ovTabBtn.setAttribute('data-finance-tab', 'hub');
+    pillsWrap.appendChild(ovTabBtn);
+
+    if (allowPaymentHub) {
+      const payTab = el(doc, 'button', 'ops-fin-unified-pill', 'Thanh toán');
+      payTab.type = 'button';
+      payTab.setAttribute('data-finance-tab', 'payment');
+      payTab.addEventListener('click', () => openSection('payment', { workflowTab: 'pending_transfer' }));
+      pillsWrap.appendChild(payTab);
+    }
+    if (allowDisbursement) {
+      const dncTab = el(doc, 'button', 'ops-fin-unified-pill', 'Đề nghị chi');
+      dncTab.type = 'button';
+      dncTab.setAttribute('data-finance-tab', 'disbursement');
+      dncTab.addEventListener('click', () => openSection('disbursement', {}));
+      pillsWrap.appendChild(dncTab);
+    }
+    if (allowClassify) {
+      const cfTab = el(doc, 'button', 'ops-fin-unified-pill', 'Phân loại chi');
+      cfTab.type = 'button';
+      cfTab.setAttribute('data-finance-tab', 'cashflow_classify');
+      cfTab.addEventListener('click', () => openSection('cashflow_classify', {}));
+      pillsWrap.appendChild(cfTab);
+    }
+    for (const z of FINANCE_HUB_4_ZONES) {
+      const zb = el(doc, 'button', 'ops-fin-unified-pill', z.label);
+      zb.type = 'button';
+      zb.setAttribute('data-zone-nav-btn', z.id);
+      zb.addEventListener('click', () => openSection(z.id, {}));
+      pillsWrap.appendChild(zb);
+    }
+    barLeft.appendChild(pillsWrap);
+
+    const envDesktopPill = el(doc, 'span', `ops-ov-env-pill ops-fin-unified-role${isLiveEnv ? '' : ' is-pilot'}`, envLabel);
+    unifiedTopBar.append(barLeft, envDesktopPill, buildMobileFinanceShellRow('hub', 'Tổng quan', 'ops-fin-mobile-hub-bar'));
+    wrap.appendChild(unifiedTopBar);
+
+    // Row 1: 4 action buttons ([Thanh toán], [Đề nghị chi], [Phân loại chi], [Làm mới]) + Dark VIỆC CỦA TÔI pill
+    const row1 = el(doc, 'div', 'ops-ov-row1');
+    const acts = el(doc, 'div', 'ops-ov-actions is-4');
+
+    const btnPay = el(doc, 'button', 'ops-ov-btn is-primary', 'Thanh toán');
+    btnPay.type = 'button';
+    btnPay.setAttribute('data-finance-payment-tab', 'true');
+    btnPay.setAttribute('data-finance-tab', 'payment');
+    btnPay.addEventListener('click', () => openSection('payment', { workflowTab: 'pending_transfer' }));
+
+    const btnDnc = el(doc, 'button', 'ops-ov-btn', 'Đề nghị chi');
+    btnDnc.type = 'button';
+    btnDnc.setAttribute('data-finance-disbursement-tab', 'true');
+    btnDnc.setAttribute('data-finance-tab', 'disbursement');
+    btnDnc.addEventListener('click', () => openSection('disbursement', {}));
+
+    const btnClassify = el(doc, 'button', 'ops-ov-btn', 'Phân loại chi');
+    btnClassify.type = 'button';
+    btnClassify.setAttribute('data-finance-classify-tab', 'true');
+    btnClassify.setAttribute('data-finance-tab', 'cashflow_classify');
+    btnClassify.addEventListener('click', () => openSection('cashflow_classify', {}));
+
+    const btnRefresh = el(doc, 'button', 'ops-ov-btn', 'Làm mới');
+    btnRefresh.type = 'button';
+    btnRefresh.disabled = loadingSummary;
+    btnRefresh.setAttribute('data-action', 'refresh-finance-overview');
+    btnRefresh.setAttribute('aria-label', 'Làm mới tổng quan Tài chính');
+    btnRefresh.addEventListener('click', () => {
+      loadSummary();
+      loadOverviewData();
+    });
+
+    acts.append(btnPay, btnDnc, btnClassify, btnRefresh);
+    row1.append(
+      acts,
+      buildTasksPill({
+        countText: loadingSummary ? 'Đang tổng hợp...' : `${summary.totalPendingTasks} việc cần xử lý`,
+        taskItems: commonTaskBreakdown
+      })
+    );
+    wrap.appendChild(row1);
 
     if (summaryError) {
       const warn = el(doc, 'div', 'ops-alert ops-alert-amber', `Lưu ý: ${summaryError}. Bạn vẫn có thể mở trực tiếp từng khu bên dưới.`);
       warn.style.marginBottom = '0';
-      root.appendChild(warn);
+      wrap.appendChild(warn);
     }
 
-    // 3. 4 Top Finance Zones
-    root.appendChild(el(doc, 'div', 'ops-fin-m1-sec-label', 'PHÂN HỆ TÀI CHÍNH'));
+    // Row 2: PHÂN HỆ TÀI CHÍNH (Desktop 4-col, Mobile 2x2)
+    wrap.appendChild(el(doc, 'div', 'ops-ov-sec-kicker', 'PHÂN HỆ TÀI CHÍNH'));
+    const zonesGrid = el(doc, 'div', 'ops-ov-zones-grid');
+    zonesGrid.setAttribute('data-finance-zones-count', '4');
 
-    const navList = el(doc, 'div', 'ops-fin-m1-cards');
-    navList.setAttribute('data-finance-zones-count', '4');
-
-    const zoneCards = [
+    const founderZones = [
       {
         zoneId: 'reconcile',
         legacyModuleKey: 'thuchi',
+        icon: '=',
         title: 'Đối soát',
-        desc: 'Thu/Chi, đối soát sao kê ngân hàng và Hóa đơn VAT',
-        badgeText: summary.pendingReceiptsCount > 0 ? `${summary.pendingReceiptsCount} phiếu chờ` : 'Mở Đối soát',
-        badgeTone: 'is-terracotta',
-        iconTone: 'is-peach',
-        iconKind: 'reconcile',
-        subShortcuts: [
-          {
-            subTab: 'vat_invoices',
-            legacyModuleKey: 'invoices',
-            label: summary.pendingVatCount > 0 ? `Hóa đơn VAT (${summary.pendingVatCount} chờ)` : 'Hóa đơn VAT',
-            onClick: () => openSection('invoices', {})
-          }
-        ]
+        desktopSub: 'Thu / Chi · Sao kê',
+        mobileSub: 'Thu / Chi · Sao kê',
+        overduePill: '',
+        subLink: {
+          subTab: 'vat_invoices',
+          legacyModuleKey: 'invoices',
+          label: `Hóa đơn VAT (${summary.pendingVatCount} chờ)`,
+          onClick: () => openSection('invoices', {})
+        }
       },
       {
         zoneId: 'debts',
         legacyModuleKey: 'congno',
+        icon: 'đ',
         title: 'Công nợ',
-        desc: allowDirectorDebt
-          ? 'Phải thu khách, phải trả NCC và Công nợ Giám đốc'
-          : 'Theo dõi phải thu khách và phải trả NCC',
-        badgeText: summary.overdueDebtCount > 0
-          ? `${summary.overdueDebtCount} quá hạn`
-          : (summary.dueSoonDebtCount > 0
-              ? `${summary.dueSoonDebtCount} sắp đến hạn`
-              : (summary.customerRefundOrdersCount > 0 ? `${summary.customerRefundOrdersCount} chờ hoàn` : 'Xem công nợ')),
-        badgeTone: summary.overdueDebtCount > 0 ? 'is-terracotta' : 'is-emerald',
-        iconTone: 'is-mint',
-        iconText: 'đ',
-        subShortcuts: allowDirectorDebt
-          ? [
-              {
-                subTab: 'director_debt',
-                label: 'Công nợ Giám đốc (Kế toán & Founder)',
-                onClick: () => openSection('debts', { subTab: 'director_debt' })
-              }
-            ]
-          : []
+        desktopSub: summary.overdueDebtCount > 0
+          ? `Phải thu · Phải trả · ${summary.overdueDebtCount} quá hạn`
+          : 'Phải thu · Phải trả',
+        mobileSub: 'Phải thu · Phải trả',
+        overduePill: summary.overdueDebtCount > 0 ? `${summary.overdueDebtCount} quá hạn` : '',
+        subLink: allowDirectorDebt
+          ? {
+              subTab: 'director_debt',
+              legacyModuleKey: '',
+              label: 'Công nợ Giám đốc',
+              onClick: () => openSection('debts', { subTab: 'director_debt' })
+            }
+          : null
       },
       {
         zoneId: 'payroll_commissions',
         legacyModuleKey: 'commissions',
+        icon: '%',
         title: 'Lương & hoa hồng',
-        desc: 'Hoa hồng Sales/CTV, lương & bảo hiểm, phân bổ chi phí nhiều kỳ',
-        badgeText: summary.pendingCommissionCount > 0 ? `${summary.pendingCommissionCount} chờ duyệt` : 'Mở theo kỳ',
-        badgeTone: 'is-terracotta',
-        iconTone: 'is-peach',
-        iconText: '%',
-        subShortcuts: [
-          {
-            subTab: 'payroll_multi_period',
-            label: 'Phân bổ chi phí nhiều kỳ (SMS/Internet/VP)',
-            onClick: () => openSection('payroll_commissions', { subTab: 'payroll_multi_period' })
-          }
-        ]
+        desktopSub: 'KPI · Lương · Hoa hồng',
+        mobileSub: 'KPI · Lương · Hoa hồng',
+        overduePill: '',
+        subLink: null
       },
       {
         zoneId: 'reports',
         legacyModuleKey: 'reports',
+        icon: '+',
         title: 'Báo cáo',
-        desc: 'Báo cáo tổng hợp 7 nhóm (Tháng/Quý/Năm) & Quỹ dự phòng',
-        badgeText: 'Chỉ đọc',
-        badgeTone: 'is-emerald',
-        iconTone: 'is-mint',
-        iconKind: 'reports',
-        subShortcuts: [
-          {
-            subTab: 'reserve_funds',
-            label: 'Quỹ dự phòng',
-            onClick: () => openSection('reports', { subTab: 'reserve_funds' })
-          }
-        ]
+        desktopSub: 'Tổng hợp · Quỹ dự phòng',
+        mobileSub: 'Tổng hợp · Quỹ dự phòng',
+        overduePill: '',
+        subLink: null
       }
     ];
 
-    for (const z of zoneCards) {
-      const zoneWrap = el(doc, 'div', 'ops-fin-m1-zone-wrap');
+    for (const z of founderZones) {
+      const zoneWrap = el(doc, 'div', 'ops-ov-zone-wrap');
       zoneWrap.setAttribute('data-finance-zone', z.zoneId);
 
-      const cardBtn = el(doc, 'button', 'ops-fin-m1-card');
-      cardBtn.type = 'button';
-      cardBtn.setAttribute('data-finance-module', z.legacyModuleKey);
+      const card = el(doc, 'div', 'ops-ov-zone-card ops-fin-m1-card');
+      card.setAttribute('role', 'button');
+      card.setAttribute('tabindex', '0');
+      card.setAttribute('data-finance-module', z.legacyModuleKey);
 
-      const iconBox = el(doc, 'span', `ops-fin-m1-icon ${z.iconTone}`);
-      if (z.iconText) {
-        iconBox.textContent = z.iconText;
-      } else {
-        iconBox.appendChild(createHubIconSvg(doc, z.iconKind));
+      const top = el(doc, 'div', 'ops-ov-zone-top');
+      const left = el(doc, 'div', 'ops-ov-zone-head-left');
+      left.append(
+        el(doc, 'span', 'ops-ov-zone-icon', z.icon),
+        el(doc, 'span', 'ops-ov-zone-title', z.title)
+      );
+      top.append(left, el(doc, 'span', 'ops-ov-zone-chev', '\u203a'));
+
+      const body = el(doc, 'div', 'ops-ov-zone-body');
+      body.append(
+        el(doc, 'span', 'ops-ov-zone-sub ops-ov-zone-sub-desktop', z.desktopSub),
+        el(doc, 'span', 'ops-ov-zone-sub ops-ov-zone-sub-mobile', z.mobileSub)
+      );
+      if (z.overduePill) {
+        const pill = el(doc, 'span', 'ops-ov-overdue-pill-mobile', z.overduePill);
+        pill.setAttribute('data-overdue-pill', 'true');
+        body.appendChild(pill);
       }
-
-      const textCol = el(doc, 'span', 'ops-fin-m1-card-text');
-      textCol.append(
-        el(doc, 'span', 'ops-fin-m1-card-title', z.title),
-        el(doc, 'span', 'ops-fin-m1-card-desc', z.desc)
-      );
-
-      const rightCol = el(doc, 'span', 'ops-fin-m1-card-right');
-      rightCol.append(
-        el(doc, 'span', `ops-fin-m1-card-stat ${z.badgeTone}`, z.badgeText),
-        createHubIconSvg(doc, 'chevron')
-      );
-
-      cardBtn.append(iconBox, textCol, rightCol);
-      cardBtn.addEventListener('click', () => openSection(z.zoneId, {}));
-      zoneWrap.appendChild(cardBtn);
-
-      if (z.subShortcuts.length > 0) {
-        const subRow = el(doc, 'div', 'ops-fin-pill-row');
-        subRow.style.marginTop = '6px';
-        subRow.style.paddingLeft = '8px';
-        for (const sc of z.subShortcuts) {
-          const scBtn = el(doc, 'button', 'ops-fin-pill-btn', sc.label);
-          scBtn.type = 'button';
-          scBtn.setAttribute('data-finance-subtab', sc.subTab);
-          if (sc.legacyModuleKey) {
-            scBtn.setAttribute('data-finance-module', sc.legacyModuleKey);
-          }
-          scBtn.addEventListener('click', sc.onClick);
-          subRow.appendChild(scBtn);
+      if (z.subLink) {
+        const slBtn = el(doc, 'button', 'ops-ov-zone-sublink', z.subLink.label);
+        slBtn.type = 'button';
+        slBtn.setAttribute('data-finance-subtab', z.subLink.subTab);
+        if (z.subLink.legacyModuleKey) {
+          slBtn.setAttribute('data-finance-module', z.subLink.legacyModuleKey);
         }
-        zoneWrap.appendChild(subRow);
+        slBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          z.subLink.onClick();
+        });
+        body.appendChild(slBtn);
       }
 
-      navList.appendChild(zoneWrap);
+      card.append(top, body);
+      card.addEventListener('click', () => openSection(z.zoneId, {}));
+      card.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          openSection(z.zoneId, {});
+        }
+      });
+
+      zoneWrap.appendChild(card);
+      zonesGrid.appendChild(zoneWrap);
     }
+    wrap.appendChild(zonesGrid);
 
-    root.appendChild(navList);
+    // Row 3: TÌNH HÌNH TÀI CHÍNH (100% shared from getUnifiedSummaryReport — ZERO custom formulas!)
+    const finSec = el(doc, 'section', 'ops-ov-report-sec');
+    finSec.setAttribute('data-overview-financial-section', 'true');
 
-    // 3b. Quick Filters: QR tự lập phiếu | Phiếu thu chờ & 4 Account Groups + Separated Offset
-    const qrQuickBar = el(doc, 'section', 'ops-card');
-    qrQuickBar.setAttribute('data-finance-hub-qr-filters', 'true');
-    qrQuickBar.style.marginTop = '12px';
-    qrQuickBar.appendChild(el(doc, 'div', 'ops-fin-m1-sec-label', 'BỘ LỌC NHANH VIETQR & 4 NHÓM TÀI KHOẢN'));
+    const finHead = el(doc, 'div', 'ops-ov-report-head');
+    finHead.appendChild(el(doc, 'h2', 'ops-ov-report-heading', 'TÌNH HÌNH TÀI CHÍNH'));
+    const finCtrls = el(doc, 'div', 'ops-ov-report-controls');
+    finCtrls.append(buildMonthSelect(), buildOfficeSelect());
+    finHead.appendChild(finCtrls);
+    finSec.appendChild(finHead);
 
-    const quickRow = el(doc, 'div', 'ops-fin-pill-row');
-    quickRow.style.margin = '8px 0';
-    const qrAutoBtn = el(
-      doc,
-      'button',
-      'ops-fin-pill-btn',
-      `QR tự lập phiếu${summary.qrAutoReceiptCount > 0 ? ` (${summary.qrAutoReceiptCount})` : ''}`
-    );
-    qrAutoBtn.type = 'button';
-    qrAutoBtn.setAttribute('data-quick-filter', 'qr_auto_receipt');
-    qrAutoBtn.addEventListener('click', () => openSection('reconcile', { tab: 'PT', voucherFilter: 'qr_auto_receipt', qrAutoOnly: true, excludePendingPtc: true }));
+    // Desktop Card: Báo cáo nhanh + [Mở báo cáo tổng hợp ›] + 4-col x 6-row table
+    const dCard = el(doc, 'div', 'ops-ov-report-card-desktop');
+    const dCardHead = el(doc, 'div', 'ops-ov-report-card-head');
+    dCardHead.appendChild(el(doc, 'h3', 'ops-ov-report-card-title', 'Báo cáo nhanh'));
+    const openFullDeskBtn = el(doc, 'button', 'ops-ov-open-full-btn', 'Mở báo cáo tổng hợp \u203a');
+    openFullDeskBtn.type = 'button';
+    openFullDeskBtn.setAttribute('data-action', 'open-unified-summary-from-overview');
+    openFullDeskBtn.addEventListener('click', () => openUnifiedFromOverview(''));
+    dCardHead.appendChild(openFullDeskBtn);
+    dCard.appendChild(dCardHead);
 
-    const ptcQuickBtn = el(
-      doc,
-      'button',
-      'ops-fin-pill-btn',
-      `Phiếu thu chờ${summary.pendingReceiptsCount > 0 ? ` (${summary.pendingReceiptsCount})` : ''}`
-    );
-    ptcQuickBtn.type = 'button';
-    ptcQuickBtn.setAttribute('data-quick-filter', 'pending_ptc');
-    ptcQuickBtn.addEventListener('click', () => openSection('reconcile', { tab: 'PTC', voucherFilter: 'pending_ptc' }));
-    quickRow.append(qrAutoBtn, ptcQuickBtn);
+    const desktopRows = [
+      { key: 'thu', label: 'Thu', proj: ovMetrics.thu.projected, act: ovMetrics.thu.actual, groupId: ovMetrics.thu.groupId },
+      { key: 'chi_phi', label: 'Chi phí (gồm chưa chi)', proj: ovMetrics.chiPhi.projected, act: ovMetrics.chiPhi.actual, groupId: ovMetrics.chiPhi.groupId },
+      { key: 'da_chi', label: 'Đã chi', proj: ovMetrics.daChi.projected, act: ovMetrics.daChi.actual, groupId: ovMetrics.daChi.groupId },
+      { key: 'con_phai_thu', label: 'Còn phải thu', proj: ovMetrics.conPhaiThu.projected, act: ovMetrics.conPhaiThu.actual, groupId: ovMetrics.conPhaiThu.groupId },
+      { key: 'con_phai_chi', label: 'Còn phải chi', proj: ovMetrics.conPhaiChi.projected, act: ovMetrics.conPhaiChi.actual, groupId: ovMetrics.conPhaiChi.groupId },
+      { key: 'lai_lo', label: 'Lãi / lỗ công ty', proj: ovMetrics.laiLo.projected, act: ovMetrics.laiLo.actual, groupId: ovMetrics.laiLo.groupId }
+    ];
 
-    const groupRow = el(doc, 'div', 'ops-fin-pill-row');
-    for (const g of HUB_FUND_ACCOUNT_GROUP_CHIPS) {
-      const gb = el(doc, 'button', 'ops-fin-pill-btn', g.label);
-      gb.type = 'button';
-      gb.setAttribute('data-account-group-chip', g.key);
-      gb.addEventListener('click', () => openSection('reconcile', { tab: 'PT', accountGroup: g.key, excludePendingPtc: true }));
-      groupRow.appendChild(gb);
-    }
-    const offsetRow = el(doc, 'div', 'ops-fin-pill-row');
-    offsetRow.style.marginTop = '6px';
-    const offsetBtn = el(doc, 'button', 'ops-fin-pill-btn', 'Bù trừ Quỹ/Công nợ NCC (tách riêng)');
-    offsetBtn.type = 'button';
-    offsetBtn.setAttribute('data-offset-group-chip', 'SUPPLIER_FUND_OFFSET');
-    offsetBtn.addEventListener('click', () => openSection('reconcile', { tab: 'PT', accountGroup: 'SUPPLIER_FUND_OFFSET', excludePendingPtc: true }));
-    offsetRow.appendChild(offsetBtn);
-    qrQuickBar.append(quickRow, groupRow, offsetRow);
-    root.appendChild(qrQuickBar);
-
-    // 3c. Dedicated Separated Table: Điểm QR nhân sự
-    const qrSection = el(doc, 'section', 'ops-card');
-    qrSection.setAttribute('data-qr-staff-points-section', 'true');
-    qrSection.style.marginTop = '12px';
-
-    const qrHead = el(doc, 'div', 'ops-fin-m-card-top');
-    qrHead.append(
-      el(doc, 'h2', 'ops-section-title', 'Điểm QR nhân sự'),
-      el(
-        doc,
-        'span',
-        `ops-fin-pill-tag ${qrStaffPointsSummary.mbAutoReceiptLiveEnabled ? 'is-mint' : 'is-peach'}`,
-        qrStaffPointsSummary.mbAutoReceiptLiveEnabled
-          ? 'Tự lập phiếu QR Live: ĐANG BẬT'
-          : 'Tự lập phiếu QR Live: ĐANG TẮT (chờ chứng nhận MB Bank)'
-      )
-    );
-    qrSection.appendChild(qrHead);
-
-    qrSection.appendChild(el(
-      doc,
-      'p',
-      'ops-help',
-      'Bảng điểm QR theo nhân sự, văn phòng & tháng: Khi Tingee xác nhận giao dịch QR thành công, tự cộng +1 điểm/đơn gốc cho Sales phụ trách (tối đa 1 điểm/đơn dù khách chuyển nhiều lần · Chi phí Marketing, không trừ hoa hồng). Chuyển khoản thường = 0 điểm.'
-    ));
-
-    const qrTableWrap = el(doc, 'div', 'ops-table-wrap');
-    const qrTable = el(doc, 'table', 'ops-table');
-    qrTable.setAttribute('data-qr-staff-points-table', 'true');
+    const tbl = el(doc, 'table', 'ops-ov-table');
+    tbl.setAttribute('data-overview-quick-table', 'desktop');
     const thead = doc.createElement('thead');
-    const trHead = doc.createElement('tr');
-    ['Mã NV', 'Nhân sự', 'Văn phòng', 'Đơn QR thành công', 'Điểm QR (+1/đơn)', 'Chi phí Marketing'].forEach((h) => {
-      const th = doc.createElement('th');
-      th.textContent = h;
-      trHead.appendChild(th);
-    });
-    thead.appendChild(trHead);
-    qrTable.appendChild(thead);
+    const hr = doc.createElement('tr');
+    hr.append(
+      el(doc, 'th', '', 'Chỉ tiêu'),
+      el(doc, 'th', 'is-right', 'Dự kiến'),
+      el(doc, 'th', 'is-right', 'Thực tế'),
+      el(doc, 'th', 'is-right', 'Chi tiết')
+    );
+    thead.appendChild(hr);
+    tbl.appendChild(thead);
 
     const tbody = doc.createElement('tbody');
-    const qrRows = Array.isArray(qrStaffPointsSummary.rows) ? qrStaffPointsSummary.rows : [];
-    if (!qrRows.length) {
+    for (const r of desktopRows) {
       const tr = doc.createElement('tr');
-      const td = doc.createElement('td');
-      td.colSpan = 6;
-      td.className = 'ops-help';
-      td.textContent = 'Chưa có đơn hàng xác nhận thanh toán qua QR Tingee (chuyển khoản thường được 0 điểm QR).';
-      tr.appendChild(td);
+      tr.setAttribute('data-overview-row', r.key);
+      const projStr = fmtOverviewVnd(r.proj);
+      const actStr = fmtOverviewVnd(r.act);
+      const tdProj = el(doc, 'td', `is-right is-val${projStr === '\u2014' ? ' is-empty' : (r.proj < 0 ? ' is-neg' : '')}`, projStr);
+      const tdAct = el(doc, 'td', `is-right is-val${actStr === '\u2014' ? ' is-empty' : (r.act < 0 ? ' is-neg' : '')}`, actStr);
+      const tdDet = el(doc, 'td', 'is-right');
+      const detBtn = el(doc, 'button', 'ops-ov-detail-link', 'Xem chi tiết \u203a');
+      detBtn.type = 'button';
+      detBtn.setAttribute('data-overview-drilldown', r.key);
+      detBtn.addEventListener('click', () => openUnifiedFromOverview(r.groupId));
+      tdDet.appendChild(detBtn);
+      tr.append(el(doc, 'td', 'is-label', r.label), tdProj, tdAct, tdDet);
       tbody.appendChild(tr);
-    } else {
-      for (const r of qrRows) {
-        const tr = doc.createElement('tr');
-        tr.setAttribute('data-qr-staff-row', String(r.staffId || ''));
-        [
-          String(r.staffId || '—'),
-          String(r.salesName || r.salesEmail || '—'),
-          String(r.branch || '—'),
-          String(Number(r.qrAutoPaidOrdersCount) || 0),
-          `+${Number(r.qrPointsTotal) || 0} điểm`,
-          `${formatVnd(Number(r.qrPointsValueVnd) || (Number(r.qrPointsTotal) || 0) * 1000)} (Chi phí Marketing)`
-        ].forEach((val) => {
-          const td = doc.createElement('td');
-          td.textContent = val;
-          tr.appendChild(td);
-        });
-        tbody.appendChild(tr);
-      }
     }
-    qrTable.appendChild(tbody);
-    qrTableWrap.appendChild(qrTable);
-    qrSection.appendChild(qrTableWrap);
-    root.appendChild(qrSection);
+    tbl.appendChild(tbody);
+    dCard.appendChild(tbl);
+    finSec.appendChild(dCard);
 
-    // 4. Technical Guide Note Box — moved strictly to Founder / IT Technical Admin view
-    if (canViewTechnicalGuide) {
-      const noteBox = el(doc, 'div', 'ops-fin-mint-note');
-      noteBox.setAttribute('data-finance-tech-guide', 'true');
-      noteBox.append(
-        el(doc, 'div', 'ops-fin-mint-note-title', 'Ghi chú cấu trúc Tài chính (Khu IT / Quản trị)'),
-        el(doc, 'div', 'ops-fin-mint-note-desc', 'Đối soát (gồm Hóa đơn VAT) · Công nợ (gồm Công nợ Giám đốc) · Lương & hoa hồng · Báo cáo (chỉ đọc).')
+    // Mobile Card: 5 clickable rows + bottom link "Xem báo cáo tổng hợp ›"
+    const mobileRows = [
+      { key: 'thuc_thu', label: 'Thực thu', rawVal: ovMetrics.thu.actual, groupId: ovMetrics.thu.groupId, lblCls: '', valCls: 'is-forest' },
+      { key: 'thuc_chi', label: 'Thực chi', rawVal: ovMetrics.daChi.actual, groupId: ovMetrics.daChi.groupId, lblCls: '', valCls: '' },
+      { key: 'con_phai_thu', label: 'Còn phải thu', rawVal: ovMetrics.conPhaiThu.actual, groupId: ovMetrics.conPhaiThu.groupId, lblCls: '', valCls: 'is-amber' },
+      { key: 'con_phai_chi', label: 'Còn phải chi', rawVal: ovMetrics.conPhaiChi.actual, groupId: ovMetrics.conPhaiChi.groupId, lblCls: '', valCls: 'is-amber' },
+      {
+        key: 'lai_lo',
+        label: 'Lãi / lỗ thực tế',
+        rawVal: ovMetrics.laiLo.actual,
+        groupId: ovMetrics.laiLo.groupId,
+        lblCls: 'is-forest',
+        valCls: (ovMetrics.laiLo.actual !== null && ovMetrics.laiLo.actual < 0) ? 'is-neg' : 'is-forest'
+      }
+    ];
+
+    const mCard = el(doc, 'div', 'ops-ov-report-card-mobile');
+    mCard.setAttribute('data-overview-quick-list', 'mobile');
+    for (const r of mobileRows) {
+      const rowBtn = el(doc, 'button', 'ops-ov-m-row');
+      rowBtn.type = 'button';
+      rowBtn.setAttribute('data-overview-mobile-row', r.key);
+      const valStr = fmtOverviewVnd(r.rawVal);
+      const right = el(doc, 'span', 'ops-ov-m-right');
+      right.append(
+        el(doc, 'span', `ops-ov-m-val${r.valCls ? ` ${r.valCls}` : ''}`, valStr),
+        el(doc, 'span', 'ops-ov-m-chev', '\u203a')
       );
-      root.appendChild(noteBox);
+      rowBtn.append(el(doc, 'span', `ops-ov-m-lbl${r.lblCls ? ` ${r.lblCls}` : ''}`, r.label), right);
+      rowBtn.addEventListener('click', () => openUnifiedFromOverview(r.groupId));
+      mCard.appendChild(rowBtn);
     }
+    finSec.appendChild(mCard);
+
+    const openFullMobBtn = el(doc, 'button', 'ops-ov-mobile-full-link', 'Xem báo cáo tổng hợp \u203a');
+    openFullMobBtn.type = 'button';
+    openFullMobBtn.setAttribute('data-action', 'open-unified-summary-from-overview-mobile');
+    openFullMobBtn.addEventListener('click', () => openUnifiedFromOverview(''));
+    finSec.appendChild(openFullMobBtn);
+
+    wrap.appendChild(finSec);
+    root.appendChild(wrap);
   }
 
   if (activeZone === 'hub') {
     renderHub();
-    await loadSummary();
+    await Promise.all([loadSummary(), loadOverviewData()]);
   } else {
     await mountSubSection(activeZone, activeSubTab, activeSubParams);
   }

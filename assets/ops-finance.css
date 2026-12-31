@@ -4395,3 +4395,745 @@
     padding: 10px 12px;
   }
 }
+
+/* ==================== v6.11.70 FINANCE OVERVIEW (8 APPROVED MOCKUPS: FOUNDER + KTT + AGM + THUE) ==================== */
+#tt-ops-root .ops-ov-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 1360px;
+  margin: 0 auto;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+#tt-ops-root .ops-ov-wrap *,
+#tt-ops-root .ops-ov-wrap *::before,
+#tt-ops-root .ops-ov-wrap *::after {
+  box-sizing: border-box;
+}
+
+#tt-ops-root .ops-ov-role-topbar {
+  display: none;
+}
+
+#tt-ops-root .ops-ov-env-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  background: #E2F1EA;
+  color: #134636;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+#tt-ops-root .ops-ov-env-pill.is-pilot {
+  background: #FEF3C7;
+  color: #92400E;
+}
+
+/* Row 1: Action Buttons + Dark VIỆC CỦA TÔI Pill */
+#tt-ops-root .ops-ov-row1 {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-ov-actions {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-ov-actions.is-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+#tt-ops-root .ops-ov-actions.is-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+#tt-ops-root .ops-ov-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid #D6DFDC;
+  background: #FFFFFF;
+  color: #132A22;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: inherit;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+#tt-ops-root .ops-ov-btn:hover:not(:disabled) {
+  border-color: #134636;
+  color: #134636;
+  background: #F4FAF7;
+}
+
+#tt-ops-root .ops-ov-btn.is-primary {
+  background: #134636;
+  border-color: #134636;
+  color: #FFFFFF;
+}
+
+#tt-ops-root .ops-ov-btn.is-primary:hover:not(:disabled) {
+  background: #0E372A;
+  border-color: #0E372A;
+  color: #FFFFFF;
+}
+
+#tt-ops-root .ops-ov-btn:disabled {
+  opacity: 0.62;
+  cursor: default;
+}
+
+#tt-ops-root .ops-ov-tasks-wrap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+#tt-ops-root .ops-ov-tasks-pill {
+  background: #142031;
+  color: #FFFFFF;
+  border-radius: 14px;
+  padding: 13px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#tt-ops-root .ops-ov-tasks-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-ov-tasks-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-ov-tasks-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: #9FB0C7;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-ov-tasks-title {
+  font-size: 18px;
+  font-weight: 800;
+  color: #FFFFFF;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#tt-ops-root .ops-ov-tasks-cta {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.11);
+  color: #FFFFFF;
+  border-radius: 10px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-family: inherit;
+}
+
+#tt-ops-root .ops-ov-tasks-cta:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+#tt-ops-root .ops-ov-tasks-list {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  padding-top: 10px;
+}
+
+/* Row 2: Section Kicker + 4 Module Cards (Mobile 2x2, Desktop 4-col) */
+#tt-ops-root .ops-ov-sec-kicker {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #5A6B66;
+  text-transform: uppercase;
+  margin: 0;
+}
+
+#tt-ops-root .ops-ov-zones-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+#tt-ops-root .ops-ov-zone-wrap {
+  min-width: 0;
+  display: flex;
+}
+
+#tt-ops-root .ops-ov-zone-card {
+  width: 100%;
+  border: 1px solid #DCE5E0;
+  background: #FFFFFF;
+  border-radius: 14px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 9px;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+#tt-ops-root .ops-ov-zone-card:hover {
+  border-color: #134636;
+  box-shadow: 0 4px 12px rgba(19, 70, 54, 0.08);
+}
+
+#tt-ops-root .ops-ov-zone-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-ov-zone-head-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-ov-zone-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: #E5F2EB;
+  color: #134636;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+#tt-ops-root .ops-ov-zone-title {
+  font-size: 14.5px;
+  font-weight: 800;
+  color: #13221C;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-ov-zone-chev {
+  font-size: 16px;
+  font-weight: 700;
+  color: #5C6B66;
+  flex-shrink: 0;
+  line-height: 1;
+}
+
+#tt-ops-root .ops-ov-zone-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-ov-zone-sub {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #6B788A;
+  line-height: 1.35;
+}
+
+#tt-ops-root .ops-ov-zone-sub-desktop {
+  display: none;
+}
+
+#tt-ops-root .ops-ov-zone-sub-mobile {
+  display: block;
+}
+
+#tt-ops-root .ops-ov-overdue-pill-mobile {
+  display: inline-flex;
+  align-items: center;
+  width: 100%;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: #FEF3E0;
+  color: #9A5B13;
+  font-size: 12.5px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+#tt-ops-root .ops-ov-zone-sublink {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #134636;
+  cursor: pointer;
+  font-family: inherit;
+  line-height: 1.3;
+  align-self: flex-start;
+}
+
+#tt-ops-root .ops-ov-zone-sublink:hover {
+  text-decoration: underline;
+}
+
+/* Row 3: Financial / Payment / VAT Situation Section */
+#tt-ops-root .ops-ov-report-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-ov-report-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+#tt-ops-root .ops-ov-report-heading {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: #134636;
+  text-transform: uppercase;
+}
+
+#tt-ops-root .ops-ov-report-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+#tt-ops-root .ops-ov-select {
+  height: 36px;
+  padding: 0 30px 0 13px;
+  border-radius: 10px;
+  border: 1px solid #D6DFDC;
+  background-color: #FFFFFF;
+  color: #132A22;
+  font-size: 13px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, #4B5B56 50%), linear-gradient(135deg, #4B5B56 50%, transparent 50%);
+  background-position: calc(100% - 15px) 15px, calc(100% - 10px) 15px;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+
+#tt-ops-root .ops-ov-select:hover {
+  border-color: #134636;
+}
+
+#tt-ops-root .ops-ov-scope-pill {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid #D6DFDC;
+  background: #FFFFFF;
+  color: #132A22;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-ov-desktop-only-ctrl {
+  display: none;
+}
+
+#tt-ops-root .ops-ov-mobile-scope-caption {
+  font-size: 13px;
+  font-weight: 500;
+  color: #5C6B66;
+  margin: -2px 0 0;
+}
+
+/* Desktop Table Card */
+#tt-ops-root .ops-ov-report-card-desktop {
+  display: none;
+  background: #FFFFFF;
+  border: 1px solid #DCE5E0;
+  border-radius: 14px;
+  padding: 14px 16px;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#tt-ops-root .ops-ov-report-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+#tt-ops-root .ops-ov-report-card-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+  color: #134636;
+}
+
+#tt-ops-root .ops-ov-open-full-btn {
+  border: 1px solid #D6DFDC;
+  background: #FFFFFF;
+  color: #132A22;
+  border-radius: 10px;
+  padding: 7px 14px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  font-family: inherit;
+}
+
+#tt-ops-root .ops-ov-open-full-btn:hover {
+  border-color: #134636;
+  color: #134636;
+  background: #F4FAF7;
+}
+
+#tt-ops-root .ops-ov-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+#tt-ops-root .ops-ov-table thead th {
+  background: #E5F1EA;
+  color: #134636;
+  font-size: 13px;
+  font-weight: 800;
+  padding: 10px 14px;
+  text-align: left;
+}
+
+#tt-ops-root .ops-ov-table thead th:first-child {
+  border-radius: 8px 0 0 8px;
+}
+
+#tt-ops-root .ops-ov-table thead th:last-child {
+  border-radius: 0 8px 8px 0;
+}
+
+#tt-ops-root .ops-ov-table thead th.is-right,
+#tt-ops-root .ops-ov-table tbody td.is-right {
+  text-align: right;
+}
+
+#tt-ops-root .ops-ov-table tbody td {
+  padding: 12px 14px;
+  border-bottom: 1px solid #EDF2EE;
+  font-size: 14px;
+  color: #111827;
+  vertical-align: middle;
+}
+
+#tt-ops-root .ops-ov-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+#tt-ops-root .ops-ov-table tbody td.is-label {
+  font-weight: 700;
+  color: #13221C;
+}
+
+#tt-ops-root .ops-ov-table tbody td.is-val {
+  font-weight: 800;
+  color: #111827;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-ov-table tbody td.is-val.is-neg {
+  color: #9F1239;
+}
+
+#tt-ops-root .ops-ov-table tbody td.is-val.is-empty {
+  color: #134636;
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-ov-detail-link {
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  color: #9F1239;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  font-family: inherit;
+}
+
+#tt-ops-root .ops-ov-detail-link:hover {
+  text-decoration: underline;
+}
+
+/* Mobile List Card */
+#tt-ops-root .ops-ov-report-card-mobile {
+  display: flex;
+  flex-direction: column;
+  background: #FFFFFF;
+  border: 1px solid #DCE5E0;
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+#tt-ops-root .ops-ov-m-row {
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid #EDF2EE;
+  background: #FFFFFF;
+  padding: 13px 15px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+#tt-ops-root .ops-ov-m-row:last-child {
+  border-bottom: 0;
+}
+
+#tt-ops-root .ops-ov-m-row:active {
+  background: #F6FAF8;
+}
+
+#tt-ops-root .ops-ov-m-lbl {
+  font-size: 15px;
+  font-weight: 800;
+  color: #13221C;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-ov-m-lbl.is-forest {
+  color: #134636;
+}
+
+#tt-ops-root .ops-ov-m-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+#tt-ops-root .ops-ov-m-val {
+  font-size: 16px;
+  font-weight: 800;
+  color: #111827;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-ov-m-val.is-forest {
+  color: #134636;
+}
+
+#tt-ops-root .ops-ov-m-val.is-amber {
+  color: #B45309;
+}
+
+#tt-ops-root .ops-ov-m-val.is-neg {
+  color: #9F1239;
+}
+
+#tt-ops-root .ops-ov-m-chev {
+  font-size: 16px;
+  font-weight: 700;
+  color: #6B788A;
+  line-height: 1;
+}
+
+#tt-ops-root .ops-ov-mobile-full-link {
+  border: 0;
+  background: transparent;
+  padding: 4px 2px;
+  color: #134636;
+  font-size: 14.5px;
+  font-weight: 800;
+  cursor: pointer;
+  align-self: flex-start;
+  font-family: inherit;
+}
+
+#tt-ops-root .ops-ov-mobile-full-link:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 420px) {
+  #tt-ops-root .ops-ov-actions.is-4 {
+    gap: 5px;
+  }
+
+  #tt-ops-root .ops-ov-actions.is-4 .ops-ov-btn {
+    padding: 7px 4px;
+    font-size: 12px;
+  }
+
+  #tt-ops-root .ops-ov-zone-card {
+    padding: 11px 11px;
+  }
+
+  #tt-ops-root .ops-ov-zone-icon {
+    width: 30px;
+    height: 30px;
+    font-size: 13.5px;
+  }
+
+  #tt-ops-root .ops-ov-zone-title {
+    font-size: 13.5px;
+  }
+}
+
+@media (min-width: 1024px) {
+  #tt-ops-root .ops-ov-role-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: #FFFFFF;
+    border: 1px solid #DDE5E0;
+    border-radius: 14px;
+    padding: 9px 16px;
+  }
+
+  #tt-ops-root .ops-ov-role-topbar-title {
+    font-size: 16px;
+    font-weight: 800;
+    color: #134636;
+  }
+
+  #tt-ops-root .ops-ov-row1 {
+    flex-direction: row;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  #tt-ops-root .ops-ov-actions.is-4,
+  #tt-ops-root .ops-ov-actions.is-3 {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  #tt-ops-root .ops-ov-btn {
+    min-height: 44px;
+    padding: 8px 18px;
+    font-size: 13.5px;
+  }
+
+  #tt-ops-root .ops-ov-tasks-pill {
+    padding: 7px 14px 7px 18px;
+    border-radius: 12px;
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  #tt-ops-root .ops-ov-tasks-text {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 16px;
+  }
+
+  #tt-ops-root .ops-ov-tasks-title {
+    font-size: 15px;
+  }
+
+  #tt-ops-root .ops-ov-tasks-cta {
+    padding: 6px 14px;
+    font-size: 12.5px;
+  }
+
+  #tt-ops-root .ops-ov-tasks-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #tt-ops-root .ops-ov-zones-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  #tt-ops-root .ops-ov-zone-sub-desktop {
+    display: block;
+  }
+
+  #tt-ops-root .ops-ov-zone-sub-mobile,
+  #tt-ops-root .ops-ov-overdue-pill-mobile,
+  #tt-ops-root .ops-ov-mobile-scope-caption,
+  #tt-ops-root .ops-ov-report-card-mobile,
+  #tt-ops-root .ops-ov-mobile-full-link {
+    display: none;
+  }
+
+  #tt-ops-root .ops-ov-desktop-only-ctrl {
+    display: inline-block;
+  }
+
+  #tt-ops-root .ops-ov-scope-pill {
+    display: inline-flex;
+  }
+
+  #tt-ops-root .ops-ov-report-card-desktop {
+    display: flex;
+  }
+}
