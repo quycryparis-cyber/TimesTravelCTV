@@ -2503,7 +2503,7 @@ function bytesToBase64(bytes) {
     bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
   if (typeof globalThis.btoa === 'function') return globalThis.btoa(bin);
-  if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64');
+  if (typeof globalThis.Buffer !== 'undefined') return globalThis.Buffer.from(bytes).toString('base64');
   return '';
 }
 
@@ -3652,8 +3652,8 @@ function dataUrlToPngBlob(dataUrl) {
     const bin = globalThis.atob(b64);
     bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-  } else if (typeof Buffer !== 'undefined') {
-    bytes = new Uint8Array(Buffer.from(b64, 'base64'));
+  } else if (typeof globalThis.Buffer !== 'undefined') {
+    bytes = new Uint8Array(globalThis.Buffer.from(b64, 'base64'));
   } else {
     return null;
   }

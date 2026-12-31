@@ -9381,7 +9381,6 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         toInput.disabled = isLockedOrder;
         toInput.addEventListener('input', () => {
           svc.bookingEmail = toInput.value.trim();
-          syncServiceCardDom(svc);
           resetSubmissionKey();
         });
         toField.append(toLbl, toInput);
