@@ -174,13 +174,12 @@ test('v6.11.77 M24 [1/6] Strictly scoped to #tt-ops-root.tt-tet-2027 with ruby h
   assert.equal(doc.body.classList.contains('tt-tet-2027'), false, 'document.body MUST NOT receive tt-tet-2027');
   assert.equal(doc.documentElement.classList.contains('tt-tet-2027'), false, 'html root MUST NOT receive tt-tet-2027');
 
-  // GPU fireworks backdrop inside #tt-ops-root only, pointer-events: none, z-index: 0, ZERO <canvas>
+  // Real HTML5 <canvas> fireworks overlay inside #tt-ops-root only, pointer-events: none, z-index: 45
   const fwLayer = root.querySelector('[data-tet-layer="fireworks"]');
-  assert.ok(fwLayer, 'Fireworks SVG layer must exist inside #tt-ops-root');
+  assert.ok(fwLayer, 'Fireworks layer must exist inside #tt-ops-root');
   assert.equal(fwLayer.style.pointerEvents, 'none');
-  assert.equal(fwLayer.style.zIndex, '0');
-  assert.ok(fwLayer.querySelector('svg.tt-tet-fireworks-svg'), 'Must render pure SVG fireworks');
-  assert.equal(root.querySelectorAll('canvas').length, 0, 'Must use pure SVG+CSS GPU animations (0 <canvas> elements)');
+  assert.equal(fwLayer.style.zIndex, '45');
+  assert.ok(fwLayer.querySelector('canvas.tt-tet-fireworks-canvas'), 'Must render lightweight HTML5 <canvas> fireworks');
 
   // Header corner apricot blossoms (left + right), pointer-events: none, ZERO greeting inside topbar
   const topbar = root.querySelector('.ops-topbar');
@@ -203,7 +202,7 @@ test('v6.11.77 M24 [1/6] Strictly scoped to #tt-ops-root.tt-tet-2027 with ruby h
   assert.equal(doc.body.classList.contains('tt-tet-2027'), false);
 }));
 
-test('v6.11.77 M24 [2/6] Greeting "Chào Xuân Đinh Mùi 2027" mounts cleanly into [data-tet-greeting-slot] on Order List header row (Desktop & Mobile)', withDom(async (win, doc) => {
+test('v6.11.77 M24 [2/6] Greeting "Chào Xuân Đinh Mùi 2027" mounts cleanly in dedicated [data-tet-banner="1"] above Order List & Dashboard (Desktop & Mobile)', withDom(async (win, doc) => {
   const { openOpsWorkspace } = await importEsm('src', 'views', 'ops', 'OpsWorkspaceApp.js');
 
   const handle = await openOpsWorkspace({
@@ -217,18 +216,12 @@ test('v6.11.77 M24 [2/6] Greeting "Chào Xuân Đinh Mùi 2027" mounts cleanly i
   await waitFor(() => handle.rootEl.querySelector('.tt-ol-head'), { label: 'Order List header mounted' });
 
   const orderHead = handle.rootEl.querySelector('.tt-ol-head');
-  const slot = orderHead.querySelector('[data-tet-greeting-slot]');
-  assert.ok(slot, 'Order List header row must have [data-tet-greeting-slot]');
-  assert.match(slot.textContent, /Chào Xuân Đinh Mùi 2027/, 'Slot must render "Chào Xuân Đinh Mùi 2027"');
+  assert.equal(orderHead.querySelector('[data-tet-greeting-slot]'), null, 'Inline [data-tet-greeting-slot] MUST NOT crowd Order List toolbar row');
+  const banner = handle.rootEl.querySelector('[data-tet-banner="1"]');
+  assert.ok(banner, 'Dedicated centered [data-tet-banner="1"] must exist inside .ops-main');
+  assert.equal(banner.hidden, false, 'Banner must be visible on Orders route');
+  assert.match(banner.textContent, /Chào Xuân Đinh Mùi 2027/, 'Banner must render "Chào Xuân Đinh Mùi 2027"');
   assert.equal(handle.rootEl.querySelector('.ops-topbar').textContent.includes('Chào Xuân Đinh Mùi 2027'), false, 'Greeting MUST NOT leak into .ops-topbar');
-
-  // Also test mounting into a pre-declared declarative [data-tet-greeting-slot] provided by OpsOrderListView
-  const customHost = handle.rootEl.querySelector('.ops-view-host');
-  const customSlot = doc.createElement('span');
-  customSlot.setAttribute('data-tet-greeting-slot', '1');
-  customHost.appendChild(customSlot);
-  handle.ctx.syncTetGreetingSlots();
-  assert.match(customSlot.textContent, /Chào Xuân Đinh Mùi 2027/, 'Declarative [data-tet-greeting-slot] must be populated idempotently');
 
   handle.close();
 }));
@@ -351,23 +344,17 @@ test('v6.11.77 M24 [5/6] CSS contract: ruby header, champagne backdrop, pure GPU
   assert.ok(idx > 0, 'M24 Tết 2027 CSS block must exist in assets/ops-workspace.css');
   const block = css.slice(idx);
 
-  // Ruby red header gradient (#7D142C -> #9B1C36) + champagne backdrop (#FBF4E4) + gold-brown greeting (#8B5E1A)
+  // Ruby red header gradient (#7D142C -> #9B1C36) + champagne backdrop (#FBF4E4) + ruby welcome title (#8C1628) + gold stars (#C9972C)
   assert.match(block, /#7D142C/i, 'Ruby red dark stop #7D142C required');
   assert.match(block, /#9B1C36/i, 'Ruby red mid stop #9B1C36 required');
   assert.match(block, /#FBF4E4/i, 'Champagne backdrop #FBF4E4 required');
-  assert.match(block, /#8B5E1A/i, 'Gold-brown greeting #8B5E1A required');
+  assert.match(block, /#8C1628/i, 'Ruby serif welcome banner #8C1628 required');
+  assert.match(block, /#C9972C/i, 'Gold stars #C9972C required');
 
-  // Pure GPU @keyframes using ONLY transform & opacity
-  const kfMatch = /@keyframes\s+ttTetFireworkPulse\s*\{([\s\S]*?)\n\}/.exec(block);
-  assert.ok(kfMatch, 'Must define @keyframes ttTetFireworkPulse');
-  assert.match(kfMatch[1], /transform\s*:\s*scale\(/i);
-  assert.match(kfMatch[1], /opacity\s*:/i);
-  assert.doesNotMatch(kfMatch[1], /\b(?:top|left|width|height|margin|padding|filter)\s*:/i, 'GPU keyframes must not animate layout/paint properties');
-
-  // Fireworks pointer-events: none + z-index: 0 + paused & prefers-reduced-motion rules
-  assert.match(block, /#tt-ops-root\.tt-tet-2027\s+\.tt-tet-fireworks-layer\s*\{[^}]*pointer-events\s*:\s*none[^}]*z-index\s*:\s*0/i);
-  assert.match(block, /#tt-ops-root\.tt-tet-2027\.tt-tet-paused\s+\.tt-tet-fw-burst\s*\{[^}]*animation-play-state\s*:\s*paused/i);
-  assert.match(block, /@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)[\s\S]*?#tt-ops-root\.tt-tet-2027\s+\.tt-tet-fw-burst/i);
+  // Fireworks pointer-events: none + z-index: 45 + paused & prefers-reduced-motion rules
+  assert.match(block, /#tt-ops-root\.tt-tet-2027\s+\.tt-tet-fireworks-layer\s*\{[^}]*pointer-events\s*:\s*none[^}]*z-index\s*:\s*45/i);
+  assert.match(block, /#tt-ops-root\.tt-tet-2027\.tt-tet-paused\s+\.tt-tet-fireworks-layer/i);
+  assert.match(block, /@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)[\s\S]*?#tt-ops-root\.tt-tet-2027\s+\.tt-tet-fireworks-layer/i);
 
   // Pure white cards & tables preserved
   assert.match(block, /#tt-ops-root\.tt-tet-2027\s+\.ops-card[\s\S]*?background\s*:\s*#FFFFFF/i);

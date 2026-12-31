@@ -1110,17 +1110,16 @@ test('TC05 (M23/M24/M20 UI): OpsOrderListView renders full KOI RESORT, honors cu
   });
   await tick(70);
 
-  // M24: Inline empty [data-tet-greeting-slot] inside .tt-ol-title-row (NO extra row!)
+  // M24 Rev1: Inline [data-tet-greeting-slot] removed from .tt-ol-title-row so all 6 tabs fit cleanly
   const titleRow = host.querySelector('.tt-ol-title-row');
   assert.ok(titleRow, '.tt-ol-title-row must exist');
-  const tetSlot = titleRow.querySelector('[data-tet-greeting-slot]');
-  assert.ok(tetSlot, '[data-tet-greeting-slot] must be mounted inline inside .tt-ol-title-row');
-  assert.equal(tetSlot.textContent, '', 'Slot must be initially empty before b2-tet-klv mounts it');
+  assert.equal(titleRow.querySelector('[data-tet-greeting-slot]'), null, '[data-tet-greeting-slot] must NOT crowd .tt-ol-title-row');
 
-  // Verify seamless integration with Wave 0 OpsTetTheme.mountTetGreetingSlot
-  const mountedSlot = tetMod.mountTetGreetingSlot(tetSlot);
+  // Verify mountTetGreetingSlot remains backwards-compatible if called programmatically
+  const standaloneSlot = doc.createElement('span');
+  const mountedSlot = tetMod.mountTetGreetingSlot(standaloneSlot);
   assert.equal(mountedSlot.mounted, true);
-  assert.match(tetSlot.textContent, /Chào Xuân Đinh Mùi 2027/);
+  assert.match(standaloneSlot.textContent, /Chào Xuân Đinh Mùi 2027/);
   mountedSlot.destroy();
 
   // M23: Card 1 shows full KOI RESORT & RESIDENCE DA NANG and CTV (NEVER Khách lẻ!)
