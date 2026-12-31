@@ -57,7 +57,7 @@
 #tt-ops-root .ops-tax-dash {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 8px;
   width: 100%;
   max-width: 100%;
   min-width: 0;
@@ -69,11 +69,11 @@
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px;
-  padding: 16px 18px;
+  gap: 8px;
+  padding: 9px 12px;
   background: linear-gradient(135deg, #F4F8F5 0%, #FFFFFF 100%);
   border: 1px solid var(--ops-tax-border);
-  border-radius: 16px;
+  border-radius: 14px;
 }
 
 #tt-ops-root .ops-tax-dash-head-meta {
@@ -135,7 +135,7 @@
 #tt-ops-root .ops-tax-kpi-4 {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
+  gap: 8px;
   width: 100%;
 }
 
@@ -144,11 +144,11 @@
   flex-direction: column;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 6px;
-  padding: 14px 16px;
+  gap: 4px;
+  padding: 9px 12px;
   background: #FFFFFF;
   border: 1px solid var(--ops-tax-border);
-  border-radius: 14px;
+  border-radius: 12px;
   text-align: left;
   cursor: pointer;
   font-family: inherit;
@@ -215,8 +215,8 @@
 #tt-ops-root .ops-tax-reconcile-card {
   background: #FFFFFF;
   border: 1px solid var(--ops-tax-border);
-  border-radius: 16px;
-  padding: 16px 18px;
+  border-radius: 14px;
+  padding: 9px 12px;
   box-shadow: 0 1px 3px rgba(23, 72, 62, 0.05);
   min-width: 0;
   max-width: 100%;
@@ -229,7 +229,7 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
 }
 
 #tt-ops-root .ops-tax-section-title {
@@ -243,7 +243,7 @@
 #tt-ops-root .ops-tax-view {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 8px;
   width: 100%;
   max-width: 100%;
   min-width: 0;
@@ -255,11 +255,11 @@
   align-items: flex-start;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px;
-  padding: 14px 18px;
+  gap: 8px;
+  padding: 9px 12px;
   background: #FFFFFF;
   border: 1px solid var(--ops-tax-border);
-  border-radius: 16px;
+  border-radius: 14px;
 }
 
 #tt-ops-root .ops-tax-header-title {
@@ -435,7 +435,7 @@
 #tt-ops-root .ops-tax-queue-4 {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
   width: 100%;
 }
 
@@ -443,8 +443,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 12px 14px;
+  gap: 8px;
+  padding: 8px 11px;
   background: #FFFFFF;
   border: 1.5px solid var(--ops-tax-border);
   border-radius: 12px;
@@ -502,10 +502,10 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 12px 14px;
+  padding: 8px 11px;
   background: #FFFFFF;
   border: 1px solid var(--ops-tax-border);
-  border-radius: 14px;
+  border-radius: 12px;
 }
 
 #tt-ops-root .ops-tax-search-wrap {
@@ -636,7 +636,7 @@
 #tt-ops-root .ops-tax-queue-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 7px;
   width: 100%;
   min-width: 0;
 }
@@ -666,8 +666,8 @@
   display: grid;
   grid-template-columns: minmax(150px, 1.15fr) minmax(190px, 1.6fr) minmax(130px, 0.95fr) minmax(130px, 0.95fr) auto;
   align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
+  gap: 10px;
+  padding: 9px 12px;
   cursor: pointer;
   background: #FFFFFF;
 }

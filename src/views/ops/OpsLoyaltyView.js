@@ -276,41 +276,42 @@ function ensureScopedStyles(doc) {
   const style = doc.createElement('style');
   style.setAttribute('data-tt-ops-loyalty-css', '1');
   style.textContent = `
-#tt-ops-root .ops-loy-page { display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: 100%; font-family: var(--ops-font-sans, 'Be Vietnam Pro', system-ui, sans-serif); }
-#tt-ops-root .ops-loy-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+#tt-ops-root .ops-loy-page { display: flex; flex-direction: column; gap: 7px; width: 100%; max-width: 100%; font-family: var(--ops-font-sans, 'Be Vietnam Pro', system-ui, sans-serif); }
+#tt-ops-root .ops-loy-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px; }
+#tt-ops-root .ops-loy-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 #tt-ops-root .ops-loy-title { margin: 0; font-size: 20px; font-weight: 800; color: var(--ops-ink); }
-#tt-ops-root .ops-loy-sub { margin: 4px 0 0; font-size: 13px; color: var(--ops-muted); }
-#tt-ops-root .ops-loy-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-#tt-ops-root .ops-loy-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 13px; border-radius: 10px; border: 1px solid var(--ops-border-strong); background: var(--ops-card); color: var(--ops-ink); font: inherit; font-weight: 600; font-size: 13px; cursor: pointer; }
+#tt-ops-root .ops-loy-sub { margin: 2px 0 0; font-size: 13px; color: var(--ops-muted); }
+#tt-ops-root .ops-loy-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#tt-ops-root .ops-loy-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 12px; border-radius: 10px; border: 1px solid var(--ops-border-strong); background: var(--ops-card); color: var(--ops-ink); font: inherit; font-weight: 600; font-size: 13px; cursor: pointer; }
 #tt-ops-root .ops-loy-btn:hover { border-color: var(--ops-brand); color: var(--ops-brand); }
 #tt-ops-root .ops-loy-btn[disabled] { opacity: 0.55; cursor: not-allowed; }
 #tt-ops-root .ops-loy-btn.is-primary { background: var(--ops-brand); border-color: var(--ops-brand); color: #fff; }
 #tt-ops-root .ops-loy-btn.is-primary:hover { background: var(--ops-brand-hover); color: #fff; }
 #tt-ops-root .ops-loy-btn.is-danger { background: var(--ops-red-bg); border-color: var(--ops-red-border); color: var(--ops-red-ink); }
 #tt-ops-root .ops-loy-btn.is-sm { padding: 5px 10px; font-size: 12px; }
-#tt-ops-root .ops-loy-banner { padding: 10px 14px; border-radius: 12px; font-size: 13px; border: 1px solid var(--ops-border); background: var(--ops-input); color: var(--ops-ink-soft); }
+#tt-ops-root .ops-loy-banner { padding: 7px 11px; border-radius: 10px; font-size: 13px; border: 1px solid var(--ops-border); background: var(--ops-input); color: var(--ops-ink-soft); }
 #tt-ops-root .ops-loy-banner.is-pilot { background: var(--ops-amber-bg); border-color: var(--ops-amber-border); color: var(--ops-amber-ink); }
 #tt-ops-root .ops-loy-banner.is-error { background: var(--ops-red-bg); border-color: var(--ops-red-border); color: var(--ops-red-ink); }
-#tt-ops-root .ops-loy-kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
-#tt-ops-root .ops-loy-kpi { background: var(--ops-card); border: 1px solid var(--ops-border); border-radius: var(--ops-radius-sm, 10px); padding: 10px 12px; }
+#tt-ops-root .ops-loy-kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 7px; }
+#tt-ops-root .ops-loy-kpi { background: var(--ops-card); border: 1px solid var(--ops-border); border-radius: var(--ops-radius-sm, 10px); padding: 7px 10px; }
 #tt-ops-root .ops-loy-kpi-label { font-size: 11.5px; font-weight: 700; color: var(--ops-muted); text-transform: uppercase; letter-spacing: 0.03em; }
-#tt-ops-root .ops-loy-kpi-value { margin-top: 4px; font-size: 20px; font-weight: 800; color: var(--ops-ink); font-variant-numeric: tabular-nums; }
-#tt-ops-root .ops-loy-card { background: var(--ops-card); border: 1px solid var(--ops-border); border-radius: var(--ops-radius); padding: 14px; }
-#tt-ops-root .ops-loy-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; align-items: end; }
-#tt-ops-root .ops-loy-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+#tt-ops-root .ops-loy-kpi-value { margin-top: 3px; font-size: 19px; font-weight: 800; color: var(--ops-ink); font-variant-numeric: tabular-nums; }
+#tt-ops-root .ops-loy-card { background: var(--ops-card); border: 1px solid var(--ops-border); border-radius: var(--ops-radius); padding: 9px 11px; }
+#tt-ops-root .ops-loy-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; align-items: end; }
+#tt-ops-root .ops-loy-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 #tt-ops-root .ops-loy-field label { font-size: 12px; font-weight: 700; color: var(--ops-muted); }
-#tt-ops-root .ops-loy-input, #tt-ops-root .ops-loy-select, #tt-ops-root .ops-loy-textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--ops-border-strong); border-radius: 10px; background: var(--ops-card); padding: 8px 11px; font: inherit; font-size: 13.5px; color: var(--ops-ink); }
+#tt-ops-root .ops-loy-input, #tt-ops-root .ops-loy-select, #tt-ops-root .ops-loy-textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--ops-border-strong); border-radius: 10px; background: var(--ops-card); padding: 7px 10px; font: inherit; font-size: 13.5px; color: var(--ops-ink); }
 #tt-ops-root .ops-loy-textarea { min-height: 72px; resize: vertical; }
-#tt-ops-root .ops-loy-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: center; }
-#tt-ops-root .ops-loy-chip { padding: 6px 12px; border-radius: 999px; border: 1px solid var(--ops-border-strong); background: var(--ops-card); font: inherit; font-size: 12.5px; font-weight: 700; color: var(--ops-ink-soft); cursor: pointer; }
+#tt-ops-root .ops-loy-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; align-items: center; }
+#tt-ops-root .ops-loy-chip { padding: 5px 11px; border-radius: 999px; border: 1px solid var(--ops-border-strong); background: var(--ops-card); font: inherit; font-size: 12.5px; font-weight: 700; color: var(--ops-ink-soft); cursor: pointer; }
 #tt-ops-root .ops-loy-chip.is-on { background: var(--ops-brand-soft); border-color: var(--ops-brand-border); color: var(--ops-brand); }
 #tt-ops-root .ops-loy-tabs { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--ops-border); }
-#tt-ops-root .ops-loy-tab { padding: 9px 14px; border: 0; border-bottom: 3px solid transparent; background: transparent; font: inherit; font-size: 13.5px; font-weight: 700; color: var(--ops-muted); cursor: pointer; }
+#tt-ops-root .ops-loy-tab { padding: 7px 12px; border: 0; border-bottom: 3px solid transparent; background: transparent; font: inherit; font-size: 13.5px; font-weight: 700; color: var(--ops-muted); cursor: pointer; }
 #tt-ops-root .ops-loy-tab.is-active { color: var(--ops-brand); border-bottom-color: var(--ops-brand); }
 #tt-ops-root .ops-loy-table-wrap { width: 100%; overflow-x: auto; }
 #tt-ops-root .ops-loy-table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 860px; }
-#tt-ops-root .ops-loy-table th { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--ops-border); color: var(--ops-muted); font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; white-space: nowrap; }
-#tt-ops-root .ops-loy-table td { padding: 10px 8px; border-bottom: 1px solid var(--ops-border); vertical-align: middle; }
+#tt-ops-root .ops-loy-table th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--ops-border); color: var(--ops-muted); font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; white-space: nowrap; }
+#tt-ops-root .ops-loy-table td { padding: 6px 8px; border-bottom: 1px solid var(--ops-border); vertical-align: middle; }
 #tt-ops-root .ops-loy-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 #tt-ops-root .ops-loy-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
 #tt-ops-root .ops-loy-muted { color: var(--ops-muted); font-size: 12px; }
@@ -1883,9 +1884,17 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
     const refreshBtn = h('button', { type: 'button', class: 'ops-loy-btn is-primary', text: state.loading ? 'Đang tải...' : 'Làm mới', disabled: state.loading });
     refreshBtn.addEventListener('click', () => loadBoard());
 
+    const livePillSlot = h('span', { class: 'ops-loy-live-pill-slot', 'data-ops-live-pill-slot': '1' });
+    if (typeof ctx.renderLiveStatusPill === 'function') {
+      const initialPill = ctx.renderLiveStatusPill({ alignRight: false });
+      if (initialPill) livePillSlot.appendChild(initialPill);
+    }
+
     root.appendChild(h('div', { class: 'ops-loy-head' },
       h('div', {},
-        h('h2', { class: 'ops-loy-title', text: 'Điểm & Hạng CTV' }),
+        h('div', { class: 'ops-loy-title-row' },
+          h('h2', { class: 'ops-loy-title', text: 'Điểm & Hạng CTV' }),
+          livePillSlot),
         h('p', { class: 'ops-loy-sub', text: `${role ? `Vai trò: ${role}. ` : ''}${scopeText} Điểm chỉ cộng sau check-out và đối soát thu đủ 100% (điểm chờ chuyển sang khả dụng tự động).` })),
       h('div', { class: 'ops-loy-actions' }, drainBtn, refreshBtn)));
 
@@ -1946,6 +1955,9 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
     if (board) root.appendChild(h('p', { class: 'ops-loy-perm', text: permissionNote(board) }));
     if (board?.truncated?.ctvs || board?.truncated?.orders) {
       root.appendChild(h('p', { class: 'ops-loy-perm', text: 'Danh sách đã được rút gọn ở 200 dòng đầu. Hãy dùng bộ lọc để thu hẹp kết quả.' }));
+    }
+    if (typeof ctx.syncLiveStatusPill === 'function') {
+      ctx.syncLiveStatusPill();
     }
   }
 

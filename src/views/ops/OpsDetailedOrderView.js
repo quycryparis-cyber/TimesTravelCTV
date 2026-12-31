@@ -1495,7 +1495,7 @@ function ensureDetailedV10Styles(doc) {
     '.ops-do-v10-code-row{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;min-width:0;width:100%}',
     '.ops-do-code-pill{display:flex;align-items:center;gap:6px;flex:1 1 130px;min-width:0}',
     '.ops-do-code-pill .ops-field{flex:1 1 auto;min-width:0;margin:0}',
-    '.ops-do-meta-card{display:flex;flex-direction:column;gap:8px;padding:12px 14px}',
+    '.ops-do-meta-card{display:flex;flex-direction:column;gap:6px;padding:9px 11px}',
     '.ops-do-date-pill{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;background:#F3F4F6;border:1px solid #E5E7EB;color:#1F2937;font-size:12.5px;font-weight:700;white-space:nowrap;flex-shrink:0}',
     '.ops-do-booking-date-row{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#1F2937}',
     '.ops-do-booking-date-val{display:inline-flex;align-items:center;gap:4px;color:#111827;font-weight:800}',
@@ -1613,22 +1613,23 @@ function ensureDetailedDesktopT30Styles(doc) {
   st.setAttribute('data-tt-ops-inline-style', 'ops-detailed-desktop-t30');
   st.textContent = [
     '[data-existing-feedback="true"][hidden],[data-quote-lookup-box="true"][hidden],[data-saved-success="true"][hidden],.ops-do-svc-metric-bridge[hidden],[data-customer-picker][hidden]{display:none!important}',
-    '.ops-do-topbar{display:flex;flex-direction:column;align-items:stretch;gap:10px}',
+    '.ops-do-topbar{display:flex;flex-direction:column;align-items:stretch;gap:6px;margin-bottom:6px}',
     '.ops-do-header-top{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%}',
-    '.ops-do-controls-bar{display:flex;flex-direction:column;gap:8px;width:100%}',
+    '.ops-do-header-left{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}',
+    '.ops-do-controls-bar{display:flex;flex-direction:column;gap:6px;margin-bottom:6px;width:100%}',
     '.ops-do-topbar .ops-do-internal-code-card{background:transparent;border:0;box-shadow:none;padding:0;margin:0;width:100%}',
     '.ops-do-topbar .ops-do-internal-code-card>[data-existing-order-box="true"]{background:transparent;border:0;padding:0;gap:6px}',
     '.ops-do-topbar [data-action="lookup-unified-code"]{margin-top:0!important;height:38px!important;padding:0 12px;border-radius:10px;background:#A91D3A;border-color:#A91D3A;color:#FFFFFF;font-size:12.5px;font-weight:700;white-space:nowrap;flex-shrink:0}',
     '.ops-do-topbar [data-attach-later-label="true"]{width:auto!important;min-height:36px!important;font-size:12px;color:#1F2937;white-space:nowrap;flex-shrink:0}',
-    '.ops-do-guest-desktop-row{display:flex;flex-direction:column;gap:10px}',
-    '.ops-do-guest-row1{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}',
+    '.ops-do-guest-desktop-row{display:flex;flex-direction:column;gap:6px}',
+    '.ops-do-guest-row1{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}',
     '.ops-do-guest-row1 [data-guest-rep-field="true"]{grid-column:1 / -1}',
-    '.ops-do-guest-row2{display:flex;flex-direction:column;gap:10px}',
+    '.ops-do-guest-row2{display:flex;flex-direction:column;gap:6px}',
     '.ops-do-order-name-field{width:100%;min-width:0;order:-1}',
     '.ops-do-guest-title{display:block!important;font-size:15px;font-weight:800;color:#0F3D2E}',
     '.ops-do-guest-card:not(.is-collapsed) .ops-do-guest-summary-line{display:none}',
     '.ops-do-guest-card [data-action="toggle-guest-edit"]{display:none}',
-    '.ops-do-guest-editor{margin-top:8px;padding-top:0;border-top:0;gap:10px}',
+    '.ops-do-guest-editor{margin-top:4px;padding-top:0;border-top:0;gap:6px}',
     '.ops-do-svc-pax-inline,.ops-do-svc-more-wrap,.ops-do-sc-empty-bar{display:none}',
     '.ops-do-svc-more-menu{position:absolute;top:calc(100% + 4px);right:0;z-index:80;min-width:168px;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:10px;box-shadow:0 10px 26px rgba(15,23,42,.14);padding:5px;display:flex;flex-direction:column;gap:2px}',
     '.ops-do-svc-more-menu[hidden]{display:none!important}',
@@ -1637,7 +1638,8 @@ function ensureDetailedDesktopT30Styles(doc) {
     '.ops-do-svc-more-item.is-danger{color:#B91C1C}',
     '.ops-do-svc-more-item.is-danger:hover{background:#FEF2F2}',
     '.ops-do-order-name-req{display:none}',
-    '.ops-do-v64-comm-card{display:flex;flex-direction:column;gap:12px}',
+    '.ops-do-v64-comm-card{display:flex;flex-direction:column;gap:8px}',
+    '@media (max-width:1023.98px){.ops-do-wrap,.ops-detailed-wrap,.ops-do-grid,.ops-do-main{gap:8px}.ops-do-card,.ops-do-summary-card{padding:9px 11px}}',
     '.ops-do-v64-email-col,.ops-do-v64-sup-note-col,.ops-do-v64-int-note-col{display:flex;flex-direction:column;gap:6px;min-width:0}',
     '.ops-do-v64-comm-card .ops-do-email-inline-bar{margin-top:0;padding-top:0;border-top:0}',
     '.ops-do-v64-int-note-col{background:transparent;border:0;padding:0;box-shadow:none}',
@@ -2713,7 +2715,14 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   const title = doc.createElement('h1');
   title.className = 'ops-page-title ops-do-title';
   title.textContent = 'Tạo đơn chi tiết';
-  headerLeft.appendChild(title);
+  const livePillSlot = doc.createElement('span');
+  livePillSlot.className = 'ops-do-live-pill-slot';
+  livePillSlot.setAttribute('data-ops-live-pill-slot', '1');
+  if (typeof ctx.renderLiveStatusPill === 'function') {
+    const initialPill = ctx.renderLiveStatusPill({ alignRight: false });
+    if (initialPill) livePillSlot.appendChild(initialPill);
+  }
+  headerLeft.append(title, livePillSlot);
   headerTopRow.appendChild(headerLeft);
 
   const controlsBar = doc.createElement('div');

@@ -805,6 +805,9 @@
   color: #4B5563;
   text-align: right;
   margin-left: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .tt-ol-stay-line {

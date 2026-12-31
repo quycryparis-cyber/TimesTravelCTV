@@ -1638,12 +1638,12 @@ const SUPPLIERS_6GRID_SCOPED_CSS = `
 .tt-sup-unpriced-subtabs {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  margin-bottom: 12px;
+  gap: 6px;
+  margin-bottom: 6px;
 }
 .tt-sup-unpriced-subtab {
-  min-height: 40px;
-  padding: 8px 10px;
+  min-height: 32px;
+  padding: 5px 8px;
   border-radius: 10px;
   border: 1px solid #E5E7EB;
   background: #FFFFFF;
@@ -1671,9 +1671,9 @@ const SUPPLIERS_6GRID_SCOPED_CSS = `
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 10px;
-  padding: 9px 11px;
+  gap: 6px;
+  margin-bottom: 6px;
+  padding: 6px 10px;
   border-radius: 11px;
   background: #F8FAFC;
   border: 1px solid #E5E7EB;
@@ -1688,15 +1688,15 @@ const SUPPLIERS_6GRID_SCOPED_CSS = `
   font-size: 13.5px;
   font-weight: 800;
   color: #111827;
-  margin: 12px 0 6px;
+  margin: 6px 0 4px;
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
 .tt-sup-tech-queue-box {
-  margin-top: 14px;
-  padding: 12px;
+  margin-top: 8px;
+  padding: 8px 10px;
   border-radius: 12px;
   border: 1px solid #FDE68A;
   background: #FFFBEB;

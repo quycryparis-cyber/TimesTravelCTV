@@ -163,27 +163,28 @@ function ensureScopedStyles(doc) {
   const style = doc.createElement('style');
   style.setAttribute('data-tt-ops-staff-css', '1');
   style.textContent = `
-#tt-ops-root .ops-staff-page { display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: 100%; }
-#tt-ops-root .ops-staff-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+#tt-ops-root .ops-staff-page { display: flex; flex-direction: column; gap: 7px; width: 100%; max-width: 100%; }
+#tt-ops-root .ops-staff-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px; }
+#tt-ops-root .ops-staff-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 #tt-ops-root .ops-staff-title { margin: 0; font-size: 20px; font-weight: 800; color: var(--ops-ink); }
-#tt-ops-root .ops-staff-sub { margin: 4px 0 0; font-size: 13px; color: var(--ops-muted); }
-#tt-ops-root .ops-staff-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-#tt-ops-root .ops-staff-btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 13px; border-radius: 10px; border: 1px solid var(--ops-border-strong); background: var(--ops-card); color: var(--ops-ink); font-weight: 600; font-size: 13px; }
+#tt-ops-root .ops-staff-sub { margin: 2px 0 0; font-size: 13px; color: var(--ops-muted); }
+#tt-ops-root .ops-staff-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+#tt-ops-root .ops-staff-btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 10px; border: 1px solid var(--ops-border-strong); background: var(--ops-card); color: var(--ops-ink); font-weight: 600; font-size: 13px; }
 #tt-ops-root .ops-staff-btn:hover { border-color: var(--ops-brand); color: var(--ops-brand); }
 #tt-ops-root .ops-staff-btn.is-primary { background: var(--ops-brand); border-color: var(--ops-brand); color: #fff; }
 #tt-ops-root .ops-staff-btn.is-primary:hover { background: var(--ops-brand-hover); color: #fff; }
 #tt-ops-root .ops-staff-btn.is-danger { background: var(--ops-red-bg); border-color: var(--ops-red-border); color: var(--ops-red-ink); }
 #tt-ops-root .ops-staff-btn.is-success { background: var(--ops-green-bg); border-color: var(--ops-green-border); color: var(--ops-green-ink); }
 #tt-ops-root .ops-staff-btn.is-sm { padding: 5px 10px; font-size: 12px; }
-#tt-ops-root .ops-staff-banner { display: flex; align-items: flex-start; gap: 10px; padding: 11px 14px; border-radius: 12px; background: var(--ops-amber-bg); border: 1px solid var(--ops-amber-border); color: var(--ops-amber-ink); font-size: 13px; }
-#tt-ops-root .ops-staff-card { background: var(--ops-card); border: 1px solid var(--ops-border); border-radius: var(--ops-radius); padding: 14px; box-shadow: var(--ops-shadow); }
-#tt-ops-root .ops-staff-filters { display: grid; grid-template-columns: minmax(0, 1fr) 150px 150px; gap: 10px; }
-#tt-ops-root .ops-staff-input, #tt-ops-root .ops-staff-select, #tt-ops-root .ops-staff-textarea { width: 100%; border: 1px solid var(--ops-border-strong); border-radius: 10px; background: var(--ops-card); padding: 8px 11px; font-size: 13.5px; color: var(--ops-ink); }
+#tt-ops-root .ops-staff-banner { display: flex; align-items: flex-start; gap: 8px; padding: 7px 11px; border-radius: 10px; background: var(--ops-amber-bg); border: 1px solid var(--ops-amber-border); color: var(--ops-amber-ink); font-size: 13px; }
+#tt-ops-root .ops-staff-card { background: var(--ops-card); border: 1px solid var(--ops-border); border-radius: var(--ops-radius); padding: 9px 11px; box-shadow: var(--ops-shadow); }
+#tt-ops-root .ops-staff-filters { display: grid; grid-template-columns: minmax(0, 1fr) 150px 150px; gap: 8px; }
+#tt-ops-root .ops-staff-input, #tt-ops-root .ops-staff-select, #tt-ops-root .ops-staff-textarea { width: 100%; border: 1px solid var(--ops-border-strong); border-radius: 10px; background: var(--ops-card); padding: 7px 10px; font-size: 13.5px; color: var(--ops-ink); }
 #tt-ops-root .ops-staff-textarea { min-height: 120px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; resize: vertical; }
 #tt-ops-root .ops-staff-table-wrap { width: 100%; overflow-x: auto; }
 #tt-ops-root .ops-staff-table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 720px; }
-#tt-ops-root .ops-staff-table th { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--ops-border); color: var(--ops-muted); font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
-#tt-ops-root .ops-staff-table td { padding: 10px 8px; border-bottom: 1px solid var(--ops-border); vertical-align: middle; }
+#tt-ops-root .ops-staff-table th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--ops-border); color: var(--ops-muted); font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
+#tt-ops-root .ops-staff-table td { padding: 6px 8px; border-bottom: 1px solid var(--ops-border); vertical-align: middle; }
 #tt-ops-root .ops-staff-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 700; white-space: nowrap; }
 #tt-ops-root .ops-staff-pill.is-id { background: var(--ops-brand-soft); color: var(--ops-brand); border: 1px solid var(--ops-brand-border); }
 #tt-ops-root .ops-staff-pill.is-branch { background: var(--ops-blue-bg); color: var(--ops-blue); border: 1px solid var(--ops-blue-border); }
@@ -204,11 +205,11 @@ function ensureScopedStyles(doc) {
 #tt-ops-root .ops-staff-field.is-full { grid-column: 1 / -1; }
 #tt-ops-root .ops-staff-label { font-size: 12px; font-weight: 700; color: var(--ops-ink-soft); }
 #tt-ops-root .ops-staff-sensitive-box { margin-top: 12px; padding: 12px; border-radius: 12px; border: 1px dashed var(--ops-border-strong); background: var(--ops-bg); }
-#tt-ops-root .ops-staff-sync-card { background: var(--ops-card); border: 1px solid var(--ops-border); border-radius: var(--ops-radius); padding: 13px 14px; box-shadow: var(--ops-shadow); display: flex; flex-direction: column; gap: 10px; }
-#tt-ops-root .ops-staff-sync-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+#tt-ops-root .ops-staff-sync-card { background: var(--ops-card); border: 1px solid var(--ops-border); border-radius: var(--ops-radius); padding: 8px 11px; box-shadow: var(--ops-shadow); display: flex; flex-direction: column; gap: 6px; }
+#tt-ops-root .ops-staff-sync-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 #tt-ops-root .ops-staff-sync-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--ops-ink); }
-#tt-ops-root .ops-staff-sync-note { font-size: 12.5px; color: var(--ops-muted); line-height: 1.45; }
-#tt-ops-root .ops-staff-policy-bar { display: flex; align-items: flex-start; gap: 8px; padding: 9px 12px; border-radius: 10px; background: var(--ops-input); border: 1px solid var(--ops-border); color: var(--ops-muted); font-size: 12.5px; line-height: 1.45; }
+#tt-ops-root .ops-staff-sync-note { font-size: 12.5px; color: var(--ops-muted); line-height: 1.4; }
+#tt-ops-root .ops-staff-policy-bar { display: flex; align-items: flex-start; gap: 8px; padding: 6px 10px; border-radius: 10px; background: var(--ops-input); border: 1px solid var(--ops-border); color: var(--ops-muted); font-size: 12.5px; line-height: 1.4; }
 #tt-ops-root .ops-staff-err-box { border: 1px solid var(--ops-red-border); border-radius: 10px; background: var(--ops-red-bg); padding: 10px 12px; color: var(--ops-red-ink); font-size: 12.5px; }
 #tt-ops-root .ops-staff-err-table-wrap { width: 100%; overflow-x: auto; margin-top: 8px; background: var(--ops-card); border-radius: 8px; border: 1px solid var(--ops-red-border); }
 #tt-ops-root .ops-staff-err-table { width: 100%; border-collapse: collapse; font-size: 12.5px; color: var(--ops-ink); min-width: 560px; }
@@ -1690,15 +1691,25 @@ export async function mountOpsStaffView(container, ctx = {}) {
     const head = doc.createElement('div');
     head.className = 'ops-staff-head';
     const titleWrap = doc.createElement('div');
+    const titleRow = doc.createElement('div');
+    titleRow.className = 'ops-staff-title-row';
     const h2 = doc.createElement('h2');
     h2.className = 'ops-staff-title';
     h2.textContent = 'Nhân viên nội bộ';
+    const livePillSlot = doc.createElement('span');
+    livePillSlot.className = 'ops-staff-live-pill-slot';
+    livePillSlot.setAttribute('data-ops-live-pill-slot', '1');
+    if (typeof ctx.renderLiveStatusPill === 'function') {
+      const initialPill = ctx.renderLiveStatusPill({ alignRight: false });
+      if (initialPill) livePillSlot.appendChild(initialPill);
+    }
+    titleRow.append(h2, livePillSlot);
     const sub = doc.createElement('p');
     sub.className = 'ops-staff-sub';
     sub.textContent = canOpenFounderRbacTab
       ? 'Định danh xuyên suốt bằng 1 Mã NV duy nhất (NV001..NV999..NV1000). Founder có thể quản trị trực tiếp 76 quyền & thứ tự Danh bạ ngay tại tab Phân quyền gốc (lưu thẳng Firestore).'
       : 'Định danh xuyên suốt bằng 1 Mã NV duy nhất (NV001..NV999..NV1000, không dùng email làm khóa), đồng bộ 1 chiều từ Google Sheet và khóa đăng nhập thu hồi phiên tức thì.';
-    titleWrap.append(h2, sub);
+    titleWrap.append(titleRow, sub);
 
     const actions = doc.createElement('div');
     actions.className = 'ops-staff-actions';
@@ -2316,6 +2327,9 @@ export async function mountOpsStaffView(container, ctx = {}) {
       if (moreBtn) listCard.appendChild(moreBtn);
     }
     root.appendChild(listCard);
+    if (typeof ctx.syncLiveStatusPill === 'function') {
+      ctx.syncLiveStatusPill();
+    }
   }
 
   await loadStaff();

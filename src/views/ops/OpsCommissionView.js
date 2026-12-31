@@ -82,7 +82,7 @@ const SETUP_SUBPILLS = Object.freeze([
 ]);
 
 const V6110_SCOPED_CSS = `
-.ops-comm-page { display:flex; flex-direction:column; gap:14px; color:#182420; font-family:'Be Vietnam Pro',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; max-width:100%; overflow-x:hidden; box-sizing:border-box; }
+.ops-comm-page { display:flex; flex-direction:column; gap:8px; color:#182420; font-family:'Be Vietnam Pro',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; max-width:100%; overflow-x:hidden; box-sizing:border-box; }
 .ops-comm-page *, .ops-comm-page *::before, .ops-comm-page *::after { box-sizing:border-box; }
 .ops-comm-breadcrumb { font-size:12.5px; color:#5C6B66; font-weight:500; }
 .ops-comm-hero { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
@@ -125,7 +125,7 @@ const V6110_SCOPED_CSS = `
 .ops-comm-kpi-mob-metric-val { font-size:12.5px; font-weight:800; color:#112A22; font-variant-numeric:tabular-nums; white-space:nowrap; }
 .ops-comm-kpi-mob-badges { display:flex; flex-wrap:wrap; gap:5px; }
 .ops-comm-kpi-editor-inline { background:#FAFCFB; border:1px solid #CFE0D7; border-radius:14px; padding:12px; display:flex; flex-direction:column; gap:10px; }
-.ops-comm-kpi-box { background:#FFFFFF; border:1px solid #E2E7E4; border-radius:14px; padding:13px 14px; display:flex; flex-direction:column; gap:3px; min-width:0; }
+.ops-comm-kpi-box { background:#FFFFFF; border:1px solid #E2E7E4; border-radius:12px; padding:8px 11px; display:flex; flex-direction:column; gap:2px; min-width:0; }
 .ops-comm-kpi-box.is-mint { background:#EAF4EE; border-color:#C6E0D1; }
 .ops-comm-kpi-label { font-size:12px; font-weight:600; color:#5C6B66; }
 .ops-comm-kpi-val { font-size:20px; font-weight:800; color:#113B2B; font-variant-numeric:tabular-nums; word-break:break-word; }
@@ -170,8 +170,8 @@ const V6110_SCOPED_CSS = `
 .ops-comm-table-card { background:#FFFFFF; border:1px solid #E2E7E4; border-radius:14px; overflow:hidden; }
 .ops-comm-table-scroll { width:100%; overflow-x:auto; }
 .ops-comm-monthly-table { width:100%; border-collapse:collapse; font-size:13.5px; font-variant-numeric:tabular-nums; }
-.ops-comm-monthly-table thead th { background:#F5F7F6; color:#3E504A; font-weight:700; padding:11px 12px; text-align:left; font-size:12px; white-space:nowrap; border-bottom:1px solid #E4E9E7; }
-.ops-comm-monthly-table tbody td { padding:12px; border-bottom:1px solid #EDF1EF; vertical-align:middle; }
+.ops-comm-monthly-table thead th { background:#F5F7F6; color:#3E504A; font-weight:700; padding:8px 10px; text-align:left; font-size:12px; white-space:nowrap; border-bottom:1px solid #E4E9E7; }
+.ops-comm-monthly-table tbody td { padding:8px 10px; border-bottom:1px solid #EDF1EF; vertical-align:middle; }
 .ops-comm-monthly-table tbody tr { cursor:pointer; transition:background 0.12s; }
 .ops-comm-monthly-table tbody tr:hover { background:#F8FAF9; }
 .ops-comm-monthly-table tfoot td { padding:12px; font-weight:800; background:#F8FAF9; border-top:1px solid #DCE3DF; color:#113B2B; }
@@ -3327,8 +3327,11 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
 
     const hero = el(doc, 'div', 'ops-comm-hero');
     const hLeft = el(doc, 'div', 'ops-comm-hero-left');
+    const payLiveSlot = el(doc, 'span', 'ops-comm-live-pill-slot');
+    payLiveSlot.setAttribute('data-ops-live-pill-slot', '1');
     hLeft.append(
       el(doc, 'h1', 'ops-comm-hero-title', 'Chi hoa hồng đã duyệt'),
+      payLiveSlot,
       el(doc, 'p', 'ops-comm-hero-sub', 'Danh sách các khoản chi đã được duyệt theo kỳ (chỉ hiển thị thông tin chứng từ chi).')
     );
     const hActions = el(doc, 'div', 'ops-comm-hero-actions');
@@ -6543,13 +6546,17 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     if (isItPilot) {
       const itHero = el(doc, 'div', 'ops-comm-hero');
       const itLeft = el(doc, 'div', 'ops-comm-hero-left');
+      const itLiveSlot = el(doc, 'span', 'ops-comm-live-pill-slot');
+      itLiveSlot.setAttribute('data-ops-live-pill-slot', '1');
       itLeft.append(
         el(doc, 'h1', 'ops-comm-hero-title', 'KPI & Hoa hồng'),
+        itLiveSlot,
         el(doc, 'span', 'ops-comm-live-lock-badge', 'Live đang khóa (Pilot)')
       );
       itHero.appendChild(itLeft);
       root.appendChild(itHero);
       root.appendChild(buildT27AuditCollapsibleSection());
+      if (typeof ctx.syncLiveStatusPill === 'function') ctx.syncLiveStatusPill();
       return;
     }
 
@@ -6560,7 +6567,9 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     const hero = el(doc, 'div', 'ops-comm-hero');
     hero.setAttribute('data-comm-compact-header', 'true');
     const hLeft = el(doc, 'div', 'ops-comm-hero-left');
-    hLeft.appendChild(el(doc, 'h1', 'ops-comm-hero-title', 'KPI & Hoa hồng'));
+    const mainLiveSlot = el(doc, 'span', 'ops-comm-live-pill-slot');
+    mainLiveSlot.setAttribute('data-ops-live-pill-slot', '1');
+    hLeft.append(el(doc, 'h1', 'ops-comm-hero-title', 'KPI & Hoa hồng'), mainLiveSlot);
     if (!liveEnabled) {
       const lockBadge = el(doc, 'span', 'ops-comm-live-lock-badge', 'Live đang khóa (Pilot)');
       lockBadge.setAttribute('data-comm-live-lock-badge', 'true');
@@ -6659,6 +6668,10 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       techSection.setAttribute('data-comm-tech-section', 'true');
       techSection.appendChild(buildT27AuditCollapsibleSection());
       root.appendChild(techSection);
+    }
+
+    if (typeof ctx.syncLiveStatusPill === 'function') {
+      ctx.syncLiveStatusPill();
     }
   }
 

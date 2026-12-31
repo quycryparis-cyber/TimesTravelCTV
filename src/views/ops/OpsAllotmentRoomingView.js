@@ -79,8 +79,27 @@ function formatStatusBadge(split) {
   return { cls: 'ops-badge-muted', text: st || QUY_OM_DISPLAY_MISSING };
 }
 
+function ensureAllotmentCompactStyles(doc) {
+  const head = doc.head || doc.getElementsByTagName('head')[0];
+  if (!head || head.querySelector('style[data-tt-ops-quyom-css="1"]')) return;
+  const style = doc.createElement('style');
+  style.setAttribute('data-tt-ops-quyom-css', '1');
+  style.textContent = `
+#tt-ops-root .ops-quyom-rooming-view { display: flex; flex-direction: column; gap: 7px; width: 100%; max-width: 100%; }
+#tt-ops-root .ops-quyom-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+#tt-ops-root .ops-quyom-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#tt-ops-root .ops-quyom-header h2 { margin: 0; font-size: 19px; font-weight: 800; line-height: 1.25; }
+#tt-ops-root .ops-quyom-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#tt-ops-root .ops-quyom-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; padding: 8px 10px; background: var(--ops-card, #fff); border: 1px solid var(--ops-border, #e5e7eb); border-radius: 12px; }
+#tt-ops-root .ops-quyom-field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; font-weight: 700; color: var(--ops-muted, #64748b); }
+#tt-ops-root .ops-quyom-bookings-table th, #tt-ops-root .ops-quyom-bookings-table td { padding: 6px 8px; }
+`;
+  head.appendChild(style);
+}
+
 export async function renderOpsAllotmentRoomingView(hostEl, ctx = {}, params = {}) {
   const doc = ctx.doc || document;
+  ensureAllotmentCompactStyles(doc);
   let destroyed = false;
 
   const filters = {
@@ -623,13 +642,21 @@ export async function renderOpsAllotmentRoomingView(hostEl, ctx = {}, params = {
     const header = doc.createElement('div');
     header.className = 'ops-quyom-header';
     const titleWrap = doc.createElement('div');
+    titleWrap.className = 'ops-quyom-title-row';
     const h2 = doc.createElement('h2');
     h2.textContent = 'Quỹ Ôm — Tách CODE & Danh sách khách (Rooming List)';
+    const livePillSlot = doc.createElement('span');
+    livePillSlot.className = 'ops-quyom-live-pill-slot';
+    livePillSlot.setAttribute('data-ops-live-pill-slot', '1');
+    if (typeof ctx.renderLiveStatusPill === 'function') {
+      const initialPill = ctx.renderLiveStatusPill({ alignRight: false });
+      if (initialPill) livePillSlot.appendChild(initialPill);
+    }
     const verBadge = doc.createElement('span');
     verBadge.className = 'ops-badge ops-badge-outline';
     verBadge.setAttribute('data-quyom-version-badge', '1');
     verBadge.textContent = `Phiên bản: v${stateData.roomingVersionMax || 1} · ${stateData.versionHash || 'chưa có dữ liệu'}`;
-    titleWrap.append(h2, verBadge);
+    titleWrap.append(h2, livePillSlot, verBadge);
 
     const actionsWrap = doc.createElement('div');
     actionsWrap.className = 'ops-quyom-actions';
@@ -720,6 +747,10 @@ export async function renderOpsAllotmentRoomingView(hostEl, ctx = {}, params = {
 
     if (previewOpen) {
       root.appendChild(renderPreviewModal());
+    }
+
+    if (typeof ctx.syncLiveStatusPill === 'function') {
+      ctx.syncLiveStatusPill();
     }
   }
 

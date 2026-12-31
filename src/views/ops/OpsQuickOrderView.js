@@ -141,7 +141,7 @@ const V10_STYLE_TEXT = `
   width: 100%;
   max-width: 1180px;
   margin: 0 auto;
-  padding: 6px 0 28px;
+  padding: 2px 0 12px;
   color: #111827;
 }
 .ops-qv10-shell [hidden] { display: none !important; }
@@ -161,14 +161,14 @@ const V10_STYLE_TEXT = `
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 12px;
+  gap: 8px;
+  margin-bottom: 6px;
 }
 .ops-qv10-title-group {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 .ops-qv10-date-pill {
   display: inline-flex;
@@ -185,8 +185,8 @@ const V10_STYLE_TEXT = `
 .ops-qv10-controls-bar {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-bottom: 14px;
+  gap: 6px;
+  margin-bottom: 6px;
 }
 @media (min-width: 1024px) {
   .ops-qv10-controls-bar {
@@ -273,34 +273,39 @@ const V10_STYLE_TEXT = `
 .ops-qv10-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
+  gap: 8px;
   align-items: start;
 }
 @media (min-width: 1024px) {
   .ops-qv10-layout {
     grid-template-columns: minmax(0, 1.65fr) minmax(300px, 0.95fr);
-    gap: 16px;
+    gap: 10px;
   }
 }
 .ops-qv10-col {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
 }
 .ops-qv10-card {
   background: #FFFFFF;
   border: 1px solid #E5E4DF;
-  border-radius: 16px;
-  padding: 15px 16px;
+  border-radius: 14px;
+  padding: 10px 12px;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+@media (max-width: 767px) {
+  .ops-qv10-card {
+    padding: 8px;
+  }
 }
 .ops-qv10-card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 6px;
 }
 .ops-qv10-card-title-wrap {
   display: inline-flex;
@@ -819,13 +824,13 @@ const V10_STYLE_TEXT = `
   display: flex !important;
   flex-direction: column;
   align-items: stretch !important;
-  gap: 12px;
+  gap: 8px;
   width: 100%;
 }
 .ops-qv10-shell.ops-v58-quick .ops-v58-services-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
 }
 .ops-qv10-shell.ops-v58-quick .ops-v58-svc-num {
@@ -2396,7 +2401,13 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   const eyebrow = mkEl('p', 'ops-eyebrow');
   eyebrow.style.margin = '0';
   const title = mkEl('h1', 'ops-page-title ops-qv9-title', 'Tạo đơn nhanh');
-  titleGroup.append(title);
+  const livePillSlot = mkEl('span', 'ops-qv10-live-pill-slot');
+  livePillSlot.setAttribute('data-ops-live-pill-slot', '1');
+  if (typeof ctx.renderLiveStatusPill === 'function') {
+    const initialPill = ctx.renderLiveStatusPill({ alignRight: false });
+    if (initialPill) livePillSlot.appendChild(initialPill);
+  }
+  titleGroup.append(title, livePillSlot);
 
   const bookingDateBadge = mkEl('div', 'ops-qv10-date-pill');
   bookingDateBadge.setAttribute('data-booking-date-readonly', 'true');
@@ -2427,7 +2438,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   topbar.append(titleGroup, topbarRight, bdCompatBox);
 
   const card = mkEl('div', 'ops-card');
-  card.style.padding = '14px';
+  card.style.padding = '8px';
   card.style.background = '#F7F6F2';
 
   const readOnlyBanner = mkEl('div', 'ops-alert ops-alert-amber');
@@ -2520,8 +2531,9 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   const topFeedbackStack = mkEl('div');
   topFeedbackStack.style.display = 'flex';
   topFeedbackStack.style.flexDirection = 'column';
-  topFeedbackStack.style.gap = '8px';
-  topFeedbackStack.style.marginBottom = '10px';
+  topFeedbackStack.style.gap = '6px';
+  topFeedbackStack.style.marginBottom = '0px';
+  topFeedbackStack.hidden = true;
 
   const savedBox = mkEl('div', 'ops-alert ops-alert-green');
   savedBox.setAttribute('data-saved-success', 'true');
@@ -2548,6 +2560,12 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   pendingDoneBox.hidden = true;
 
   topFeedbackStack.append(savedBox, existFeedback, quoteFeedbackSlot, pendingDoneBox);
+
+  function syncTopFeedbackStackVisibility() {
+    const anyVisible = !savedBox.hidden || !existFeedback.hidden || !quoteFeedbackSlot.hidden || !pendingDoneBox.hidden;
+    topFeedbackStack.hidden = !anyVisible;
+    topFeedbackStack.style.marginBottom = anyVisible ? '6px' : '0px';
+  }
 
   const form = doc.createElement('form');
   form.className = 'ops-form-stack';
@@ -8810,6 +8828,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     quoteFeedbackSlot.innerHTML = '';
     const hasQuote = Boolean(state.sourceQuoteCode);
     quoteFeedbackSlot.hidden = !hasQuote;
+    syncTopFeedbackStackVisibility();
     if (!hasQuote) return;
 
     const infoLine = mkEl('div', 'ops-alert ops-alert-blue');
@@ -9209,6 +9228,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       }
     }
     existFeedback.hidden = !hasContent || Boolean(state.savedSuccess);
+    syncTopFeedbackStackVisibility();
   }
 
   async function loadLinkedOrder(rawCode) {
@@ -9474,9 +9494,11 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     savedBox.hidden = !isSaved;
     if (!isSaved) {
       renderExistFeedback();
+      syncTopFeedbackStackVisibility();
       return;
     }
     existFeedback.hidden = true;
+    syncTopFeedbackStackVisibility();
     const codeLabel = mkEl('div', 'ops-label', 'Mã nội bộ');
     const codeEl = mkEl('strong', '', sv.orderCode || 'Đã lưu');
     codeEl.setAttribute('data-saved-order-code', 'true');
@@ -9556,6 +9578,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   function showPendingAttachDone(res) {
     pendingDoneBox.innerHTML = '';
     pendingDoneBox.hidden = false;
+    syncTopFeedbackStackVisibility();
     const simulated = res?.simulated === true || res?.deliveryMode === 'PILOT_SIMULATED';
     const msg = mkEl('div', '', `${simulated ? 'Đã mô phỏng gửi email (Pilot) và lưu' : 'Đã gửi email tới NCC và lưu'} vào mục "Chờ gắn đơn" trong Đơn hàng.`);
     const acts = mkEl('div');
@@ -9574,6 +9597,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     againBtn.type = 'button';
     againBtn.addEventListener('click', () => {
       pendingDoneBox.hidden = true;
+      syncTopFeedbackStackVisibility();
       lastPendingSentFp = '';
       resetSubmissionKey();
     });
