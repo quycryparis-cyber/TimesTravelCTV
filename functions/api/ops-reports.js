@@ -1254,6 +1254,7 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
             ...vObj,
             amount: periodPaidAmt,
             actualPaidVnd: periodPaidAmt,
+            signedAmount: -periodPaidAmt,
             statementDate: periodEvents[0]?.statementDate || vObj.statementDate || ''
           });
           if (!linkedOrder && vObj.voucherScope !== VOUCHER_SCOPES.OPERATING_EXPENSE) {
@@ -1545,7 +1546,10 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
       expenseMap.set(catName, { category: catName, totalAmount: 0, count: 0 });
     }
     const entry = expenseMap.get(catName);
-    entry.totalAmount += Math.abs(Math.round(Number(v.signedAmount ?? v.amount) || 0));
+    const rawExpenseVal = vt === VOUCHER_TYPES.PAYMENT
+      ? (v.actualPaidVnd ?? v.amount ?? v.signedAmount)
+      : (v.signedAmount ?? v.amount);
+    entry.totalAmount += Math.abs(Math.round(Number(rawExpenseVal) || 0));
     entry.count += 1;
   }
   const expenseBreakdown = perms.canViewFinancialColumns
@@ -6833,16 +6837,31 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
     for (const row of voucherRows) {
       const v = { voucherId: row.id, ...(row?.data || {}) };
       const recEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
-      if (recEnv !== targetEnv || v.status === 'voided' || v.isCancelled === true || v.isDeleted === true) continue;
+      if (recEnv !== targetEnv || v.status === 'voided' || v.status === 'cancelled' || v.isCancelled === true || v.isDeleted === true) continue;
       if (isRecordTestData(v)) continue;
       if (isPendingReceiptVoucher(v)) continue;
       if (v.adjustmentKind === 'PERIOD_ADJUSTMENT' && v.status !== 'APPROVED') continue;
 
-      const effectiveAmt = resolveVoucherAmountForPeriod2027(v, period);
+      const vt = normalizeVoucherType(v.voucherType);
+      let effectiveAmt = 0;
+      if (vt === VOUCHER_TYPES.PAYMENT) {
+        if (!isVerifiedBankCashVoucher(v)) continue;
+        const pcEvents = resolveVerifiedPaymentOutflowEvents(v, { allowTestData: false });
+        if (Array.isArray(v.allocationSchedule) && v.allocationSchedule.length > 1 && period && period.periodType !== 'all') {
+          const verifiedTotal = pcEvents.reduce((s, ev) => s + ev.amountVnd, 0);
+          effectiveAmt = Math.min(verifiedTotal, resolveVoucherAmountForPeriod2027(v, period));
+        } else {
+          effectiveAmt = pcEvents
+            .filter((ev) => matchesPeriod(ev.statementDate, period))
+            .reduce((s, ev) => s + ev.amountVnd, 0);
+        }
+      } else {
+        if (vt === VOUCHER_TYPES.RECEIPT && !isVerifiedCashVoucher(v)) continue;
+        effectiveAmt = resolveVoucherAmountForPeriod2027(v, period);
+      }
       if (effectiveAmt <= 0) continue;
 
       const colKey = mapBranchTo2027Col(v.branchOffice || v.branchCode || v.branch || '');
-      const vt = normalizeVoucherType(v.voucherType);
       const vDirection = vt === VOUCHER_TYPES.PAYMENT ? 'OUT' : 'IN';
 
       // Internal fund moves (CQ / cash internal transfer) are recorded in CASH_INTERNAL_TRANSFER (cashflow-neutral) and excluded from PnL
@@ -10300,12 +10319,10 @@ async function handleAccounting3RoleSummary(env, saToken, actor, body, config, f
   // Aggregate vouchers for payment_unc_only & general_management
   if (viewTier !== 'tax_vat_only') {
     for (const row of voucherRows) {
-      const v = row?.data || {};
+      const v = { voucherId: row.id, ...(row?.data || {}) };
       if ((v.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
-      if (v.isDeleted === true || v.status === 'voided' || v.isCancelled === true) continue;
+      if (v.isDeleted === true || v.status === 'voided' || v.status === 'cancelled' || v.isCancelled === true) continue;
       if (isFundTransferVoucher(v) || isPendingReceiptVoucher(v)) continue;
-      const refDate = toVnIsoDate(v.voucherDate || v.transferredAt || v.createdAt || '');
-      if (!matchesPeriod(refDate, period)) continue;
 
       const oc = String(v.orderCode || '').trim().toUpperCase();
       const unitCode = (oc && branchOrderMap.has(oc))
@@ -10314,6 +10331,8 @@ async function handleAccounting3RoleSummary(env, saToken, actor, body, config, f
       const bucket = unitsByCode[unitCode];
 
       if (viewTier === 'payment_unc_only') {
+        const refDate = toVnIsoDate(v.voucherDate || v.transferredAt || v.createdAt || '');
+        if (!matchesPeriod(refDate, period)) continue;
         const st = String(v.paymentStatus || v.status || '').trim().toLowerCase();
         const kind = String(v.recordType || v.kind || '').trim().toLowerCase();
         const cat = String(v.category30 || v.businessCategory || '').trim().toUpperCase();
@@ -10321,15 +10340,31 @@ async function handleAccounting3RoleSummary(env, saToken, actor, body, config, f
           if (st !== 'settled' && st !== 'closed' && st !== 'rejected' && v.settled !== true) {
             bucket.unsettledAdvancesCount += 1;
           }
-        } else if (st === 'transferred') {
+        } else if (st === 'transferred' || st === 'transferred_waiting_statement') {
           bucket.paymentTransferredCount += 1;
-        } else if (st === 'pending' || st === 'approved' || st === 'waiting_transfer') {
+        } else if (st === 'pending' || st === 'approved' || st === 'waiting_transfer' || st === 'approved_pending_transfer') {
           bucket.paymentPendingCount += 1;
         }
       } else {
-        const amt = Math.max(0, Math.round(Number(v.amount) || 0));
-        if (amt <= 0) continue;
         const vt = normalizeVoucherType(v.voucherType);
+        let amt = 0;
+        if (vt === VOUCHER_TYPES.PAYMENT) {
+          if (!isVerifiedBankCashVoucher(v)) continue;
+          const pcEvents = resolveVerifiedPaymentOutflowEvents(v, { allowTestData: false });
+          amt = pcEvents
+            .filter((ev) => matchesPeriod(ev.statementDate, period))
+            .reduce((s, ev) => s + ev.amountVnd, 0);
+        } else if (vt === VOUCHER_TYPES.RECEIPT) {
+          if (!isVerifiedCashVoucher(v)) continue;
+          const refDate = toVnIsoDate(resolveStatementTxDateIso(v) || v.voucherDate || v.createdAt || '');
+          if (!matchesPeriod(refDate, period)) continue;
+          amt = Math.max(0, Math.round(Number(v.amount) || 0));
+        } else {
+          const refDate = toVnIsoDate(v.voucherDate || v.createdAt || '');
+          if (!matchesPeriod(refDate, period)) continue;
+          amt = Math.max(0, Math.round(Number(v.amount) || 0));
+        }
+        if (amt <= 0) continue;
         if (vt === VOUCHER_TYPES.RECEIPT) {
           bucket.cashInVnd += amt;
         } else if (vt === VOUCHER_TYPES.PAYMENT) {
