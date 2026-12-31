@@ -6162,6 +6162,27 @@ export function evaluateStaySurcharges({
   const effMarketNormTop = normFold(market || 'domestic');
   const isDomesticTop = !effMarketNormTop || effMarketNormTop === 'DOM' || effMarketNormTop === 'DOMESTIC' || effMarketNormTop === 'NOI DIA';
   const structMandatory = [...(resolvedRow?.mandatoryFees || []), ...(resolvedProg?.mandatoryFees || [])];
+  const normalizeSurchargeUnitCanonical = (rawUnit) => {
+    const s = String(rawUnit || '').trim();
+    if (!s) return 'VND/room/night';
+    if (/^VND\/(?:room|villa|bedroom|adult|child|person|bed|package)\/night$/i.test(s) || /^VND\/package$/i.test(s)) {
+      return s;
+    }
+    const f = normFold(s);
+    if (/\b(?:PHONG\s*NGU|BEDROOM|BR|PN)\b/.test(f)) return 'VND/bedroom/night';
+    if (/\b(?:TRE(?:\s*EM)?|BE|CHILD|CHILDREN)\b/.test(f)) return 'VND/child/night';
+    if (/\b(?:NGUOI\s*LON|ADULT|ADULTS|NL)\b/.test(f)) return 'VND/adult/night';
+    if (/\b(?:NGUOI|KHACH|PAX|PERSON|GUEST)\b/.test(f)) return 'VND/person/night';
+    if (/\b(?:VILLA|BIET\s*THU|CAN)\b/.test(f)) return 'VND/villa/night';
+    if (/\b(?:GIUONG|BED)\b/.test(f)) return 'VND/bed/night';
+    if (/\b(?:PHONG|ROOM)\b/.test(f)) return 'VND/room/night';
+    return 'VND/room/night';
+  };
+  const normalizeMandatoryDedupeCategory = (cat) => {
+    const c = String(cat || '').trim().toLowerCase();
+    return (c === 'holiday' || c === 'holiday_room') ? 'holiday_room' : (c || 'holiday_room');
+  };
+
   for (const fee of structMandatory) {
     if (!fee) continue;
     if (fee.market) {
@@ -6194,7 +6215,7 @@ export function evaluateStaySurcharges({
       }));
       continue;
     }
-    const unit = fee.unit || 'VND/room/night';
+    const unit = normalizeSurchargeUnitCanonical(fee.unit);
     let qty = safeRooms;
     if (unit === 'VND/bedroom/night') {
       const brCount = defaultBedroomCountFromRoomName(effRoomName);
@@ -6212,7 +6233,7 @@ export function evaluateStaySurcharges({
     }
     const cat = 'holiday_room';
     const freshNights = hitNights.filter(dt => {
-      const dedupeKey = `${dt}|${cat}|${fee.amount}|${unit}`;
+      const dedupeKey = `${dt}|${normalizeMandatoryDedupeCategory(cat)}|${fee.amount}|${unit}`;
       if (seenMandatoryKeys.has(dedupeKey)) return false;
       seenMandatoryKeys.add(dedupeKey);
       return true;
@@ -6298,7 +6319,7 @@ export function evaluateStaySurcharges({
       unconfirmedMandatoryItems.push({ label: lbl, dates: hitNights, reason: 'MISSING_AMOUNT' });
       continue;
     }
-    const unit = ss.unit || 'VND/room/night';
+    const unit = normalizeSurchargeUnitCanonical(ss.unit);
     let qty = safeRooms;
     if (unit === 'VND/bedroom/night') {
       const brCount = defaultBedroomCountFromRoomName(effRoomName);
@@ -6316,7 +6337,7 @@ export function evaluateStaySurcharges({
     }
     const cat = 'holiday_room';
     const freshNights = hitNights.filter(dt => {
-      const dedupeKey = `${dt}|${cat}|${ss.amount}|${unit}`;
+      const dedupeKey = `${dt}|${normalizeMandatoryDedupeCategory(cat)}|${ss.amount}|${unit}`;
       if (seenMandatoryKeys.has(dedupeKey)) return false;
       seenMandatoryKeys.add(dedupeKey);
       return true;
@@ -6713,9 +6734,10 @@ export function evaluateStaySurcharges({
         perNightAmount = effMoney.amount * safeRooms;
       }
 
+      const canonTextUnit = normalizeSurchargeUnitCanonical(effMoney.unit);
       const freshNights = hitNights.filter(dt => {
         if (suppressedMandatoryDateAmounts.has(`${dt}|${effMoney.amount}`)) return false;
-        const dk = `${dt}|${effCategory}|${effMoney.amount}|${effMoney.unit}`;
+        const dk = `${dt}|${normalizeMandatoryDedupeCategory(effCategory)}|${effMoney.amount}|${canonTextUnit}`;
         if (seenMandatoryKeys.has(dk)) return false;
         seenMandatoryKeys.add(dk);
         return true;

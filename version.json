@@ -1,6 +1,6 @@
 {
-  "version": "6.11.72",
-  "releasedAt": "2026-12-31T08:25:00Z",
-  "build": "v6.11.72-pro-1",
-  "notes": "v6.11.72: Đồng bộ chuẩn số tiền dấu phẩy phân nghìn (115,534,000 / 4,000) bất biến hệ điều hành trên TOÀN BỘ 100% file xuất Excel (.xlsx) và Google Trang tính (Danh sách đơn mọi vai trò, VAT, Đối soát, Thu/Chi, Công nợ, KPI/Hoa hồng, Quỹ dự phòng, Báo cáo tổng hợp, Khách hàng, Nhập NET); giữ nguyên giá trị số thực để SUM/SUMIF/lọc/sắp xếp hoạt động ngay cả trên Excel Windows tiếng Việt và giữ nguyên định danh Mã đơn, CODE, SĐT, STK, MST."
+  "version": "6.11.73",
+  "releasedAt": "2026-12-31T08:31:34Z",
+  "build": "v6.11.73-pro-1",
+  "notes": "v6.11.73: Chuan hoa don vi phu thu (phong/dem <-> VND/room/night) va nhom holiday/holiday_room trong PricingEngine chong cong dup phu thu Le/Tet giua mandatoryFees & structuredSurcharges v670; sua nhan phien ban sach v6.11.73."
 }

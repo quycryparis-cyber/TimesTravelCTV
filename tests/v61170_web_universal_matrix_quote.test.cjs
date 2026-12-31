@@ -836,4 +836,54 @@ test('v6.11.71 [W-06]: Sibling roomScope-filtered v670 surcharge is NEVER resurr
     stayNights: 2
   });
   assert.equal(polSup.includes.some(l => /Miễn phí đồ uống chào mừng tại Club/.test(l)), false, 'Superior (rank 1 < Deluxe rank 2) MUST NOT receive roomTierMode=at_least Deluxe perk');
+
+  // 4. Live Smoke Regression: GAS raw Vietnamese unit ("phòng/đêm") in structuredSurcharges[] + Model04 "VND/room/night" in surchargeFees[] -> ZERO double-counting!
+  const liveTmsMixedUnits = {
+    id: 'tms-live-unit-dedupe',
+    status: 'PUBLISHED',
+    hotelName: 'TMS HOTEL BEACH 5*',
+    syncSchemaVersion: 670,
+    programs: [{
+      id: 'p-tac-live',
+      title: 'WHOLESALES TACTICAL OFFER 2027',
+      kind: 'promo',
+      prices: [{
+        rows: [{
+          room: 'Family Suite 2-Bedroom Ocean View',
+          occupancy: '4 NL',
+          rates: [{ colLabel: '01/04–31/05/2027', amount: 5195000, unit: 'VND/room/night', period: { periods: [{ from: '2027-04-01', to: '2027-05-31' }] } }]
+        }]
+      }],
+      mandatoryFees: [{
+        label: 'Phụ thu Lễ/Tết (Family Suite & Grand Suite)',
+        roomScope: 'Family Suite & Grand Suite',
+        amount: 650000,
+        unit: 'VND/room/night',
+        dates: ['2027-04-30', '2027-05-01']
+      }],
+      structuredSurcharges: [{
+        target: 'Phụ thu Lễ tết, cao điểm',
+        item: 'Family Suite & Grand Suite',
+        roomScope: 'Family Suite & Grand Suite',
+        amount: 650000,
+        unit: 'phòng/đêm',
+        dates: [{ f: '2027-04-30', t: '2027-05-01' }],
+        dateSource: 'group_shared'
+      }],
+      surcharges: [
+        'Phụ thu Lễ tết, cao điểm — KHOẢN PHỤ THU: Family Suite & Grand Suite · ĐƠN GIÁ (VND): 650.000 · ĐƠN VỊ: phòng/đêm · CHÍNH SÁCH / NGÀY ÁP DỤNG: 30/04–01/05/2027'
+      ]
+    }]
+  };
+  const liveSur = evaluateStaySurcharges({
+    program: liveTmsMixedUnits.programs[0],
+    detail: liveTmsMixedUnits,
+    roomName: 'Family Suite 2-Bedroom Ocean View',
+    fromDate: '2027-04-30',
+    toDate: '2027-05-02',
+    rooms: 1,
+    adults: 4
+  });
+  assert.equal(liveSur.mandatoryTotal, 1300000, 'Live TMS mixed units (VND/room/night + phòng/đêm + text) MUST charge strictly 1.3M (NEVER 2.6M!)');
+  assert.equal(liveSur.mandatoryItems.length, 1, 'MUST emit exactly 1 deduplicated mandatory holiday surcharge line');
 });
