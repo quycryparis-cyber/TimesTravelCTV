@@ -11615,6 +11615,7 @@ body.tt-ops-modal-open,
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 :where(#tt-ops-root) .ops-v69-section-head {
@@ -11984,7 +11985,9 @@ body.tt-ops-modal-open,
   border-radius: 12px;
   background: #F6F5F3;
   padding: 10px;
-  max-height: 360px;
+  min-height: 290px;
+  max-height: 400px;
+  flex-shrink: 0;
   overflow-y: auto;
 }
 

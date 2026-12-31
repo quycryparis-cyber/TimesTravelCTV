@@ -4451,6 +4451,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         for (const g of groups) {
           const isVii = g.id === 'GROUP_VII_COMPANY_NET_PL';
           const shortLbl = MOBILE_UNIFIED_GROUP_LABELS[g.id] || g.label;
+          const unitForGroup = (g.unit === 'COUNT' || g.id === 'GROUP_V_TOTAL_ORDERS') ? 'COUNT' : (g.unit || 'VND');
           const tr = el(doc, 'tr', isVii ? 'is-m-vii' : 'is-m-group');
           tr.setAttribute('data-unified-mobile-group', g.id);
 
@@ -4467,8 +4468,8 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
           const pv = g.projected?.[activeColKey] ?? null;
           const av = g.actual?.[activeColKey] ?? null;
-          const tdP = el(doc, 'td', pv === null ? 'is-muted' : (pv < 0 ? 'is-neg' : ''), fmtCell(pv, g.unit, false));
-          const tdA = el(doc, 'td', av === null ? 'is-muted' : (av < 0 ? 'is-neg' : ''), fmtCell(av, g.unit, false));
+          const tdP = el(doc, 'td', pv === null ? 'is-muted' : (pv < 0 ? 'is-neg' : ''), fmtCell(pv, unitForGroup, false));
+          const tdA = el(doc, 'td', av === null ? 'is-muted' : (av < 0 ? 'is-neg' : ''), fmtCell(av, unitForGroup, false));
           tr.append(tdLbl, tdP, tdA);
           mTbody.appendChild(tr);
 
@@ -4493,6 +4494,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         for (const g of groups) {
           const isVii = g.id === 'GROUP_VII_COMPANY_NET_PL';
           const shortLbl = MOBILE_UNIFIED_GROUP_LABELS[g.id] || g.label;
+          const unitForGroup = (g.unit === 'COUNT' || g.id === 'GROUP_V_TOTAL_ORDERS') ? 'COUNT' : (g.unit || 'VND');
           const src = mode === 'projected' ? g.projected : g.actual;
           const v = src?.[activeColKey] ?? null;
 
@@ -4506,7 +4508,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           mRow.setAttribute('data-unified-mobile-group', g.id);
           const lCol = el(doc, 'div', '');
           lCol.appendChild(el(doc, 'div', 'ops-ur-mobile-row-lbl', shortLbl));
-          mRow.append(lCol, el(doc, 'div', `ops-ur-mobile-row-val${(v !== null && v < 0) ? ' is-neg' : ''}`, fmtCell(v, g.unit, g.unit !== 'COUNT')));
+          mRow.append(lCol, el(doc, 'div', `ops-ur-mobile-row-val${(v !== null && v < 0) ? ' is-neg' : ''}`, fmtCell(v, unitForGroup, unitForGroup !== 'COUNT')));
           mobileCard.appendChild(mRow);
 
           if (g.id === 'GROUP_II_COSTS') {

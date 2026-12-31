@@ -821,6 +821,7 @@ function ensureCompactOrderListStyles(doc) {
     '.tt-ol-table.tt-ol-table-compact tr.is-cancel-approved{background:#FEF2F2;}',
     '.tt-ol-table.tt-ol-table-compact tr.is-cancel-partial{background:#FFF7ED;}',
     '.tt-ol-filter-panel.is-v2{background:#FFFFFF;border:1px solid #D1D5DB;border-radius:16px;padding:16px 18px;margin-bottom:12px;box-shadow:0 14px 36px rgba(15,23,42,0.12);overflow:visible;}',
+    '@media (max-width:1023px){.tt-ol-top-shell:has(.tt-ol-filter-panel.is-v2:not([hidden])){position:relative;z-index:99950;}.tt-ol-filter-panel.is-v2:not([hidden]){position:fixed;left:10px;right:10px;bottom:10px;top:auto;max-height:calc(100dvh - 80px);overflow-y:auto;z-index:99950;margin:0;padding:14px 14px 12px;border-radius:18px;box-shadow:0 20px 60px rgba(15,23,42,0.34),0 0 0 100vmax rgba(15,23,42,0.36);}.tt-ol-filter-panel.is-v2 .tt-ol-filter-actions{position:sticky;bottom:-12px;background:#FFFFFF;padding:10px 0 4px;margin-top:8px;z-index:2;}}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-filter-panel-head{padding-bottom:10px;margin-bottom:12px;border-bottom:1px solid #EEF2F0;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-filter-panel-title{font-size:17px;font-weight:800;color:#111827;}',
     '.tt-ol-filter-panel.is-v2 .tt-ol-filter-close-btn{color:#4B5563;font-size:20px;}',
@@ -4602,7 +4603,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     doc,
     'span',
     'tt-ol-export-trigger-lbl tt-ol-export-trigger-lbl-mobile',
-    roleFlags.isTaxAccountant ? 'Xuất Excel · Tình trạng đơn' : 'Xuất Excel / Google Trang tính'
+    roleFlags.isTaxAccountant ? 'Xuất Excel · VAT' : 'Xuất Excel'
   ));
   triggerMain.appendChild(el(
     doc,
