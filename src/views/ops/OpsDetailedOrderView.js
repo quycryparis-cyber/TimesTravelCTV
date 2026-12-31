@@ -113,9 +113,15 @@ export function resolveInitialOrderCustomerSource(params = {}) {
   return 'company';
 }
 
+export const MISSING_CUSTOMER_SOURCE_REMINDER = 'Hồ sơ khách chưa có Nguồn khách — vui lòng chọn bổ sung (*)';
+
 export function populateCustomerSourceSelect(doc, selectEl, selectedKey = '') {
   if (!doc || !selectEl) return;
   selectEl.innerHTML = '';
+  const blankOpt = doc.createElement('option');
+  blankOpt.value = '';
+  blankOpt.textContent = 'Chọn nguồn khách';
+  selectEl.appendChild(blankOpt);
   for (const src of ORDER_CUSTOMER_SOURCES_6) {
     const opt = doc.createElement('option');
     opt.value = src.key;
@@ -123,12 +129,8 @@ export function populateCustomerSourceSelect(doc, selectEl, selectedKey = '') {
     selectEl.appendChild(opt);
   }
   const norm = normalizeStrictOrderCustomerSourceKey(selectedKey);
-  if (norm) {
-    selectEl.value = norm;
-  } else {
-    selectEl.value = '';
-    selectEl.selectedIndex = -1;
-  }
+  selectEl.value = norm || '';
+  if (selectEl.classList) selectEl.classList.toggle('is-empty', !norm);
 }
 
 export function renderEmailCcWrapChips(doc, containerEl, ccText = '', primaryTo = '') {
@@ -178,7 +180,9 @@ function ensureCreateCustomerModalStyles(doc) {
     '.ops-cm-btn-submit:hover:not(:disabled){background:#133A2E}',
     '.ops-cm-btn-submit:disabled{opacity:.55;cursor:not-allowed}',
     '.ops-customer-source-select{background:#E8F3EC!important;border:1px solid #8EBCA7!important;color:#164637!important;font-weight:700!important}',
+    '.ops-customer-source-select.is-empty{background:#FFFFFF!important;border-color:#D1D5DB!important;color:#6B7280!important;font-weight:500!important}',
     '.ops-customer-source-select:focus{background:#E2F2E8!important;border-color:#1B4D3E!important}',
+    '.ops-customer-source-hint{font-size:12px;font-weight:600;color:#B45309;margin:2px 0 0}',
     '.ops-email-cc-chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:4px}',
     '.ops-email-cc-chip{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;background:#F1F5F9;border:1px solid #E2E8F0;color:#334155;font-size:11.5px;font-weight:600;max-width:100%;overflow-wrap:anywhere}'
   ].join('\n');
@@ -196,7 +200,7 @@ export function openOrderCreateCustomerModal({
   initialCustomerType = 'RETAIL',
   initialName = '',
   initialPhone = '',
-  initialCustomerSource = 'company',
+  initialCustomerSource = '',
   client = null,
   onSelectCustomer = () => {},
   onToast = () => {},
@@ -272,8 +276,7 @@ export function openOrderCreateCustomerModal({
   typeSel.setAttribute('data-modal-field', 'customerType');
   for (const optDef of [
     { value: 'RETAIL', label: 'Khách lẻ' },
-    { value: 'CTV', label: 'CTV/Đại lý' },
-    { value: 'AGENCY', label: 'Đại lý' }
+    { value: 'CTV', label: 'CTV/Đại lý' }
   ]) {
     const o = doc.createElement('option');
     o.value = optDef.value;
@@ -281,7 +284,7 @@ export function openOrderCreateCustomerModal({
     typeSel.appendChild(o);
   }
   const initTypeNorm = normalizeDetailedCustomerType(initialCustomerType);
-  typeSel.value = initTypeNorm === 'AGENCY' ? 'AGENCY' : (initTypeNorm === 'CTV' ? 'CTV' : 'RETAIL');
+  typeSel.value = (initTypeNorm === 'AGENCY' || initTypeNorm === 'CTV') ? 'CTV' : 'RETAIL';
   typeWrap.append(mkModalLabel('Loại khách', true), typeSel);
 
   // 2. Tên khách *
@@ -312,7 +315,10 @@ export function openOrderCreateCustomerModal({
   const srcSel = doc.createElement('select');
   srcSel.className = 'ops-select ops-customer-source-select';
   srcSel.setAttribute('data-modal-field', 'customerSource');
-  populateCustomerSourceSelect(doc, srcSel, normalizeStrictOrderCustomerSourceKey(initialCustomerSource) || 'company');
+  populateCustomerSourceSelect(doc, srcSel, normalizeStrictOrderCustomerSourceKey(initialCustomerSource));
+  srcSel.addEventListener('change', () => {
+    srcSel.classList.toggle('is-empty', !normalizeStrictOrderCustomerSourceKey(srcSel.value));
+  });
   srcWrap.append(mkModalLabel('Nguồn khách', true), srcSel);
 
   // 5. Email (optional)
@@ -2179,6 +2185,10 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     guestRepName: String(params.guestRepName || ''),
     guestPhone: String(params.guestPhone || ''),
     customerSource: resolveInitialOrderCustomerSource(params),
+    customerSourceTouched: Object.prototype.hasOwnProperty.call(params, 'customerSource')
+      ? Boolean(normalizeStrictOrderCustomerSourceKey(params.customerSource))
+      : Boolean(params.sourceCtvRequestId || params.fromWebRequest === true || ['web', 'online_web'].includes(String(params.sourceChannel || '').trim().toLowerCase())),
+    customerSourceMissing: false,
     ctvName: initCustomerMode === 'CTV_AGENCY' ? String(params.ctvName || '') : '',
     ctvUid: initCustomerMode === 'CTV_AGENCY' ? String(params.ctvUid || '') : '',
     ctvProfileCode: initCustomerMode === 'CTV_AGENCY' ? String(params.ctvProfileCode || '') : '',
@@ -2541,15 +2551,10 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       initialCustomerType: state.customerMode === 'CTV_AGENCY' ? (state.partnerCustomerType || 'CTV') : 'RETAIL',
       initialName: state.customerMode === 'CTV_AGENCY' ? (state.ctvName || '') : (state.retailCustomerName || guestRepNameInputRef.value.trim()),
       initialPhone: state.guestPhone || '',
-      initialCustomerSource: state.customerSource || 'company',
+      initialCustomerSource: state.customerSourceTouched ? (state.customerSource || '') : '',
       client: ctx.client,
       onToast: ctx.onToast,
       onSelectCustomer: (cust) => {
-        const pickedSource = normalizeStrictOrderCustomerSourceKey(cust?.customerSource || cust?.sourceChannel || '');
-        if (pickedSource) {
-          state.customerSource = pickedSource;
-          customerSourceSelect.value = pickedSource;
-        }
         const cType = normalizeDetailedCustomerType(cust?.customerType);
         if (cType === 'RETAIL') {
           const createdName = String(cust?.defaultGuestRepName || cust?.aliasName || cust?.name || '').trim();
@@ -2651,12 +2656,11 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
             if (
               state.customerMode === 'RETAIL'
               && normalizeDetailedCustomerType(c.customerType) === 'RETAIL'
-              && !state.retailCustomerId
             ) {
               const rId = String(c.customerId || c.id || '');
               const rName = String(c.aliasName || c.displayName || c.defaultGuestRepName || c.name || '').trim();
               const rCode = String(c.profileCode || c.customerCode || '').trim();
-              if (rId) {
+              if (rId && !state.retailCustomerId) {
                 state.retailCustomerId = rId;
                 state.customerId = rId;
                 state.retailCustomerName = rName;
@@ -2664,6 +2668,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
                 retailInput.value = rCode ? `${rName} (${rCode})` : rName;
                 syncPartnerFieldUi();
               }
+              syncCustomerSourceFromProfile(c);
             }
             custDropdown.hidden = true;
             syncAutoOrderName();
@@ -2725,11 +2730,42 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   customerSourceSelect.setAttribute('required', 'true');
   customerSourceSelect.disabled = readOnly;
   populateCustomerSourceSelect(doc, customerSourceSelect, state.customerSource);
+  const customerSourceMissingHint = doc.createElement('span');
+  customerSourceMissingHint.className = 'ops-help ops-customer-source-hint';
+  customerSourceMissingHint.setAttribute('data-customer-source-hint', 'true');
+  customerSourceMissingHint.hidden = true;
+  function syncCustomerSourceFromProfile(c, { notifyMissing = true } = {}) {
+    const rawSrc = c?.customerSource || c?.sourceChannel || c?.customerSourceLabel || c?.sourceLabel || '';
+    const normSrc = normalizeStrictOrderCustomerSourceKey(rawSrc);
+    state.customerSource = normSrc;
+    state.customerSourceTouched = Boolean(normSrc);
+    state.customerSourceMissing = !normSrc;
+    customerSourceSelect.value = normSrc;
+    customerSourceSelect.classList.toggle('is-empty', !normSrc);
+    if (normSrc) {
+      customerSourceMissingHint.textContent = '';
+      customerSourceMissingHint.hidden = true;
+    } else {
+      customerSourceMissingHint.textContent = MISSING_CUSTOMER_SOURCE_REMINDER;
+      customerSourceMissingHint.hidden = false;
+      if (notifyMissing) {
+        ctx.onToast?.(MISSING_CUSTOMER_SOURCE_REMINDER, 'warn');
+      }
+    }
+  }
   customerSourceSelect.addEventListener('change', () => {
-    state.customerSource = normalizeStrictOrderCustomerSourceKey(customerSourceSelect.value);
+    const nextSrc = normalizeStrictOrderCustomerSourceKey(customerSourceSelect.value);
+    state.customerSource = nextSrc;
+    state.customerSourceTouched = Boolean(nextSrc);
+    if (nextSrc) {
+      state.customerSourceMissing = false;
+      customerSourceMissingHint.textContent = '';
+      customerSourceMissingHint.hidden = true;
+    }
+    customerSourceSelect.classList.toggle('is-empty', !nextSrc);
     resetSubmissionKey();
   });
-  customerSourceField.append(customerSourceLbl, customerSourceSelect);
+  customerSourceField.append(customerSourceLbl, customerSourceSelect, customerSourceMissingHint);
   ensureCreateCustomerModalStyles(doc);
 
   // Scoped combobox Khách lẻ (CHỈ hiện khi chọn Khách lẻ; ẩn hoàn toàn & disabled khi chọn CTV/Đại lý — M09-E: 0 nút + Tạo mới trùng)
@@ -2957,6 +2993,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       state.guestPhone = String(c.phone || '').trim();
       guestPhoneInput.value = state.guestPhone;
     }
+    syncCustomerSourceFromProfile(c);
     retailDropdown.hidden = true;
     createRetailPanel.hidden = true;
     state.showCreateRetail = false;
@@ -2989,6 +3026,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     state.payerName = pName;
     state.ctvUnidentified = false;
     payerInput.value = pCode ? `${pName} (${pCode})` : pName;
+    syncCustomerSourceFromProfile(c);
     partnerDropdown.hidden = true;
     createPartnerPanel.hidden = true;
     state.showCreatePartner = false;
@@ -3125,10 +3163,10 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     resetSubmissionKey();
   });
   retailInput.addEventListener('focus', () => {
-    if (state.customerMode === 'RETAIL') doRetailSearch(retailInput.value.trim());
+    if (state.customerMode === 'RETAIL') doRetailSearch(state.retailCustomerId ? '' : retailInput.value.trim());
   });
   retailInput.addEventListener('click', () => {
-    if (state.customerMode === 'RETAIL' && retailDropdown.hidden) doRetailSearch(retailInput.value.trim());
+    if (state.customerMode === 'RETAIL' && retailDropdown.hidden) doRetailSearch(state.retailCustomerId ? '' : retailInput.value.trim());
   });
   retailInput.addEventListener('blur', () => {
     setTimeout(() => { retailDropdown.hidden = true; }, 160);
@@ -3291,10 +3329,10 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     resetSubmissionKey();
   });
   payerInput.addEventListener('focus', () => {
-    if (state.customerMode === 'CTV_AGENCY') doPartnerSearch(payerInput.value.trim());
+    if (state.customerMode === 'CTV_AGENCY') doPartnerSearch(state.partnerCustomerId ? '' : payerInput.value.trim());
   });
   payerInput.addEventListener('click', () => {
-    if (state.customerMode === 'CTV_AGENCY' && partnerDropdown.hidden) doPartnerSearch(payerInput.value.trim());
+    if (state.customerMode === 'CTV_AGENCY' && partnerDropdown.hidden) doPartnerSearch(state.partnerCustomerId ? '' : payerInput.value.trim());
   });
   payerInput.addEventListener('blur', () => {
     setTimeout(() => { partnerDropdown.hidden = true; }, 160);
@@ -9070,7 +9108,10 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       state.guestEditorOpen = true;
       syncGuestCardUi();
       customerSourceSelect.focus();
-      return { ok: false, message: 'Vui lòng chọn Nguồn khách hàng (*).' };
+      return {
+        ok: false,
+        message: state.customerSourceMissing ? MISSING_CUSTOMER_SOURCE_REMINDER : 'Vui lòng chọn Nguồn khách hàng (*).'
+      };
     }
     if (state.customerMode === 'CTV_AGENCY' && !payerInput.value.trim() && !state.ctvUnidentified) {
       state.guestEditorOpen = true;

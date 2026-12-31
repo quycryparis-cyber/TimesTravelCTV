@@ -391,6 +391,11 @@
   margin: 0 auto;
 }
 
+.ops-view-host.is-wide-detail,
+.ops-view-host:has(.ops-detail-wrap) {
+  max-width: 1360px;
+}
+
 .ops-narrow-wrap {
   width: 100%;
   max-width: 600px;
@@ -399,7 +404,7 @@
 
 .ops-detail-wrap {
   width: 100%;
-  max-width: 980px;
+  max-width: 1340px;
   margin: 0 auto;
 }
 

@@ -114,9 +114,11 @@ test('v6.11.62 [TC01] OpsQuickOrderView (IMG_12/13/16): 6 sources, Web auto-sour
     assert.ok(srcSelWeb, 'Nguồn khách * select must exist');
     assert.equal(srcSelWeb.value, 'online_web', 'Web request must auto-select Nguồn online (từ Web)');
     assert.equal(srcSelWeb.classList.contains('ops-customer-source-select'), true, 'Must have mint tint class');
-    const opts = Array.from(srcSelWeb.options).map((o) => [o.value, o.textContent.trim()]);
+    const allOpts = Array.from(srcSelWeb.options).map((o) => [o.value, o.textContent.trim()]);
+    assert.deepEqual(allOpts[0], ['', 'Chọn nguồn khách'], 'Placeholder option must be Chọn nguồn khách');
+    const opts = allOpts.filter(([v]) => v !== '');
     assert.deepEqual(opts, EXPECTED_6_SOURCES, 'Must have exact 6 canonical sources without Tất cả');
-    assert.equal(opts.some(([v, l]) => v === 'all' || l === 'Tất cả'), false, 'MUST NOT include Tất cả');
+    assert.equal(allOpts.some(([v, l]) => v === 'all' || l === 'Tất cả'), false, 'MUST NOT include Tất cả');
   } finally {
     disposeWeb();
     webHost.remove();
@@ -245,7 +247,9 @@ test('v6.11.62 [TC02] OpsDetailedOrderView (IMG_14/15/16): 6 sources, Web auto-s
   try {
     const srcSel = webHost.querySelector('select[data-field="customerSource"]');
     assert.equal(srcSel.value, 'online_web');
-    assert.deepEqual(Array.from(srcSel.options).map((o) => [o.value, o.textContent.trim()]), EXPECTED_6_SOURCES);
+    const detAllOpts = Array.from(srcSel.options).map((o) => [o.value, o.textContent.trim()]);
+    assert.deepEqual(detAllOpts[0], ['', 'Chọn nguồn khách']);
+    assert.deepEqual(detAllOpts.filter(([v]) => v !== ''), EXPECTED_6_SOURCES);
   } finally {
     webCtrl.destroy();
     webHost.remove();
@@ -442,9 +446,12 @@ for (const mode of ['quick', 'detailed']) {
         'Ngày sinh'
       ]);
 
-      // Modal Nguồn khách * has exact 6 options (no Tất cả)
+      // Modal Nguồn khách * has placeholder Chọn nguồn khách + exact 6 canonical sources (no Tất cả) and defaults empty '' (never 'company')
       const mSrc = modal.querySelector('[data-modal-field="customerSource"]');
-      assert.deepEqual(Array.from(mSrc.options).map((o) => [o.value, o.textContent.trim()]), EXPECTED_6_SOURCES);
+      assert.equal(mSrc.value, '', 'Modal Nguồn khách * must default empty "" without company fallback');
+      const mSrcOpts = Array.from(mSrc.options).map((o) => [o.value, o.textContent.trim()]);
+      assert.deepEqual(mSrcOpts[0], ['', 'Chọn nguồn khách']);
+      assert.deepEqual(mSrcOpts.filter(([v]) => v !== ''), EXPECTED_6_SOURCES);
 
       // Missing phone -> client-side validation blocks API call
       const mName = modal.querySelector('[data-modal-field="name"]');
