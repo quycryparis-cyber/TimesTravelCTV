@@ -2031,10 +2031,82 @@ export function resolveReconcile2027WritableSheetId(env = {}, config = {}, expli
   }
 }
 
+/**
+ * v6.11.63 (M35.11 & M35.18): Pure connection diagnostics for the Reconcile 2027 2-way Google Sheet bridge.
+ * Preserves 100% of resolveReconcile2027WritableSheetId Fail-Closed checks while surfacing exact
+ * configuration source, public Service Account email (NEVER private key/token), and actionable Vietnamese steps.
+ */
+export function getReconcile2027ConnectionDiagnostics(env = {}, config = {}) {
+  const safeEnv = env && typeof env === 'object' ? env : {};
+  const safeConfig = config && typeof config === 'object' ? config : {};
+  const envSheetId = String(safeEnv.RECONCILE_2027_SHEET_ID || '').trim();
+  const configSheetId = String(
+    safeConfig.reconcile2027SheetId
+    || safeConfig.financeLiveConfig?.reconcile2027SheetId
+    || ''
+  ).trim();
+  const source = envSheetId ? 'env' : (configSheetId ? 'config' : 'missing');
+  const sheetId = envSheetId || configSheetId || '';
+  const expectedSheetId = RECONCILE_2027_BRIDGE_SHEET_ID;
+  const serviceAccountEmail = String(safeEnv.FB_SA_CLIENT_EMAIL || '').trim();
+  const writableCheck = resolveReconcile2027WritableSheetId(safeEnv, safeConfig);
+  const configured = writableCheck.ok === true;
+  const isAlwaysForbidden = Boolean(sheetId && ALWAYS_FORBIDDEN_SHEET_IDS.includes(sheetId));
+
+  const missingSteps = [];
+  if (!configured) {
+    if (isAlwaysForbidden) {
+      missingSteps.push(
+        `Mã Google Sheet (${sheetId}) nằm trong danh sách file gốc/bảng giá cấm ghi (Fail-Closed). Bắt buộc đổi biến môi trường RECONCILE_2027_SHEET_ID thành ${expectedSheetId}.`
+      );
+    } else if (source === 'missing') {
+      missingSteps.push(
+        `Khai báo biến môi trường RECONCILE_2027_SHEET_ID=${expectedSheetId} trên Cloudflare Pages (Production) rồi triển khai lại.`
+      );
+    } else if (source === 'config') {
+      missingSteps.push(
+        `Đã có mã Sheet trong cấu hình Firestore nhưng chốt Fail-Closed vẫn đang khóa: cần khai báo thêm biến môi trường RECONCILE_2027_SHEET_ID=${expectedSheetId} trên Cloudflare Pages.`
+      );
+    } else {
+      missingSteps.push(
+        `Kiểm tra lại biến môi trường RECONCILE_2027_SHEET_ID trên Cloudflare Pages (khuyến nghị: ${expectedSheetId}).`
+      );
+    }
+  }
+
+  if (!serviceAccountEmail) {
+    missingSteps.push(
+      `Cấu hình biến môi trường FB_SA_CLIENT_EMAIL trên Cloudflare Pages và chia sẻ quyền Chỉnh sửa (Editor) file Google Sheet Đối soát 2027 (${expectedSheetId}) cho tài khoản dịch vụ đó.`
+    );
+  } else if (!configured) {
+    missingSteps.push(
+      `Đảm bảo file Google Sheet Đối soát 2027 (${expectedSheetId}) đã chia sẻ quyền Chỉnh sửa (Editor) cho tài khoản dịch vụ ${serviceAccountEmail} và có đủ các tab đối soát (Tổng hợp, Chi phí, Quỹ dự phòng).`
+    );
+  }
+
+  return {
+    configured,
+    writable: configured,
+    source,
+    sheetId,
+    expectedSheetId,
+    matchesExpectedSheetId: Boolean(sheetId && sheetId === expectedSheetId),
+    serviceAccountEmail,
+    errorCode: configured ? '' : (writableCheck.errorCode || 'RECONCILE_2027_SHEET_ENV_UNCONFIGURED'),
+    message: configured
+      ? 'Đã cấu hình đầy đủ biến môi trường RECONCILE_2027_SHEET_ID và mở chốt đồng bộ 2 chiều.'
+      : (writableCheck.message || 'Chưa cấu hình biến môi trường RECONCILE_2027_SHEET_ID để đồng bộ 2 chiều Google Sheet.'),
+    missingSteps
+  };
+}
+
 export function resolveSupplierMasterSheetId(env = {}, config = {}) {
+  const fallbackSheetId = typeof config === 'string'
+    ? config
+    : config?.supplierMasterSheetId;
   const candidate = String(
     env?.SUPPLIER_MASTER_SHEET_ID
-    || config?.supplierMasterSheetId
+    || fallbackSheetId
     || ''
   ).trim();
   if (!candidate) return '';
