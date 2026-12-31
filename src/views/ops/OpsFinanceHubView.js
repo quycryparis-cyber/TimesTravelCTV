@@ -230,6 +230,7 @@ const RESERVE_FUND_M02_CSS = `
 /* v6.11.65 Item #6: Unified Summary Report (B01..B08 1:1) */
 .ops-ur-wrap { display: flex; flex-direction: column; gap: 12px; }
 .ops-ur-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.ops-ur-head-left { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
 .ops-ur-title { margin: 0; font-size: 26px; font-weight: 800; color: #134636; letter-spacing: -0.02em; line-height: 1.2; }
 .ops-ur-view-switch { display: inline-flex; align-items: center; gap: 8px; }
 .ops-ur-view-btn { border: 1px solid #D4DFD9; background: #FFFFFF; color: #164637; border-radius: 10px; padding: 8px 16px; font-size: 13.5px; font-weight: 700; cursor: pointer; white-space: nowrap; }
@@ -295,10 +296,55 @@ const RESERVE_FUND_M02_CSS = `
   .ops-ur-mobile-hero, .ops-ur-mobile-card, .ops-ur-mobile-actions { display: none; }
 }
 @media (max-width: 767px) {
+  .ops-ur-head-left { width: 100%; }
   .ops-ur-view-switch { width: 100%; display: grid; grid-template-columns: 1fr 1fr; }
   .ops-ur-view-btn { text-align: center; }
   .ops-ur-view-btn.is-active { background: #134636; border-color: #134636; color: #FFFFFF; }
   .ops-ur-ctrl-right { display: none; }
+}
+/* v6.11.68 Desktop Compactness (>= 1024px ONLY — Mobile < 1024px untouched) */
+@media (min-width: 1024px) {
+  .ops-fin-unified-bar { padding: 5px 10px; margin-bottom: 8px; gap: 8px; border-radius: 10px; }
+  .ops-fin-unified-pill { padding: 5px 11px; font-size: 12.5px; border-radius: 8px; }
+  .ops-fin-inline-subtabs { gap: 16px; margin: -2px 0 8px; padding: 0 2px 5px; border-bottom: 1px solid #E4EAE6; }
+  .ops-fin-inline-subbtn { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; padding: 3px 2px; font-size: 12px; font-weight: 700; color: #64748B; }
+  .ops-fin-inline-subbtn:hover { color: #134636; }
+  .ops-fin-inline-subbtn.is-active { background: transparent; border-color: transparent; border-bottom-color: #134636; color: #134636; font-weight: 800; }
+
+  .ops-ur-wrap { gap: 8px; }
+  .ops-ur-head { gap: 10px; flex-wrap: nowrap; }
+  .ops-ur-head-left { gap: 10px; flex-wrap: nowrap; }
+  .ops-ur-title { font-size: 20px; white-space: nowrap; }
+  .ops-ur-view-switch { gap: 6px; }
+  .ops-ur-view-btn { padding: 5px 12px; font-size: 12.5px; border-radius: 8px; }
+  .ops-ur-controls { padding: 6px 10px; border-radius: 10px; gap: 8px; }
+  .ops-ur-ctrl-left { gap: 6px; }
+  .ops-ur-ctrl-right { gap: 6px; flex-wrap: nowrap; }
+  .ops-ur-pill { padding: 5px 10px; font-size: 12.5px; border-radius: 8px; }
+  [data-unified-period-picker="true"] { width: 150px; min-width: 140px; max-width: 160px; display: inline-flex; align-items: center; justify-content: space-between; }
+  .ops-ur-kpi-grid { gap: 8px; }
+  .ops-ur-kpi-card { padding: 8px 12px; border-radius: 10px; gap: 2px; }
+  .ops-ur-kpi-lbl { font-size: 11.5px; }
+  .ops-ur-kpi-val { font-size: 18px; }
+  .ops-ur-desktop-card { border-radius: 10px; }
+  .ops-ur-table thead th { padding: 7px 10px; font-size: 12px; }
+  .ops-ur-table thead tr.ops-ur-subhdr th { padding: 4px 8px; font-size: 11px; }
+  .ops-ur-table tbody td { padding: 6px 10px; font-size: 12.5px; }
+
+  .ops-rf-wrap { gap: 8px; }
+  .ops-rf-header { gap: 10px; flex-wrap: nowrap; }
+  .ops-rf-title-row { gap: 10px; align-items: center; }
+  .ops-rf-title { font-size: 20px; white-space: nowrap; }
+  .ops-rf-sub { font-size: 12px; }
+  .ops-rf-picker-btn { width: 150px; min-width: 140px; max-width: 160px; justify-content: space-between; padding: 5px 11px; font-size: 12.5px; border-radius: 8px; }
+  .ops-rf-kpi-grid { gap: 8px; }
+  .ops-rf-kpi-card { padding: 8px 12px; border-radius: 10px; gap: 2px; }
+  .ops-rf-kpi-lbl { font-size: 11.5px; }
+  .ops-rf-kpi-val { font-size: 18px; }
+  .ops-rf-main-card { padding: 12px 14px; border-radius: 10px; gap: 8px; }
+  .ops-rf-sec-title { font-size: 15.5px; }
+  .ops-rf-table thead th { padding: 7px 12px; font-size: 12px; }
+  .ops-rf-table tbody td { padding: 8px 12px; font-size: 13px; }
 }
 `;
 
@@ -865,14 +911,20 @@ const SECTION_META = Object.freeze({
  */
 export function resolveAccountingSubroleUi(actor = {}) {
   if (!actor || typeof actor !== 'object') return '';
-  const explicit = String(actor.accountingSubrole || '').trim().toLowerCase();
-  if (explicit === 'accountant_general' || explicit === 'accountant_tax' || explicit === 'accountant_payment') {
-    return explicit;
-  }
+  const email = String(actor.email || '').trim().toLowerCase();
+  const isAdosAccount = email === 'ados@timestravel.vn';
   const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
   if (persona === 'accountant_tax') return 'accountant_tax';
   if (persona === 'accountant_payment') return 'accountant_payment';
   if (persona === 'accountant') return 'accountant_general';
+
+  const explicit = String(actor.accountingSubrole || '').trim().toLowerCase();
+  if (explicit === 'accountant_general' || explicit === 'accountant_tax') {
+    return explicit;
+  }
+  if (explicit === 'accountant_payment' && !isAdosAccount) {
+    return explicit;
+  }
   if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return '';
 
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
@@ -892,14 +944,17 @@ export function resolveAccountingSubroleUi(actor = {}) {
     return 'accountant_tax';
   }
   if (
-    actor.isPaymentAccountant === true
-    || role === 'accountant_payment'
-    || role === 'ops_payment_only'
-    || role === 'payment_accountant'
-    || staffId === 'NV007'
-    || perms.ops_payment_only === true
-    || perms.col_BL === true
-    || perms.payment_only === true
+    !isAdosAccount
+    && (
+      actor.isPaymentAccountant === true
+      || role === 'accountant_payment'
+      || role === 'ops_payment_only'
+      || role === 'payment_accountant'
+      || staffId === 'NV007'
+      || perms.ops_payment_only === true
+      || perms.col_BL === true
+      || perms.payment_only === true
+    )
   ) {
     return 'accountant_payment';
   }
@@ -1163,7 +1218,7 @@ function resolveReconcileTabFromParams(p = {}) {
   return '';
 }
 
-function resolveZoneAndSubTab(rawSection, rawSubTab, actor = {}, rawParams = {}) {
+export function resolveZoneAndSubTab(rawSection, rawSubTab, actor = {}, rawParams = {}) {
   const sec = String(rawSection || '').trim().toLowerCase();
   const sub = String(rawSubTab || '').trim().toLowerCase();
   const allowDirector = canViewDirectorDebtUi(actor);
@@ -1182,17 +1237,22 @@ function resolveZoneAndSubTab(rawSection, rawSubTab, actor = {}, rawParams = {})
     return { zone: 'reconcile', subTab: 'vat_invoices' };
   }
 
-  // NV007 / AGM Payment Accountant (v6.11.65 Item #12):
-  // Always lands straight on Thanh toán -> tab 'Chờ chuyển' (pending_transfer / E01) when entering Finance,
+  // NV007 / AGM Payment Accountant (v6.11.65 Item #12 + v6.11.68):
+  // Always lands straight on Thanh toán -> tab 'Chờ chuyển' (pending_transfer / E01) when entering Finance by default
+  // (!sec || sec === 'overview' || sec === 'hub' || sec === 'finance' || sec === 'payment'),
   // while still permitting explicit navigation to Đề nghị chi, Công nợ Khách & NCC, or Đối soát.
   if (accSubrole === 'accountant_payment') {
+    if (!sec || sec === 'overview' || sec === 'hub' || sec === 'home' || sec === 'finance') {
+      return { zone: 'payment', subTab: 'pending_transfer' };
+    }
     if (sec === 'disbursement' || sec === 'disbursement_proposals' || sec === 'de_nghi_chi' || sec === 'dnc') {
       return allowDisbursement
         ? { zone: 'disbursement', subTab: sub || 'pending_approval' }
         : { zone: 'payment', subTab: 'pending_transfer' };
     }
     if (sec === 'payment' || sec === 'payments' || sec === 'payment_hub' || sec === 'thanhtoan') {
-      return { zone: 'payment', subTab: sub || 'pending_transfer' };
+      const cleanPaySub = (!sub || sub === 'overview' || sub === 'payment_hub') ? 'pending_transfer' : sub;
+      return { zone: 'payment', subTab: cleanPaySub };
     }
     if (sec === 'debts' || sec === 'congno' || sec === 'debt' || sec === 'receivable' || sec === 'payable') {
       return { zone: 'debts', subTab: 'customer_supplier_debt' };
@@ -3929,9 +3989,35 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       wrap.setAttribute('data-unified-mode', mode);
       wrap.setAttribute('data-unified-has-data', String(hasData));
 
-      // 1. Header Row: "Báo cáo tổng hợp" + [Báo cáo tổng hợp | Quỹ dự phòng]
+      const makeActionButtons = (surface) => {
+        const cfBtn = el(doc, 'button', 'ops-ur-pill', 'Dòng tiền');
+        cfBtn.type = 'button';
+        cfBtn.setAttribute('data-action', 'open-unified-cashflow');
+        cfBtn.setAttribute('data-surface', surface);
+        cfBtn.addEventListener('click', () => openUnifiedCashflowModal(report));
+
+        const dcBtn = el(doc, 'button', 'ops-ur-pill is-crimson', 'Kiểm tra số liệu');
+        dcBtn.type = 'button';
+        dcBtn.setAttribute('data-action', 'open-unified-datachecks');
+        dcBtn.setAttribute('data-surface', surface);
+        dcBtn.addEventListener('click', () => openUnifiedDataChecksModal(report));
+
+        const expBtn = el(doc, 'button', 'ops-ur-pill is-primary', 'Xuất Excel');
+        expBtn.type = 'button';
+        expBtn.setAttribute('data-action', 'export-unified-summary-xlsx');
+        expBtn.setAttribute('data-surface', surface);
+        expBtn.addEventListener('click', () => {
+          exportUnifiedSummaryReportXlsx({ report, mode, office, download: true });
+          toast(`Đã xuất Báo cáo tổng hợp (${report.periodLabel || report.periodKey}).`, 'success');
+        });
+        return [cfBtn, dcBtn, expBtn];
+      };
+
+      // 1. Compact Single-Row Header: "Báo cáo tổng hợp" + [Báo cáo tổng hợp | Quỹ dự phòng] + Desktop Actions
       const head = el(doc, 'div', 'ops-ur-head');
-      head.appendChild(el(doc, 'h2', 'ops-ur-title', 'Báo cáo tổng hợp'));
+      head.setAttribute('data-unified-compact-header', 'true');
+      const headLeft = el(doc, 'div', 'ops-ur-head-left');
+      headLeft.appendChild(el(doc, 'h2', 'ops-ur-title', 'Báo cáo tổng hợp'));
       const viewSwitch = el(doc, 'div', 'ops-ur-view-switch');
       viewSwitch.setAttribute('data-report-view-switch', 'true');
       const btnUnified = el(doc, 'button', 'ops-ur-view-btn is-active', 'Báo cáo tổng hợp');
@@ -3942,7 +4028,11 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       btnReserve.setAttribute('data-report-view-tab', 'reserve_funds');
       btnReserve.addEventListener('click', () => openSection('reports', { subTab: 'reserve_funds' }));
       viewSwitch.append(btnUnified, btnReserve);
-      head.appendChild(viewSwitch);
+      headLeft.appendChild(viewSwitch);
+
+      const ctrlRight = el(doc, 'div', 'ops-ur-ctrl-right');
+      ctrlRight.append(...makeActionButtons('desktop'));
+      head.append(headLeft, ctrlRight);
       wrap.appendChild(head);
 
       // 2. Single-Row Control Bar (B01/B03/B05/B07 Desktop, clean stacked card Mobile B02/B04/B06/B08)
@@ -4057,34 +4147,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       });
       ctrlLeft.appendChild(modeSeg);
 
-      // Desktop Right Action Buttons: [Dòng tiền] [Kiểm tra số liệu] [Xuất Excel]
-      const makeActionButtons = (surface) => {
-        const cfBtn = el(doc, 'button', 'ops-ur-pill', 'Dòng tiền');
-        cfBtn.type = 'button';
-        cfBtn.setAttribute('data-action', 'open-unified-cashflow');
-        cfBtn.setAttribute('data-surface', surface);
-        cfBtn.addEventListener('click', () => openUnifiedCashflowModal(report));
-
-        const dcBtn = el(doc, 'button', 'ops-ur-pill is-crimson', 'Kiểm tra số liệu');
-        dcBtn.type = 'button';
-        dcBtn.setAttribute('data-action', 'open-unified-datachecks');
-        dcBtn.setAttribute('data-surface', surface);
-        dcBtn.addEventListener('click', () => openUnifiedDataChecksModal(report));
-
-        const expBtn = el(doc, 'button', 'ops-ur-pill is-primary', 'Xuất Excel');
-        expBtn.type = 'button';
-        expBtn.setAttribute('data-action', 'export-unified-summary-xlsx');
-        expBtn.setAttribute('data-surface', surface);
-        expBtn.addEventListener('click', () => {
-          exportUnifiedSummaryReportXlsx({ report, mode, office, download: true });
-          toast(`Đã xuất Báo cáo tổng hợp (${report.periodLabel || report.periodKey}).`, 'success');
-        });
-        return [cfBtn, dcBtn, expBtn];
-      };
-
-      const ctrlRight = el(doc, 'div', 'ops-ur-ctrl-right');
-      ctrlRight.append(...makeActionButtons('desktop'));
-      ctrl.append(ctrlLeft, ctrlRight);
+      ctrl.append(ctrlLeft);
       wrap.appendChild(ctrl);
 
       // Compute 4 KPI cards values from groups (respecting office filter)

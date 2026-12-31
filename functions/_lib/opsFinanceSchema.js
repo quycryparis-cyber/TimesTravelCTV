@@ -299,7 +299,7 @@ export function computeThreeFinancialMetrics(orders = [], vouchers = [], finance
   };
   let operatingExpenseTotal = 0;
   for (const v of (Array.isArray(vouchers) ? vouchers : [])) {
-    if (!v || v.status === 'voided' || v.status === 'pending') continue;
+    if (!v || v.status === 'voided' || v.status === 'pending' || v.status === 'cancelled' || v.isDeleted === true) continue;
     const vt = normalizeVoucherType(v.voucherType);
     if (vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT || vt === EXTENDED_VOUCHER_TYPES.FUND_TRANSFER) {
       continue;
@@ -311,8 +311,11 @@ export function computeThreeFinancialMetrics(orders = [], vouchers = [], finance
       continue;
     }
     // Strictly isolate Operating Expenses (voucherScope === 'operating_expense') from Supplier Order Payments ('order_payment')
+    // v6.11.68 Priority #1: ONLY bank-statement-reconciled PCs (or matched actualPaidVnd for partial_paid) count in OPEX!
     if (vt === VOUCHER_TYPES.PAYMENT && v.voucherScope === VOUCHER_SCOPES.OPERATING_EXPENSE && !v.orderCode) {
-      const opAmt = Math.max(0, Math.round(Number(v.amount) || 0));
+      if (!isVerifiedCashVoucher(v)) continue;
+      const opAmt = getVerifiedVoucherCashAmountVnd(v);
+      if (opAmt <= 0) continue;
       const grp = OPEX_GROUP_LABELS[v.opexGroup] ? v.opexGroup : OPEX_GROUPS.OTHER;
       operatingExpensesByGroup[grp] += opAmt;
       operatingExpenseTotal += opAmt;
@@ -2928,17 +2931,64 @@ export const COMMISSION_6_STATES = Object.freeze({
 
 export const UNVERIFIED_RECEIPT_PDF_REASON = 'UNVERIFIED_OR_PENDING_RECEIPT';
 
-const BLOCKED_CASH_VOUCHER_STATUSES = new Set([
+export const BLOCKED_CASH_VOUCHER_STATUSES = new Set([
   'pending',
   'pending_verify',
   'pending_confirm',
+  'pending_approval',
+  'pending_transfer',
+  'pending_reconcile',
+  'waiting_transfer',
+  'waiting_reconcile',
+  'waiting_statement',
+  'approved_pending_transfer',
+  'approved_waiting_payment',
+  'transferred_waiting_statement',
+  'transferred',
   'unverified',
+  'unpaid',
+  'unreconciled',
+  'unmatched',
   'draft',
+  'returned',
   'void',
   'voided',
   'cancelled',
+  'canceled',
   'deleted',
   'rejected'
+]);
+
+const HARD_TERMINAL_OR_DRAFT_PC_STATUSES = new Set([
+  'draft',
+  'pending_approval',
+  'returned',
+  'void',
+  'voided',
+  'cancelled',
+  'canceled',
+  'deleted',
+  'rejected'
+]);
+
+const NON_RECONCILED_PC_RECONCILE_STATUSES = new Set([
+  'pending',
+  'unreconciled',
+  'unmatched',
+  'waiting',
+  'waiting_statement',
+  'mismatch'
+]);
+
+const NON_PAID_PC_PAYMENT_STATUSES = new Set([
+  'unpaid',
+  'pending',
+  'pending_transfer',
+  'waiting_transfer',
+  'waiting_statement',
+  'waiting_reconcile',
+  'transferred',
+  'transferred_waiting_statement'
 ]);
 
 const BLOCKED_VERIFICATION_STATUSES = new Set([
@@ -2960,7 +3010,7 @@ function unwrapVoucherRecord(raw) {
 
 function isStrictBlockedVoucherBase(v, outerBlocked = false) {
   if (!v || typeof v !== 'object' || outerBlocked) return true;
-  if (v.isDeleted === true || v.isVerified === false || v.exportablePdf === false) return true;
+  if (v.isDeleted === true || v.isCancelled === true || v.isVerified === false || v.exportablePdf === false) return true;
   const statusLower = String(v.status || '').trim().toLowerCase();
   if (statusLower && BLOCKED_CASH_VOUCHER_STATUSES.has(statusLower)) return true;
   const verifyLower = String(v.verificationStatus || '').trim().toLowerCase();
@@ -2974,21 +3024,148 @@ function isStrictBlockedVoucherBase(v, outerBlocked = false) {
   return false;
 }
 
+function hasPositivePaymentBankProof(v) {
+  if (!v || typeof v !== 'object') return false;
+  const disbLower = String(v.disbursementStatus || '').trim().toLowerCase();
+  const reconcileLower = String(v.reconcileStatus || '').trim().toLowerCase();
+  const hasMatchedPayments = Array.isArray(v.matchedPayments)
+    && v.matchedPayments.some((mp) => (
+      mp
+      && typeof mp === 'object'
+      && Math.round(Number(mp.amountVnd ?? mp.amount) || 0) > 0
+      && Boolean(resolveStatementTxDateIso(mp) || mp.bankTxId || mp.txId || mp.txFingerprint)
+    ));
+  const hasMatchedBankTx = Boolean(
+    v.bankTxId
+    || v.linkedBankTxId
+    || v.reconciledBankTxId
+    || v.reconcileTxId
+    || v.reconcileIdemKey
+    || v.matchedStatementAt
+    || (Array.isArray(v.matchedBankTxIds) && v.matchedBankTxIds.length > 0)
+    || hasMatchedPayments
+  );
+  const hasStatementDate = Boolean(resolveStatementTxDateIso(v));
+  const isMatchedReconcileFlag = Boolean(
+    disbLower === 'matched_paid'
+    || v.isReconciled === true
+    || reconcileLower === 'reconciled'
+    || reconcileLower === 'matched'
+  );
+  return hasMatchedBankTx || hasStatementDate || isMatchedReconcileFlag;
+}
+
+/**
+ * True ONLY when a PC voucher is in `partial_paid` state with `actualPaidVnd > 0`
+ * AND positive bank-statement proof for the matched portion.
+ */
+export function isPartialPaidPaymentVoucher(raw) {
+  const { v, outerBlocked } = unwrapVoucherRecord(raw);
+  if (!v || typeof v !== 'object' || outerBlocked) return false;
+  if (v.isDeleted === true || v.isCancelled === true || v.isFundTransfer === true || v.isVerified === false) return false;
+  const vt = normalizeVoucherType(v.voucherType);
+  if (vt !== VOUCHER_TYPES.PAYMENT) return false;
+  const statusLower = String(v.status || '').trim().toLowerCase();
+  const disbLower = String(v.disbursementStatus || '').trim().toLowerCase();
+  const payLower = String(v.paymentStatus || '').trim().toLowerCase();
+  if (HARD_TERMINAL_OR_DRAFT_PC_STATUSES.has(statusLower) || HARD_TERMINAL_OR_DRAFT_PC_STATUSES.has(disbLower)) {
+    return false;
+  }
+  const isPartialStatus = statusLower === 'partial_paid' || disbLower === 'partial_paid' || payLower === 'partial_paid';
+  if (!isPartialStatus) return false;
+  if (v.isReconciled === false) return false;
+  const recLower = String(v.reconcileStatus || '').trim().toLowerCase();
+  if (recLower && NON_RECONCILED_PC_RECONCILE_STATUSES.has(recLower)) return false;
+  const actualPaid = Math.max(0, Math.round(Number(v.actualPaidVnd) || 0));
+  if (actualPaid <= 0) return false;
+  return hasPositivePaymentBankProof(v);
+}
+
+/**
+ * Strict Reconciled-Only PC gate (v6.11.68 Priority #1):
+ *   Chờ duyệt -> Chờ chuyển -> Chờ đối soát -> Đã chi ONLY when matched on bank statement!
+ *   - `uncSent: true` is strictly tracking-only and NEVER counts as paid.
+ *   - `partial_paid` passes ONLY when `actualPaidVnd > 0` with bank-statement proof (callers MUST use actualPaidVnd, never full amount).
+ */
+function isVerifiedPaymentVoucherCore(v, outerBlocked = false) {
+  if (!v || typeof v !== 'object' || outerBlocked) return false;
+  if (
+    v.isDeleted === true
+    || v.isCancelled === true
+    || v.isFundTransfer === true
+    || v.isVerified === false
+    || v.isReconciled === false
+    || v.isPaid === false
+    || v.exportablePdf === false
+  ) {
+    return false;
+  }
+  const recordKind = String(v.recordKind || v.recordType || v.docKind || v.kind || '').trim().toLowerCase();
+  if (recordKind && NON_BANK_CASH_RECORD_KINDS.has(recordKind)) return false;
+  const voucherNo = String(v.voucherNo || v.voucherId || '').trim().toUpperCase();
+  if (/^(?:PTC|CQ|DNC|PAYREQ|ADV)/i.test(voucherNo)) return false;
+
+  const verifyLower = String(v.verificationStatus || '').trim().toLowerCase();
+  if (verifyLower && BLOCKED_VERIFICATION_STATUSES.has(verifyLower)) return false;
+
+  const recLower = String(v.reconcileStatus || '').trim().toLowerCase();
+  if (recLower && NON_RECONCILED_PC_RECONCILE_STATUSES.has(recLower)) return false;
+
+  const payLower = String(v.paymentStatus || '').trim().toLowerCase();
+  if (payLower && NON_PAID_PC_PAYMENT_STATUSES.has(payLower)) return false;
+
+  if (v.waitingReconcile === true || v.transferredWaitingStatement === true) return false;
+
+  if (v.appliedToOrderCash === false && Boolean(String(v.orderCode || '').trim())) {
+    return false;
+  }
+
+  // Partial-paid PC: allowed ONLY for its bank-matched actualPaidVnd > 0 (waitingBankStatement may remain true for remaining balance)
+  if (isPartialPaidPaymentVoucher(v)) {
+    return true;
+  }
+
+  if (v.waitingBankStatement === true) return false;
+
+  const statusLower = String(v.status || '').trim().toLowerCase();
+  if (statusLower && BLOCKED_CASH_VOUCHER_STATUSES.has(statusLower)) return false;
+
+  const disbLower = String(v.disbursementStatus || '').trim().toLowerCase();
+  if (disbLower && NON_BANK_DISBURSEMENT_STATUSES.has(disbLower)) return false;
+
+  const approvalLower = String(v.approvalStatus || '').trim().toLowerCase();
+  if (approvalLower && BLOCKED_CASH_VOUCHER_STATUSES.has(approvalLower)) return false;
+
+  // Explicit 0 actualPaidVnd with remaining unpaid balance -> not paid!
+  if (
+    v.actualPaidVnd !== undefined
+    && v.actualPaidVnd !== null
+    && Math.round(Number(v.actualPaidVnd) || 0) <= 0
+    && Math.round(Number(v.remainingToPayVnd ?? v.amountVnd ?? v.amount ?? 0) || 0) > 0
+  ) {
+    return false;
+  }
+
+  return hasPositivePaymentBankProof(v);
+}
+
 /**
  * Positive 2-prong verification for real cash vouchers (PT / PC).
- * Blocks unverified PT1000 (customer UNC without bank proof) while keeping valid legacy PT intact.
+ * - PT: Blocks unverified PT1000 (customer UNC without bank proof) while keeping valid legacy PT intact.
+ * - PC: Strictly reconciled-only (bank-statement-matched `Đã chi` or `partial_paid` with `actualPaidVnd > 0`).
  */
 export function isVerifiedCashVoucher(raw) {
   const { v, outerBlocked } = unwrapVoucherRecord(raw);
-  if (isStrictBlockedVoucherBase(v, outerBlocked)) return false;
+  if (!v || typeof v !== 'object' || outerBlocked) return false;
 
   const vt = normalizeVoucherType(v.voucherType);
   if (vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT || vt === EXTENDED_VOUCHER_TYPES.FUND_TRANSFER) {
     return false;
   }
   if (vt === VOUCHER_TYPES.PAYMENT) {
-    return true;
+    return isVerifiedPaymentVoucherCore(v, outerBlocked);
   }
+  if (isStrictBlockedVoucherBase(v, outerBlocked)) return false;
   if (vt !== VOUCHER_TYPES.RECEIPT) {
     return false;
   }
@@ -5875,24 +6052,38 @@ const NON_BANK_CASH_STATUSES = new Set([
   'pending_verify',
   'pending_confirm',
   'pending_approval',
+  'pending_transfer',
+  'pending_reconcile',
+  'waiting_transfer',
+  'waiting_reconcile',
   'unverified',
+  'unpaid',
+  'unreconciled',
+  'unmatched',
   'draft',
   'returned',
   'rejected',
   'approved_pending_transfer',
   'approved_waiting_payment',
   'waiting_statement',
-  'transferred_waiting_statement'
+  'transferred_waiting_statement',
+  'transferred'
 ]);
 
 const NON_BANK_DISBURSEMENT_STATUSES = new Set([
   'unpaid',
+  'pending',
   'pending_approval',
+  'pending_transfer',
+  'pending_reconcile',
+  'waiting_transfer',
+  'waiting_reconcile',
   'returned',
   'approved_pending_transfer',
   'approved_waiting_payment',
   'waiting_statement',
   'transferred_waiting_statement',
+  'transferred',
   'cancelled',
   'canceled',
   'rejected',
@@ -5916,9 +6107,10 @@ const NON_BANK_INTERNAL_CATEGORIES = new Set([
 ]);
 
 /**
- * Strict real bank/cashflow voucher guard for Báo cáo Mẫu 6 & Cashflow 2027 (Thẻ 32 M05/M07/M08).
+ * Strict real bank/cashflow voucher guard for Báo cáo Mẫu 6 & Cashflow 2027 (Thẻ 32 M05/M07/M08 + v6.11.68 Priority #1).
  * Excludes: PTC, CQ, DNC, ADJ, SUPPLIER_FUND_OFFSET, payment_request, advance_request,
- * voided, cancelled, pending, waitingBankStatement === true, and isRecordTestData(v).
+ * voided, cancelled, pending, unreconciled PCs (Chờ chuyển / Chờ đối soát / uncSent-only),
+ * waitingBankStatement === true (except partial_paid with actualPaidVnd > 0 + bank proof), and isRecordTestData(v).
  */
 export function isVerifiedBankCashVoucher(raw) {
   if (!raw || typeof raw !== 'object') return false;
@@ -5929,8 +6121,8 @@ export function isVerifiedBankCashVoucher(raw) {
   if (isRecordTestData(v)) return false;
   if (
     v.isDeleted === true
+    || v.isCancelled === true
     || v.isVerified === false
-    || v.waitingBankStatement === true
     || v.isFundTransfer === true
   ) {
     return false;
@@ -5944,18 +6136,6 @@ export function isVerifiedBankCashVoucher(raw) {
 
   const vt = normalizeVoucherType(v.voucherType);
   if (vt !== VOUCHER_TYPES.RECEIPT && vt !== VOUCHER_TYPES.PAYMENT) return false;
-
-  const statusLower = String(v.status || '').trim().toLowerCase();
-  if (statusLower && NON_BANK_CASH_STATUSES.has(statusLower)) return false;
-
-  const approvalLower = String(v.approvalStatus || '').trim().toLowerCase();
-  if (approvalLower && NON_BANK_CASH_STATUSES.has(approvalLower)) return false;
-
-  const verifyLower = String(v.verificationStatus || '').trim().toLowerCase();
-  if (verifyLower && NON_BANK_CASH_STATUSES.has(verifyLower)) return false;
-
-  const disbLower = String(v.disbursementStatus || '').trim().toLowerCase();
-  if (disbLower && NON_BANK_DISBURSEMENT_STATUSES.has(disbLower)) return false;
 
   const acctNorm = String(v.fundAccountGroup || v.accountGroup || '')
     .trim()
@@ -5973,29 +6153,218 @@ export function isVerifiedBankCashVoucher(raw) {
   if (catNorm && NON_BANK_INTERNAL_CATEGORIES.has(catNorm)) return false;
 
   if (vt === VOUCHER_TYPES.RECEIPT) {
+    if (v.waitingBankStatement === true) return false;
+    const statusLower = String(v.status || '').trim().toLowerCase();
+    if (statusLower && NON_BANK_CASH_STATUSES.has(statusLower)) return false;
+    const approvalLower = String(v.approvalStatus || '').trim().toLowerCase();
+    if (approvalLower && NON_BANK_CASH_STATUSES.has(approvalLower)) return false;
+    const verifyLower = String(v.verificationStatus || '').trim().toLowerCase();
+    if (verifyLower && NON_BANK_CASH_STATUSES.has(verifyLower)) return false;
     return isVerifiedCashVoucher(v);
   }
 
-  // Payment voucher (PC): must have real bank reconciliation proof or verified/paid cash status
-  if (v.appliedToOrderCash === false && Boolean(String(v.orderCode || '').trim())) {
-    return false;
+  // Payment voucher (PC): strictly bank-statement-matched `Đã chi` (or `partial_paid` with actualPaidVnd > 0 + bank proof)
+  return isVerifiedPaymentVoucherCore(v, outerBlocked);
+}
+
+/**
+ * Returns the verified cash amount (VND) for a PT/PC voucher:
+ * - Unreconciled / blocked voucher -> 0
+ * - partial_paid PC -> ONLY actualPaidVnd (never full amount)
+ * - Fully matched PC / verified PT -> full amountVnd (or actualPaidVnd when explicitly capped)
+ */
+export function getVerifiedVoucherCashAmountVnd(raw) {
+  const { v, outerBlocked } = unwrapVoucherRecord(raw);
+  if (!v || typeof v !== 'object' || outerBlocked) return 0;
+  if (!isVerifiedCashVoucher(v)) return 0;
+  const fullAmt = Math.max(0, Math.round(Number(v.amountVnd ?? v.amount ?? 0) || 0));
+  const vt = normalizeVoucherType(v.voucherType);
+  if (vt === VOUCHER_TYPES.PAYMENT) {
+    if (isPartialPaidPaymentVoucher(v)) {
+      const paid = Math.max(0, Math.round(Number(v.actualPaidVnd) || 0));
+      return fullAmt > 0 ? Math.min(fullAmt, paid) : paid;
+    }
+    if (
+      v.actualPaidVnd !== undefined
+      && v.actualPaidVnd !== null
+      && Math.round(Number(v.actualPaidVnd) || 0) > 0
+      && Math.round(Number(v.remainingToPayVnd || 0)) > 0
+    ) {
+      const paid = Math.max(0, Math.round(Number(v.actualPaidVnd) || 0));
+      return fullAmt > 0 ? Math.min(fullAmt, paid) : paid;
+    }
+  }
+  return fullAmt;
+}
+
+/**
+ * Returns the unpaid remaining obligation (VND) of an approved/issued PC voucher that should stay in `Còn phải chi`.
+ * Returns 0 for drafts, pending_approval, returned, rejected, voided, cancelled, offsets, internal transfers, or fully-paid PCs.
+ */
+export function getUnpaidPaymentAmountVnd(raw) {
+  if (!raw || typeof raw !== 'object') return 0;
+  const v = (raw.voucher && typeof raw.voucher === 'object' && !raw.voucherType && !raw.voucherNo) ? raw.voucher : raw;
+  if (!v || typeof v !== 'object') return 0;
+  if (v.isDeleted === true || v.isCancelled === true || v.isFundTransfer === true) return 0;
+  const vt = normalizeVoucherType(v.voucherType);
+  if (vt !== VOUCHER_TYPES.PAYMENT) return 0;
+  const recordKind = String(v.recordKind || v.recordType || v.docKind || v.kind || '').trim().toLowerCase();
+  if (recordKind && NON_BANK_CASH_RECORD_KINDS.has(recordKind)) return 0;
+  const voucherNo = String(v.voucherNo || v.voucherId || '').trim().toUpperCase();
+  if (/^(?:PTC|CQ|DNC|PAYREQ|ADV)/i.test(voucherNo)) return 0;
+  const statusLower = String(v.status || '').trim().toLowerCase();
+  const disbLower = String(v.disbursementStatus || '').trim().toLowerCase();
+  const approvalLower = String(v.approvalStatus || '').trim().toLowerCase();
+  if (
+    HARD_TERMINAL_OR_DRAFT_PC_STATUSES.has(statusLower)
+    || HARD_TERMINAL_OR_DRAFT_PC_STATUSES.has(disbLower)
+    || HARD_TERMINAL_OR_DRAFT_PC_STATUSES.has(approvalLower)
+  ) {
+    return 0;
+  }
+  const acctNorm = String(v.fundAccountGroup || v.accountGroup || '').trim().toUpperCase().replace(/[\s/-]+/g, '_');
+  if (acctNorm && NON_BANK_OFFSET_TOKENS.has(acctNorm)) return 0;
+  const catNorm = String(v.businessCategory || '').trim().toUpperCase();
+  if (catNorm && NON_BANK_INTERNAL_CATEGORIES.has(catNorm)) return 0;
+
+  const fullAmt = Math.max(0, Math.round(Number(v.approvedAmountVnd ?? v.amountVnd ?? v.amount ?? 0) || 0));
+  if (fullAmt <= 0) return 0;
+
+  if (isVerifiedBankCashVoucher({ ...v, isTestData: false, isAcceptanceTest: false })) {
+    if (isPartialPaidPaymentVoucher(v)) {
+      const paid = getVerifiedVoucherCashAmountVnd(v);
+      const explicitRem = v.remainingToPayVnd !== undefined && v.remainingToPayVnd !== null
+        ? Math.max(0, Math.round(Number(v.remainingToPayVnd) || 0))
+        : Math.max(0, fullAmt - paid);
+      return Math.min(Math.max(0, fullAmt - paid), explicitRem);
+    }
+    return 0;
   }
 
-  const isCashPayment = pmNorm === 'CASH' || pmNorm === 'TIEN_MAT';
-  const hasBankProof = Boolean(
-    v.bankTxId
-    || v.linkedBankTxId
-    || v.reconciledBankTxId
-    || v.reconcileTxId
-    || v.reconcileIdemKey
-    || resolveStatementTxDateIso(v)
-    || disbLower === 'matched_paid'
-    || disbLower === 'paid'
-    || statusLower === 'paid'
-    || statusLower === 'confirmed'
-    || v.isVerified === true
-    || (isCashPayment && (statusLower === 'active' || statusLower === 'approved' || approvalLower === 'approved'))
-  );
+  const explicitRem = v.remainingToPayVnd !== undefined && v.remainingToPayVnd !== null
+    ? Math.max(0, Math.round(Number(v.remainingToPayVnd) || 0))
+    : fullAmt;
+  return Math.min(fullAmt, explicitRem);
+}
 
-  return hasBankProof;
+/**
+ * Resolve verified, deduplicated (1x idempotent on bank-statement re-import) bank cash outflow events for a PC voucher.
+ * - Strictly attributes each outflow event to its real bank statement date (`statementDate || bankTxDate || txDate || transactionDate || reconciledAt`).
+ * - NEVER falls back to `voucherDate` or `createdAt`!
+ * - Supports `partial_paid` per-tx splits via `ops_payment_allocations` or `v.matchedPayments[]`, capped strictly to verified paid amount.
+ */
+export function resolveVerifiedPaymentOutflowEvents(raw, {
+  allocations = [],
+  bankTxById = null,
+  allowTestData = false
+} = {}) {
+  if (!raw || typeof raw !== 'object') return [];
+  const v = (raw.voucher && typeof raw.voucher === 'object' && !raw.voucherType && !raw.voucherNo) ? raw.voucher : raw;
+  if (!v || typeof v !== 'object') return [];
+
+  const checkObj = allowTestData ? { ...v, isTestData: false, isAcceptanceTest: false } : v;
+  if (!isVerifiedBankCashVoucher(checkObj)) return [];
+  if (normalizeVoucherType(v.voucherType) !== VOUCHER_TYPES.PAYMENT) return [];
+
+  const voucherNo = String(v.voucherNo || v.voucherId || v.id || '').trim().toUpperCase();
+  const fullAmt = Math.max(0, Math.round(Number(v.approvedAmountVnd ?? v.amountVnd ?? v.amount ?? 0) || 0));
+  const verifiedCap = getVerifiedVoucherCashAmountVnd(checkObj);
+  if (verifiedCap <= 0) return [];
+
+  const lookupBankTx = (txId) => {
+    const clean = String(txId || '').trim();
+    if (!clean || !bankTxById) return null;
+    if (bankTxById instanceof Map) return bankTxById.get(clean) || null;
+    if (typeof bankTxById === 'object') return bankTxById[clean] || null;
+    return null;
+  };
+
+  const defaultAccountGroup = v.fundAccountGroup || v.accountGroup || 'COMPANY_BANK';
+  const rawSources = [];
+
+  // Priority 1: Active ops_payment_allocations for this voucherNo (per-tx statement date + amount)
+  if (Array.isArray(allocations) && allocations.length > 0 && voucherNo) {
+    for (const rawAlloc of allocations) {
+      const a = rawAlloc?.data && typeof rawAlloc.data === 'object' ? { allocationId: rawAlloc.id, ...rawAlloc.data } : rawAlloc;
+      if (!a || typeof a !== 'object') continue;
+      if (a.isDeleted === true) continue;
+      const aSt = String(a.status || 'ACTIVE').trim().toUpperCase();
+      if (aSt === 'REVERSED' || aSt === 'VOIDED' || aSt === 'CANCELLED') continue;
+      const aDir = String(a.direction || 'OUT').trim().toUpperCase();
+      if (aDir !== 'OUT') continue;
+      const aVoucher = String(a.voucherNo || a.pcVoucherNo || '').trim().toUpperCase();
+      if (aVoucher !== voucherNo) continue;
+      const amt = Math.max(0, Math.round(Number(a.amountVnd ?? a.amount) || 0));
+      if (amt <= 0) continue;
+      const linkedTx = lookupBankTx(a.txId || a.bankTxId || a.linkedBankTxId);
+      const stmtDate = resolveStatementTxDateIso(a) || (linkedTx ? resolveStatementTxDateIso(linkedTx) : '') || resolveStatementTxDateIso(v);
+      const dedupKey = String(a.txFingerprint || a.txId || a.bankTxId || a.reconcileIdemKey || a.allocationId || '').trim().toUpperCase();
+      rawSources.push({
+        voucherNo,
+        amountVnd: amt,
+        statementDate: stmtDate,
+        accountGroup: a.fundAccountGroup || a.accountGroup || linkedTx?.fundAccountGroup || defaultAccountGroup,
+        txKey: dedupKey || `${voucherNo}__${stmtDate}__${amt}`
+      });
+    }
+  }
+
+  // Priority 2: Inline v.matchedPayments[] (per-tx statement date + amount)
+  if (rawSources.length === 0 && Array.isArray(v.matchedPayments) && v.matchedPayments.length > 0) {
+    for (const mp of v.matchedPayments) {
+      if (!mp || typeof mp !== 'object') continue;
+      const mpSt = String(mp.status || 'ACTIVE').trim().toUpperCase();
+      if (mpSt === 'REVERSED' || mpSt === 'VOIDED' || mpSt === 'CANCELLED') continue;
+      const amt = Math.max(0, Math.round(Number(mp.amountVnd ?? mp.amount) || 0));
+      if (amt <= 0) continue;
+      const linkedTx = lookupBankTx(mp.txId || mp.bankTxId || mp.linkedBankTxId);
+      const stmtDate = resolveStatementTxDateIso(mp) || (linkedTx ? resolveStatementTxDateIso(linkedTx) : '') || resolveStatementTxDateIso(v);
+      const dedupKey = String(mp.txFingerprint || mp.txId || mp.bankTxId || mp.reconcileIdemKey || mp.id || '').trim().toUpperCase();
+      rawSources.push({
+        voucherNo,
+        amountVnd: amt,
+        statementDate: stmtDate,
+        accountGroup: mp.fundAccountGroup || mp.accountGroup || linkedTx?.fundAccountGroup || defaultAccountGroup,
+        txKey: dedupKey || `${voucherNo}__${stmtDate}__${amt}`
+      });
+    }
+  }
+
+  // Priority 3: Single matched voucher event
+  if (rawSources.length === 0) {
+    const linkedTxId = String(v.bankTxId || v.linkedBankTxId || v.reconciledBankTxId || v.reconcileTxId || '').trim();
+    const linkedTx = lookupBankTx(linkedTxId);
+    const stmtDate = resolveStatementTxDateIso(v) || (linkedTx ? resolveStatementTxDateIso(linkedTx) : '');
+    const dedupKey = String(v.txFingerprint || v.reconcileIdemKey || linkedTxId || voucherNo).trim().toUpperCase();
+    rawSources.push({
+      voucherNo,
+      amountVnd: verifiedCap,
+      statementDate: stmtDate,
+      accountGroup: v.fundAccountGroup || v.accountGroup || linkedTx?.fundAccountGroup || defaultAccountGroup,
+      txKey: dedupKey || `${voucherNo}__${stmtDate}__${verifiedCap}`
+    });
+  }
+
+  // Deduplicate by txKey (idempotent 1x even on bank statement re-import) & cap strictly to verifiedCap / fullAmt
+  const seenKeys = new Set();
+  const maxCap = fullAmt > 0 ? Math.min(fullAmt, verifiedCap) : verifiedCap;
+  let runningTotal = 0;
+  const events = [];
+  for (const ev of rawSources) {
+    if (seenKeys.has(ev.txKey)) continue;
+    seenKeys.add(ev.txKey);
+    const remainingRoom = Math.max(0, maxCap - runningTotal);
+    if (remainingRoom <= 0) break;
+    const clampedAmt = Math.min(ev.amountVnd, remainingRoom);
+    if (clampedAmt <= 0) continue;
+    runningTotal += clampedAmt;
+    events.push({
+      voucherNo: ev.voucherNo,
+      amountVnd: clampedAmt,
+      statementDate: ev.statementDate,
+      accountGroup: ev.accountGroup,
+      txKey: ev.txKey
+    });
+  }
+  return events;
 }

@@ -134,6 +134,10 @@ import {
   normalizeFundAccountGroupFilter,
   resolveStatementTxDateIso,
   isVerifiedBankCashVoucher,
+  isPartialPaidPaymentVoucher,
+  getVerifiedVoucherCashAmountVnd,
+  getUnpaidPaymentAmountVnd,
+  resolveVerifiedPaymentOutflowEvents,
   deepStripRestrictedFieldsForTaxAccountant,
   normalizeReserveFundCode,
   generateReserveFundCodeFromName,
@@ -1067,13 +1071,17 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
     maxFallbackDocs: DASHBOARD_QUERY_LIMIT
   };
 
-  const [ordersQ, vouchersQ, closuresQ, bankTxsQ] = await Promise.all([
+  const [ordersQ, vouchersQ, closuresQ, bankTxsQ, payAllocsQ] = await Promise.all([
     fsRunQuery(env, saToken, OPS_COLLECTIONS.ORDERS, queryOpts, fetcher),
     fsRunQuery(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, queryOpts, fetcher),
     fsRunQuery(env, saToken, OPS_COLLECTIONS.OPERATING_CLOSURES, queryOpts, fetcher)
       .catch(() => ({ docs: [], driver: 'error_empty', truncated: false })),
     perms.canViewFinancialColumns
       ? fsRunQuery(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, queryOpts, fetcher)
+        .catch(() => ({ docs: [], driver: 'error_empty', truncated: false }))
+      : Promise.resolve({ docs: [], driver: 'skipped', truncated: false }),
+    perms.canViewFinancialColumns
+      ? fsRunQuery(env, saToken, OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, queryOpts, fetcher)
         .catch(() => ({ docs: [], driver: 'error_empty', truncated: false }))
       : Promise.resolve({ docs: [], driver: 'skipped', truncated: false })
   ]);
@@ -1082,6 +1090,16 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
   const voucherRows = Array.isArray(vouchersQ?.docs) ? vouchersQ.docs : [];
   const closureRows = Array.isArray(closuresQ?.docs) ? closuresQ.docs : [];
   const bankTxRows = Array.isArray(bankTxsQ?.docs) ? bankTxsQ.docs : [];
+  const payAllocRows = Array.isArray(payAllocsQ?.docs) ? payAllocsQ.docs : [];
+  const payAllocsByVoucher = new Map();
+  for (const row of payAllocRows) {
+    const a = row?.data || {};
+    if ((a.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    const vNo = String(a.voucherNo || a.pcVoucherNo || '').trim().toUpperCase();
+    if (!vNo) continue;
+    if (!payAllocsByVoucher.has(vNo)) payAllocsByVoucher.set(vNo, []);
+    payAllocsByVoucher.get(vNo).push({ allocationId: a.allocationId || row.id, ...a });
+  }
 
   const truncatedCollections = [];
   if (ordersQ?.truncated || orderRows.length >= DASHBOARD_QUERY_LIMIT) truncatedCollections.push(OPS_COLLECTIONS.ORDERS);
@@ -1203,38 +1221,61 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
     const vt = normalizeVoucherType(vObj.voucherType);
     const amt = Math.max(0, Math.round(Number(vObj.amount) || 0));
 
-    // Path A: PnL, Expense Breakdown & Account Group Breakdown (preserves v6836 contract)
-    const pnlRefDate = toVnIsoDate(vObj.voucherDate || resolveStatementTxDateIso(vObj) || vObj.createdAt || '');
-    const inPnlOrderScope = linkedOrder ? orderCodeSet.has(linkedOrder) : matchesActorAndFilters(actor, vObj, clamped);
-    if (matchesPeriod(pnlRefDate, period) && inPnlOrderScope && rk !== 'payment_request' && rk !== 'advance_request') {
-      filteredVouchers.push(vObj);
-      if (!linkedOrder && vt === VOUCHER_TYPES.RECEIPT) {
-        nonOrderReceiptTotal += amt;
-      } else if (!linkedOrder && vt === VOUCHER_TYPES.PAYMENT && vObj.voucherScope !== VOUCHER_SCOPES.OPERATING_EXPENSE) {
-        nonOrderPaymentTotal += amt;
-      }
-    }
-
-    // Path B (M08): Verified Bank Cashflow strictly by statement transaction date & 4 real fundAccountGroups
+    // Path A: PnL, Expense Breakdown & Account Group Breakdown
+    // v6.11.68 Priority #1: For PC (PAYMENT), ONLY bank-statement-reconciled outflows attributed strictly to statementDate
+    // (never voucherDate/createdAt, never unreconciled PC0001 / uncSent) may enter filteredVouchers or nonOrderPaymentTotal!
     const bankCheckInput = includeTestData
       ? { ...vObj, isTestData: false, isAcceptanceTest: false }
       : vObj;
     const isVerifiedBankCash = isVerifiedBankCashVoucher(bankCheckInput);
-    if (!isVerifiedBankCash) {
-      if ((vt === VOUCHER_TYPES.RECEIPT || vt === VOUCHER_TYPES.PAYMENT) && matchesPeriod(pnlRefDate, period)) {
-        excludedUnverifiedBankCashCount += 1;
-      }
-      continue;
-    }
-
     const linkedBankTxId = String(
       vObj.bankTxId || vObj.linkedBankTxId || vObj.reconciledBankTxId || vObj.reconcileTxId || ''
     ).trim();
     const linkedBankTx = linkedBankTxId ? (bankTxById.get(linkedBankTxId) || null) : null;
+    const vNoUpper = String(vObj.voucherNo || vObj.voucherId || '').trim().toUpperCase();
+    const pcOutflowEvents = vt === VOUCHER_TYPES.PAYMENT
+      ? resolveVerifiedPaymentOutflowEvents(vObj, {
+          allocations: payAllocsByVoucher.get(vNoUpper) || [],
+          bankTxById,
+          allowTestData: includeTestData
+        })
+      : [];
 
-    // Strictly use statement/bank tx date (NEVER checkIn or bookedDate)
-    const stmtDateIso = resolveStatementTxDateIso(vObj) || (linkedBankTx ? resolveStatementTxDateIso(linkedBankTx) : '');
-    if (!matchesPeriod(stmtDateIso, period)) continue;
+    const pnlRefDate = vt === VOUCHER_TYPES.PAYMENT
+      ? (resolveStatementTxDateIso(vObj) || (linkedBankTx ? resolveStatementTxDateIso(linkedBankTx) : ''))
+      : toVnIsoDate(vObj.voucherDate || resolveStatementTxDateIso(vObj) || vObj.createdAt || '');
+    const inPnlOrderScope = linkedOrder ? orderCodeSet.has(linkedOrder) : matchesActorAndFilters(actor, vObj, clamped);
+    if (vt === VOUCHER_TYPES.PAYMENT) {
+      if (isVerifiedBankCash && inPnlOrderScope && rk !== 'payment_request' && rk !== 'advance_request') {
+        const periodEvents = pcOutflowEvents.filter((ev) => matchesPeriod(ev.statementDate, period));
+        const periodPaidAmt = periodEvents.reduce((s, ev) => s + ev.amountVnd, 0);
+        if (periodPaidAmt > 0) {
+          filteredVouchers.push({
+            ...vObj,
+            amount: periodPaidAmt,
+            actualPaidVnd: periodPaidAmt,
+            statementDate: periodEvents[0]?.statementDate || vObj.statementDate || ''
+          });
+          if (!linkedOrder && vObj.voucherScope !== VOUCHER_SCOPES.OPERATING_EXPENSE) {
+            nonOrderPaymentTotal += periodPaidAmt;
+          }
+        }
+      }
+    } else if (matchesPeriod(pnlRefDate, period) && inPnlOrderScope && rk !== 'payment_request' && rk !== 'advance_request') {
+      filteredVouchers.push(vObj);
+      if (!linkedOrder && vt === VOUCHER_TYPES.RECEIPT) {
+        nonOrderReceiptTotal += amt;
+      }
+    }
+
+    // Path B (M08): Verified Bank Cashflow strictly by statement transaction date & 4 real fundAccountGroups
+    if (!isVerifiedBankCash) {
+      const diagDate = toVnIsoDate(vObj.voucherDate || vObj.createdAt || '');
+      if ((vt === VOUCHER_TYPES.RECEIPT || vt === VOUCHER_TYPES.PAYMENT) && matchesPeriod(diagDate, period)) {
+        excludedUnverifiedBankCashCount += 1;
+      }
+      continue;
+    }
 
     // Actor/branch scope check without tying voucher to order.checkIn month
     const inCashScope = linkedOrder
@@ -1242,13 +1283,51 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
       : matchesActorAndFilters(actor, vObj, clamped);
     if (!inCashScope) continue;
 
+    if (vt === VOUCHER_TYPES.PAYMENT) {
+      for (const ev of pcOutflowEvents) {
+        if (!matchesPeriod(ev.statementDate, period)) continue;
+        const evFundGroup = resolveRealFundSourceKey({ ...vObj, fundAccountGroup: ev.accountGroup }, linkedBankTx);
+        if (evFundGroup === OPS_SUPPLIER_FUND_OFFSET_GROUP.key) continue;
+        const srcBucket = verifiedCashflowBySource[evFundGroup] || verifiedCashflowBySource.OTHER_SOURCE;
+        if (ev.amountVnd > 0) {
+          srcBucket.totalOut += ev.amountVnd;
+          srcBucket.netFlow = srcBucket.totalIn - srcBucket.totalOut;
+          srcBucket.count += 1;
+        }
+        const evTxId = String(ev.txKey || linkedBankTxId || '').trim();
+        if (evTxId && ev.amountVnd > 0) {
+          voucherTotalByBankTxId.set(evTxId, (voucherTotalByBankTxId.get(evTxId) || 0) + ev.amountVnd);
+        }
+        if (linkedBankTxId && evTxId !== linkedBankTxId && ev.amountVnd > 0) {
+          voucherTotalByBankTxId.set(linkedBankTxId, (voucherTotalByBankTxId.get(linkedBankTxId) || 0) + ev.amountVnd);
+        }
+        if (fundAccountGroup !== 'ALL' && evFundGroup !== fundAccountGroup) continue;
+        verifiedBankVouchers.push({
+          ...vObj,
+          amount: ev.amountVnd,
+          actualPaidVnd: ev.amountVnd,
+          _statementDateIso: ev.statementDate,
+          _fundAccountGroup: evFundGroup
+        });
+        if (ev.amountVnd > 0) {
+          if (linkedOrder) verifiedOrderCashOut += ev.amountVnd;
+          else if (vObj.voucherScope === VOUCHER_SCOPES.OPERATING_EXPENSE) verifiedOpexCashOut += ev.amountVnd;
+          else verifiedNonOrderOtherCashOut += ev.amountVnd;
+        }
+      }
+      continue;
+    }
+
+    // Strictly use statement/bank tx date (NEVER checkIn or bookedDate)
+    const stmtDateIso = resolveStatementTxDateIso(vObj) || (linkedBankTx ? resolveStatementTxDateIso(linkedBankTx) : '');
+    if (!matchesPeriod(stmtDateIso, period)) continue;
+
     const vFundGroup = resolveRealFundSourceKey(vObj, linkedBankTx);
     if (vFundGroup === OPS_SUPPLIER_FUND_OFFSET_GROUP.key) continue;
 
     const srcBucket = verifiedCashflowBySource[vFundGroup] || verifiedCashflowBySource.OTHER_SOURCE;
     if (amt > 0) {
       if (vt === VOUCHER_TYPES.RECEIPT) srcBucket.totalIn += amt;
-      else if (vt === VOUCHER_TYPES.PAYMENT) srcBucket.totalOut += amt;
       srcBucket.netFlow = srcBucket.totalIn - srcBucket.totalOut;
       srcBucket.count += 1;
     }
@@ -1260,15 +1339,9 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
     if (fundAccountGroup !== 'ALL' && vFundGroup !== fundAccountGroup) continue;
 
     verifiedBankVouchers.push({ ...vObj, _statementDateIso: stmtDateIso, _fundAccountGroup: vFundGroup });
-    if (amt > 0) {
-      if (vt === VOUCHER_TYPES.RECEIPT) {
-        if (linkedOrder) verifiedOrderCashIn += amt;
-        else verifiedNonOrderCashIn += amt;
-      } else if (vt === VOUCHER_TYPES.PAYMENT) {
-        if (linkedOrder) verifiedOrderCashOut += amt;
-        else if (vObj.voucherScope === VOUCHER_SCOPES.OPERATING_EXPENSE) verifiedOpexCashOut += amt;
-        else verifiedNonOrderOtherCashOut += amt;
-      }
+    if (amt > 0 && vt === VOUCHER_TYPES.RECEIPT) {
+      if (linkedOrder) verifiedOrderCashIn += amt;
+      else verifiedNonOrderCashIn += amt;
     }
   }
 
@@ -1999,13 +2072,23 @@ async function handleExcelExportData(env, saToken, actor, body, config, fetcher,
     for (const row of voucherRows) {
       const d = row?.data || {};
       const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
-      if (recEnv !== targetEnv || d.status === 'voided') continue;
+      if (recEnv !== targetEnv || d.status === 'voided' || d.status === 'cancelled' || d.isDeleted === true) continue;
       if (isFundTransferVoucher(d) || isPendingReceiptVoucher(d)) continue;
-      const refDate = toVnIsoDate(d.voucherDate || d.createdAt || '');
-      if (!matchesPeriod(refDate, period)) continue;
+      const vt = normalizeVoucherType(d.voucherType);
       const linkedOrder = String(d.orderCode || '').trim().toUpperCase();
       const inScope = linkedOrder ? orderCodeSet.has(linkedOrder) : matchesActorAndFilters(actor, d, clamped);
       if (!inScope) continue;
+      if (vt === VOUCHER_TYPES.PAYMENT) {
+        if (!isVerifiedBankCashVoucher(d)) continue;
+        const evs = resolveVerifiedPaymentOutflowEvents(d).filter((ev) => matchesPeriod(ev.statementDate, period));
+        const paidAmt = evs.reduce((s, ev) => s + ev.amountVnd, 0);
+        if (paidAmt <= 0) continue;
+        filteredVouchers.push({ voucherId: d.voucherId || row.id, ...d, amount: paidAmt, actualPaidVnd: paidAmt });
+        continue;
+      }
+      if (vt === VOUCHER_TYPES.RECEIPT && !isVerifiedCashVoucher(d)) continue;
+      const refDate = resolveStatementTxDateIso(d) || toVnIsoDate(d.voucherDate || d.createdAt || '');
+      if (!matchesPeriod(refDate, period)) continue;
       filteredVouchers.push({ voucherId: d.voucherId || row.id, ...d });
     }
 
@@ -4316,7 +4399,7 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
   const vouchersPrev = [];
   for (const row of voucherRows) {
     const v = row?.data || {};
-    if (v.status === 'voided') continue;
+    if (v.status === 'voided' || v.status === 'cancelled' || v.isDeleted === true) continue;
     const vEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
     if (vEnv !== targetEnv) continue;
     const linkedOrderCode = String(v.orderCode || '').trim().toUpperCase();
@@ -4331,7 +4414,19 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
       const vb = resolveScopedRecordBranchCode(vForScope, scopeOpts);
       if (!vb || vb !== clampedBranchCode) continue;
     }
-    const vDate = toVnIsoDate(v.voucherDate || v.createdAt || '');
+    const vt = normalizeVoucherType(v.voucherType);
+    if (vt === VOUCHER_TYPES.PAYMENT) {
+      if (!isVerifiedBankCashVoucher(v)) continue;
+      const evs = resolveVerifiedPaymentOutflowEvents(v);
+      for (const ev of evs) {
+        if (!ev.statementDate) continue;
+        const rec = { voucherNo: v.voucherNo || row.id, ...v, amount: ev.amountVnd, actualPaidVnd: ev.amountVnd, statementDate: ev.statementDate };
+        if (ev.statementDate >= periods.currStart && ev.statementDate <= periods.currEnd) vouchersCurr.push(rec);
+        else if (ev.statementDate >= periods.prevStart && ev.statementDate <= periods.prevEnd) vouchersPrev.push(rec);
+      }
+      continue;
+    }
+    const vDate = resolveStatementTxDateIso(v) || toVnIsoDate(v.voucherDate || v.createdAt || '');
     if (!vDate) continue;
     const rec = { voucherNo: v.voucherNo || row.id, ...v };
     if (vDate >= periods.currStart && vDate <= periods.currEnd) vouchersCurr.push(rec);
@@ -7269,6 +7364,7 @@ export function computeUnifiedSummaryReport({
   orders = [],
   vouchers = [],
   bankTransactions = [],
+  paymentAllocations = [],
   openingBalances = null,
   dataEnv = 'live',
   canViewFinancialColumns = true
@@ -7278,6 +7374,25 @@ export function computeUnifiedSummaryReport({
   const resolvedMode = normalizeUnifiedMode(mode);
 
   const matchesOffice = (colKey) => officeFilter === 'ALL' || colKey === officeFilter;
+
+  // Build bankTx lookup & active OUT payment allocations lookup for strict statement-date & partial-paid attribution
+  const bankTxById = new Map();
+  for (const rawTx of (Array.isArray(bankTransactions) ? bankTransactions : [])) {
+    const tx = rawTx?.data && typeof rawTx.data === 'object' ? { id: rawTx.id, ...rawTx.data } : rawTx;
+    if (!tx || typeof tx !== 'object') continue;
+    const txId = String(tx.txId || tx.bankTxId || tx.id || '').trim();
+    if (txId) bankTxById.set(txId, tx);
+    if (tx.id && tx.id !== txId) bankTxById.set(String(tx.id).trim(), tx);
+  }
+  const allocationsByVoucherNo = new Map();
+  for (const rawAlloc of (Array.isArray(paymentAllocations) ? paymentAllocations : [])) {
+    const a = rawAlloc?.data && typeof rawAlloc.data === 'object' ? { allocationId: rawAlloc.id, ...rawAlloc.data } : rawAlloc;
+    if (!a || typeof a !== 'object') continue;
+    const vNo = String(a.voucherNo || a.pcVoucherNo || '').trim().toUpperCase();
+    if (!vNo) continue;
+    if (!allocationsByVoucherNo.has(vNo)) allocationsByVoucherNo.set(vNo, []);
+    allocationsByVoucherNo.get(vNo).push(a);
+  }
 
   // 1. Index reconciled vouchers (excluding voided, cancelled, deleted, test, PTC pending, CQ internal, reserve fund, direct-to-supplier)
   const linkedReceiptsByOrder = new Map();
@@ -7314,18 +7429,20 @@ export function computeUnifiedSummaryReport({
   };
 
   const seenVoucherIds = new Set();
+  const seenOutflowTxKeys = new Set();
   for (const raw of (Array.isArray(vouchers) ? vouchers : [])) {
     if (!raw || typeof raw !== 'object') continue;
     const v = raw.data && typeof raw.data === 'object' ? { voucherId: raw.id, ...raw.data } : raw;
-    if (v.status === 'voided' || v.isCancelled === true || v.isDeleted === true) continue;
+    if (v.status === 'voided' || v.status === 'cancelled' || v.isCancelled === true || v.isDeleted === true) continue;
     if (isRecordTestData(v)) continue;
     if (isPendingReceiptVoucher(v)) continue;
     if (v.adjustmentKind === 'PERIOD_ADJUSTMENT' && v.status !== 'APPROVED') continue;
     if (isFundTransferVoucher(v)) continue;
     if (String(v.contributionMode || '').trim().toUpperCase() === COMMIT_POOL_CONTRIBUTION_MODES.DIRECT_TO_SUPPLIER) continue;
-    if (v.isReconciled === false || String(v.reconcileStatus || '').trim().toLowerCase() === 'pending') continue;
+    const rk = String(v.recordKind || v.recordType || v.docKind || '').trim().toLowerCase();
+    if (rk === 'disbursement_proposal' || rk === 'dnc' || rk === 'payment_request' || rk === 'advance_request') continue;
 
-    const vid = String(v.voucherId || v.voucherNo || v.id || '').trim();
+    const vid = String(v.voucherId || v.voucherNo || v.id || '').trim().toUpperCase();
     if (vid) {
       if (seenVoucherIds.has(vid)) continue;
       seenVoucherIds.add(vid);
@@ -7340,13 +7457,11 @@ export function computeUnifiedSummaryReport({
       continue;
     }
 
-    const amt = Math.max(0, Math.round(Number(v.amountVnd ?? v.amount ?? 0) || 0));
-    if (amt <= 0) continue;
+    const fullAmt = Math.max(0, Math.round(Number(v.approvedAmountVnd ?? v.amountVnd ?? v.amount ?? 0) || 0));
+    if (fullAmt <= 0) continue;
 
     const vt = normalizeVoucherType(v.voucherType || (String(v.direction || '').toUpperCase() === 'OUT' ? 'PC' : 'PT'));
     const direction = String(v.direction || '').trim().toUpperCase() === 'OUT' || vt === VOUCHER_TYPES.PAYMENT ? 'OUT' : 'IN';
-    const cashDate = toVnIsoDate(v.statementDate || v.reconciledAt || v.bankTxDate || v.txDate || v.createdAt || '');
-    const cashPos = classifyIsoDateVsRange(cashDate, range);
 
     const catInput = v.reconcileCategory30 || v.category30 || v.businessCategory || '';
     const catObj = normalizeReconcile2027Category(catInput);
@@ -7361,39 +7476,154 @@ export function computeUnifiedSummaryReport({
 
     // Exclude Reserve Fund vouchers from accounting P&L (still visible in cashflow if reconciled)
     const isReserveFund = catId === 'QUY_DU_PHONG' || Boolean(v.reserveFundCode);
+    const linkedOrderCode = String(v.orderCode || v.linkedOrderCode || '').trim().toUpperCase();
+    const isOrderCash = Boolean(linkedOrderCode) && !isOfficeInc && (
+      direction === 'IN'
+      || SUPPLIER_PAYMENT_CATEGORIES_SET.has(catId)
+      || String(v.businessCategory || '').trim().toUpperCase() === 'SUPPLIER_PAYMENT'
+      || String(v.businessCategory || '').trim().toUpperCase() === BUSINESS_CATEGORIES.ORDER_SUPPLIER_PAYMENT
+      || !catId
+    );
+    const isOtherCost = direction === 'OUT' && (
+      OTHER_COST_CATEGORIES_SET.has(catId)
+      || String(v.opexGroup || '').trim().toUpperCase() === 'OPEX_OTHER'
+      || String(v.costGroup || '').trim().toLowerCase() === 'other'
+    );
+
+    if (direction === 'OUT') {
+      // v6.11.68 Priority #1: Strictly reconciled-only PC gate!
+      // ONLY bank-statement-matched outflows (`Đã chi` or `partial_paid` actualPaidVnd) attributed strictly to statementDate
+      // count in Thực chi / Đã chi, Dòng tiền, and Lỗ/Lãi thực tế.
+      // Unreconciled PCs (Chờ chuyển / Chờ đối soát / uncSent: true) stay ONLY in Còn phải chi (0 thực chi, 0 P&L thực tế).
+      const pcNormalized = { ...v, voucherType: VOUCHER_TYPES.PAYMENT, voucherNo: v.voucherNo || vid };
+      const vAllocs = vid ? (allocationsByVoucherNo.get(vid) || []) : [];
+      const rawOutflowEvents = resolveVerifiedPaymentOutflowEvents(pcNormalized, {
+        allocations: vAllocs,
+        bankTxById
+      });
+
+      let paidUpToEnd = 0;
+      let paidInPeriod = 0;
+      for (const ev of rawOutflowEvents) {
+        const globalTxKey = ev.txKey ? `${vid}__${ev.txKey}` : '';
+        if (globalTxKey) {
+          if (seenOutflowTxKeys.has(globalTxKey)) continue;
+          seenOutflowTxKeys.add(globalTxKey);
+        }
+        const cashDate = ev.statementDate || '';
+        const cashPos = classifyIsoDateVsRange(cashDate, range);
+        if (cashPos === 'BEFORE' || cashPos === 'IN') {
+          paidUpToEnd += ev.amountVnd;
+        }
+        if (cashPos === 'IN') {
+          paidInPeriod += ev.amountVnd;
+        }
+
+        if (cashPos === 'IN' && matchesOffice(colKey)) {
+          recordCashflowAccount(ev.accountGroup || v.accountGroup || v.fundAccountGroup || 'COMPANY_BANK', 'OUT', ev.amountVnd);
+          allReconciledCashInPeriod.push({
+            voucherNo: v.voucherNo || vid,
+            direction: 'OUT',
+            amountVnd: ev.amountVnd,
+            cashDate,
+            office: colKey,
+            accountGroup: normalizeFundAccountGroup(ev.accountGroup || v.accountGroup || v.fundAccountGroup || 'COMPANY_BANK'),
+            categoryId: catId,
+            isOfficeIncome: false,
+            orderCode: linkedOrderCode,
+            note: sanitizeOpsText(v.reason || v.note || '', 120)
+          });
+        }
+
+        if (isReserveFund) continue;
+
+        if (isOrderCash) {
+          if (!linkedPaymentsByOrder.has(linkedOrderCode)) linkedPaymentsByOrder.set(linkedOrderCode, []);
+          linkedPaymentsByOrder.get(linkedOrderCode).push({
+            voucherNo: v.voucherNo || vid,
+            amountVnd: ev.amountVnd,
+            cashDate,
+            cashPos,
+            office: colKey,
+            accountGroup: normalizeFundAccountGroup(ev.accountGroup || v.accountGroup || v.fundAccountGroup || 'COMPANY_BANK'),
+            note: sanitizeOpsText(v.reason || v.note || '', 120)
+          });
+        } else if (cashPos === 'IN' && matchesOffice(colKey)) {
+          nonOrderVouchersInPeriod.push({
+            voucherNo: v.voucherNo || vid,
+            direction: 'OUT',
+            amountVnd: ev.amountVnd,
+            cashDate,
+            office: colKey,
+            categoryId: catId,
+            categoryLabel: catObj?.label || catId || 'Chi phí vận hành',
+            isOfficeIncome: false,
+            isUnpaidAccrual: false,
+            isOtherCost,
+            note: sanitizeOpsText(v.reason || v.note || '', 120)
+          });
+        }
+      }
+
+      // Unpaid / remaining portion of non-order approved PC -> strictly `Còn phải chi` ONLY (0 thực chi, 0 lỗ/lãi thực tế!)
+      if (!isOrderCash && !isReserveFund && matchesOffice(colKey)) {
+        const isVerifiedPc = rawOutflowEvents.length > 0;
+        const unpaidAsOfEnd = isVerifiedPc
+          ? Math.max(0, fullAmt - paidUpToEnd)
+          : getUnpaidPaymentAmountVnd(pcNormalized);
+        if (unpaidAsOfEnd > 0) {
+          const issueDate = toVnIsoDate(v.voucherDate || v.dueDate || v.createdAt || '');
+          const issuePos = classifyIsoDateVsRange(issueDate, range);
+          if (issuePos === 'IN' || (issuePos === 'BEFORE' && paidInPeriod > 0) || (!issueDate && paidInPeriod > 0)) {
+            nonOrderVouchersInPeriod.push({
+              voucherNo: v.voucherNo || vid,
+              direction: 'OUT',
+              amountVnd: unpaidAsOfEnd,
+              cashDate: issueDate,
+              office: colKey,
+              categoryId: catId,
+              categoryLabel: catObj?.label || catId || 'Chi phí vận hành',
+              isOfficeIncome: false,
+              isUnpaidAccrual: true,
+              isOtherCost,
+              note: sanitizeOpsText(v.reason || v.note || '', 120)
+            });
+          }
+        }
+      }
+      continue;
+    }
+
+    // Direction === 'IN' (Receipt / PT)
+    if (v.isReconciled === false || v.isVerified === false || String(v.reconcileStatus || '').trim().toLowerCase() === 'pending') continue;
+    const linkedTxId = String(v.bankTxId || v.linkedBankTxId || v.reconciledBankTxId || v.reconcileTxId || '').trim();
+    const linkedTx = linkedTxId ? (bankTxById.get(linkedTxId) || null) : null;
+    const cashDate = resolveStatementTxDateIso(v) || (linkedTx ? resolveStatementTxDateIso(linkedTx) : '');
+    const cashPos = classifyIsoDateVsRange(cashDate, range);
 
     if (cashPos === 'IN' && matchesOffice(colKey)) {
-      recordCashflowAccount(v.accountGroup || v.fundAccountGroup || 'COMPANY_BANK', direction, amt);
+      recordCashflowAccount(v.accountGroup || v.fundAccountGroup || 'COMPANY_BANK', 'IN', fullAmt);
       allReconciledCashInPeriod.push({
         voucherNo: v.voucherNo || vid,
-        direction,
-        amountVnd: amt,
+        direction: 'IN',
+        amountVnd: fullAmt,
         cashDate,
         office: colKey,
         accountGroup: normalizeFundAccountGroup(v.accountGroup || v.fundAccountGroup || 'COMPANY_BANK'),
         categoryId: catId,
         isOfficeIncome: isOfficeInc,
-        orderCode: String(v.orderCode || v.linkedOrderCode || '').trim().toUpperCase(),
+        orderCode: linkedOrderCode,
         note: sanitizeOpsText(v.reason || v.note || '', 120)
       });
     }
 
     if (isReserveFund) continue;
 
-    const linkedOrderCode = String(v.orderCode || v.linkedOrderCode || '').trim().toUpperCase();
-    const isOrderCash = Boolean(linkedOrderCode) && !isOfficeInc && (
-      direction === 'IN'
-      || SUPPLIER_PAYMENT_CATEGORIES_SET.has(catId)
-      || String(v.businessCategory || '').trim().toUpperCase() === 'SUPPLIER_PAYMENT'
-      || !catId
-    );
-
     if (isOrderCash) {
-      const targetMap = direction === 'OUT' ? linkedPaymentsByOrder : linkedReceiptsByOrder;
-      if (!targetMap.has(linkedOrderCode)) targetMap.set(linkedOrderCode, []);
-      targetMap.get(linkedOrderCode).push({
+      if (!linkedReceiptsByOrder.has(linkedOrderCode)) linkedReceiptsByOrder.set(linkedOrderCode, []);
+      linkedReceiptsByOrder.get(linkedOrderCode).push({
         voucherNo: v.voucherNo || vid,
-        amountVnd: amt,
+        amountVnd: fullAmt,
         cashDate,
         cashPos,
         office: colKey,
@@ -7406,19 +7636,15 @@ export function computeUnifiedSummaryReport({
     if (cashPos === 'IN' && matchesOffice(colKey)) {
       nonOrderVouchersInPeriod.push({
         voucherNo: v.voucherNo || vid,
-        direction,
-        amountVnd: amt,
+        direction: 'IN',
+        amountVnd: fullAmt,
         cashDate,
         office: colKey,
         categoryId: catId,
-        categoryLabel: catObj?.label || catId || (direction === 'IN' ? 'Thu khác' : 'Chi phí vận hành'),
+        categoryLabel: catObj?.label || catId || 'Thu khác',
         isOfficeIncome: isOfficeInc,
-        isUnpaidAccrual: v.isPaid === false || String(v.paymentStatus || '').toLowerCase() === 'unpaid',
-        isOtherCost: direction === 'OUT' && (
-          OTHER_COST_CATEGORIES_SET.has(catId)
-          || String(v.opexGroup || '').trim().toUpperCase() === 'OPEX_OTHER'
-          || String(v.costGroup || '').trim().toLowerCase() === 'other'
-        ),
+        isUnpaidAccrual: false,
+        isOtherCost: false,
         note: sanitizeOpsText(v.reason || v.note || '', 120)
       });
     }
@@ -7835,30 +8061,55 @@ export function computeUnifiedSummaryReport({
         }
       } else if (nv.isOtherCost) {
         // Group VI: Chi phí khác
-        addUnifiedCol(g6Actual, colKey, nv.amountVnd);
-        addUnifiedCol(g6Proj, colKey, nv.amountVnd);
-        drilldownByGroup.GROUP_VI_OTHER_COSTS.push({
-          voucherNo: nv.voucherNo,
-          office: colKey,
-          cashDate: nv.cashDate,
-          categoryId: nv.categoryId,
-          categoryLabel: nv.categoryLabel,
-          amountVnd: nv.amountVnd,
-          note: nv.note
-        });
-      } else {
-        // Operating cost -> Group II (Đã chi or Còn phải chi) & deducted before VI in Lợi nhuận sau chi phí
+        // v6.11.68 Priority #1: Unreconciled/unpaid PC stays ONLY in Còn phải chi (0 Thực chi, 0 Lỗ/Lãi thực tế)!
         if (nv.isUnpaidAccrual) {
           addUnifiedCol(g2RemPayActual, colKey, nv.amountVnd);
           addUnifiedCol(g2RemPayProj, colKey, nv.amountVnd);
+          addUnifiedCol(g2TotalActual, colKey, nv.amountVnd);
+          addUnifiedCol(g2TotalProj, colKey, nv.amountVnd);
+          addUnifiedCol(g6Proj, colKey, nv.amountVnd);
+          drilldownByGroup.GROUP_II_COSTS.push({
+            kind: 'unpaid_other_cost',
+            voucherNo: nv.voucherNo,
+            office: colKey,
+            cashDate: nv.cashDate,
+            categoryId: nv.categoryId,
+            categoryLabel: nv.categoryLabel,
+            paidVnd: 0,
+            remainingPayableVnd: nv.amountVnd,
+            totalVnd: nv.amountVnd,
+            note: nv.note
+          });
+        } else {
+          addUnifiedCol(g6Actual, colKey, nv.amountVnd);
+          addUnifiedCol(g6Proj, colKey, nv.amountVnd);
+          drilldownByGroup.GROUP_VI_OTHER_COSTS.push({
+            voucherNo: nv.voucherNo,
+            office: colKey,
+            cashDate: nv.cashDate,
+            categoryId: nv.categoryId,
+            categoryLabel: nv.categoryLabel,
+            amountVnd: nv.amountVnd,
+            note: nv.note
+          });
+        }
+      } else {
+        // Operating cost -> Group II (Đã chi or Còn phải chi)
+        // v6.11.68 Priority #1: Unreconciled/unpaid PC stays ONLY in Còn phải chi & projected cost — NEVER deducts from Lỗ/Lãi thực tế!
+        if (nv.isUnpaidAccrual) {
+          addUnifiedCol(g2RemPayActual, colKey, nv.amountVnd);
+          addUnifiedCol(g2RemPayProj, colKey, nv.amountVnd);
+          addUnifiedCol(g2TotalActual, colKey, nv.amountVnd);
+          addUnifiedCol(g2TotalProj, colKey, nv.amountVnd);
+          addUnifiedCol(opexProjByCol, colKey, nv.amountVnd);
         } else {
           addUnifiedCol(g2PaidActual, colKey, nv.amountVnd);
           addUnifiedCol(g2PaidProj, colKey, nv.amountVnd);
+          addUnifiedCol(g2TotalActual, colKey, nv.amountVnd);
+          addUnifiedCol(g2TotalProj, colKey, nv.amountVnd);
+          addUnifiedCol(opexActualByCol, colKey, nv.amountVnd);
+          addUnifiedCol(opexProjByCol, colKey, nv.amountVnd);
         }
-        addUnifiedCol(g2TotalActual, colKey, nv.amountVnd);
-        addUnifiedCol(g2TotalProj, colKey, nv.amountVnd);
-        addUnifiedCol(opexActualByCol, colKey, nv.amountVnd);
-        addUnifiedCol(opexProjByCol, colKey, nv.amountVnd);
         drilldownByGroup.GROUP_II_COSTS.push({
           kind: 'operating_cost',
           voucherNo: nv.voucherNo,
@@ -8096,13 +8347,16 @@ async function handleUnifiedSummaryReport(env, saToken, actor, body, config, fet
   const clamped = resolveClampedFilters(actor, clampInput);
   const perms = resolveFinancialPermissions(actor);
 
-  const [orderRows, voucherRows, bankTxRows, openingSnap] = await Promise.all([
+  const [orderRows, voucherRows, bankTxRows, paymentAllocRows, openingSnap] = await Promise.all([
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher),
     perms.canViewFinancialColumns
       ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher)
       : Promise.resolve([]),
     perms.canViewFinancialColumns
       ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, fetcher, 3, 300).catch(() => [])
+      : Promise.resolve([]),
+    perms.canViewFinancialColumns
+      ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, fetcher, 2, 300).catch(() => [])
       : Promise.resolve([]),
     perms.canViewFinancialColumns
       ? fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, cleanOpsDocId(`opening_balance_2027_${targetEnv}`, 64), fetcher).catch(() => null)
@@ -8137,6 +8391,14 @@ async function handleUnifiedSummaryReport(env, saToken, actor, body, config, fet
     scopedBankTx.push({ id: row.id, ...d });
   }
 
+  const scopedPaymentAllocs = [];
+  for (const row of paymentAllocRows) {
+    const d = row?.data || {};
+    const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    scopedPaymentAllocs.push({ allocationId: row.id, ...d });
+  }
+
   const effectiveOffice = clamped.branch
     ? normalizeUnifiedOfficeFilter(clamped.branch)
     : normalizeUnifiedOfficeFilter(body?.office || body?.branch || 'ALL');
@@ -8152,6 +8414,7 @@ async function handleUnifiedSummaryReport(env, saToken, actor, body, config, fet
     orders: scopedOrders,
     vouchers: scopedVouchers,
     bankTransactions: scopedBankTx,
+    paymentAllocations: scopedPaymentAllocs,
     openingBalances: openingSnap?.data || body?.openingBalances || null,
     dataEnv: targetEnv,
     canViewFinancialColumns: perms.canViewFinancialColumns
@@ -8747,14 +9010,44 @@ export function computeCanonicalPeriodMetrics({
       const linkedOrder = String(v.orderCode || '').trim().toUpperCase();
       if (linkedOrder && cancelledOrderCodes.has(linkedOrder)) continue;
 
-      const vDate = resolveStatementTxDateIso(v) || toVnIsoDate(v.voucherDate || v.txDate || v.entryDate || v.createdAt || '');
-      if (!matchesDateRange(vDate)) continue;
-
       const vBranch = formatCanonicalBranchCode(v.branchCode || v.branchOffice || v.branch || '')
         || (linkedOrder ? (orderBranchByCode.get(linkedOrder) || '') : '');
       if (branchFilter && vBranch !== branchFilter) continue;
 
       const vt = normalizeVoucherType(v.voucherType);
+
+      // v6.11.68 Priority #1: For PC (PAYMENT), strictly use reconciled bank outflow events by statementDate (NEVER voucherDate/createdAt!)
+      if (!isApprovedPeriodAdj && vt === VOUCHER_TYPES.PAYMENT) {
+        const pcEvents = resolveVerifiedPaymentOutflowEvents(v, {
+          allowTestData: periodTestDataMode !== 'exclude_test'
+        });
+        for (const ev of pcEvents) {
+          if (!matchesDateRange(ev.statementDate)) continue;
+          if (linkedOrder) allVoucherOutOrders.add(linkedOrder);
+          const grpKey = resolveReportAccountGroupKey({ ...v, fundAccountGroup: ev.accountGroup });
+          if (fundAccountGroup && grpKey !== fundAccountGroup) continue;
+          validVouchers.push({
+            ...v,
+            amount: ev.amountVnd,
+            actualPaidVnd: ev.amountVnd,
+            _vt: vt,
+            _amt: ev.amountVnd,
+            _grpKey: grpKey,
+            _linkedOrder: linkedOrder,
+            _branch: vBranch
+          });
+          if (linkedOrder) {
+            if (!voucherGroupsByOrder.has(linkedOrder)) voucherGroupsByOrder.set(linkedOrder, new Set());
+            voucherGroupsByOrder.get(linkedOrder).add(grpKey);
+            voucherOutByOrder.set(linkedOrder, (voucherOutByOrder.get(linkedOrder) || 0) + ev.amountVnd);
+          }
+        }
+        continue;
+      }
+
+      const vDate = resolveStatementTxDateIso(v) || toVnIsoDate(v.voucherDate || v.txDate || v.entryDate || v.createdAt || '');
+      if (!matchesDateRange(vDate)) continue;
+
       const amt = Math.max(0, Math.round(Number(v.amountVnd ?? v.amount) || 0));
       if (amt <= 0) continue;
 
@@ -11116,7 +11409,25 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
 
       if (rk === 'advance_request') continue;
 
-      const vDate = toVnIsoDate(v.voucherDate || v.transferredAt || v.txDate || v.createdAt || '');
+      const vt = normalizeVoucherType(v.voucherType);
+      if (vt === VOUCHER_TYPES.PAYMENT) {
+        const pcEvents = resolveVerifiedPaymentOutflowEvents(v);
+        for (const ev of pcEvents) {
+          if (!matchesV696DateRange(ev.statementDate, filters.dateFrom, filters.dateTo)) continue;
+          const evGrp = resolveReportAccountGroupKey({ ...v, fundAccountGroup: ev.accountGroup });
+          if (filters.fundSource && evGrp !== filters.fundSource) continue;
+          confirmedPaid += ev.amountVnd;
+          if (evGrp !== OPS_SUPPLIER_FUND_OFFSET_GROUP.key) {
+            if (evGrp === 'COMPANY_BANK') fundSources.companyBank -= ev.amountVnd;
+            else if (evGrp === 'PL_ACCOUNT') fundSources.plBank -= ev.amountVnd;
+            else if (evGrp === 'NTS_ACCOUNT') fundSources.ntsBank -= ev.amountVnd;
+            else fundSources.otherBank -= ev.amountVnd;
+          }
+        }
+        continue;
+      }
+
+      const vDate = resolveStatementTxDateIso(v) || toVnIsoDate(v.voucherDate || v.transferredAt || v.txDate || v.createdAt || '');
       if (!matchesV696DateRange(vDate, filters.dateFrom, filters.dateTo)) {
         continue;
       }
@@ -11127,7 +11438,6 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
         continue;
       }
 
-      const vt = normalizeVoucherType(v.voucherType);
       if (vt === VOUCHER_TYPES.RECEIPT) {
         if (isVerifiedCashVoucher(v)) {
           confirmedReceived += amt;
@@ -11140,14 +11450,6 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
         } else {
           pendingReconcileCash += amt;
           unreconciledUncCount += 1;
-        }
-      } else if (vt === VOUCHER_TYPES.PAYMENT && isVerifiedCashVoucher(v)) {
-        confirmedPaid += amt;
-        if (grpKey !== OPS_SUPPLIER_FUND_OFFSET_GROUP.key) {
-          if (grpKey === 'COMPANY_BANK') fundSources.companyBank -= amt;
-          else if (grpKey === 'PL_ACCOUNT') fundSources.plBank -= amt;
-          else if (grpKey === 'NTS_ACCOUNT') fundSources.ntsBank -= amt;
-          else fundSources.otherBank -= amt;
         }
       }
     }
@@ -11381,6 +11683,36 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
         continue;
       }
 
+      const vt = normalizeVoucherType(v.voucherType);
+      if (vt === VOUCHER_TYPES.PAYMENT) {
+        const pcEvents = resolveVerifiedPaymentOutflowEvents(v);
+        for (const ev of pcEvents) {
+          if (!matchesV696DateRange(ev.statementDate, filters.dateFrom, filters.dateTo)) continue;
+          const evGrp = resolveReportAccountGroupKey({ ...v, fundAccountGroup: ev.accountGroup });
+          if (filters.fundSource && evGrp !== filters.fundSource) continue;
+          if (linkedCode) {
+            if (!voucherGroupsByOrder.has(linkedCode)) voucherGroupsByOrder.set(linkedCode, new Set());
+            voucherGroupsByOrder.get(linkedCode).add(evGrp);
+          }
+          const isStaffAdv = String(v.businessCategory || '').toUpperCase() === 'STAFF_ADVANCE'
+            || String(v.category30 || '').toUpperCase() === 'TAM_UNG_NHAN_SU';
+          if (isStaffAdv) {
+            staffAdvance += ev.amountVnd;
+          } else if (isV696OpexVoucher(v)) {
+            operatingExpense += ev.amountVnd;
+          }
+          const isUnclassified = !linkedCode && (
+            v.unclassified === true
+            || String(v.category30 || '').trim().toUpperCase() === 'UNCLASSIFIED'
+            || (!v.opexGroup && !v.category30 && !String(v.businessCategory || '').trim())
+          );
+          if (isUnclassified) {
+            unclassifiedExpenses += 1;
+          }
+        }
+        continue;
+      }
+
       if (!matchesV696DateRange(vDate, filters.dateFrom, filters.dateTo)) continue;
 
       if (isPendingReceiptVoucher(v)) {
@@ -11388,7 +11720,6 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
         continue;
       }
 
-      const vt = normalizeVoucherType(v.voucherType);
       if (vt === VOUCHER_TYPES.RECEIPT) {
         if (isVerifiedCashVoucher(v)) {
           verifiedPeriodReceiptEntries.push({ linkedCode, amt });
@@ -11402,26 +11733,6 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
           if (isStaffAdvRepay) staffAdvance -= amt;
         } else {
           pendingReconcileReceipts += 1;
-        }
-      } else if (vt === VOUCHER_TYPES.PAYMENT && isVerifiedCashVoucher(v)) {
-        if (linkedCode) {
-          if (!voucherGroupsByOrder.has(linkedCode)) voucherGroupsByOrder.set(linkedCode, new Set());
-          voucherGroupsByOrder.get(linkedCode).add(grpKey);
-        }
-        const isStaffAdv = String(v.businessCategory || '').toUpperCase() === 'STAFF_ADVANCE'
-          || String(v.category30 || '').toUpperCase() === 'TAM_UNG_NHAN_SU';
-        if (isStaffAdv) {
-          staffAdvance += amt;
-        } else if (isV696OpexVoucher(v)) {
-          operatingExpense += amt;
-        }
-        const isUnclassified = !linkedCode && (
-          v.unclassified === true
-          || String(v.category30 || '').trim().toUpperCase() === 'UNCLASSIFIED'
-          || (!v.opexGroup && !v.category30 && !String(v.businessCategory || '').trim())
-        );
-        if (isUnclassified) {
-          unclassifiedExpenses += 1;
         }
       }
     }
@@ -11856,11 +12167,49 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
       || String(v.category30 || '').toUpperCase() === 'TAM_UNG_NHAN_SU';
     const isCashRecord = rk !== 'payment_request' && rk !== 'advance_request' && !isPendingReceiptVoucher(v);
 
+    if (isCashRecord && vt === VOUCHER_TYPES.PAYMENT) {
+      const pcEvents = resolveVerifiedPaymentOutflowEvents(v);
+      for (const ev of pcEvents) {
+        const evGrp = resolveReportAccountGroupKey({ ...v, fundAccountGroup: ev.accountGroup });
+        if (filters.fundSource && evGrp !== filters.fundSource) continue;
+        if (linkedCode && !isV696OpexVoucher(v) && !isStaffAdv) {
+          allVerifiedPaymentOrders.add(linkedCode);
+        }
+        if (matchesV696DateRange(ev.statementDate, filters.dateFrom, filters.dateTo)) {
+          if (linkedCode) {
+            if (!voucherGroupsByOrder.has(linkedCode)) voucherGroupsByOrder.set(linkedCode, new Set());
+            voucherGroupsByOrder.get(linkedCode).add(evGrp);
+          }
+          if (!isV696OpexVoucher(v) && !isStaffAdv) {
+            verifiedPeriodSupplierPayments.push({ linkedCode, amt: ev.amountVnd });
+            if (linkedCode) {
+              verifiedPaymentByOrder.set(linkedCode, (verifiedPaymentByOrder.get(linkedCode) || 0) + ev.amountVnd);
+            }
+          }
+        }
+        if (isV696OpexVoucher(v)) {
+          if (ev.statementDate && Number(ev.statementDate.slice(0, 4)) === filters.targetYear) {
+            const mo = Number(ev.statementDate.slice(5, 7));
+            if (mo >= 1 && mo <= 12) {
+              trendBuckets[mo - 1].cost += ev.amountVnd;
+              trendBuckets[mo - 1].profit -= ev.amountVnd;
+            }
+          }
+          if (matchesV696DateRange(ev.statementDate, filters.dateFrom, filters.dateTo)) {
+            operatingExpense += ev.amountVnd;
+            const unitKey = mapToV696BranchUnitCode(vBranch);
+            if (!isManagerLocked || unitKey === mapToV696BranchUnitCode(effectiveBranch)) {
+              branchNetMap.get(unitKey).netProfit -= ev.amountVnd;
+            }
+          }
+        }
+      }
+      continue;
+    }
+
     if (isCashRecord && linkedCode && isVerifiedCashVoucher(v)) {
       if (vt === VOUCHER_TYPES.RECEIPT) {
         allVerifiedReceiptOrders.add(linkedCode);
-      } else if (vt === VOUCHER_TYPES.PAYMENT && !isV696OpexVoucher(v) && !isStaffAdv) {
-        allVerifiedPaymentOrders.add(linkedCode);
       }
     }
 
@@ -11890,29 +12239,6 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
         verifiedPeriodReceipts.push({ linkedCode, amt });
         if (linkedCode) {
           verifiedReceiptByOrder.set(linkedCode, (verifiedReceiptByOrder.get(linkedCode) || 0) + amt);
-        }
-      } else if (vt === VOUCHER_TYPES.PAYMENT && !isV696OpexVoucher(v) && !isStaffAdv) {
-        verifiedPeriodSupplierPayments.push({ linkedCode, amt });
-        if (linkedCode) {
-          verifiedPaymentByOrder.set(linkedCode, (verifiedPaymentByOrder.get(linkedCode) || 0) + amt);
-        }
-      }
-    }
-
-    if (isV696OpexVoucher(v) && isVerifiedCashVoucher(v)) {
-      // Monthly trend T1..T12 opex for targetYear
-      if (vDate && Number(vDate.slice(0, 4)) === filters.targetYear) {
-        const mo = Number(vDate.slice(5, 7));
-        if (mo >= 1 && mo <= 12) {
-          trendBuckets[mo - 1].cost += amt;
-          trendBuckets[mo - 1].profit -= amt;
-        }
-      }
-      if (matchesV696DateRange(vDate, filters.dateFrom, filters.dateTo)) {
-        operatingExpense += amt;
-        const unitKey = mapToV696BranchUnitCode(vBranch);
-        if (!isManagerLocked || unitKey === mapToV696BranchUnitCode(effectiveBranch)) {
-          branchNetMap.get(unitKey).netProfit -= amt;
         }
       }
     }
