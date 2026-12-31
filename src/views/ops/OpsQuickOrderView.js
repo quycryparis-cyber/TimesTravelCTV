@@ -57,6 +57,7 @@ import {
   normalizeOrderTicketPricingResponse,
   normalizeOrderHotelPricingResponse,
   ORDER_CUSTOMER_SOURCES_6,
+  MISSING_CUSTOMER_SOURCE_REMINDER,
   normalizeStrictOrderCustomerSourceKey,
   getOrderCustomerSourceLabel,
   resolveInitialOrderCustomerSource,
@@ -352,6 +353,18 @@ const V10_STYLE_TEXT = `
   border: 1px solid #8EBCA7 !important;
   color: #164637 !important;
   font-weight: 700 !important;
+}
+.ops-qv10-shell .ops-customer-source-select.is-empty {
+  background: #FFFFFF !important;
+  border-color: #D1D5DB !important;
+  color: #6B7280 !important;
+  font-weight: 500 !important;
+}
+.ops-qv10-shell .ops-customer-source-hint {
+  font-size: 12px;
+  font-weight: 600;
+  color: #B45309;
+  margin: 2px 0 0;
 }
 .ops-qv10-shell .ops-qv10-mobile-send-email-btn {
   width: 100%;
@@ -1818,6 +1831,10 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     guestRepName: String(params.guestRepName || ''),
     guestPhone: String(params.guestPhone || ''),
     customerSource: resolveInitialOrderCustomerSource(params),
+    customerSourceTouched: Object.prototype.hasOwnProperty.call(params, 'customerSource')
+      ? Boolean(normalizeStrictOrderCustomerSourceKey(params.customerSource))
+      : Boolean(params.sourceCtvRequestId || params.fromWebRequest === true || ['web', 'online_web'].includes(String(params.sourceChannel || '').trim().toLowerCase())),
+    customerSourceMissing: false,
     payerName: initCustomerMode === 'CTV_AGENCY' ? String(params.payerName || params.ctvName || '') : '',
     guestNote: String(params.guestNote || ''),
     customerMode: initCustomerMode,
@@ -2320,11 +2337,41 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   customerSourceSelect.setAttribute('required', 'true');
   customerSourceSelect.disabled = isPersonaReadOnly;
   populateCustomerSourceSelect(doc, customerSourceSelect, state.customerSource);
+  const customerSourceMissingHint = mkEl('span', 'ops-help ops-customer-source-hint');
+  customerSourceMissingHint.setAttribute('data-customer-source-hint', 'true');
+  customerSourceMissingHint.hidden = true;
+  function syncCustomerSourceFromProfile(c, { notifyMissing = true } = {}) {
+    const rawSrc = c?.customerSource || c?.sourceChannel || c?.customerSourceLabel || c?.sourceLabel || '';
+    const normSrc = normalizeStrictOrderCustomerSourceKey(rawSrc);
+    state.customerSource = normSrc;
+    state.customerSourceTouched = Boolean(normSrc);
+    state.customerSourceMissing = !normSrc;
+    customerSourceSelect.value = normSrc;
+    customerSourceSelect.classList.toggle('is-empty', !normSrc);
+    if (normSrc) {
+      customerSourceMissingHint.textContent = '';
+      customerSourceMissingHint.hidden = true;
+    } else {
+      customerSourceMissingHint.textContent = MISSING_CUSTOMER_SOURCE_REMINDER;
+      customerSourceMissingHint.hidden = false;
+      if (notifyMissing) {
+        ctx.onToast?.(MISSING_CUSTOMER_SOURCE_REMINDER, 'warn');
+      }
+    }
+  }
   customerSourceSelect.addEventListener('change', () => {
-    state.customerSource = normalizeStrictOrderCustomerSourceKey(customerSourceSelect.value);
+    const nextSrc = normalizeStrictOrderCustomerSourceKey(customerSourceSelect.value);
+    state.customerSource = nextSrc;
+    state.customerSourceTouched = Boolean(nextSrc);
+    if (nextSrc) {
+      state.customerSourceMissing = false;
+      customerSourceMissingHint.textContent = '';
+      customerSourceMissingHint.hidden = true;
+    }
+    customerSourceSelect.classList.toggle('is-empty', !nextSrc);
     resetSubmissionKey();
   });
-  customerSourceField.append(customerSourceLabel, customerSourceSelect);
+  customerSourceField.append(customerSourceLabel, customerSourceSelect, customerSourceMissingHint);
 
   custGrid.append(custTypeField, retailField, ctvField, guestNameField, phoneField, customerSourceField);
 
@@ -2513,6 +2560,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       state.guestPhone = String(c.phone || '').trim();
       phoneInput.value = state.guestPhone;
     }
+    syncCustomerSourceFromProfile(c);
     retailDropdown.hidden = true;
     createRetailPanel.hidden = true;
     state.showCreateRetail = false;
@@ -2543,6 +2591,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     state.ctvProfileCode = pCode;
     state.ctvUnidentified = false;
     ctvInput.value = pCode ? `${pName} (${pCode})` : pName;
+    syncCustomerSourceFromProfile(c);
     partnerDropdown.hidden = true;
     createPartnerPanel.hidden = true;
     state.showCreatePartner = false;
@@ -2632,15 +2681,10 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       initialCustomerType: state.customerMode === 'CTV_AGENCY' ? (state.partnerCustomerType || 'CTV') : 'RETAIL',
       initialName: state.customerMode === 'CTV_AGENCY' ? (state.ctvName || '') : (state.retailCustomerName || guestNameInput.value.trim()),
       initialPhone: state.guestPhone || '',
-      initialCustomerSource: state.customerSource || 'company',
+      initialCustomerSource: state.customerSourceTouched ? (state.customerSource || '') : '',
       client: ctx.client,
       onToast: ctx.onToast,
       onSelectCustomer: (cust) => {
-        const pickedSource = normalizeStrictOrderCustomerSourceKey(cust?.customerSource || cust?.sourceChannel || '');
-        if (pickedSource) {
-          state.customerSource = pickedSource;
-          customerSourceSelect.value = pickedSource;
-        }
         const cType = normalizeQuickCustomerType(cust?.customerType);
         if (cType === 'RETAIL') {
           const createdName = String(cust?.defaultGuestRepName || cust?.aliasName || cust?.name || '').trim();
@@ -2718,10 +2762,10 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     resetSubmissionKey();
   });
   retailInput.addEventListener('focus', () => {
-    if (state.customerMode === 'RETAIL') doRetailSearch(retailInput.value.trim());
+    if (state.customerMode === 'RETAIL') doRetailSearch(state.retailCustomerId ? '' : retailInput.value.trim());
   });
   retailInput.addEventListener('click', () => {
-    if (state.customerMode === 'RETAIL' && retailDropdown.hidden) doRetailSearch(retailInput.value.trim());
+    if (state.customerMode === 'RETAIL' && retailDropdown.hidden) doRetailSearch(state.retailCustomerId ? '' : retailInput.value.trim());
   });
   retailInput.addEventListener('blur', () => setTimeout(() => { retailDropdown.hidden = true; }, 160));
 
@@ -2869,10 +2913,10 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     resetSubmissionKey();
   });
   ctvInput.addEventListener('focus', () => {
-    if (state.customerMode === 'CTV_AGENCY') doPartnerSearch(ctvInput.value.trim());
+    if (state.customerMode === 'CTV_AGENCY') doPartnerSearch(state.partnerCustomerId ? '' : ctvInput.value.trim());
   });
   ctvInput.addEventListener('click', () => {
-    if (state.customerMode === 'CTV_AGENCY' && partnerDropdown.hidden) doPartnerSearch(ctvInput.value.trim());
+    if (state.customerMode === 'CTV_AGENCY' && partnerDropdown.hidden) doPartnerSearch(state.partnerCustomerId ? '' : ctvInput.value.trim());
   });
   ctvInput.addEventListener('blur', () => setTimeout(() => { partnerDropdown.hidden = true; }, 160));
 
@@ -3004,12 +3048,11 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     if (
       state.customerMode === 'RETAIL'
       && normalizeQuickCustomerType(c.customerType) === 'RETAIL'
-      && !state.retailCustomerId
     ) {
       const rId = String(c.customerId || c.id || '');
       const rName = String(c.aliasName || c.displayName || c.defaultGuestRepName || c.name || '').trim();
       const rCode = String(c.profileCode || c.customerCode || '').trim();
-      if (rId) {
+      if (rId && !state.retailCustomerId) {
         state.retailCustomerId = rId;
         state.customerId = rId;
         state.retailCustomerName = rName;
@@ -3017,6 +3060,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         retailInput.value = rCode ? `${rName} (${rCode})` : rName;
         syncPartnerFieldUi();
       }
+      syncCustomerSourceFromProfile(c);
     }
     custDropdown.hidden = true;
     resetSubmissionKey();
@@ -9363,7 +9407,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     }
     const cleanCustomerSource = normalizeStrictOrderCustomerSourceKey(state.customerSource);
     if (!cleanCustomerSource) {
-      showError('Vui lòng chọn Nguồn khách hàng (*).');
+      showError(state.customerSourceMissing ? MISSING_CUSTOMER_SOURCE_REMINDER : 'Vui lòng chọn Nguồn khách hàng (*).');
       customerSourceSelect.focus();
       return;
     }

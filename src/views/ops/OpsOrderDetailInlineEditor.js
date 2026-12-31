@@ -69,6 +69,8 @@ export function normalizeOrderCustomerSourceKey(raw) {
   return OPS_CUSTOMER_SOURCE_KEY_SET.has(f) ? f : '';
 }
 
+export const MISSING_CUSTOMER_SOURCE_REMINDER = 'Hồ sơ khách chưa có Nguồn khách — vui lòng chọn bổ sung (*)';
+
 export function getOrderCustomerSourceLabel(raw) {
   const key = normalizeOrderCustomerSourceKey(raw);
   return key ? (OPS_CUSTOMER_SOURCE_LABELS[key] || '') : '';
@@ -645,6 +647,7 @@ export function initCustomerDraftFromOrderM02(ord = {}) {
     guestPhone: String(ord.guestPhone || ord.ctvPhone || '').trim(),
     customerSource: resolvedSource,
     customerSourceTouched: false,
+    customerSourceMissing: false,
     branch: String(ord.branch || '').trim()
   };
 }
@@ -868,6 +871,16 @@ export function mountScopedCustomerPickerM02(doc, client, draft, opts = {}) {
     }
   }
 
+  function syncDraftCustomerSourceFromProfile(c) {
+    const pickedSrc = normalizeOrderCustomerSourceKey(
+      c?.customerSource || c?.sourceChannel || c?.customerSourceLabel || c?.sourceLabel || ''
+    );
+    draft.customerSource = pickedSrc;
+    draft.customerSourceTouched = true;
+    draft.customerSourceMissing = !pickedSrc;
+    return pickedSrc;
+  }
+
   function applyRetailChoice(c) {
     const cId = String(c.customerId || c.id || '').trim();
     const cName = String(c.aliasName || c.displayName || c.defaultGuestRepName || c.officialName || c.name || '').trim();
@@ -884,10 +897,11 @@ export function mountScopedCustomerPickerM02(doc, client, draft, opts = {}) {
     draft.customerId = cId;
     draft.retailCustomerName = cName;
     draft.retailProfileCode = cCode;
+    syncDraftCustomerSourceFromProfile(c);
     retailInput.value = cCode ? `${cName} (${cCode})` : cName;
     retailDropdown.hidden = true;
     syncModeUi();
-    onChange('retailCustomer');
+    onChange('retailCustomer', c);
   }
 
   function applyPartnerChoice(c) {
@@ -907,10 +921,11 @@ export function mountScopedCustomerPickerM02(doc, client, draft, opts = {}) {
     draft.agencyId = sub === 'AGENCY' ? cId : '';
     draft.ctvName = cName;
     draft.ctvProfileCode = cCode;
+    syncDraftCustomerSourceFromProfile(c);
     partnerInput.value = cCode ? `${cName} (${cCode})` : cName;
     partnerDropdown.hidden = true;
     syncModeUi();
-    onChange('partnerCustomer');
+    onChange('partnerCustomer', c);
   }
 
   async function runRetailSearch(q, { openDropdown = true } = {}) {
@@ -1129,9 +1144,6 @@ export function mountScopedCustomerPickerM02(doc, client, draft, opts = {}) {
       createdCust.aliasName || createdCust.displayName || createdCust.officialName || createdCust.name || createdCust.ctvName || ''
     ).trim();
     const createdPhone = String(createdCust.phone || '').trim();
-    const createdSrc = normalizeOrderCustomerSourceKey(
-      createdCust.customerSource || createdCust.sourceChannel || createdCust.sourceLabel || ''
-    );
     if (mode === 'CTV_AGENCY') {
       applyPartnerChoice(createdCust);
     } else {
@@ -1145,12 +1157,8 @@ export function mountScopedCustomerPickerM02(doc, client, draft, opts = {}) {
       draft.guestPhone = createdPhone;
       guestPhoneInput.value = createdPhone;
     }
-    if (createdSrc) {
-      draft.customerSource = createdSrc;
-      draft.customerSourceTouched = true;
-    }
     syncModeUi();
-    onChange('createdCustomer');
+    onChange('createdCustomer', createdCust);
   }
 
   return {

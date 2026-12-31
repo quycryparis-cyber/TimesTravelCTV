@@ -46,6 +46,7 @@ import {
 import {
   VAT_STATUS_LABELS_VI,
   OPS_CUSTOMER_SOURCES_6,
+  MISSING_CUSTOMER_SOURCE_REMINDER,
   normalizeOrderCustomerSourceKey,
   getOrderCustomerSourceLabel,
   canActorSeeActualPaid,
@@ -1813,7 +1814,7 @@ function ensureOrderDetailV688Styles(doc) {
       align-items: start;
     }
     :where(#tt-ops-root) .ops-od-v62-cust-grid.is-desktop.is-has-assignee {
-      grid-template-columns: minmax(110px, 0.85fr) minmax(140px, 1.15fr) minmax(140px, 1.15fr) minmax(108px, 0.85fr) minmax(142px, 1.1fr) minmax(142px, 1.1fr);
+      grid-template-columns: minmax(110px, 0.85fr) minmax(140px, 1.15fr) minmax(140px, 1.15fr) minmax(108px, 0.85fr) minmax(142px, 1.1fr) minmax(200px, 1.55fr);
     }
     :where(#tt-ops-root) .ops-od-v62-cust-grid.is-mobile {
       display: grid;
@@ -1844,6 +1845,12 @@ function ensureOrderDetailV688Styles(doc) {
       border-color: #D1D5DB;
       color: #6B7280;
       font-weight: 500;
+    }
+    :where(#tt-ops-root) .ops-od-v62-source-hint {
+      font-size: 12px;
+      font-weight: 600;
+      color: #B45309;
+      margin-top: 2px;
     }
     :where(#tt-ops-root) .ops-od-v62-qr-forest-btn {
       background: #134E3A;
@@ -2043,6 +2050,7 @@ function ensureOrderDetailV688Styles(doc) {
 
 export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
   const doc = ctx.doc || hostEl.ownerDocument || document;
+  if (hostEl && hostEl.classList) hostEl.classList.add('is-wide-detail');
   hostEl.innerHTML = '';
 
   const orderCode = String(params.orderCode || '').trim();
@@ -3372,6 +3380,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         ctx.onToast?.('Vui lòng nhập tên Người nhận phòng.', 'warn');
         return;
       }
+      if (customerInlineDraft.customerSourceMissing === true && !normalizeOrderCustomerSourceKey(customerInlineDraft.customerSource || '')) {
+        ctx.onToast?.(MISSING_CUSTOMER_SOURCE_REMINDER, 'warn');
+        const srcEl = wrap.querySelector('select[data-field="customerSource"]');
+        if (srcEl && typeof srcEl.focus === 'function') srcEl.focus();
+        return;
+      }
       Object.assign(patch, buildCustomerHeaderPatchM02(customerInlineDraft));
       if (customerInlineDraft.internalNote !== undefined && customerInlineDraft.internalNote !== String(order.internalNote || '').trim()) {
         patch.internalNote = String(customerInlineDraft.internalNote || '').trim();
@@ -4593,7 +4607,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         opt.textContent = s.label;
         selSrc.appendChild(opt);
       }
-      selSrc.value = normalizeOrderCustomerSourceKey(customerInlineDraft.customerSource) || 'company';
+      selSrc.value = normalizeOrderCustomerSourceKey(customerInlineDraft.customerSource) || '';
       selSrc.classList.toggle('is-empty', !selSrc.value);
       selSrc.addEventListener('change', () => {
         selSrc.classList.toggle('is-empty', !selSrc.value);
@@ -4646,7 +4660,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         const cName = String(custObj.aliasName || custObj.displayName || custObj.officialName || custObj.name || custObj.ctvName || inpName.value).trim();
         const cPhone = String(custObj.phone || inpPhone.value).trim();
         const cCode = String(custObj.profileCode || custObj.customerCode || '').trim();
-        const cSrc = normalizeOrderCustomerSourceKey(custObj.customerSource || custObj.sourceChannel || custObj.sourceLabel || selSrc.value);
+        const cSrc = normalizeOrderCustomerSourceKey(custObj.customerSource || custObj.sourceChannel || custObj.customerSourceLabel || custObj.sourceLabel || '');
 
         customerInlineDraft.customerMode = nextMode;
         customerInlineDraft.customerType = nextMode === 'CTV_AGENCY' ? 'CTV' : 'RETAIL';
@@ -4673,9 +4687,11 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           customerInlineDraft.guestRepName = cName;
         }
         if (cPhone) customerInlineDraft.guestPhone = cPhone;
-        if (cSrc) {
-          customerInlineDraft.customerSource = cSrc;
-          customerInlineDraft.customerSourceTouched = true;
+        customerInlineDraft.customerSource = cSrc;
+        customerInlineDraft.customerSourceTouched = true;
+        customerInlineDraft.customerSourceMissing = !cSrc;
+        if (!cSrc) {
+          ctx.onToast?.(MISSING_CUSTOMER_SOURCE_REMINDER, 'warn');
         }
         customerInlineDirty = true;
         close();
@@ -6072,6 +6088,24 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       inlineCustFormWrap.className = 'ops-od-v32-cust-editor';
       inlineCustFormWrap.setAttribute('data-customer-inline-editor', 'true');
 
+      let sourceSelRef = null;
+      let sourceMissingHintRef = null;
+      function syncInlineSourceDomFromDraft({ notifyMissing = false } = {}) {
+        const curSrc = normalizeOrderCustomerSourceKey(customerInlineDraft.customerSource || '');
+        if (sourceSelRef) {
+          sourceSelRef.value = curSrc;
+          sourceSelRef.classList.toggle('is-empty', !curSrc);
+        }
+        const showMissing = Boolean(!curSrc && customerInlineDraft.customerSourceMissing === true);
+        if (sourceMissingHintRef) {
+          sourceMissingHintRef.textContent = showMissing ? MISSING_CUSTOMER_SOURCE_REMINDER : '';
+          sourceMissingHintRef.hidden = !showMissing;
+        }
+        if (showMissing && notifyMissing) {
+          ctx.onToast?.(MISSING_CUSTOMER_SOURCE_REMINDER, 'warn');
+        }
+      }
+
       // Mount scoped M02 customer picker (keeps ALL 5 fields & CRM dropdowns intact)
       activeCustomerPickerHandle = mountScopedCustomerPickerM02(doc, ctx.client, customerInlineDraft, {
         readOnly: isReadOnly,
@@ -6079,8 +6113,11 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         inputClass: 'ops-od-v32-input',
         selectClass: 'ops-od-v32-input ops-od-v55-select',
         isDestroyed: () => destroyed,
-        onChange: () => {
+        onChange: (changedField) => {
           customerInlineDirty = true;
+          if (changedField === 'retailCustomer' || changedField === 'partnerCustomer' || changedField === 'createdCustomer') {
+            syncInlineSourceDomFromDraft({ notifyMissing: true });
+          }
           refreshDirtySaveBar();
         }
       });
@@ -6163,18 +6200,23 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           opt.textContent = sDef.label;
           sourceSel.appendChild(opt);
         }
-        const curSrcKey = normalizeOrderCustomerSourceKey(customerInlineDraft.customerSource || '');
-        sourceSel.value = curSrcKey;
-        sourceSel.classList.toggle('is-empty', !curSrcKey);
+        const sourceMissingHint = doc.createElement('div');
+        sourceMissingHint.className = 'ops-od-v62-source-hint';
+        sourceMissingHint.setAttribute('data-customer-source-hint', 'true');
+        sourceMissingHint.hidden = true;
+        sourceSelRef = sourceSel;
+        sourceMissingHintRef = sourceMissingHint;
+        syncInlineSourceDomFromDraft({ notifyMissing: false });
         sourceSel.addEventListener('change', () => {
           const nextKey = normalizeOrderCustomerSourceKey(sourceSel.value);
           customerInlineDraft.customerSource = nextKey;
           customerInlineDraft.customerSourceTouched = true;
-          sourceSel.classList.toggle('is-empty', !nextKey);
+          if (nextKey) customerInlineDraft.customerSourceMissing = false;
+          syncInlineSourceDomFromDraft({ notifyMissing: false });
           customerInlineDirty = true;
           refreshDirtySaveBar();
         });
-        sourceBox.append(sourceLbl, sourceSel);
+        sourceBox.append(sourceLbl, sourceSel, sourceMissingHint);
 
         const cleanCtvSum = sanitizeCustomerDisplayTextM02(customerInlineDraft.ctvName || order.ctvName, '');
         const hasPartnerSum = Boolean(customerInlineDraft.customerMode === 'CTV_AGENCY' || cleanCtvSum);
@@ -6207,6 +6249,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           deskAssVal.textContent = (vpStr && vpStr !== '—' && !staffStr.includes(vpStr))
             ? `${staffStr} · ${vpStr}`
             : staffStr;
+          deskAssVal.title = deskAssVal.textContent;
           deskAssigneeBox.append(deskAssLbl, deskAssVal);
           topCustRow.appendChild(deskAssigneeBox);
         }
@@ -12291,6 +12334,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
   return () => {
     destroyed = true;
+    if (hostEl && hostEl.classList) hostEl.classList.remove('is-wide-detail');
     destroyVndControllers(vndControllers);
     destroyInlineDrps();
     destroyActiveInlineQr();
