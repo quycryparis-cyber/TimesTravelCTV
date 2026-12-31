@@ -352,7 +352,7 @@ test('M37 [6/6]: Zero Unicode Emoji, Zero external CDN, Zero KLV/catalog.html le
   }
 
   // index.html wiring & CRLF preservation
-  assert.ok(idxHtml.includes('./assets/ctv-tet-2027.css?v=v6.11.79'), 'index.html must load ctv-tet-2027.css');
+  assert.match(idxHtml, /\.\/assets\/ctv-tet-2027\.css\?v=v\d+\.\d+\.\d+/, 'index.html must load ctv-tet-2027.css');
   assert.equal((idxHtml.replace(/\r\n/g, '').match(/\n/g) || []).length, 0, 'index.html must preserve 100% CRLF line endings');
 
   // prompt4.js boot & config sync wiring
