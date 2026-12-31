@@ -10777,19 +10777,26 @@ body.tt-ops-modal-open,
   }
 }
 
+@media (max-width: 767px) {
+  .ops-main:has(.ops-quick-wrap, .ops-detailed-wrap, .ops-detail-wrap, .ops-fin-hub-v696, .ops-reconcile-wrap, .ops-fin-wrap, [data-finance-hub-root], [data-finance-topbar], [data-ops-payment-hub], .ops-r696-page, .ops-r696-wrap, [data-unified-summary-report], .ops-sup-page, .ops-suppliers-page, .ops-ol-page, .ops-orders-wrap, .ops-inv-page, .ops-vat-page, .ops-fin-hub-page, .ops-rec-page, .ops-comm-page, .ops-tax-view, .ops-payhub-v65, .ops-staff-page, .ops-loy-page, .ops-quyom-rooming-view, .tt-ctvr-root, .ops-qv9-shell, .ops-do-page),
+  #tt-ops-root main.ops-main:has(.ops-quick-wrap, .ops-detailed-wrap, .ops-detail-wrap, .ops-fin-hub-v696, .ops-reconcile-wrap, .ops-fin-wrap, [data-finance-hub-root], [data-finance-topbar], [data-ops-payment-hub], .ops-r696-page, .ops-r696-wrap, [data-unified-summary-report], .ops-sup-page, .ops-suppliers-page, .ops-ol-page, .ops-orders-wrap, .ops-inv-page, .ops-vat-page, .ops-fin-hub-page, .ops-rec-page, .ops-comm-page, .ops-tax-view, .ops-payhub-v65, .ops-staff-page, .ops-loy-page, .ops-quyom-rooming-view, .tt-ctvr-root, .ops-qv9-shell, .ops-do-page) {
+    padding: 6px 10px 16px;
+  }
+}
+
 @media (min-width: 1024px) {
-  /* v6.11.66 — Desktop (>= 1024px) compact outer padding & full-width finance/dashboard hubs (ZERO impact on Mobile <= 767px) */
+  /* v6.11.66 + v6.11.78 Rev 1 — Desktop (>= 1024px) compact outer padding & full-width hubs */
   .ops-main:has(.ops-quick-wrap, .ops-detailed-wrap, .ops-detail-wrap),
   #tt-ops-root main.ops-main:has(.ops-quick-wrap, .ops-detailed-wrap, .ops-detail-wrap) {
     padding: 4px 16px 6px;
   }
 
-  .ops-main:has(.ops-fin-hub-v696, .ops-reconcile-wrap, .ops-fin-wrap, [data-finance-hub-root], [data-finance-topbar], [data-ops-payment-hub], .ops-r696-page, .ops-r696-wrap, [data-unified-summary-report], .ops-sup-page, .ops-suppliers-page, .ops-ol-page, .ops-orders-wrap, .ops-inv-page, .ops-vat-page),
-  #tt-ops-root main.ops-main:has(.ops-fin-hub-v696, .ops-reconcile-wrap, .ops-fin-wrap, [data-finance-hub-root], [data-finance-topbar], [data-ops-payment-hub], .ops-r696-page, .ops-r696-wrap, [data-unified-summary-report], .ops-sup-page, .ops-suppliers-page, .ops-ol-page, .ops-orders-wrap, .ops-inv-page, .ops-vat-page) {
+  .ops-main:has(.ops-fin-hub-v696, .ops-reconcile-wrap, .ops-fin-wrap, [data-finance-hub-root], [data-finance-topbar], [data-ops-payment-hub], .ops-r696-page, .ops-r696-wrap, [data-unified-summary-report], .ops-sup-page, .ops-suppliers-page, .ops-ol-page, .ops-orders-wrap, .ops-inv-page, .ops-vat-page, .ops-fin-hub-page, .ops-rec-page, .ops-comm-page, .ops-tax-view, .ops-payhub-v65, .ops-staff-page, .ops-loy-page, .ops-quyom-rooming-view, .tt-ctvr-root, .ops-qv9-shell, .ops-do-page),
+  #tt-ops-root main.ops-main:has(.ops-fin-hub-v696, .ops-reconcile-wrap, .ops-fin-wrap, [data-finance-hub-root], [data-finance-topbar], [data-ops-payment-hub], .ops-r696-page, .ops-r696-wrap, [data-unified-summary-report], .ops-sup-page, .ops-suppliers-page, .ops-ol-page, .ops-orders-wrap, .ops-inv-page, .ops-vat-page, .ops-fin-hub-page, .ops-rec-page, .ops-comm-page, .ops-tax-view, .ops-payhub-v65, .ops-staff-page, .ops-loy-page, .ops-quyom-rooming-view, .tt-ctvr-root, .ops-qv9-shell, .ops-do-page) {
     padding: 10px 18px 18px;
   }
 
-  .ops-view-host:has(.ops-fin-hub-v696, .ops-reconcile-wrap, .ops-fin-wrap, [data-finance-hub-root], [data-finance-topbar], [data-ops-payment-hub], .ops-r696-page, .ops-r696-wrap, [data-unified-summary-report], .ops-sup-page, .ops-suppliers-page, .ops-ol-page, .ops-orders-wrap, .ops-inv-page, .ops-vat-page) {
+  .ops-view-host:has(.ops-fin-hub-v696, .ops-reconcile-wrap, .ops-fin-wrap, [data-finance-hub-root], [data-finance-topbar], [data-ops-payment-hub], .ops-r696-page, .ops-r696-wrap, [data-unified-summary-report], .ops-sup-page, .ops-suppliers-page, .ops-ol-page, .ops-orders-wrap, .ops-inv-page, .ops-vat-page, .ops-fin-hub-page, .ops-rec-page, .ops-comm-page, .ops-tax-view, .ops-payhub-v65, .ops-staff-page, .ops-loy-page, .ops-quyom-rooming-view, .tt-ctvr-root, .ops-qv9-shell, .ops-do-page) {
     max-width: 1360px;
     width: 100%;
   }
@@ -12522,7 +12529,9 @@ body.tt-ops-modal-open,
 
 /* Default hidden state when Tết theme is toggled off */
 #tt-ops-root .tt-tet-topbar-decor,
-#tt-ops-root .tt-tet-utility-bar {
+#tt-ops-root .tt-tet-utility-bar,
+#tt-ops-root .tt-tet-welcome-banner,
+#tt-ops-root .tt-tet-welcome-banner[hidden] {
   display: none;
 }
 
@@ -12622,13 +12631,27 @@ body.tt-ops-modal-open,
   background: #FBF4E4;
 }
 
-/* Pure GPU SVG Fireworks Backdrop (pointer-events: none; z-index: 0) */
+/* Real HTML5 Canvas Particle Fireworks Overlay (strictly inside #tt-ops-root.tt-tet-2027, pointer-events: none, z-index: 45) */
 #tt-ops-root.tt-tet-2027 .tt-tet-fireworks-layer {
-  position: absolute;
+  position: fixed;
   inset: 0;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
-  z-index: 0;
+  z-index: 45;
   overflow: hidden;
+}
+
+#tt-ops-root.tt-tet-2027 .tt-tet-fireworks-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0.64;
+}
+
+#tt-ops-root.tt-tet-2027.tt-tet-paused .tt-tet-fireworks-canvas {
+  opacity: 0;
 }
 
 #tt-ops-root.tt-tet-2027 .tt-tet-fireworks-svg {
@@ -12673,6 +12696,10 @@ body.tt-ops-modal-open,
 }
 
 @media (prefers-reduced-motion: reduce) {
+  #tt-ops-root.tt-tet-2027 .tt-tet-fireworks-canvas {
+    opacity: 0 !important;
+  }
+
   #tt-ops-root.tt-tet-2027 .tt-tet-fw-burst {
     animation: none !important;
     opacity: 0.14;
@@ -12848,7 +12875,45 @@ body.tt-ops-modal-open,
   color: #8C1D35;
 }
 
-/* Inline Greeting "Chào Xuân Đinh Mùi 2027" inside [data-tet-greeting-slot] on Order List header row */
+/* Dedicated centered ruby-serif Welcome Banner (Dashboard & Orders incl. Yêu cầu CTV only; ZERO box/border/pill) */
+#tt-ops-root.tt-tet-2027 .tt-tet-welcome-banner:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 4px 12px 2px;
+  margin: 0 auto 2px;
+  text-align: center;
+  line-height: 1.25;
+  box-sizing: border-box;
+  position: relative;
+  z-index: 2;
+}
+
+#tt-ops-root.tt-tet-2027 .tt-tet-welcome-title {
+  font-family: Georgia, 'Times New Roman', 'Noto Serif', serif;
+  font-weight: 700;
+  font-size: 20px;
+  color: #8C1628;
+  letter-spacing: 0.02em;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+#tt-ops-root.tt-tet-2027 .tt-tet-star {
+  color: #C9972C;
+  font-size: 13px;
+  line-height: 1;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+/* Legacy inline greeting helper styles kept scoped for backwards compatibility */
 #tt-ops-root.tt-tet-2027 [data-tet-greeting-slot] {
   display: inline-flex;
   align-items: center;
@@ -12988,6 +13053,20 @@ body.tt-ops-modal-open,
     color: #FFF8E7;
   }
 
+  #tt-ops-root.tt-tet-2027 .tt-tet-welcome-banner:not([hidden]) {
+    gap: 6px;
+    padding: 4px 10px 2px;
+    margin: 0 auto 2px;
+  }
+
+  #tt-ops-root.tt-tet-2027 .tt-tet-welcome-title {
+    font-size: 17px;
+  }
+
+  #tt-ops-root.tt-tet-2027 .tt-tet-star {
+    font-size: 12px;
+  }
+
   #tt-ops-root.tt-tet-2027 .tt-tet-greeting-text {
     font-size: 12px;
     font-weight: 700;
@@ -13020,6 +13099,7 @@ body.tt-ops-modal-open,
 
   #tt-ops-root.tt-tet-2027 .tt-tet-fireworks-layer,
   #tt-ops-root.tt-tet-2027 .tt-tet-topbar-decor,
+  #tt-ops-root.tt-tet-2027 .tt-tet-welcome-banner,
   #tt-ops-root.tt-tet-2027 .tt-tet-utility-bar {
     display: none !important;
   }
