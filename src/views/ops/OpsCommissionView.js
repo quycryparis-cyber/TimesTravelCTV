@@ -69,8 +69,8 @@ const KPI_STATUS_FILTERS = Object.freeze([
 ]);
 
 const SERVER_PAGE_SIZE_OPTIONS = Object.freeze([
-  { value: '10', label: 'Hiển thị 10 dòng' },
-  { value: '50', label: 'Hiển thị 50 dòng' },
+  { value: '10', label: '10 dòng' },
+  { value: '50', label: '50 dòng' },
   { value: 'all', label: 'Tất cả' }
 ]);
 
@@ -311,6 +311,63 @@ const V6110_SCOPED_CSS = `
   .ops-comm-6state-card { padding:7px 9px; border-radius:8px; }
   .ops-comm-6state-val { font-size:14px; }
 }
+/* v6.11.79 Rev2 — Exact 3-Tab Lương & Hoa hồng (TaiChinh-Desktop-KPI-BaMuc & TaiChinh-Mobile-KPI-BaMuc) */
+.ops-comm-live-pill-slot:empty { display:none; }
+.ops-comm-kpi-unified-card { background:#FFFFFF; border:1px solid #DDE5E0; border-radius:14px; overflow:hidden; gap:0; }
+.ops-comm-kpi-unified-card .ops-comm-kpi-box { border:0; border-right:1px solid #EDF1EF; border-radius:0; padding:12px 16px; gap:4px; }
+.ops-comm-kpi-unified-card .ops-comm-kpi-box:last-child { border-right:0; }
+.ops-comm-kpi-unified-card .ops-comm-kpi-label { font-size:12.5px; color:#5C6B66; font-weight:600; }
+.ops-comm-kpi-unified-card .ops-comm-kpi-val { font-size:21px; font-weight:800; color:#113B2B; line-height:1.2; white-space:nowrap; }
+.ops-comm-kpi-unified-card .ops-comm-kpi-val.is-amber { color:#B45309; }
+.ops-comm-kpi-unified-card .ops-comm-kpi-sub { font-size:11.5px; color:#697A74; line-height:1.3; }
+.ops-comm-kpi-unified-card .ops-comm-progress-track { margin-top:4px; height:6px; }
+.ops-comm-filter-page-pill { display:inline-flex; align-items:center; gap:4px; flex:0 0 auto; }
+.ops-comm-filter-page-btn { border:1px solid #D8DFDC; background:#FFFFFF; color:#182420; border-radius:9px; min-height:34px; padding:5px 11px; font-size:12.5px; font-weight:700; cursor:pointer; white-space:nowrap; }
+.ops-comm-filter-page-btn:hover:not(:disabled) { border-color:#113B2B; color:#113B2B; background:#F4FAF7; }
+.ops-comm-filter-page-btn:disabled { opacity:0.5; cursor:default; }
+.ops-comm-mob-inline-util { display:none; }
+.ops-comm-kpi-mob-page-row { display:none; justify-content:flex-end; align-items:center; gap:6px; font-size:12.5px; font-weight:700; color:#3F4F4A; }
+.ops-comm-kpi-mob-table-card { display:none; background:#FFFFFF; border:1px solid #DDE5E0; border-radius:14px; overflow:hidden; flex-direction:column; }
+.ops-comm-kpi-mob-tbl-head { display:grid; grid-template-columns:minmax(0,1.7fr) minmax(32px,0.5fr) minmax(38px,0.58fr) minmax(32px,0.48fr) minmax(56px,0.72fr); gap:6px; padding:9px 12px; background:#E3F1EA; color:#113B2B; font-size:12px; font-weight:800; align-items:center; }
+.ops-comm-kpi-mob-tbl-head span:not(:first-child) { text-align:right; }
+.ops-comm-kpi-mob-tbl-row { display:grid; grid-template-columns:minmax(0,1.7fr) minmax(32px,0.5fr) minmax(38px,0.58fr) minmax(32px,0.48fr) minmax(56px,0.72fr); gap:6px; padding:11px 12px; border-top:1px solid #EDF2EE; align-items:center; cursor:pointer; background:#FFFFFF; }
+.ops-comm-kpi-mob-tbl-row:first-of-type { border-top:0; }
+.ops-comm-kpi-mob-tbl-row:active { background:#F5FAF7; }
+.ops-comm-kpi-mob-tbl-pct-cell { display:flex; flex-direction:column; align-items:flex-end; gap:4px; }
+.ops-comm-kpi-mob-tbl-mini-bar { width:44px; height:4px; border-radius:999px; background:#E5ECE8; overflow:hidden; }
+.ops-comm-subview-bar { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; background:#FFFFFF; border:1px solid #DDE5E0; border-radius:12px; padding:6px 10px; }
+.ops-comm-subview-tabs { display:inline-flex; align-items:center; gap:6px; }
+.ops-comm-subview-btn { border:1px solid #DCE3DF; background:#FFFFFF; color:#1E293B; border-radius:9px; padding:6px 14px; font-size:13px; font-weight:700; cursor:pointer; white-space:nowrap; }
+.ops-comm-subview-btn.is-active { background:#FDF2F4; border-color:#F3C2D1; color:#9F1239; font-weight:800; }
+.ops-comm-kpi-mob-top3 { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+.ops-comm-kpi-mob-col3 { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.ops-comm-kpi-mob-col3 + .ops-comm-kpi-mob-col3 { border-left:1px solid #E5ECE8; padding-left:9px; }
+.ops-comm-kpi-mob-col3-lbl { font-size:11.5px; color:#5C6B66; font-weight:600; white-space:nowrap; }
+.ops-comm-kpi-mob-col3-val { font-size:18px; font-weight:800; color:#113B2B; font-variant-numeric:tabular-nums; line-height:1.2; white-space:nowrap; }
+.ops-comm-kpi-mob-col3-sub { font-size:11px; color:#697A74; line-height:1.25; }
+@media (max-width: 1023.98px) {
+  .ops-comm-hero.is-kpi-tab .ops-comm-hero-actions { display:none; }
+  .ops-comm-mob-inline-util { display:inline-flex; align-items:center; justify-content:center; }
+  .ops-comm-kpi-grid-5.ops-comm-kpi-unified-card { display:none; }
+  .ops-comm-filter-strip.is-kpi-filter-rev2 { display:flex; flex-wrap:wrap; gap:7px; align-items:center; }
+  .ops-comm-filter-strip.is-kpi-filter-rev2 input[type="month"] { flex:1 1 118px; min-width:110px; width:auto; }
+  .ops-comm-filter-strip.is-kpi-filter-rev2 .ops-select { flex:1 1 116px; min-width:108px; width:auto; }
+  .ops-comm-filter-strip.is-kpi-filter-rev2 .ops-comm-mob-inline-help { flex:0 0 36px; width:36px; height:36px; min-height:36px; padding:0; }
+  .ops-comm-filter-strip.is-kpi-filter-rev2 .ops-comm-mob-inline-excel { flex:0 0 auto; min-height:36px; padding:6px 10px; font-size:12.5px; }
+  .ops-comm-filter-strip.is-kpi-filter-rev2 .ops-comm-filter-search { flex:1 1 155px; min-width:130px; min-height:36px; }
+  .ops-comm-filter-strip.is-kpi-filter-rev2 .ops-comm-kpi-filter-btn { flex:0 0 auto; min-height:36px; padding:6px 12px; width:auto; }
+  .ops-comm-filter-strip.is-kpi-filter-rev2 .ops-comm-filter-page-size { flex:0 0 auto; margin-left:0; min-height:36px; padding:5px 8px; width:auto !important; }
+  .ops-comm-filter-strip.is-kpi-filter-rev2 .ops-comm-filter-page-pill { display:none; }
+  .ops-comm-kpi-mob-page-row { display:flex; }
+  .ops-comm-kpi-mob-table-card { display:flex; }
+  .ops-comm-mobile-list.is-kpi-legacy-cards { display:none; }
+}
+@media (min-width: 1024px) {
+  .ops-comm-hero { justify-content:space-between; }
+  .ops-comm-main-tab { min-height:36px; padding:6px 16px; font-size:13.5px; border-radius:10px; }
+  .ops-comm-monthly-table thead th { background:#E3F1EA; color:#113B2B; padding:10px 12px; font-size:12.5px; }
+  .ops-comm-monthly-table tbody td { padding:10px 12px; }
+}
 @media (max-width: 1100px) {
   .ops-comm-6states-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
 }
@@ -339,6 +396,15 @@ function formatVnd(amount) {
   const rounded = Math.round(n);
   const sign = rounded < 0 ? '-' : '';
   const digits = String(Math.abs(rounded)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${sign}${digits}đ`;
+}
+
+function formatVndComma(amount) {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return '0đ';
+  const rounded = Math.round(n);
+  const sign = rounded < 0 ? '-' : '';
+  const digits = String(Math.abs(rounded)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   return `${sign}${digits}đ`;
 }
 
@@ -1497,24 +1563,36 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   // Inline "?" help toggle
   let helpGuideOpen = false;
 
-  // Determine initial main tab: 'kpi' | 'commission' | 'setup'
+  // Determine initial main tab: EXACTLY 3 horizontal tabs: 'kpi' | 'payroll' | 'commission'
+  // Thiết lập lives strictly inside the 'commission' tab (Founder only)!
   const rawScreenParam = String(params?.screen || params?.view || '').trim().toLowerCase();
   const rawTabParam = String(params?.tab || params?.commissionTab || '').trim().toLowerCase();
+  const rawMainTabParam = String(params?.mainTab || params?.subTab || '').trim().toLowerCase();
   const rawStatusParam = String(params?.status || '').trim().toLowerCase();
 
   let activeMainTab = 'kpi';
+  let commissionSubView = 'board'; // 'board' | 'setup' (Founder only inside Hoa hồng)
   if (rawScreenParam === 'setup' || rawScreenParam === 'policy' || rawTabParam === 'setup' || rawTabParam === 'policy') {
-    activeMainTab = isFounder ? 'setup' : 'kpi';
+    activeMainTab = isFounder ? 'commission' : 'kpi';
+    commissionSubView = isFounder ? 'setup' : 'board';
+  } else if (
+    rawScreenParam === 'payroll'
+    || rawTabParam === 'payroll'
+    || rawMainTabParam === 'payroll'
+    || rawMainTabParam === 'payroll_multi_period'
+  ) {
+    activeMainTab = 'payroll';
   } else if (
     rawScreenParam === 'commission'
     || rawScreenParam === 'monthly'
     || rawScreenParam === 'hoa_hong'
     || rawTabParam === 'commission'
     || rawTabParam === 'monthly'
+    || rawMainTabParam === 'commission'
     || Boolean(rawStatusParam)
   ) {
     activeMainTab = 'commission';
-  } else if (rawScreenParam === 'kpi' || rawTabParam === 'kpi') {
+  } else if (rawScreenParam === 'kpi' || rawTabParam === 'kpi' || rawMainTabParam === 'kpi') {
     activeMainTab = 'kpi';
   }
 
@@ -3735,8 +3813,30 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     const sec = el(doc, 'div', 'ops-form-stack');
     sec.setAttribute('data-comm-screen', 'kpi_board');
 
-    // Filter row (M03-01 / M03-02)
-    const filterRow = el(doc, 'div', 'ops-comm-filter-strip');
+    // Filter rows first so pagination controls can sit inline on Desktop 1-row filter bar
+    const q = filters.kpiQuery.trim().toLowerCase();
+    const filtered = allKpiRows.filter((r) => {
+      if (q) {
+        const hay = `${r.staffName} ${r.staffId} ${r.branchLabel} ${r.branchCode}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (filters.kpiStatusFilter === 'ACHIEVED') return r.kpiPct !== null && r.kpiPct >= 100;
+      if (filters.kpiStatusFilter === 'NEAR') return r.kpiPct !== null && r.kpiPct >= 95 && r.kpiPct < 100;
+      if (filters.kpiStatusFilter === 'BELOW') return r.kpiPct !== null && r.kpiPct < 95;
+      if (filters.kpiStatusFilter === 'NO_TARGET') return r.kpiTargetVnd === null;
+      return true;
+    });
+
+    const srvPag = kpiResponse?.pagination && !q && filters.kpiStatusFilter === 'ALL' ? kpiResponse.pagination : null;
+    const paged = srvPag
+      ? { items: filtered, pagination: srvPag }
+      : paginateRowsClientFallback(filtered, kpiPage, kpiPageSize);
+    const kpiCurPage = Math.max(1, Number(paged.pagination.page) || 1);
+    const kpiTotalPages = Math.max(1, Number(paged.pagination.totalPages) || 1);
+
+    // Filter row (Rev2: Desktop 1-row [Tháng | Tất cả VP | Tìm... | Bộ lọc | 10 dòng | Trang 1/N ›]; Mobile 2 rows)
+    const filterRow = el(doc, 'div', 'ops-comm-filter-strip is-kpi-filter-rev2');
+    filterRow.setAttribute('data-kpi-filter-row', 'true');
     const iMonth = doc.createElement('input');
     iMonth.type = 'month';
     iMonth.className = 'ops-input';
@@ -3765,6 +3865,26 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     });
     filterRow.appendChild(sBranch);
 
+    // Mobile-only inline "?" & "Xuất Excel" on Row 1 (matches TaiChinh-Mobile-KPI-BaMuc.png)
+    const mobHelpBtn = el(doc, 'button', 'ops-comm-help-btn ops-comm-mob-inline-util ops-comm-mob-inline-help', '?');
+    mobHelpBtn.type = 'button';
+    mobHelpBtn.setAttribute('data-action', 'toggle-comm-help-mobile');
+    mobHelpBtn.setAttribute('aria-label', 'Hướng dẫn cách tính KPI và Hoa hồng 2027');
+    mobHelpBtn.setAttribute('aria-expanded', helpGuideOpen ? 'true' : 'false');
+    mobHelpBtn.addEventListener('click', () => {
+      helpGuideOpen = !helpGuideOpen;
+      render();
+    });
+    filterRow.appendChild(mobHelpBtn);
+
+    if (isCompanyViewer) {
+      const mobExcelBtn = el(doc, 'button', 'ops-comm-btn is-sm ops-comm-mob-inline-util ops-comm-mob-inline-excel', 'Xuất Excel');
+      mobExcelBtn.type = 'button';
+      mobExcelBtn.setAttribute('data-action', 'export-monthly-excel-mobile');
+      mobExcelBtn.addEventListener('click', () => handleExportExcel());
+      filterRow.appendChild(mobExcelBtn);
+    }
+
     const iSearch = doc.createElement('input');
     iSearch.type = 'search';
     iSearch.className = 'ops-input ops-comm-filter-search';
@@ -3778,7 +3898,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     });
     filterRow.appendChild(iSearch);
 
-    const fBtn = el(doc, 'button', 'ops-comm-btn is-sm', 'Bộ lọc');
+    const fBtn = el(doc, 'button', 'ops-comm-btn is-sm ops-comm-kpi-filter-btn', 'Bộ lọc');
     fBtn.type = 'button';
     fBtn.addEventListener('click', () => {
       kpiFilterOpen = !kpiFilterOpen;
@@ -3804,8 +3924,41 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     });
     filterRow.appendChild(kpiPageSel);
 
+    // Inline Desktop Pagination control on the SAME filter row (Trang 1/N ›)
+    const deskPageWrap = el(doc, 'div', 'ops-comm-filter-page-pill');
+    deskPageWrap.setAttribute('data-server-pagination', 'true');
+    if (kpiCurPage > 1) {
+      const prevBtn = el(doc, 'button', 'ops-comm-filter-page-btn', '\u2039');
+      prevBtn.type = 'button';
+      prevBtn.setAttribute('data-server-page-nav', 'prev');
+      prevBtn.setAttribute('aria-label', 'Trang trước');
+      prevBtn.addEventListener('click', () => {
+        kpiPage = Math.max(1, kpiCurPage - 1);
+        loadBoard();
+      });
+      deskPageWrap.appendChild(prevBtn);
+    }
+    const pagePillBtn = el(
+      doc,
+      'button',
+      'ops-comm-filter-page-btn',
+      `Trang ${kpiCurPage}/${kpiTotalPages}${kpiCurPage < kpiTotalPages ? ' \u203a' : ''}`
+    );
+    pagePillBtn.type = 'button';
+    pagePillBtn.setAttribute('data-server-page-indicator', `${kpiCurPage}/${kpiTotalPages}`);
+    pagePillBtn.setAttribute('data-server-page-nav', 'next');
+    pagePillBtn.disabled = kpiCurPage >= kpiTotalPages;
+    pagePillBtn.addEventListener('click', () => {
+      if (kpiCurPage < kpiTotalPages) {
+        kpiPage = Math.min(kpiTotalPages, kpiCurPage + 1);
+        loadBoard();
+      }
+    });
+    deskPageWrap.appendChild(pagePillBtn);
+    filterRow.appendChild(deskPageWrap);
+
     // M10 (Chốt A): Dedicated KPI target edit/copy/save button on KPI tab for Lan Anh (NV005 / accountant_general)
-    // without exposing Founder-only Commission Policy / Rules Thiết lập tab!
+    // without exposing Founder-only Commission Policy / Rules Thiết lập panel!
     if (canEditKpiTargets && !isFounder) {
       const kpiEditBtn = el(
         doc,
@@ -3857,20 +4010,6 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       sec.appendChild(roNote);
     }
 
-    // Filter rows
-    const q = filters.kpiQuery.trim().toLowerCase();
-    const filtered = allKpiRows.filter((r) => {
-      if (q) {
-        const hay = `${r.staffName} ${r.staffId} ${r.branchLabel} ${r.branchCode}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      if (filters.kpiStatusFilter === 'ACHIEVED') return r.kpiPct !== null && r.kpiPct >= 100;
-      if (filters.kpiStatusFilter === 'NEAR') return r.kpiPct !== null && r.kpiPct >= 95 && r.kpiPct < 100;
-      if (filters.kpiStatusFilter === 'BELOW') return r.kpiPct !== null && r.kpiPct < 95;
-      if (filters.kpiStatusFilter === 'NO_TARGET') return r.kpiTargetVnd === null;
-      return true;
-    });
-
     // Aggregate KPI totals — EXCLUDE unassigned (kpiTargetVnd == null) from achievement rate denominator & numerator!
     const assignedRows = filtered.filter((r) => r.kpiTargetVnd !== null && r.kpiTargetVnd > 0);
     const unassignedCnt = filtered.length - assignedRows.length;
@@ -3891,47 +4030,60 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     const conflictWarn = buildExcludedConflictStaffWarning(excludedConflictStaff);
     if (conflictWarn) sec.appendChild(conflictWarn);
 
-    // Desktop 5 KPI summary cards (M11: Chỉ tiêu KPI | LN dự kiến | LN thực tế | Hoàn thành | Còn thiếu)
-    const desk5 = el(doc, 'div', 'ops-comm-kpi-grid-5 is-kpi-desktop-4');
+    // Desktop 1 Unified 5-Metric KPI Card (Rev2 TaiChinh-Desktop-KPI-BaMuc.png — NO duplicate staff count bar!)
+    const desk5 = el(doc, 'div', 'ops-comm-kpi-grid-5 ops-comm-kpi-unified-card is-kpi-desktop-4');
     desk5.setAttribute('data-kpi-summary-desktop', 'true');
-    const mkBox = (key, lbl, val, cls = '', sub = '') => {
+    const mkBox = (key, lbl, val, cls = '', sub = '', withProgressPct = null) => {
       const box = el(doc, 'div', 'ops-comm-kpi-box');
       box.setAttribute('data-kpi-summary-card', key);
       box.append(el(doc, 'div', 'ops-comm-kpi-label', lbl), el(doc, 'div', `ops-comm-kpi-val${cls ? ` ${cls}` : ''}`, val));
       if (sub) box.appendChild(el(doc, 'div', 'ops-comm-kpi-sub', sub));
+      if (withProgressPct !== null) {
+        const pTrack = el(doc, 'div', 'ops-comm-progress-track');
+        const pFill = el(doc, 'div', `ops-comm-progress-fill ${kpiBarToneClass(withProgressPct)}`);
+        pFill.style.width = `${Math.max(0, Math.min(100, Number(withProgressPct) || 0))}%`;
+        pTrack.appendChild(pFill);
+        box.appendChild(pTrack);
+      }
       return box;
     };
     const targetSub = totalTargetVnd > 0
-      ? `${assignedRows.length} chỉ tiêu · ${formatVnd(totalTargetVnd)}`
+      ? `${assignedRows.length} chỉ tiêu · ${formatVndComma(totalTargetVnd)}`
       : 'Chưa có chỉ tiêu kỳ này';
     const expectedSub = totalMissingNetCnt > 0
       ? `${totalMissingNetCnt} đơn Chờ NET`
       : 'Đơn kỳ đặt (đủ NET, không hủy)';
     const actualSub = totalWaitingSvcCnt > 0
-      ? `LN đủ ĐK · ${totalWaitingSvcCnt} đơn Đã thu đủ / chờ dịch vụ`
-      : 'LN đủ điều kiện (PT xác minh + NET)';
+      ? `Đủ điều kiện PT xác minh + NET · ${totalWaitingSvcCnt} chờ DV`
+      : 'Đủ điều kiện PT xác minh + NET';
+    const pctSub = `${filtered.length} nhân viên · ${achievedCnt} đạt · ${nearCnt} sát KPI`;
+    const shortfallSub = `${belowCnt} dưới 95%${unassignedCnt > 0 ? ` · ${unassignedCnt} chưa giao KPI` : ''}`;
     desk5.append(
       mkBox('target', 'Chỉ tiêu KPI', totalTargetVnd > 0 ? formatMillionVi(totalTargetVnd) : 'Chưa giao KPI', '', targetSub),
       mkBox('expected', 'LN dự kiến', formatMillionVi(totalExpectedVnd), '', expectedSub),
       mkBox('actual', 'LN thực tế', formatMillionVi(totalActualVnd), '', actualSub),
-      mkBox('pct', 'Hoàn thành', overallPct !== null ? formatPctVi(overallPct) : 'Chưa giao KPI'),
-      mkBox('shortfall', 'Còn thiếu', totalTargetVnd > 0 ? formatMillionVi(overallShortfallVnd) : '—', overallShortfallVnd > 0 ? 'is-amber' : '')
+      mkBox('pct', 'Hoàn thành', overallPct !== null ? formatPctVi(overallPct) : 'Chưa giao KPI', '', pctSub, overallPct ?? 0),
+      mkBox('shortfall', 'Còn thiếu', totalTargetVnd > 0 ? formatMillionVi(overallShortfallVnd) : '—', overallShortfallVnd > 0 ? 'is-amber' : '', shortfallSub)
     );
     sec.appendChild(desk5);
 
-    // Mobile compact KPI summary card (M11: KPI + LN dự kiến + LN thực tế, 0 horizontal scroll)
+    // Mobile ONE Compact KPI Summary Card (Rev2 TaiChinh-Mobile-KPI-BaMuc.png)
     const mobSum = el(doc, 'section', 'ops-comm-kpi-mobile-summary');
     mobSum.setAttribute('data-kpi-summary-mobile', 'true');
-    const mobTop = el(doc, 'div', 'ops-comm-kpi-mob-metrics');
-    const mkMobCol = (lbl, val) => {
-      const c = el(doc, 'div', 'ops-comm-kpi-mob-metric');
-      c.append(el(doc, 'div', 'ops-comm-kpi-mob-metric-lbl', lbl), el(doc, 'div', 'ops-comm-kpi-mob-metric-val', val));
+    const mobTop = el(doc, 'div', 'ops-comm-kpi-mob-top3');
+    const mkMobCol = (lbl, val, sub) => {
+      const c = el(doc, 'div', 'ops-comm-kpi-mob-col3');
+      c.append(
+        el(doc, 'div', 'ops-comm-kpi-mob-col3-lbl', lbl),
+        el(doc, 'div', 'ops-comm-kpi-mob-col3-val', val),
+        el(doc, 'div', 'ops-comm-kpi-mob-col3-sub', sub)
+      );
       return c;
     };
     mobTop.append(
-      mkMobCol('Chỉ tiêu KPI', totalTargetVnd > 0 ? formatMillionVi(totalTargetVnd) : 'Chưa giao KPI'),
-      mkMobCol('LN dự kiến', formatMillionVi(totalExpectedVnd)),
-      mkMobCol('LN thực tế', formatMillionVi(totalActualVnd))
+      mkMobCol('Chỉ tiêu KPI', totalTargetVnd > 0 ? formatMillionVi(totalTargetVnd) : 'Chưa giao', totalTargetVnd > 0 ? `${assignedRows.length} chỉ tiêu` : 'Chưa giao'),
+      mkMobCol('LN dự kiến', formatMillionVi(totalExpectedVnd), totalMissingNetCnt > 0 ? `${totalMissingNetCnt} đơn Chờ NET` : 'Đơn kỳ đặt'),
+      mkMobCol('LN thực tế', formatMillionVi(totalActualVnd), 'Đủ PT + NET')
     );
     const mTrack = el(doc, 'div', 'ops-comm-progress-track');
     const mFill = el(doc, 'div', `ops-comm-progress-fill ${kpiBarToneClass(overallPct)}`);
@@ -3940,42 +4092,48 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     const mLine = el(doc, 'div', 'ops-comm-mobile-card-top');
     mLine.append(
       el(doc, 'strong', '', overallPct !== null ? `${formatPctVi(overallPct)} hoàn thành` : 'Chưa giao KPI'),
-      el(doc, 'span', 'ops-comm-kpi-val is-amber', totalTargetVnd > 0 ? `Còn ${formatMillionVi(overallShortfallVnd)}` : 'Chưa có mẫu số KPI')
+      el(doc, 'span', 'ops-comm-kpi-val is-amber', totalTargetVnd > 0 ? `Còn thiếu ${formatMillionVi(overallShortfallVnd)}` : 'Chưa có mẫu số KPI')
     );
-    mLine.lastChild.style.fontSize = '12.5px';
+    mLine.lastChild.style.fontSize = '13px';
     const mCounts = el(
       doc,
       'div',
       'ops-comm-kpi-mob-counts',
-      `${achievedCnt} đạt \u00b7 ${belowCnt + nearCnt} dưới 95%${unassignedCnt > 0 ? ` \u00b7 ${unassignedCnt} chưa giao KPI` : ''}${totalWaitingSvcCnt > 0 ? ` \u00b7 ${totalWaitingSvcCnt} đã thu đủ / chờ dịch vụ` : ''}`
+      `${filtered.length} NV \u00b7 ${achievedCnt} đạt \u00b7 ${belowCnt} dưới 95% \u00b7 ${unassignedCnt} chưa giao KPI \u00b7 ${nearCnt} sát KPI`
     );
     mobSum.append(mobTop, mTrack, mLine, mCounts);
     sec.appendChild(mobSum);
 
-    // Server pagination bar (10 / 50 / Tất cả)
-    const srvPag = kpiResponse?.pagination && !q && filters.kpiStatusFilter === 'ALL' ? kpiResponse.pagination : null;
-    const paged = srvPag
-      ? { items: filtered, pagination: srvPag }
-      : paginateRowsClientFallback(filtered, kpiPage, kpiPageSize);
-
-    sec.appendChild(renderServerPaginationBar({
-      totalItems: paged.pagination.totalItems,
-      page: paged.pagination.page,
-      pageSize: kpiPageSize,
-      totalPages: paged.pagination.totalPages,
-      unitLabel: 'nhân viên',
-      extraSummary: `${achievedCnt} NV đạt · ${nearCnt} NV sát KPI · ${belowCnt} NV dưới 95%${unassignedCnt > 0 ? ` · ${unassignedCnt} Chưa giao KPI` : ''}`,
-      hidePageSizeSelect: true,
-      onPageSizeChange: (nextSize) => {
-        kpiPageSize = nextSize;
-        kpiPage = 1;
-        loadBoard();
-      },
-      onPageChange: (nextPage) => {
-        kpiPage = nextPage;
-        loadBoard();
+    // Mobile compact page indicator right-aligned above list (Trang 1/N ›)
+    if (kpiTotalPages > 1) {
+      const mPageRow = el(doc, 'div', 'ops-comm-kpi-mob-page-row');
+      if (kpiCurPage > 1) {
+        const mPrev = el(doc, 'button', 'ops-comm-link-cta', '\u2039 Trang trước');
+        mPrev.type = 'button';
+        mPrev.addEventListener('click', () => {
+          kpiPage = Math.max(1, kpiCurPage - 1);
+          loadBoard();
+        });
+        mPageRow.appendChild(mPrev);
       }
-    }));
+      const mNext = el(
+        doc,
+        'button',
+        'ops-comm-link-cta',
+        `Trang ${kpiCurPage}/${kpiTotalPages}${kpiCurPage < kpiTotalPages ? ' \u203a' : ''}`
+      );
+      mNext.type = 'button';
+      mNext.style.color = '#1E293B';
+      mNext.disabled = kpiCurPage >= kpiTotalPages;
+      mNext.addEventListener('click', () => {
+        if (kpiCurPage < kpiTotalPages) {
+          kpiPage = Math.min(kpiTotalPages, kpiCurPage + 1);
+          loadBoard();
+        }
+      });
+      mPageRow.appendChild(mNext);
+      sec.appendChild(mPageRow);
+    }
 
     // Desktop 1-row/NV KPI Table (M03-02 + M11: LN dự kiến & LN thực tế alongside KPI)
     const tableCard = el(doc, 'div', 'ops-comm-table-card');
@@ -3992,7 +4150,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       { label: '% đạt', num: true, col: 'kpiPct' },
       { label: 'Tiến độ', num: false, col: 'progress' },
       { label: 'Chênh lệch', num: true, col: 'diff' },
-      { label: '', num: false, col: 'action' }
+      { label: 'Chi tiết', num: true, col: 'action' }
     ].forEach((c) => {
       const th = el(doc, 'th', c.num ? 'ops-comm-num' : '', c.label);
       th.setAttribute('data-kpi-col', c.col);
@@ -4083,59 +4241,58 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     tableCard.appendChild(tableScroll);
     sec.appendChild(tableCard);
 
-    // Mobile compact KPI cards (M11: KPI + LN dự kiến + LN thực tế + % đạt, 0 horizontal scroll)
-    const mobList = el(doc, 'div', 'ops-comm-mobile-list');
-    mobList.setAttribute('data-kpi-mobile-cards', 'true');
-    for (const r of paged.items) {
-      const card = el(doc, 'article', 'ops-comm-kpi-mob-card');
-      card.setAttribute('data-kpi-mobile-staff', r.staffId);
-      card.addEventListener('click', () => {
-        selectedKpiDetailStaffId = r.staffId;
-        kpiDetailSubTab = 'current_orders';
-        render();
-      });
-      const topRow = el(doc, 'div', 'ops-comm-kpi-mob-card-top');
-      const left = el(doc, 'div', '');
-      left.append(
-        el(doc, 'span', 'ops-comm-staff-name', r.staffName),
-        el(doc, 'span', 'ops-comm-staff-branch', r.branchLabel || r.branchCode || '—')
-      );
-      const pctCol = el(doc, 'span', 'ops-comm-kpi-mob-pct');
-      const pctTxt = el(doc, 'span', '', r.kpiTargetVnd === null ? 'Chưa giao KPI' : formatPctVi(r.kpiPct));
-      pctTxt.style.color = r.kpiTargetVnd === null ? '#475569' : (r.kpiPct !== null && r.kpiPct >= 100 ? '#16794B' : (r.kpiPct !== null && r.kpiPct >= 95 ? '#B45309' : '#113B2B'));
-      pctCol.append(pctTxt, el(doc, 'span', 'ops-comm-kpi-mob-chev', '\u203A'));
-      topRow.append(left, pctCol);
+    // Mobile compact KPI table card (Rev2 TaiChinh-Mobile-KPI-BaMuc.png: Nhân viên | KPI | LN DK | LN TT | % đạt)
+    const mobTblCard = el(doc, 'div', 'ops-comm-kpi-mob-table-card');
+    mobTblCard.setAttribute('data-kpi-mobile-cards', 'true');
+    const mobTblHead = el(doc, 'div', 'ops-comm-kpi-mob-tbl-head');
+    ['Nhân viên', 'KPI', 'LN DK', 'LN TT', '% đạt'].forEach((h) => mobTblHead.appendChild(el(doc, 'span', '', h)));
+    mobTblCard.appendChild(mobTblHead);
 
-      const metricsRow = el(doc, 'div', 'ops-comm-kpi-mob-metrics');
-      const mkMetric = (colKey, lbl, val) => {
-        const m = el(doc, 'div', 'ops-comm-kpi-mob-metric');
-        m.setAttribute('data-kpi-mobile-col', colKey);
-        m.append(el(doc, 'span', 'ops-comm-kpi-mob-metric-lbl', lbl), el(doc, 'span', 'ops-comm-kpi-mob-metric-val', val));
-        return m;
-      };
-      metricsRow.append(
-        mkMetric('kpi', 'KPI', r.kpiTargetVnd !== null ? formatMillionVi(r.kpiTargetVnd) : 'Chưa giao'),
-        mkMetric('expectedProfit', 'LN dự kiến', formatMillionVi(r.expectedProfitVnd ?? r.projectedProfitVnd ?? r.eligibleProfitVnd)),
-        mkMetric('actualProfit', 'LN thực tế', formatMillionVi(r.actualProfitVnd ?? r.eligibleProfitVnd))
-      );
-      card.append(topRow, metricsRow);
+    if (!paged.items.length) {
+      mobTblCard.appendChild(el(doc, 'div', 'ops-fin-empty', 'Chưa có dữ liệu KPI nhân viên trong kỳ này.'));
+    } else {
+      for (const r of paged.items) {
+        const row = el(doc, 'article', 'ops-comm-kpi-mob-tbl-row');
+        row.setAttribute('data-kpi-mobile-staff', r.staffId);
+        row.addEventListener('click', () => {
+          selectedKpiDetailStaffId = r.staffId;
+          kpiDetailSubTab = 'current_orders';
+          render();
+        });
+        const remVal = r.kpiTargetVnd !== null ? Math.max(0, Number(r.kpiTargetVnd) - Number(r.eligibleProfitVnd || 0)) : null;
+        const left = el(doc, 'div', '');
+        left.style.minWidth = '0';
+        const subParts = [r.branchLabel || r.branchCode || '—'];
+        if (remVal !== null && remVal > 0) subParts.push(`Còn ${formatMillionVi(remVal)}`);
+        else if (r.kpiTargetVnd === null) subParts.push('Chưa giao');
+        left.append(
+          el(doc, 'span', 'ops-comm-staff-name', r.staffName),
+          el(doc, 'span', 'ops-comm-staff-branch', subParts.join(' · '))
+        );
 
-      if (r.missingNetCount > 0 || r.paidWaitingServiceCount > 0 || r.priorPeriodRetroProfitVnd > 0) {
-        const badges = el(doc, 'div', 'ops-comm-kpi-mob-badges');
-        if (r.missingNetCount > 0) {
-          badges.appendChild(el(doc, 'span', 'ops-comm-kpi-inline-badge is-missing-net', `Chờ NET (${r.missingNetCount})`));
-        }
-        if (r.paidWaitingServiceCount > 0) {
-          badges.appendChild(el(doc, 'span', 'ops-comm-kpi-inline-badge is-waiting-service', `Đã thu đủ / chờ dịch vụ (${r.paidWaitingServiceCount})`));
-        }
-        if (r.priorPeriodRetroProfitVnd > 0) {
-          badges.appendChild(el(doc, 'span', 'ops-comm-kpi-inline-badge is-retro', `Truy lĩnh: +${formatMillionVi(r.priorPeriodRetroProfitVnd)}`));
-        }
-        card.appendChild(badges);
+        const colKpi = el(doc, 'span', 'ops-comm-kpi-mob-num', r.kpiTargetVnd !== null ? formatMillionPlain(r.kpiTargetVnd) : '—');
+        colKpi.setAttribute('data-kpi-mobile-col', 'kpi');
+        const colExp = el(doc, 'span', 'ops-comm-kpi-mob-num', formatMillionPlain(r.expectedProfitVnd ?? r.projectedProfitVnd ?? r.eligibleProfitVnd));
+        colExp.setAttribute('data-kpi-mobile-col', 'expectedProfit');
+        const colAct = el(doc, 'span', 'ops-comm-kpi-mob-num', formatMillionPlain(r.actualProfitVnd ?? r.eligibleProfitVnd));
+        colAct.setAttribute('data-kpi-mobile-col', 'actualProfit');
+
+        const pctCell = el(doc, 'div', 'ops-comm-kpi-mob-tbl-pct-cell');
+        const pctLine = el(doc, 'span', 'ops-comm-kpi-mob-pct');
+        const pctTxt = el(doc, 'span', '', r.kpiTargetVnd === null ? '—' : formatPctVi(r.kpiPct));
+        pctTxt.style.color = r.kpiTargetVnd === null ? '#475569' : (r.kpiPct !== null && r.kpiPct >= 100 ? '#16794B' : (r.kpiPct !== null && r.kpiPct >= 95 ? '#B45309' : '#113B2B'));
+        pctLine.append(pctTxt, el(doc, 'span', 'ops-comm-kpi-mob-chev', '\u203A'));
+        const miniBar = el(doc, 'div', 'ops-comm-kpi-mob-tbl-mini-bar');
+        const miniFill = el(doc, 'div', `ops-comm-progress-fill ${kpiBarToneClass(r.kpiPct)}`);
+        miniFill.style.width = `${Math.max(0, Math.min(100, Number(r.kpiPct) || 0))}%`;
+        miniBar.appendChild(miniFill);
+        pctCell.append(pctLine, miniBar);
+
+        row.append(left, colKpi, colExp, colAct, pctCell);
+        mobTblCard.appendChild(row);
       }
-      mobList.appendChild(card);
     }
-    sec.appendChild(mobList);
+    sec.appendChild(mobTblCard);
 
     // Independent Manager / Sales Manager KPI block (separated from Sales KPI group & denominator)
     const filteredManagers = managerKpiRows.filter((r) => {
@@ -4866,14 +5023,15 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       footerActions.appendChild(test7Btn);
     }
 
-    // Preserve Lương & bảo hiểm navigation link cleanly
-    if (typeof ctx.onOpenFinanceSection === 'function') {
-      const payrollBtn = el(doc, 'button', 'ops-comm-btn is-sm', 'Lương & bảo hiểm');
-      payrollBtn.type = 'button';
-      payrollBtn.setAttribute('data-action', 'open-payroll-insurance');
-      payrollBtn.addEventListener('click', () => ctx.onOpenFinanceSection('payroll_commissions', { subTab: 'payroll_multi_period' }));
-      footerActions.appendChild(payrollBtn);
-    }
+    // Switch directly to tab #2 (Lương & Bảo hiểm)
+    const payrollBtn = el(doc, 'button', 'ops-comm-btn is-sm', 'Lương & Bảo hiểm');
+    payrollBtn.type = 'button';
+    payrollBtn.setAttribute('data-action', 'open-payroll-insurance');
+    payrollBtn.addEventListener('click', () => {
+      activeMainTab = 'payroll';
+      render();
+    });
+    footerActions.appendChild(payrollBtn);
     sec.appendChild(footerActions);
 
     if (syncPoliciesSheetResult) {
@@ -5130,13 +5288,6 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       cfWarn.setAttribute('data-carry-forward-alert', 'true');
       cfWarn.appendChild(el(doc, 'strong', '', `Cảnh báo rà chênh lệch hoa hồng: Phát hiện ${carryForwardList.length} bút toán điều chỉnh chuyển kỳ từ kỳ kế toán đã chốt.`));
       wrap.appendChild(cfWarn);
-    }
-
-    if (!canMutate) {
-      const ro = el(doc, 'div', 'ops-fin-readonly-strip');
-      ro.setAttribute('data-readonly-finance', 'true');
-      ro.append(createCommSvgIcon(doc, 'lock'), el(doc, 'span', '', 'Chế độ Chỉ xem đối soát đơn (chỉ Kế toán được duyệt hoa hồng từng đơn hoặc khóa/mở khóa đơn)'));
-      wrap.appendChild(ro);
     }
 
     const segBar = el(doc, 'div', 'ops-fin-seg-tabs');
@@ -6561,34 +6712,17 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     }
 
     const monthlyData = getEffectiveMonthlyData();
-    const liveEnabled = isCommission2027LiveEnabled();
 
-    // Header (matching M03-01..M03-08 & v6.11.68 01-KPI-hoa-hong-desktop-gon.png — ZERO "của tôi"!)
-    const hero = el(doc, 'div', 'ops-comm-hero');
+    // Header (Rev2 TaiChinh-Desktop-KPI-BaMuc.png & TaiChinh-Mobile-KPI-BaMuc.png — NO duplicate "KPI & Hoa hồng" H1!)
+    // Exact 3 horizontal tabs in order: [KPI | Lương & Bảo hiểm | Hoa hồng]
+    const hero = el(doc, 'div', `ops-comm-hero${activeMainTab === 'kpi' ? ' is-kpi-tab' : ''}`);
     hero.setAttribute('data-comm-compact-header', 'true');
-    const hLeft = el(doc, 'div', 'ops-comm-hero-left');
-    const mainLiveSlot = el(doc, 'span', 'ops-comm-live-pill-slot');
-    mainLiveSlot.setAttribute('data-ops-live-pill-slot', '1');
-    hLeft.append(el(doc, 'h1', 'ops-comm-hero-title', 'KPI & Hoa hồng'), mainLiveSlot);
-    if (!liveEnabled) {
-      const lockBadge = el(doc, 'span', 'ops-comm-live-lock-badge', 'Live đang khóa (Pilot)');
-      lockBadge.setAttribute('data-comm-live-lock-badge', 'true');
-      hLeft.appendChild(lockBadge);
-    }
 
-    // Role-gated Main Tabs inline on Desktop (>= 1024px) & full-width row on Mobile (< 1024px):
-    // - Founder: 3 tabs [KPI | Hoa hồng | Thiết lập]
-    // - NV005 / Manager / Sales: 2 tabs [KPI | Hoa hồng] (ZERO "của tôi"!)
-    const mainTabSpecs = isFounder
-      ? [
-          { key: 'kpi', label: 'KPI' },
-          { key: 'commission', label: 'Hoa hồng' },
-          { key: 'setup', label: 'Thiết lập' }
-        ]
-      : [
-          { key: 'kpi', label: 'KPI' },
-          { key: 'commission', label: 'Hoa hồng' }
-        ];
+    const mainTabSpecs = [
+      { key: 'kpi', label: 'KPI' },
+      { key: 'payroll', label: 'Lương & Bảo hiểm' },
+      { key: 'commission', label: 'Hoa hồng' }
+    ];
 
     const mainTabsEl = el(doc, 'div', 'ops-comm-main-tabs');
     mainTabsEl.setAttribute('data-comm-main-tabs', 'true');
@@ -6602,7 +6736,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       btn.addEventListener('click', () => {
         activeMainTab = tab.key;
         selectedKpiDetailStaffId = '';
-        if (tab.key === 'setup' && !policiesLoaded) {
+        if (tab.key === 'commission' && commissionSubView === 'setup' && !policiesLoaded) {
           loadPolicies();
         } else {
           render();
@@ -6623,14 +6757,14 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     });
     hActions.appendChild(helpBtn);
 
-    if (isCompanyViewer && activeMainTab !== 'setup') {
+    if (isCompanyViewer && activeMainTab !== 'payroll' && !(activeMainTab === 'commission' && commissionSubView === 'setup')) {
       const excelBtn = el(doc, 'button', 'ops-comm-btn is-sm', 'Xuất Excel');
       excelBtn.type = 'button';
       excelBtn.setAttribute('data-action', 'export-monthly-excel');
       excelBtn.addEventListener('click', () => handleExportExcel());
       hActions.appendChild(excelBtn);
     }
-    hero.append(hLeft, mainTabsEl, hActions);
+    hero.append(mainTabsEl, hActions);
     root.appendChild(hero);
 
     if (helpGuideOpen) {
@@ -6638,28 +6772,75 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     }
 
     // Render active main tab content
-    if (activeMainTab === 'setup' && isFounder) {
-      root.appendChild(buildSetupTabSection(monthlyData));
-    } else if (activeMainTab === 'kpi') {
+    if (activeMainTab === 'kpi') {
       if (isSales) {
         const kpiRows = normalizeKpiBoardRows(kpiResponse, monthlyData);
         root.appendChild(buildPersonalKpiSection(kpiRows[0] || null, { showBackBtn: false }));
       } else {
         root.appendChild(buildCompanyOrBranchKpiSection(monthlyData));
       }
-    } else if (isSales || isManager) {
-      // activeMainTab === 'commission' for Sales / Manager (personal only)
-      root.appendChild(buildPersonalCommissionSection(monthlyData));
-      // Backward compatibility for v6828 legacy Dashboard drill-down when Manager passes explicit params.status
-      if (isManager && rawStatusParam && boardResponse && Array.isArray(boardResponse.orders) && boardResponse.orders.length > 0) {
-        root.appendChild(buildOrderLevelReconciliationSection());
+    } else if (activeMainTab === 'payroll') {
+      const payrollHost = el(doc, 'div', 'ops-form-stack');
+      payrollHost.setAttribute('data-comm-screen', 'payroll_insurance');
+      if (typeof ctx.renderPayrollPanel === 'function') {
+        ctx.renderPayrollPanel(payrollHost);
+      } else {
+        const payrollCard = el(doc, 'section', 'ops-card');
+        payrollCard.setAttribute('data-payroll-insurance-panel', 'true');
+        payrollCard.append(
+          el(doc, 'h2', 'ops-section-title', 'Bảng lương & Bảo hiểm nhân sự (Tách riêng Marketing & Hoa hồng)'),
+          el(doc, 'p', 'ops-help', 'Ghi nhận chi phí Lương & bảo hiểm theo đúng Mục 3/30 và phân tách rõ văn phòng (VPPT, VPĐN, VPHN, Trụ sở) để lên Báo cáo 2027 (7 nhóm x 5 cột).')
+        );
+        payrollHost.appendChild(payrollCard);
       }
+      root.appendChild(payrollHost);
     } else {
-      // Founder & NV005: Company Monthly Board (M03-05) + Independent Order-Level Reconciliation
-      root.appendChild(buildMonthlyBoardSection(monthlyData));
-      if (boardResponse && (Array.isArray(boardResponse.orders) || Array.isArray(boardResponse.byStaff) || Array.isArray(boardResponse.items))) {
-        root.appendChild(buildOrderLevelReconciliationSection());
+      // activeMainTab === 'commission': Move Thiết lập strictly INSIDE Hoa hồng tab (Founder-only!)
+      const commTabWrap = el(doc, 'div', 'ops-form-stack');
+      commTabWrap.setAttribute('data-comm-tab-container', 'commission');
+
+      if (isFounder) {
+        const subBar = el(doc, 'div', 'ops-comm-subview-bar');
+        subBar.setAttribute('data-comm-subview-bar', 'true');
+        const subTabs = el(doc, 'div', 'ops-comm-subview-tabs');
+        [
+          { key: 'board', label: 'Bảng hoa hồng' },
+          { key: 'setup', label: 'Thiết lập' }
+        ].forEach((sv) => {
+          const sb = el(doc, 'button', `ops-comm-subview-btn${commissionSubView === sv.key ? ' is-active' : ''}`, sv.label);
+          sb.type = 'button';
+          sb.setAttribute('data-comm-subview', sv.key);
+          if (sv.key === 'setup') sb.setAttribute('data-action', 'open-comm-setup');
+          sb.addEventListener('click', () => {
+            commissionSubView = sv.key;
+            if (sv.key === 'setup' && !policiesLoaded) {
+              loadPolicies();
+            } else {
+              render();
+            }
+          });
+          subTabs.appendChild(sb);
+        });
+        subBar.appendChild(subTabs);
+        commTabWrap.appendChild(subBar);
       }
+
+      if (isFounder && commissionSubView === 'setup') {
+        commTabWrap.appendChild(buildSetupTabSection(monthlyData));
+      } else if (isSales || isManager) {
+        // Sales / Manager (personal only)
+        commTabWrap.appendChild(buildPersonalCommissionSection(monthlyData));
+        if (isManager && rawStatusParam && boardResponse && Array.isArray(boardResponse.orders) && boardResponse.orders.length > 0) {
+          commTabWrap.appendChild(buildOrderLevelReconciliationSection());
+        }
+      } else {
+        // Founder & NV005: Company Monthly Board (M03-05) + Independent Order-Level Reconciliation
+        commTabWrap.appendChild(buildMonthlyBoardSection(monthlyData));
+        if (boardResponse && (Array.isArray(boardResponse.orders) || Array.isArray(boardResponse.byStaff) || Array.isArray(boardResponse.items))) {
+          commTabWrap.appendChild(buildOrderLevelReconciliationSection());
+        }
+      }
+      root.appendChild(commTabWrap);
     }
 
     // T27-M02 Collapsible Acceptance Block: strictly Founder/IT Technical Admin only (hidden 100% for Accountant/Sales/Manager/CEO/Read-Only Persona)
@@ -6679,7 +6860,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     await loadPaymentApprovedPayouts();
   } else if (isItPilot) {
     render();
-  } else if (activeMainTab === 'setup' && isFounder) {
+  } else if (activeMainTab === 'commission' && commissionSubView === 'setup' && isFounder) {
     await Promise.all([loadBoard(), loadPolicies()]);
   } else {
     await loadBoard();

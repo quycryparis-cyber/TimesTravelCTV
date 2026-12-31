@@ -1492,18 +1492,6 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
     const totals = getOrderTotals();
     lockPill.hidden = !totals.isLocked;
 
-    if (!canCreate) {
-      const roBanner = el(
-        doc,
-        'div',
-        'ops-alert ops-alert-blue',
-        'Chế độ Chỉ xem (chỉ Kế toán được lập/điều chỉnh phiếu).'
-      );
-      roBanner.setAttribute('data-readonly-finance', 'true');
-      roBanner.style.marginBottom = '0';
-      bodySlot.appendChild(roBanner);
-    }
-
     if (totals.isLocked) {
       const lockBanner = el(
         doc,
@@ -1583,12 +1571,12 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
       const ptcSec = el(doc, 'section', 'ops-fin-section');
       ptcSec.setAttribute('data-voucher-section', 'PTC');
       ptcSec.appendChild(el(doc, 'div', 'ops-fin-section-title', `PHIẾU THU CHỜ (PTC) \u00b7 ${ptcList.length} phiếu (chưa cộng Thực thu)`));
-      const ptcStepsHint = el(doc, 'div', 'ops-help');
-      ptcStepsHint.setAttribute('data-ptc-steps', '3-step');
-      ptcStepsHint.textContent = canCreate
-        ? 'Quy trình 3 bước: 1. Chọn/tìm mã đơn -> 2. Xem phân bổ, chênh lệch và còn phải thu -> 3. Xác nhận & lập phiếu.'
-        : 'Chế độ chỉ xem Phiếu thu chờ (chỉ Kế toán nghiệp vụ được xác nhận & lập phiếu thu).';
-      ptcSec.appendChild(ptcStepsHint);
+      if (canCreate) {
+        const ptcStepsHint = el(doc, 'div', 'ops-help');
+        ptcStepsHint.setAttribute('data-ptc-steps', '3-step');
+        ptcStepsHint.textContent = 'Quy trình 3 bước: 1. Chọn/tìm mã đơn -> 2. Xem phân bổ, chênh lệch và còn phải thu -> 3. Xác nhận & lập phiếu.';
+        ptcSec.appendChild(ptcStepsHint);
+      }
       const ptcListEl = buildVoucherCompactList(ptcList, false, { isPtc: true });
       if (ptcListEl) ptcSec.appendChild(ptcListEl);
       bodySlot.appendChild(ptcSec);
@@ -2314,13 +2302,6 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
     head.append(hLeft, hRight);
     root.appendChild(head);
 
-    if (!canCreate) {
-      const roBanner = el(doc, 'div', 'ops-alert ops-alert-blue', 'Chế độ Chỉ xem (chỉ Kế toán được lập/điều chỉnh phiếu).');
-      roBanner.setAttribute('data-readonly-finance', 'true');
-      roBanner.style.marginBottom = '0';
-      root.appendChild(roBanner);
-    }
-
     if (loadError) {
       root.appendChild(el(doc, 'div', 'ops-alert ops-alert-red', `Không thể tải chứng từ: ${loadError}`));
       return;
@@ -2717,13 +2698,6 @@ export async function renderOpsKpiTargetsView(hostEl, ctx, params = {}) {
 
     head.append(hLeft, hRight);
     root.appendChild(head);
-
-    if (isPersonaReadOnly) {
-      const roBanner = el(doc, 'div', 'ops-alert ops-alert-blue', 'Chế độ Xem thử vai (Persona) — chỉ xem chỉ tiêu KPI.');
-      roBanner.setAttribute('data-readonly-kpi', 'true');
-      roBanner.style.marginBottom = '0';
-      root.appendChild(roBanner);
-    }
 
     if (loadError) {
       root.appendChild(el(doc, 'div', 'ops-alert ops-alert-red', `Lỗi tải KPI: ${loadError}`));

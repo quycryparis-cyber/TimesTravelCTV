@@ -6487,7 +6487,6 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     card.appendChild(tabs);
 
     if (!canMutate) {
-      card.appendChild(el(doc, 'div', 'ops-alert ops-alert-blue', 'Chế độ Chỉ xem (chỉ Kế toán được nhập dữ liệu đối soát / sao kê).'));
       return card;
     }
 
@@ -8118,23 +8117,6 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
     row1.append(row1Left, row1Right);
     compactHeader.appendChild(row1);
-
-    if (!canMutate && !canApprovePaymentVoucher && !canDisburseApprovedPayment) {
-      const ro = el(doc, 'div', 'ops-fin-readonly-strip ops-vch-readonly-compact');
-      ro.setAttribute('data-readonly-finance', 'true');
-      ro.append(
-        createIconSvg(doc, 'lock'),
-        el(
-          doc,
-          'span',
-          '',
-          isPersonaReadOnly
-            ? 'Chế độ Chỉ xem — Đang xem thử vai Persona (chỉ Kế toán thực được lập/điều chỉnh phiếu)'
-            : 'Chế độ Chỉ xem (chỉ Kế toán được lập/điều chỉnh phiếu)'
-        )
-      );
-      compactHeader.appendChild(ro);
-    }
 
     // ROW 2: Thin Reconcile 2027 Metadata Line + Page Size Selector (matches 02-Thu-chi-desktop-gon.png)
     const effectiveRecRows = Math.max(reconcile2027RowCount, transactions.length);
@@ -10176,18 +10158,15 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     const totalRemainingPay = payableItems.reduce((s, x) => s + x.remainingPayable, 0);
     const totalOverduePay = payableItems.filter((x) => x.isOverdue).reduce((s, x) => s + x.remainingPayable, 0);
 
-    // 1. Compact Header (Mẫu 3 — Single-row on Desktop >= 1024px, unchanged on Mobile < 1024px)
+    const formatDebtVnd = (amount) => `${formatVndCommaNumber(amount)}đ`;
+
+    // 1. Compact Header (Rev2 — NO duplicate "Công nợ" H1; integrates into Finance Hub 1-row bar on Desktop)
     const congNoTop = el(doc, 'div', 'ops-congno-compact-header');
     congNoTop.setAttribute('data-congno-compact-header', 'true');
-    const head = el(doc, 'div', 'ops-fin-m1-head ops-congno-head-row');
-    const hLeft = el(doc, 'div', 'ops-congno-title-group');
-    hLeft.append(
-      el(doc, 'h1', 'ops-fin-m1-title', 'Công nợ'),
-      el(doc, 'p', 'ops-fin-m1-sub', 'Đơn hoàn thành vẫn hiện nếu còn phải trả NCC')
-    );
 
-    // 2. Segmented 2-Tab Bar (Mẫu 3: Phải thu khách | Phải trả NCC)
+    // 2. Segmented 2-Tab Bar (Phải thu khách | Phải trả NCC)
     const segBar = el(doc, 'div', 'ops-fin-seg-tabs is-2col ops-congno-seg-tabs');
+    segBar.setAttribute('data-debt-side-tabs', 'true');
     const dTabs = [{ key: 'RECEIVABLE', label: 'Phải thu khách' }];
     if (canSeeActualPaid) dTabs.push({ key: 'PAYABLE', label: 'Phải trả NCC' });
     for (const t of dTabs) {
@@ -10200,14 +10179,15 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       });
       segBar.appendChild(btn);
     }
-    head.append(hLeft, segBar);
-    congNoTop.appendChild(head);
+    const debtDesktopNote = el(doc, 'span', 'ops-congno-desktop-note', 'Đơn hoàn thành vẫn hiện nếu còn phải trả NCC');
 
-    if (!canMutate) {
-      const ro = el(doc, 'div', 'ops-fin-readonly-strip');
-      ro.setAttribute('data-readonly-finance', 'true');
-      ro.append(createIconSvg(doc, 'lock'), el(doc, 'span', '', 'Chế độ Chỉ xem (chỉ Kế toán được lập/điều chỉnh phiếu)'));
-      congNoTop.appendChild(ro);
+    if (ctx.debtsSideTabsSlot) {
+      ctx.debtsSideTabsSlot.innerHTML = '';
+      ctx.debtsSideTabsSlot.append(segBar, debtDesktopNote);
+    } else {
+      const head = el(doc, 'div', 'ops-fin-m1-head ops-congno-head-row');
+      head.append(segBar, debtDesktopNote);
+      congNoTop.appendChild(head);
     }
 
     if (canSee24hReminder && paymentReminders24h.length > 0) {
@@ -10221,19 +10201,19 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       congNoTop.appendChild(remBox);
     }
 
-    // 3. 2-Column KPI Summary Cards (Mẫu 3 — slim horizontal strip on Desktop >= 1024px)
+    // 3. 2-Column KPI Summary Cards (Rev2 — label on top, single-line comma-formatted VND below)
     const kpi2 = el(doc, 'div', 'ops-fin-m-kpi-2 ops-congno-kpi-strip');
     if (debtTab === 'PAYABLE') {
       const c1 = el(doc, 'div', 'ops-fin-m-kpi-card');
-      c1.append(el(doc, 'div', 'ops-fin-m-kpi-lbl', 'CÒN PHẢI TRẢ'), el(doc, 'div', 'ops-fin-m-kpi-val', formatVnd(totalRemainingPay)));
+      c1.append(el(doc, 'div', 'ops-fin-m-kpi-lbl', 'CÒN PHẢI TRẢ'), el(doc, 'div', 'ops-fin-m-kpi-val', formatDebtVnd(totalRemainingPay)));
       const c2 = el(doc, 'div', 'ops-fin-m-kpi-card');
-      c2.append(el(doc, 'div', 'ops-fin-m-kpi-lbl', 'ĐÃ QUÁ HẠN'), el(doc, 'div', 'ops-fin-m-kpi-val is-terracotta', formatVnd(totalOverduePay)));
+      c2.append(el(doc, 'div', 'ops-fin-m-kpi-lbl', 'ĐÃ QUÁ HẠN'), el(doc, 'div', 'ops-fin-m-kpi-val is-terracotta', formatDebtVnd(totalOverduePay)));
       kpi2.append(c1, c2);
     } else {
       const c1 = el(doc, 'div', 'ops-fin-m-kpi-card');
-      c1.append(el(doc, 'div', 'ops-fin-m-kpi-lbl', 'CÒN PHẢI THU'), el(doc, 'div', 'ops-fin-m-kpi-val', formatVnd(totalRemainingRecv)));
+      c1.append(el(doc, 'div', 'ops-fin-m-kpi-lbl', 'CÒN PHẢI THU'), el(doc, 'div', 'ops-fin-m-kpi-val', formatDebtVnd(totalRemainingRecv)));
       const c2 = el(doc, 'div', 'ops-fin-m-kpi-card');
-      c2.append(el(doc, 'div', 'ops-fin-m-kpi-lbl', 'CÒN PHẢI HOÀN KHÁCH'), el(doc, 'div', 'ops-fin-m-kpi-val is-terracotta', formatVnd(totalRefundRequired)));
+      c2.append(el(doc, 'div', 'ops-fin-m-kpi-lbl', 'CÒN PHẢI HOÀN KHÁCH'), el(doc, 'div', 'ops-fin-m-kpi-val is-terracotta', formatDebtVnd(totalRefundRequired)));
       kpi2.append(c1, c2);
     }
     congNoTop.appendChild(kpi2);
@@ -10395,7 +10375,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           recvPill.setAttribute('data-due-status', hasRefund ? 'refund' : item.dueStatus);
           top.append(
             recvPill,
-            el(doc, 'strong', 'ops-fin-m-amount', formatVnd(hasRefund ? item.customerRefundRequired : item.remainingReceivable))
+            el(doc, 'strong', 'ops-fin-m-amount', formatDebtVnd(hasRefund ? item.customerRefundRequired : item.remainingReceivable))
           );
 
           const fullRecvName = `${item.order.guestRepName || 'Khách lẻ'}${item.order.primaryServiceName ? ` \u00b7 ${item.order.primaryServiceName}` : ''}`;
@@ -10517,7 +10497,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           payPill.setAttribute('data-due-status', item.dueStatus);
           top.append(
             payPill,
-            el(doc, 'strong', 'ops-fin-m-amount', formatVnd(item.remainingPayable))
+            el(doc, 'strong', 'ops-fin-m-amount', formatDebtVnd(item.remainingPayable))
           );
           const fullSupplierName = String(item.order.primaryServiceName || item.order.supplierName || 'Nhà cung cấp').trim();
           const supplierNameEl = createEllipsisPartyNameEl(fullSupplierName, { roleLabel: 'Nhà cung cấp' });

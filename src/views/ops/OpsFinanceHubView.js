@@ -67,11 +67,10 @@ export const FINANCE_HUB_4_ZONES = Object.freeze([
     id: 'payroll_commissions',
     legacyKey: 'commissions',
     label: 'Lương & hoa hồng',
-    desc: 'Hoa hồng Sales/CTV, lương & bảo hiểm và phân bổ chi phí nhiều kỳ',
+    desc: 'KPI, Lương & Bảo hiểm và Hoa hồng',
     readOnly: false,
     subTabs: Object.freeze([
-      Object.freeze({ id: 'commissions', label: 'Hoa hồng Sales/CTV' }),
-      Object.freeze({ id: 'payroll_multi_period', label: 'Lương, BH & Phân bổ nhiều kỳ' })
+      Object.freeze({ id: 'commissions', label: 'KPI · Lương · Hoa hồng' })
     ])
   }),
   Object.freeze({
@@ -243,39 +242,127 @@ const RESERVE_FUND_M02_CSS = `
   .ops-rf-m-cell-lbl { font-size: 11.5px; }
   .ops-rf-m-cell-val { font-size: 12.5px; }
 }
-/* v6.11.65 Item #12 + v6.11.69 Unified Mobile Finance Shell (< 1024px) */
-.ops-fin-unified-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 12px; padding: 4px 10px; margin-bottom: 6px; }
+/* v6.11.65 Item #12 + v6.11.69 Unified Mobile Finance Shell + v6.11.79 Rev2 Finance UI */
+.ops-fin-unified-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 14px; padding: 6px 10px; margin-bottom: 10px; }
 .ops-fin-unified-right-grp { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; flex-shrink: 0; }
 .ops-fin-unified-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-.ops-fin-unified-back { display: inline-flex; align-items: center; gap: 5px; border: 1px solid #D5DFDA; background: #F8FAF9; color: #164637; border-radius: 9px; padding: 6px 10px; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.ops-fin-unified-back { display: inline-flex; align-items: center; gap: 5px; border: 1px solid #D5DFDA; background: #F8FAF9; color: #164637; border-radius: 10px; min-height: 36px; padding: 6px 12px; font-size: 13.5px; font-weight: 700; cursor: pointer; white-space: nowrap; }
 .ops-fin-unified-back:hover { background: #E9F3EE; border-color: #164637; }
 .ops-fin-unified-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.ops-fin-unified-pill { border: 1px solid #D9E2DD; background: #FFFFFF; color: #1E293B; border-radius: 10px; padding: 6px 13px; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap; transition: background 0.12s ease, border-color 0.12s ease; }
+.ops-fin-unified-pill { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; border: 1px solid #D9E2DD; background: #FFFFFF; color: #1E293B; border-radius: 10px; padding: 6px 14px; font-size: 13.5px; font-weight: 700; cursor: pointer; white-space: nowrap; transition: background 0.12s ease, border-color 0.12s ease; }
 .ops-fin-unified-pill:hover { border-color: #164637; color: #164637; }
 .ops-fin-unified-pill.is-active { background: #134636; border-color: #134636; color: #FFFFFF; }
 .ops-fin-unified-role { font-size: 12.5px; font-weight: 700; color: #52655D; white-space: nowrap; margin-left: auto; padding-left: 6px; }
-.ops-fin-inline-subtabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: -4px 0 10px; }
-.ops-fin-inline-subbtn { border: 1px solid #D5E0DA; background: #F8FAF9; color: #334E44; border-radius: 999px; padding: 4px 12px; font-size: 12.5px; font-weight: 700; cursor: pointer; }
-.ops-fin-inline-subbtn.is-active { background: #E2F1EA; border-color: #164637; color: #134636; }
+.ops-fin-live-pill-slot:empty { display: none; }
+.ops-fin-inline-subtabs { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; }
+.ops-fin-inline-subbtn { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; border: 1px solid #D9E2DD; background: #FFFFFF; color: #1E293B; border-radius: 10px; padding: 6px 16px; font-size: 13.5px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.ops-fin-inline-subbtn.is-active { background: #FDF0F3; border-color: #EFC6D1; color: #9F1239; font-weight: 800; }
+
+/* Rev2 Công nợ Single-Row Desktop Bar & Mobile 2-Row Stack */
+.ops-debts-top-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; }
+.ops-debts-primary-tabs { display: inline-flex; align-items: center; gap: 8px; margin: 0; }
+.ops-debts-vdiv { width: 1px; height: 24px; background: #D5DFDA; flex-shrink: 0; }
+.ops-debts-side-slot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: 1 1 auto; min-width: 0; }
+
+/* Rev2 Phân loại chi Subtabs Row (Danh sách chi | Phân bổ chi phí + right "+ Tạo phân bổ") */
+.ops-cf-subtabs-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; }
+.ops-cf-subtabs-row .ops-fin-inline-subtabs { margin: 0; }
+.ops-cf-create-slot:empty { display: none; }
+
+/* Rev2 Phân bổ chi phí (TaiChinh-Desktop-PhanBoChiPhi & TaiChinh-Mobile-PhanBoChiPhi) */
+.ops-ca-wrap { display: flex; flex-direction: column; gap: 10px; width: 100%; min-width: 0; box-sizing: border-box; }
+.ops-ca-filter-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ops-ca-select { min-height: 38px; padding: 6px 12px; border-radius: 10px; border: 1px solid #D6DFDC; background: #FFFFFF; color: #132A22; font-size: 13.5px; font-weight: 700; cursor: pointer; font-family: inherit; }
+.ops-ca-search { flex: 1 1 220px; min-width: 170px; min-height: 38px; padding: 6px 12px; border-radius: 10px; border: 1px solid #D6DFDC; background: #FFFFFF; color: #132A22; font-size: 13.5px; font-family: inherit; box-sizing: border-box; }
+.ops-ca-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 38px; padding: 6px 14px; border-radius: 10px; border: 1px solid #D6DFDC; background: #FFFFFF; color: #132A22; font-size: 13.5px; font-weight: 700; cursor: pointer; white-space: nowrap; font-family: inherit; }
+.ops-ca-btn:hover:not(:disabled) { border-color: #134636; color: #134636; background: #F4FAF7; }
+.ops-ca-btn.is-active { background: #FDF0F3; border-color: #9F1239; color: #9F1239; }
+.ops-ca-btn.is-primary { background: #134636; border-color: #134636; color: #FFFFFF; }
+.ops-ca-btn.is-primary:hover:not(:disabled) { background: #0E372A; color: #FFFFFF; }
+.ops-ca-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.ops-ca-summary-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.ops-ca-kpi-card { background: #FFFFFF; border: 1px solid #DCE5E0; border-radius: 14px; padding: 13px 16px; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.ops-ca-kpi-lbl { font-size: 12.5px; font-weight: 600; color: #5C6B66; }
+.ops-ca-kpi-val { font-size: 21px; font-weight: 800; color: #13221C; font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 1.2; }
+.ops-ca-kpi-val.is-terracotta { color: #9A3E1C; }
+.ops-ca-meta-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 13px; color: #5C6B66; font-weight: 700; }
+.ops-ca-desktop-card { display: none; background: #FFFFFF; border: 1px solid #DCE5E0; border-radius: 14px; overflow: hidden; }
+.ops-ca-table-scroll { width: 100%; overflow-x: auto; }
+.ops-ca-table { width: 100%; border-collapse: collapse; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.ops-ca-table thead th { background: #E3F1EA; color: #134636; font-size: 12.5px; font-weight: 800; padding: 11px 14px; text-align: left; white-space: nowrap; border-bottom: 1px solid #CFE3D8; }
+.ops-ca-table thead th.is-num, .ops-ca-table tbody td.is-num, .ops-ca-table tfoot td.is-num { text-align: right; white-space: nowrap; }
+.ops-ca-table tbody td { padding: 12px 14px; border-bottom: 1px solid #EDF2EE; vertical-align: middle; color: #13221C; }
+.ops-ca-table tbody tr:hover td { background: #F8FBFA; }
+.ops-ca-table tfoot td { padding: 12px 14px; background: #FAFBF9; border-top: 1px solid #DCE5E0; font-weight: 800; color: #13221C; }
+.ops-ca-title-main { font-weight: 800; color: #13221C; display: block; line-height: 1.3; }
+.ops-ca-title-sub { font-size: 12px; color: #697A74; display: block; margin-top: 2px; }
+.ops-ca-val-bold { font-weight: 800; color: #13221C; }
+.ops-ca-val-terracotta { font-weight: 800; color: #9A3E1C; }
+.ops-ca-status-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+.ops-ca-status-lbl { font-weight: 700; color: #13221C; font-size: 13px; white-space: nowrap; }
+.ops-ca-status-lbl.is-done { color: #134636; }
+.ops-ca-status-lbl.is-warn { color: #9A3E1C; }
+.ops-ca-detail-link { border: 0; background: transparent; padding: 0; color: #9F1239; font-size: 13px; font-weight: 800; cursor: pointer; white-space: nowrap; font-family: inherit; }
+.ops-ca-detail-link:hover { text-decoration: underline; }
+.ops-ca-mobile-list { display: flex; flex-direction: column; gap: 10px; }
+.ops-ca-mob-card { background: #FFFFFF; border: 1px solid #DCE5E0; border-radius: 14px; padding: 14px 15px; display: flex; flex-direction: column; gap: 10px; }
+.ops-ca-mob-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.ops-ca-mob-title { font-size: 16px; font-weight: 800; color: #134636; line-height: 1.25; }
+.ops-ca-mob-meta { font-size: 12.5px; color: #697A74; line-height: 1.4; }
+.ops-ca-mob-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; padding-top: 10px; border-top: 1px solid #EDF2EE; }
+.ops-ca-mob-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ops-ca-mob-cell-lbl { font-size: 12px; color: #5C6B66; font-weight: 600; }
+.ops-ca-mob-cell-val { font-size: 15px; font-weight: 800; color: #13221C; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ops-ca-mob-cell-val.is-terracotta { color: #9A3E1C; }
+.ops-ca-mob-foot { display: flex; align-items: center; justify-content: flex-end; }
+.ops-ca-mob-only { display: inline-flex; }
+.ops-ca-desk-only { display: none; }
+.ops-ca-mob-summary-2x2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); background: #FFFFFF; border: 1px solid #DCE5E0; border-radius: 14px; overflow: hidden; }
+.ops-ca-mob-summary-2x2 .ops-ca-kpi-card { border: 0; border-radius: 0; padding: 12px 14px; border-bottom: 1px solid #EDF2EE; border-right: 1px solid #EDF2EE; }
+.ops-ca-mob-summary-2x2 .ops-ca-kpi-card:nth-child(2n) { border-right: 0; }
+.ops-ca-mob-summary-2x2 .ops-ca-kpi-card:nth-child(3), .ops-ca-mob-summary-2x2 .ops-ca-kpi-card:nth-child(4) { border-bottom: 0; }
+.ops-ca-mob-summary-2x2 .ops-ca-kpi-val { font-size: 18px; }
+@media (min-width: 1024px) {
+  .ops-ca-desktop-card { display: block; }
+  .ops-ca-mobile-list { display: none; }
+  .ops-ca-mob-only { display: none; }
+  .ops-ca-desk-only { display: inline-flex; }
+  .ops-ca-mob-summary-2x2 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; background: transparent; border: 0; overflow: visible; }
+  .ops-ca-mob-summary-2x2 .ops-ca-kpi-card { border: 1px solid #DCE5E0; border-radius: 14px; padding: 13px 16px; }
+  .ops-ca-mob-summary-2x2 .ops-ca-kpi-val { font-size: 21px; }
+}
 
 /* Unified Mobile Finance Shell (04-Menu-tai-chinh-mobile.png) — strictly < 1024px */
 .ops-fin-mobile-shell-row { display: none; }
 .ops-fin-mobile-hub-bar { display: none; }
 @media (max-width: 1023.98px) {
   .ops-fin-unified-bar { background: transparent; border: 0; border-radius: 0; padding: 0; margin-bottom: 8px; }
-  .ops-fin-unified-left, .ops-fin-unified-role { display: none; }
+  .ops-fin-unified-left, .ops-fin-unified-right-grp, .ops-fin-unified-role { display: none; }
   .ops-fin-mobile-shell-row { display: flex; align-items: center; gap: 8px; width: 100%; }
   .ops-fin-mobile-hub-bar { display: flex; align-items: center; gap: 8px; width: 100%; margin-bottom: 6px; }
   .ops-fin-mobile-back-pill { display: inline-flex; align-items: center; gap: 4px; border: 1px solid #D5E0DA; background: #FFFFFF; color: #113B2B; border-radius: 12px; padding: 9px 12px; font-size: 13.5px; font-weight: 800; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
   .ops-fin-mobile-back-pill:active { background: #EEF6F2; }
-  .ops-fin-mobile-menu-trigger { flex: 1; min-width: 0; display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid #C5DDD0; background: #E3F1EA; color: #113B2B; border-radius: 12px; padding: 8px 12px; font-size: 14px; font-weight: 800; cursor: pointer; text-align: left; }
+  .ops-fin-mobile-menu-trigger { flex: 1; min-width: 0; display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid #C5DDD0; background: #E3F1EA; color: #113B2B; border-radius: 12px; padding: 9px 12px; font-size: 14.5px; font-weight: 800; cursor: pointer; text-align: left; }
   .ops-fin-mobile-menu-trigger-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .ops-fin-mobile-menu-trigger-right { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
   .ops-fin-mobile-env-pill { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 800; letter-spacing: 0.03em; background: #CDE5D8; color: #113B2B; }
   .ops-fin-mobile-env-pill.is-pilot { background: #FEF3C7; color: #92400E; }
-  .ops-fin-inline-subtabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 12px; padding: 3px; margin: 0 0 8px; }
-  .ops-fin-inline-subbtn { border: 0; border-radius: 9px; background: transparent; color: #1E293B; padding: 8px 8px; font-size: 13px; font-weight: 700; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ops-fin-inline-subtabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 12px; padding: 3px; margin: 0 0 8px; width: 100%; }
+  .ops-fin-inline-subbtn { border: 0; border-radius: 9px; background: transparent; color: #1E293B; min-height: 36px; padding: 8px 8px; font-size: 13px; font-weight: 700; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ops-fin-inline-subbtn.is-active { background: #FDECEF; border-color: transparent; color: #9F1239; font-weight: 800; }
+  .ops-debts-top-row { flex-direction: column; align-items: stretch; gap: 8px; }
+  .ops-debts-primary-tabs { width: 100%; }
+  .ops-debts-vdiv { display: none; }
+  .ops-debts-side-slot { width: 100%; flex-direction: column; align-items: stretch; gap: 0; }
+  .ops-cf-subtabs-row { flex-direction: column; align-items: stretch; gap: 0; margin-bottom: 8px; }
+  .ops-cf-create-slot { display: none; }
+  .ops-ca-filter-bar { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+  .ops-ca-filter-bar .ops-ca-select-month { grid-column: span 2; width: 100%; min-width: 0; padding: 6px 8px; font-size: 13px; }
+  .ops-ca-filter-bar .ops-ca-select-office { grid-column: span 2; width: 100%; min-width: 0; padding: 6px 8px; font-size: 13px; }
+  .ops-ca-filter-bar .ops-ca-mob-create-btn { grid-column: span 2; width: 100%; min-width: 0; padding: 6px 6px; font-size: 13px; }
+  .ops-ca-filter-bar .ops-ca-select-status { display: none; }
+  .ops-ca-filter-bar .ops-ca-search { grid-column: span 4; width: 100%; min-width: 0; }
+  .ops-ca-filter-bar .ops-ca-filter-btn { grid-column: span 2; width: 100%; }
 }
 .ops-fin-mobile-sheet-backdrop { position: fixed; inset: 0; z-index: 9996; background: rgba(15, 23, 42, 0.48); display: flex; align-items: flex-end; justify-content: center; padding: 0; }
 .ops-fin-mobile-sheet { width: 100%; max-width: 520px; max-height: 84vh; overflow-y: auto; background: #FFFFFF; border-radius: 22px 22px 0 0; padding: 10px 16px calc(22px + env(safe-area-inset-bottom, 0px)); box-shadow: 0 -10px 30px rgba(15, 23, 42, 0.2); display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; }
@@ -1896,8 +1983,9 @@ export function resolveZoneAndSubTab(rawSection, rawSubTab, actor = {}, rawParam
     return allowDisbursement ? { zone: 'disbursement', subTab: sub || 'pending_approval' } : { zone: 'hub', subTab: '' };
   }
 
-  if (sec === 'cashflow_classify' || sec === 'phan_loai_chi' || sec === 'classify') {
-    return allowClassify ? { zone: 'cashflow_classify', subTab: sub || 'unclassified' } : { zone: 'hub', subTab: '' };
+  if (sec === 'cashflow_classify' || sec === 'phan_loai_chi' || sec === 'classify' || sec === 'cost_allocation' || sec === 'phan_bo_chi_phi') {
+    const wantsAlloc = sec === 'cost_allocation' || sec === 'phan_bo_chi_phi' || sub === 'cost_allocation' || sub === 'phan_bo_chi_phi';
+    return allowClassify ? { zone: 'cashflow_classify', subTab: wantsAlloc ? 'cost_allocation' : (sub || 'unclassified') } : { zone: 'hub', subTab: '' };
   }
 
   if (sec === 'payment' || sec === 'payments' || sec === 'payment_hub' || sec === 'thanhtoan') {
@@ -1945,6 +2033,186 @@ export function resolveZoneAndSubTab(rawSection, rawSubTab, actor = {}, rawParam
     return { zone: 'reports', subTab: wantsReserve ? 'reserve_funds' : 'unified_summary' };
   }
   return { zone: 'hub', subTab: '' };
+}
+
+/**
+ * Pure deterministic multi-period cost allocation schedule builder matching backend
+ * functions/api/ops-vouchers.js:buildAllocationSchedule (ZERO fake Live data!).
+ */
+export function buildCostAllocationScheduleUi(totalAmount, periods, startYm) {
+  const n = Math.max(1, Math.min(60, Math.floor(Number(periods) || 1)));
+  const total = Math.max(0, Math.round(Number(totalAmount) || 0));
+  if (n <= 1 || !/^\d{4}-\d{2}$/.test(String(startYm || '').trim())) return [];
+  const base = Math.floor(total / n);
+  const schedule = [];
+  let allocated = 0;
+  for (let i = 0; i < n; i += 1) {
+    const amt = i === n - 1 ? (total - allocated) : base;
+    allocated += amt;
+    schedule.push({
+      periodIndex: i + 1,
+      ym: addMonthsToYm(startYm, i),
+      amount: amt
+    });
+  }
+  return schedule;
+}
+
+function formatCostAllocOfficeLabel(code) {
+  const c = String(code || '').trim().toUpperCase();
+  if (c === 'VPHN') return 'Hà Nội';
+  if (c === 'VPDN' || c === 'VPĐN') return 'Đà Nẵng';
+  if (c === 'VPPT') return 'Phú Thọ';
+  if (c === 'VPHCM') return 'Hồ Chí Minh';
+  if (c === 'HQ' || c === 'ALL' || !c) return 'Toàn công ty';
+  return c;
+}
+
+function formatCostAllocPeriodRange(startYm, endYm) {
+  const sm = /^(\d{4})-(\d{2})$/.exec(String(startYm || ''));
+  const em = /^(\d{4})-(\d{2})$/.exec(String(endYm || ''));
+  if (!sm && !em) return '—';
+  if (sm && em && sm[1] === em[1]) {
+    return `T${sm[2]}\u2013T${em[2]}/${sm[1]}`;
+  }
+  if (sm && em) return `T${sm[2]}/${sm[1]}\u2013T${em[2]}/${em[1]}`;
+  return startYm || endYm;
+}
+
+function formatCostAllocDateVi(raw) {
+  const s = String(raw || '').trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (!m) return s || '—';
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+/**
+ * Pure normalizer reading ONLY real ops_vouchers_cash multi-period allocation records
+ * (`allocationPeriods > 1` or `allocationSchedule.length > 1`) — ZERO fake Live data!
+ */
+export function normalizeCostAllocationRecords(vouchers = [], selectedYm = '') {
+  const ym = /^\d{4}-\d{2}$/.test(String(selectedYm || '').trim())
+    ? String(selectedYm).trim()
+    : getVnIsoDate().slice(0, 7);
+  const list = Array.isArray(vouchers) ? vouchers : [];
+  const records = [];
+
+  for (const v of list) {
+    if (!v || typeof v !== 'object') continue;
+    const st = String(v.status || '').trim().toLowerCase();
+    if (st === 'voided' || st === 'cancelled' || st === 'deleted') continue;
+
+    const rawSchedule = Array.isArray(v.allocationSchedule) ? v.allocationSchedule : [];
+    const rawPeriods = Math.floor(Number(v.allocationPeriods) || 0);
+    const periods = rawSchedule.length > 1 ? rawSchedule.length : rawPeriods;
+    if (periods <= 1) continue;
+
+    const totalApprovedVnd = Math.max(0, Math.round(Number(v.amount ?? v.approvedAmount ?? v.totalAmount ?? 0) || 0));
+    const fallbackStart = String(
+      v.allocationStartMonth
+      || v.benefitMonth
+      || (v.voucherDate ? String(v.voucherDate).slice(0, 7) : '')
+      || (v.statementDate ? String(v.statementDate).slice(0, 7) : '')
+      || ym
+    ).slice(0, 7);
+
+    const schedule = rawSchedule.length > 1
+      ? rawSchedule.map((step, idx) => ({
+          periodIndex: Number(step?.periodIndex) || (idx + 1),
+          ym: String(step?.ym || addMonthsToYm(fallbackStart, idx)).slice(0, 7),
+          amount: Math.max(0, Math.round(Number(step?.amount ?? step?.amountVnd) || 0)),
+          locked: Boolean(step?.locked === true || step?.isLocked === true)
+        }))
+      : buildCostAllocationScheduleUi(totalApprovedVnd, periods, fallbackStart).map((step) => ({
+          ...step,
+          locked: false
+        }));
+
+    if (!schedule.length) continue;
+
+    const startYm = schedule[0].ym;
+    const endYm = schedule[schedule.length - 1].ym;
+
+    let actualPaidVnd = 0;
+    if (v.verifiedPaidVnd !== undefined && v.verifiedPaidVnd !== null) {
+      actualPaidVnd = Math.max(0, Math.round(Number(v.verifiedPaidVnd) || 0));
+    } else if (v.actualPaidVnd !== undefined && v.actualPaidVnd !== null) {
+      actualPaidVnd = Math.max(0, Math.round(Number(v.actualPaidVnd) || 0));
+    } else if (v.paidAmount !== undefined && v.paidAmount !== null) {
+      actualPaidVnd = Math.max(0, Math.round(Number(v.paidAmount) || 0));
+    } else if (
+      Boolean(String(v.statementDate || '').trim())
+      || String(v.reconcileStatus || '').toLowerCase() === 'matched'
+      || String(v.paymentStatus || '').toLowerCase() === 'paid'
+      || st === 'paid'
+    ) {
+      actualPaidVnd = totalApprovedVnd;
+    }
+
+    let expenseThisMonthVnd = 0;
+    let allocatedCumulativeVnd = 0;
+    const enrichedSchedule = schedule.map((step) => {
+      let stepStatus = 'FUTURE';
+      if (step.ym < ym) {
+        stepStatus = 'ALLOCATED';
+        allocatedCumulativeVnd += step.amount;
+      } else if (step.ym === ym) {
+        stepStatus = 'CURRENT';
+        expenseThisMonthVnd += step.amount;
+        allocatedCumulativeVnd += step.amount;
+      }
+      return { ...step, status: stepStatus };
+    });
+
+    const remainingAllocVnd = Math.max(0, totalApprovedVnd - allocatedCumulativeVnd);
+    let statusKey = 'ALLOCATING';
+    let statusLabel = 'Đang phân bổ';
+    if (ym < startYm) {
+      statusKey = 'NOT_STARTED';
+      statusLabel = 'Chưa bắt đầu';
+    } else if (remainingAllocVnd <= 0 || ym >= endYm) {
+      statusKey = 'COMPLETED';
+      statusLabel = 'Đã phân bổ xong';
+    }
+
+    const isLocked = Boolean(v.isLocked === true || v.periodLocked === true || v.locked === true);
+    const reconciliationDiffVnd = totalApprovedVnd - actualPaidVnd;
+    const hasReconciliationMismatch = reconciliationDiffVnd !== 0;
+
+    const rawOffice = String(v.branchOffice || v.officeCode || v.office || 'HQ').trim().toUpperCase();
+    const officeCode = rawOffice === 'VPĐN' ? 'VPDN' : (rawOffice || 'HQ');
+
+    records.push({
+      id: String(v.id || v.voucherId || v.voucherNo || `alloc_${records.length + 1}`),
+      voucherNo: String(v.voucherNo || v.code || '—').trim(),
+      title: String(v.reason || v.description || v.note || v.categoryLabel || 'Khoản chi phân bổ').trim(),
+      note: String(v.note || '').trim(),
+      partyName: String(v.partyName || v.supplierName || '').trim(),
+      officeCode,
+      officeLabel: formatCostAllocOfficeLabel(officeCode),
+      voucherDate: String(v.voucherDate || v.statementDate || v.createdAt || '').slice(0, 10),
+      statementDate: String(v.statementDate || '').slice(0, 10),
+      txId: String(v.bankTxId || v.txId || (Array.isArray(v.linkedTxIds) ? v.linkedTxIds[0] : '') || '').trim(),
+      fundAccountGroup: String(v.accountGroup || v.fundAccountGroup || 'COMPANY_BANK').trim(),
+      periods: schedule.length,
+      startYm,
+      endYm,
+      periodRangeLabel: formatCostAllocPeriodRange(startYm, endYm),
+      schedule: enrichedSchedule,
+      totalApprovedVnd,
+      actualPaidVnd,
+      expenseThisMonthVnd,
+      allocatedCumulativeVnd,
+      remainingAllocVnd,
+      statusKey,
+      statusLabel,
+      isLocked,
+      hasReconciliationMismatch,
+      reconciliationDiffVnd
+    });
+  }
+
+  return records;
 }
 
 /**
@@ -3297,154 +3565,223 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   }
 
   // --------------------------------------------------------------------------
-  // Zone 3 Sub-tab: Web Payroll/Insurance & Multi-period Cost Allocation (#23)
+  // Zone 3 Tab #2: Lương & Bảo hiểm (approved panel WITHOUT Phân bổ chi phí)
   // --------------------------------------------------------------------------
-  function renderPayrollMultiPeriodPanel(subHost) {
+  function renderPayrollOnlyPanel(subHost) {
     subHost.innerHTML = '';
     const wrap = el(doc, 'div', 'ops-form-stack');
-    wrap.setAttribute('data-payroll-multi-period-panel', 'true');
+    wrap.setAttribute('data-payroll-insurance-panel', 'true');
 
-    // Card 1: Web Payroll & Insurance overview
     const payrollCard = el(doc, 'section', 'ops-card');
     payrollCard.append(
       el(doc, 'h2', 'ops-section-title', 'Bảng lương & Bảo hiểm nhân sự (Tách riêng Marketing & Hoa hồng)'),
       el(doc, 'p', 'ops-help', 'Ghi nhận chi phí Lương & bảo hiểm theo đúng Mục 3/30 và phân tách rõ văn phòng (VPPT, VPĐN, VPHN, Trụ sở) để lên Báo cáo 2027 (7 nhóm x 5 cột).')
     );
     wrap.appendChild(payrollCard);
+    subHost.appendChild(wrap);
+  }
 
-    // Card 2: Multi-period Cost Allocation helper panel (#23: SMS 12 kỳ / Internet / Thuê VP)
-    const allocCard = el(doc, 'section', 'ops-card');
-    allocCard.setAttribute('data-multi-period-cost-panel', 'true');
-    allocCard.append(
-      el(doc, 'h2', 'ops-section-title', 'Phân bổ chi phí trả trước nhiều kỳ (#23 — SMS 12 kỳ / Internet / Thuê VP)'),
-      el(doc, 'p', 'ops-help', 'Nhập 1 lần tổng số tiền thanh toán, chọn Số kỳ phân bổ và Tháng bắt đầu — hệ thống tự chia lịch chi phí theo từng tháng hưởng (không làm méo lợi nhuận 1 tháng).')
-    );
-
-    const presetRow = el(doc, 'div', 'ops-fin-pill-row');
-    presetRow.style.margin = '10px 0';
-
-    const form = el(doc, 'form', 'ops-form-stack');
-    const g1 = el(doc, 'div', 'ops-grid-3');
-
-    const fAmt = el(doc, 'label', 'ops-field');
-    fAmt.appendChild(el(doc, 'span', 'ops-label', 'Tổng tiền thanh toán (VND) *'));
-    const amtInp = doc.createElement('input');
-    amtInp.type = 'number';
-    amtInp.min = '0';
-    amtInp.className = 'ops-input';
-    amtInp.value = '12000000';
-    amtInp.setAttribute('data-field', 'multi-period-total');
-    fAmt.appendChild(amtInp);
-
-    const fPeriods = el(doc, 'label', 'ops-field');
-    fPeriods.appendChild(el(doc, 'span', 'ops-label', 'Số kỳ phân bổ (tháng) *'));
-    const periodsInp = doc.createElement('input');
-    periodsInp.type = 'number';
-    periodsInp.min = '1';
-    periodsInp.max = '36';
-    periodsInp.className = 'ops-input';
-    periodsInp.value = '12';
-    periodsInp.setAttribute('data-field', 'multi-period-count');
-    fPeriods.appendChild(periodsInp);
-
-    const fStart = el(doc, 'label', 'ops-field');
-    fStart.appendChild(el(doc, 'span', 'ops-label', 'Tháng bắt đầu phân bổ *'));
-    const startInp = doc.createElement('input');
-    startInp.type = 'month';
-    startInp.className = 'ops-input';
-    startInp.value = '2027-01';
-    startInp.setAttribute('data-field', 'multi-period-start');
-    fStart.appendChild(startInp);
-    g1.append(fAmt, fPeriods, fStart);
-
-    const g2 = el(doc, 'div', 'ops-grid-2');
-    const fOffice = el(doc, 'label', 'ops-field');
-    fOffice.appendChild(el(doc, 'span', 'ops-label', 'Văn phòng hưởng chi phí'));
-    const officeSel = doc.createElement('select');
-    officeSel.className = 'ops-select';
-    [
-      { value: 'VPDN', label: 'VPĐN' },
-      { value: 'VPPT', label: 'VPPT' },
-      { value: 'VPHN', label: 'VPHN' },
-      { value: 'HQ', label: 'Trụ sở' }
-    ].forEach((o) => {
-      const opt = doc.createElement('option');
-      opt.value = o.value;
-      opt.textContent = o.label;
-      officeSel.appendChild(opt);
-    });
-    fOffice.appendChild(officeSel);
-
-    const fReason = el(doc, 'label', 'ops-field');
-    fReason.appendChild(el(doc, 'span', 'ops-label', 'Nội dung chi phí phân bổ *'));
-    const reasonInp = doc.createElement('input');
-    reasonInp.type = 'text';
-    reasonInp.className = 'ops-input';
-    reasonInp.value = MULTI_PERIOD_PRESETS[0].sampleReason;
-    fReason.appendChild(reasonInp);
-    g2.append(fOffice, fReason);
-
-    let selectedPreset = MULTI_PERIOD_PRESETS[0];
-    const scheduleHost = el(doc, 'div', 'ops-inline-panel');
-    scheduleHost.setAttribute('data-multi-period-schedule', 'true');
-
-    const updateSchedulePreview = () => {
-      const total = Math.max(0, Math.round(Number(amtInp.value) || 0));
-      const periods = Math.max(1, Math.min(36, Math.floor(Number(periodsInp.value) || 1)));
-      const startYm = startInp.value || currentYmIso();
-      const baseEach = Math.floor(total / periods);
-      const remainder = total - baseEach * periods;
-      scheduleHost.innerHTML = '';
-      scheduleHost.appendChild(el(
-        doc,
-        'strong',
-        '',
-        `Lịch phân bổ dự kiến (${periods} kỳ · bắt đầu ${startYm}): ${formatVnd(baseEach)}/tháng${remainder > 0 ? ` (kỳ cuối +${formatVnd(remainder)})` : ''}`
-      ));
-      const chips = el(doc, 'div', 'ops-fin-pill-row');
-      chips.style.marginTop = '6px';
-      for (let i = 0; i < Math.min(periods, 12); i += 1) {
-        const ymLabel = addMonthsToYm(startYm, i);
-        const amt = i === periods - 1 ? baseEach + remainder : baseEach;
-        chips.appendChild(el(doc, 'span', 'ops-fin-pill-tag is-mint', `${ymLabel}: ${formatVnd(amt)}`));
-      }
-      if (periods > 12) {
-        chips.appendChild(el(doc, 'span', 'ops-help', `... còn ${periods - 12} kỳ tiếp theo`));
-      }
-      scheduleHost.appendChild(chips);
+  // --------------------------------------------------------------------------
+  // Phân loại chi -> Sub-tab 2: Phân bổ chi phí (100% real ops_vouchers_cash!)
+  // Matches TaiChinh-Desktop-PhanBoChiPhi.png & TaiChinh-Mobile-PhanBoChiPhi.png
+  // --------------------------------------------------------------------------
+  async function renderCostAllocationPanel(subHost, { createBtnSlot = null, initialYm = '' } = {}) {
+    const allocState = {
+      ym: /^\d{4}-\d{2}$/.test(String(initialYm || '').trim())
+        ? String(initialYm).trim()
+        : getVnIsoDate().slice(0, 7),
+      office: 'ALL',
+      status: 'ALL',
+      query: '',
+      onlyMismatch: false,
+      filterPanelOpen: false,
+      pageSize: 10,
+      loading: true,
+      error: '',
+      rawVouchers: []
     };
 
-    for (const pr of MULTI_PERIOD_PRESETS) {
-      const b = el(doc, 'button', 'ops-fin-pill-btn', pr.label);
-      b.type = 'button';
-      b.setAttribute('data-multi-period-preset', pr.id);
-      b.addEventListener('click', () => {
-        selectedPreset = pr;
-        periodsInp.value = String(pr.defaultPeriods);
-        reasonInp.value = pr.sampleReason;
-        updateSchedulePreview();
+    const loadAllocationVouchers = async () => {
+      allocState.loading = true;
+      allocState.error = '';
+      paintAlloc();
+      try {
+        let res = null;
+        if (typeof ctx.client?.listVouchers === 'function') {
+          res = await ctx.client.listVouchers({ voucherType: 'PC', includeClosures: true });
+        } else if (typeof ctx.client?._request === 'function') {
+          res = await ctx.client._request('/api/ops-vouchers', {
+            method: 'POST',
+            body: { action: 'list', voucherType: 'PC', includeClosures: true }
+          });
+        }
+        if (destroyed) return;
+        const list = Array.isArray(res?.vouchers)
+          ? res.vouchers
+          : (Array.isArray(res?.items) ? res.items : []);
+        allocState.rawVouchers = list;
+      } catch (err) {
+        if (destroyed) return;
+        allocState.error = err?.message || 'Không thể tải danh sách khoản chi phân bổ.';
+      } finally {
+        allocState.loading = false;
+        if (!destroyed) paintAlloc();
+      }
+    };
+
+    const openCreateAllocationModal = () => {
+      if (!canMutate) {
+        toast('Chỉ Kế toán thực được tạo phiếu chi phân bổ nhiều kỳ.', 'warn');
+        return;
+      }
+      closeModal();
+      const backdrop = el(doc, 'div', 'ops-modal-backdrop');
+      backdrop.setAttribute('data-cost-alloc-create-modal', 'true');
+      activeModalBackdrop = backdrop;
+
+      const card = el(doc, 'div', 'ops-modal-card');
+      card.setAttribute('role', 'dialog');
+      card.setAttribute('aria-modal', 'true');
+      card.style.maxWidth = '640px';
+
+      const head = el(doc, 'div', 'ops-rf-drawer-top-mobile');
+      head.appendChild(el(doc, 'h3', 'ops-section-title', 'Tạo khoản phân bổ chi phí nhiều kỳ'));
+      const closeBtn = el(doc, 'button', 'ops-rf-drawer-close', '\u00d7');
+      closeBtn.type = 'button';
+      closeBtn.setAttribute('aria-label', 'Đóng');
+      closeBtn.addEventListener('click', closeModal);
+      head.appendChild(closeBtn);
+      card.appendChild(head);
+
+      const presetRow = el(doc, 'div', 'ops-fin-pill-row');
+      presetRow.style.margin = '10px 0';
+
+      const form = el(doc, 'form', 'ops-form-stack');
+      const g1 = el(doc, 'div', 'ops-grid-3');
+
+      const fAmt = el(doc, 'label', 'ops-field');
+      fAmt.appendChild(el(doc, 'span', 'ops-label', 'Tổng tiền thanh toán (VND) *'));
+      const amtInp = doc.createElement('input');
+      amtInp.type = 'number';
+      amtInp.min = '0';
+      amtInp.className = 'ops-input';
+      amtInp.placeholder = 'VD: 12000000';
+      amtInp.setAttribute('data-field', 'multi-period-total');
+      fAmt.appendChild(amtInp);
+
+      const fPeriods = el(doc, 'label', 'ops-field');
+      fPeriods.appendChild(el(doc, 'span', 'ops-label', 'Số kỳ phân bổ (tháng) *'));
+      const periodsInp = doc.createElement('input');
+      periodsInp.type = 'number';
+      periodsInp.min = '2';
+      periodsInp.max = '60';
+      periodsInp.className = 'ops-input';
+      periodsInp.value = '12';
+      periodsInp.setAttribute('data-field', 'multi-period-count');
+      fPeriods.appendChild(periodsInp);
+
+      const fStart = el(doc, 'label', 'ops-field');
+      fStart.appendChild(el(doc, 'span', 'ops-label', 'Tháng bắt đầu phân bổ *'));
+      const startInp = doc.createElement('input');
+      startInp.type = 'month';
+      startInp.className = 'ops-input';
+      startInp.value = allocState.ym || '2027-01';
+      startInp.setAttribute('data-field', 'multi-period-start');
+      fStart.appendChild(startInp);
+      g1.append(fAmt, fPeriods, fStart);
+
+      const g2 = el(doc, 'div', 'ops-grid-2');
+      const fOffice = el(doc, 'label', 'ops-field');
+      fOffice.appendChild(el(doc, 'span', 'ops-label', 'Văn phòng hưởng chi phí'));
+      const officeSel = doc.createElement('select');
+      officeSel.className = 'ops-select';
+      [
+        { value: 'VPHN', label: 'Hà Nội' },
+        { value: 'VPDN', label: 'Đà Nẵng' },
+        { value: 'VPPT', label: 'Phú Thọ' },
+        { value: 'HQ', label: 'Toàn công ty' }
+      ].forEach((o) => {
+        const opt = doc.createElement('option');
+        opt.value = o.value;
+        opt.textContent = o.label;
+        officeSel.appendChild(opt);
       });
-      presetRow.appendChild(b);
-    }
-    allocCard.appendChild(presetRow);
+      fOffice.appendChild(officeSel);
 
-    amtInp.addEventListener('input', updateSchedulePreview);
-    periodsInp.addEventListener('input', updateSchedulePreview);
-    startInp.addEventListener('change', updateSchedulePreview);
-    updateSchedulePreview();
+      const fReason = el(doc, 'label', 'ops-field');
+      fReason.appendChild(el(doc, 'span', 'ops-label', 'Nội dung chi phí phân bổ *'));
+      const reasonInp = doc.createElement('input');
+      reasonInp.type = 'text';
+      reasonInp.className = 'ops-input';
+      reasonInp.placeholder = 'VD: Internet văn phòng / SMS doanh nghiệp / Thuê văn phòng';
+      fReason.appendChild(reasonInp);
+      g2.append(fOffice, fReason);
 
-    form.append(g1, g2, scheduleHost);
+      let selectedPreset = MULTI_PERIOD_PRESETS[0];
+      const scheduleHost = el(doc, 'div', 'ops-inline-panel');
+      scheduleHost.setAttribute('data-multi-period-schedule', 'true');
 
-    if (canMutate) {
+      const updateSchedulePreview = () => {
+        const total = Math.max(0, Math.round(Number(amtInp.value) || 0));
+        const periods = Math.max(2, Math.min(60, Math.floor(Number(periodsInp.value) || 2)));
+        const startYmVal = startInp.value || allocState.ym || '2027-01';
+        const preview = buildCostAllocationScheduleUi(total, periods, startYmVal);
+        scheduleHost.innerHTML = '';
+        if (total <= 0) {
+          scheduleHost.appendChild(el(doc, 'span', 'ops-help', 'Nhập Tổng tiền thanh toán > 0 để xem lịch phân bổ từng tháng.'));
+          return;
+        }
+        const baseEach = Math.floor(total / periods);
+        const remainder = total - baseEach * periods;
+        scheduleHost.appendChild(el(
+          doc,
+          'strong',
+          '',
+          `Lịch phân bổ dự kiến (${periods} kỳ · bắt đầu ${startYmVal}): ${formatReserveCommaVnd(baseEach)}/tháng${remainder > 0 ? ` (kỳ cuối +${formatReserveCommaVnd(remainder)})` : ''}`
+        ));
+        const chips = el(doc, 'div', 'ops-fin-pill-row');
+        chips.style.marginTop = '6px';
+        for (const step of preview.slice(0, 12)) {
+          chips.appendChild(el(doc, 'span', 'ops-fin-pill-tag is-mint', `${step.ym}: ${formatReserveCommaVnd(step.amount)}`));
+        }
+        if (preview.length > 12) {
+          chips.appendChild(el(doc, 'span', 'ops-help', `... còn ${preview.length - 12} kỳ tiếp theo`));
+        }
+        scheduleHost.appendChild(chips);
+      };
+
+      for (const pr of MULTI_PERIOD_PRESETS) {
+        const b = el(doc, 'button', 'ops-fin-pill-btn', pr.label);
+        b.type = 'button';
+        b.setAttribute('data-multi-period-preset', pr.id);
+        b.addEventListener('click', () => {
+          selectedPreset = pr;
+          periodsInp.value = String(pr.defaultPeriods);
+          reasonInp.value = pr.sampleReason;
+          updateSchedulePreview();
+        });
+        presetRow.appendChild(b);
+      }
+      card.appendChild(presetRow);
+
+      amtInp.addEventListener('input', updateSchedulePreview);
+      periodsInp.addEventListener('input', updateSchedulePreview);
+      startInp.addEventListener('change', updateSchedulePreview);
+      updateSchedulePreview();
+
       const actRow = el(doc, 'div', 'ops-fin-modal-actions');
-      const submitBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Ghi nhận chi phí phân bổ nhiều kỳ');
+      const cancelBtn = el(doc, 'button', 'ops-ca-btn', 'Hủy');
+      cancelBtn.type = 'button';
+      cancelBtn.addEventListener('click', closeModal);
+      const submitBtn = el(doc, 'button', 'ops-ca-btn is-primary', 'Ghi nhận phân bổ nhiều kỳ');
       submitBtn.type = 'submit';
-      actRow.appendChild(submitBtn);
-      form.appendChild(actRow);
+      actRow.append(cancelBtn, submitBtn);
+
+      form.append(g1, g2, scheduleHost, actRow);
       form.addEventListener('submit', async (ev) => {
         ev.preventDefault();
         const total = Math.max(0, Math.round(Number(amtInp.value) || 0));
-        const periods = Math.max(1, Math.min(36, Math.floor(Number(periodsInp.value) || 1)));
+        const periods = Math.max(2, Math.min(60, Math.floor(Number(periodsInp.value) || 2)));
         if (total <= 0) {
           toast('Vui lòng nhập Tổng tiền thanh toán > 0.', 'warn');
           return;
@@ -3461,14 +3798,16 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
               accountGroup: 'COMPANY_BANK',
               amount: total,
               allocationPeriods: periods,
-              allocationStartMonth: startInp.value || '2027-01',
-              benefitMonth: startInp.value || '2027-01',
+              allocationStartMonth: startInp.value || allocState.ym || '2027-01',
+              benefitMonth: startInp.value || allocState.ym || '2027-01',
               branchOffice: officeSel.value,
               officeCode: officeSel.value,
               partyName: 'Nhà cung cấp dịch vụ định kỳ',
               reason: reasonInp.value.trim() || selectedPreset.sampleReason
             });
-            toast(`Đã tạo phiếu chi phân bổ ${periods} kỳ (${formatVnd(total)}).`, 'success');
+            toast(`Đã tạo phiếu chi phân bổ ${periods} kỳ (${formatReserveCommaVnd(total)}).`, 'success');
+            closeModal();
+            await loadAllocationVouchers();
           }
         } catch (err) {
           toast(`Lưu thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
@@ -3476,13 +3815,545 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           submitBtn.disabled = false;
         }
       });
-    } else {
-      form.appendChild(el(doc, 'div', 'ops-help', 'Chế độ Chỉ xem — Kế toán thực mới được lập phiếu chi phân bổ.'));
-    }
 
-    allocCard.appendChild(form);
-    wrap.appendChild(allocCard);
-    subHost.appendChild(wrap);
+      card.appendChild(form);
+      backdrop.appendChild(card);
+      backdrop.addEventListener('click', (ev) => {
+        if (ev.target === backdrop) closeModal();
+      });
+      rootModalHost.appendChild(backdrop);
+    };
+
+    const openCostAllocationDetailModal = (rec) => {
+      closeModal();
+      const backdrop = el(doc, 'div', 'ops-modal-backdrop');
+      backdrop.setAttribute('data-cost-alloc-detail-modal', rec.voucherNo);
+      activeModalBackdrop = backdrop;
+
+      const card = el(doc, 'div', 'ops-modal-card');
+      card.setAttribute('role', 'dialog');
+      card.setAttribute('aria-modal', 'true');
+      card.style.maxWidth = '720px';
+
+      const head = el(doc, 'div', 'ops-rf-drawer-top-mobile');
+      const headLeft = el(doc, 'div', '');
+      headLeft.append(
+        el(doc, 'h3', 'ops-section-title', `${rec.title} · ${rec.voucherNo}`),
+        el(doc, 'div', 'ops-help', `${rec.officeLabel} · ${rec.periodRangeLabel} (${rec.periods} kỳ)`)
+      );
+      const closeBtn = el(doc, 'button', 'ops-rf-drawer-close', '\u00d7');
+      closeBtn.type = 'button';
+      closeBtn.setAttribute('aria-label', 'Đóng chi tiết phân bổ');
+      closeBtn.addEventListener('click', closeModal);
+      head.append(headLeft, closeBtn);
+      card.appendChild(head);
+
+      // Metadata + Voucher/TX link + Lock state
+      const metaBadges = el(doc, 'div', 'ops-fin-pill-row');
+      metaBadges.style.margin = '10px 0';
+      const lockBadge = el(
+        doc,
+        'span',
+        `ops-fin-pill-tag ${rec.isLocked ? 'is-peach' : 'is-mint'}`,
+        rec.isLocked ? 'Kỳ đã khóa' : 'Đang mở'
+      );
+      lockBadge.setAttribute('data-cost-alloc-lock-state', rec.isLocked ? 'locked' : 'open');
+      metaBadges.appendChild(lockBadge);
+      metaBadges.appendChild(el(doc, 'span', 'ops-fin-pill-tag is-lavender', `Mã phiếu: ${rec.voucherNo}`));
+      if (rec.txId) {
+        const txTag = el(doc, 'span', 'ops-fin-pill-tag is-mint', `Sao kê GD: ${rec.txId}`);
+        txTag.setAttribute('data-cost-alloc-tx-link', rec.txId);
+        metaBadges.appendChild(txTag);
+      }
+      if (rec.statementDate) {
+        metaBadges.appendChild(el(doc, 'span', 'ops-help', `Ngày sao kê: ${formatCostAllocDateVi(rec.statementDate)}`));
+      }
+      card.appendChild(metaBadges);
+
+      // Reconciliation warning when approved allocation value differs from actual paid cash
+      if (rec.hasReconciliationMismatch) {
+        const warnBox = el(
+          doc,
+          'div',
+          'ops-alert ops-alert-amber',
+          `Cảnh báo đối soát: Giá trị phân bổ đã duyệt (${formatReserveCommaVnd(rec.totalApprovedVnd)}) đang chênh lệch so với Đã chi thật đối soát sao kê (${formatReserveCommaVnd(rec.actualPaidVnd)}) — Chênh lệch: ${formatReserveCommaVnd(rec.reconciliationDiffVnd)}.`
+        );
+        warnBox.setAttribute('data-cost-alloc-reconcile-warning', 'true');
+        card.appendChild(warnBox);
+      }
+
+      // 4 summary metrics inside detail drawer
+      const detGrid = el(doc, 'div', 'ops-rf-kpi-grid');
+      detGrid.style.margin = '8px 0';
+      [
+        ['Giá trị phân bổ', formatReserveCommaVnd(rec.totalApprovedVnd)],
+        ['Đã chi thật', formatReserveCommaVnd(rec.actualPaidVnd)],
+        ['Đã phân bổ lũy kế', formatReserveCommaVnd(rec.allocatedCumulativeVnd)],
+        ['Còn phân bổ', formatReserveCommaVnd(rec.remainingAllocVnd)]
+      ].forEach(([lbl, val]) => {
+        const c = el(doc, 'div', 'ops-rf-kpi-card');
+        c.append(el(doc, 'span', 'ops-rf-kpi-lbl', lbl), el(doc, 'strong', 'ops-rf-kpi-val', val));
+        detGrid.appendChild(c);
+      });
+      card.appendChild(detGrid);
+
+      // Period-by-period schedule table
+      const schScroll = el(doc, 'div', 'ops-ca-table-scroll');
+      schScroll.style.marginTop = '10px';
+      const schTbl = el(doc, 'table', 'ops-ca-table');
+      schTbl.setAttribute('data-cost-alloc-schedule-table', 'true');
+      const sThead = doc.createElement('thead');
+      const sHr = doc.createElement('tr');
+      ['Kỳ', 'Tháng', 'Giá trị phân bổ', 'Trạng thái kỳ'].forEach((h, i) => {
+        sHr.appendChild(el(doc, 'th', i === 2 ? 'is-num' : '', h));
+      });
+      sThead.appendChild(sHr);
+      schTbl.appendChild(sThead);
+
+      const sTbody = doc.createElement('tbody');
+      for (const step of rec.schedule) {
+        const tr = doc.createElement('tr');
+        tr.setAttribute('data-alloc-schedule-ym', step.ym);
+        if (step.status === 'CURRENT') tr.style.background = '#EBF7F2';
+        const stTxt = step.locked
+          ? 'Đã khóa'
+          : (step.status === 'CURRENT'
+            ? 'Tháng đang xem'
+            : (step.status === 'ALLOCATED' ? 'Đã phân bổ' : 'Chờ phân bổ'));
+        tr.append(
+          el(doc, 'td', '', `Kỳ ${step.periodIndex}/${rec.periods}`),
+          el(doc, 'td', '', step.ym),
+          el(doc, 'td', 'is-num ops-ca-val-bold', formatReserveCommaVnd(step.amount)),
+          el(doc, 'td', '', stTxt)
+        );
+        sTbody.appendChild(tr);
+      }
+      schTbl.appendChild(sTbody);
+      schScroll.appendChild(schTbl);
+      card.appendChild(schScroll);
+
+      const foot = el(doc, 'div', 'ops-fin-modal-actions');
+      foot.style.marginTop = '12px';
+      const openVoucherBtn = el(doc, 'button', 'ops-ca-btn', `Mở phiếu ${rec.voucherNo} trong Đối soát`);
+      openVoucherBtn.type = 'button';
+      openVoucherBtn.setAttribute('data-action', 'cost-alloc-open-voucher');
+      openVoucherBtn.addEventListener('click', () => {
+        closeModal();
+        openSection('reconcile', { subTab: 'reconcile_2027', tab: 'PC', voucherNo: rec.voucherNo });
+      });
+      const doneBtn = el(doc, 'button', 'ops-ca-btn is-primary', 'Đóng');
+      doneBtn.type = 'button';
+      doneBtn.addEventListener('click', closeModal);
+      foot.append(openVoucherBtn, doneBtn);
+      card.appendChild(foot);
+
+      backdrop.appendChild(card);
+      backdrop.addEventListener('click', (ev) => {
+        if (ev.target === backdrop) closeModal();
+      });
+      rootModalHost.appendChild(backdrop);
+    };
+
+    const handleExportCostAllocExcel = (records) => {
+      if (!records.length) {
+        toast('Chưa có khoản phân bổ chi phí nào để xuất Excel.', 'warn');
+        return;
+      }
+      const rows = [
+        ['Khoản chi', 'Mã phiếu', 'Văn phòng', 'Ngày chi', 'Kỳ phân bổ', 'Số kỳ', 'Giá trị phân bổ', 'Đã chi thật', 'Chi phí tháng này', 'Đã phân bổ lũy kế', 'Còn phân bổ', 'Trạng thái'],
+        ...records.map((r) => [
+          r.title,
+          r.voucherNo,
+          r.officeLabel,
+          formatCostAllocDateVi(r.voucherDate),
+          r.periodRangeLabel,
+          r.periods,
+          coerceAccountingNumberCell(r.totalApprovedVnd),
+          coerceAccountingNumberCell(r.actualPaidVnd),
+          coerceAccountingNumberCell(r.expenseThisMonthVnd),
+          coerceAccountingNumberCell(r.allocatedCumulativeVnd),
+          coerceAccountingNumberCell(r.remainingAllocVnd),
+          r.statusLabel
+        ])
+      ];
+      const bytes = buildOpsWorkbookXlsx([
+        { name: `PhanBoChiPhi_${allocState.ym}`, rows }
+      ]);
+      triggerXlsxDownload(bytes, `PhanBoChiPhi_${allocState.ym}.xlsx`);
+      toast(`Đã xuất Excel Phân bổ chi phí (${records.length} khoản chi).`, 'success');
+    };
+
+    const paintAlloc = () => {
+      if (destroyed) return;
+      subHost.innerHTML = '';
+
+      // Mount right-aligned Desktop "+ Tạo phân bổ" button in subtabs row (strictly gated by canMutate!)
+      if (createBtnSlot) {
+        createBtnSlot.innerHTML = '';
+        if (canMutate) {
+          const deskCreateBtn = el(doc, 'button', 'ops-ca-btn', '+ Tạo phân bổ');
+          deskCreateBtn.type = 'button';
+          deskCreateBtn.setAttribute('data-action', 'create-cost-allocation');
+          deskCreateBtn.addEventListener('click', openCreateAllocationModal);
+          createBtnSlot.appendChild(deskCreateBtn);
+        }
+      }
+
+      const wrap = el(doc, 'div', 'ops-ca-wrap');
+      wrap.setAttribute('data-cost-allocation-view', 'true');
+      wrap.setAttribute('data-cost-alloc-month', allocState.ym);
+
+      const allRecords = normalizeCostAllocationRecords(allocState.rawVouchers, allocState.ym);
+      const qLower = allocState.query.trim().toLowerCase();
+      const filtered = allRecords.filter((r) => {
+        if (allocState.office !== 'ALL' && r.officeCode !== allocState.office) return false;
+        if (allocState.status === 'MISMATCH') {
+          if (!r.hasReconciliationMismatch) return false;
+        } else if (allocState.status !== 'ALL' && r.statusKey !== allocState.status) {
+          return false;
+        }
+        if (allocState.onlyMismatch && !r.hasReconciliationMismatch) return false;
+        if (qLower) {
+          const hay = `${r.title} ${r.voucherNo} ${r.officeLabel} ${r.partyName} ${r.note}`.toLowerCase();
+          if (!hay.includes(qLower)) return false;
+        }
+        return true;
+      });
+
+      const sumTotalApproved = filtered.reduce((s, r) => s + r.totalApprovedVnd, 0);
+      const sumActualPaid = filtered.reduce((s, r) => s + r.actualPaidVnd, 0);
+      const sumThisMonth = filtered.reduce((s, r) => s + r.expenseThisMonthVnd, 0);
+      const sumAllocatedCum = filtered.reduce((s, r) => s + r.allocatedCumulativeVnd, 0);
+      const sumRemaining = filtered.reduce((s, r) => s + r.remainingAllocVnd, 0);
+
+      // 1. Filter bar
+      const fBar = el(doc, 'div', 'ops-ca-filter-bar');
+      fBar.setAttribute('data-cost-alloc-filters', 'true');
+
+      const mSel = doc.createElement('select');
+      mSel.className = 'ops-ca-select ops-ca-select-month';
+      mSel.setAttribute('data-cost-alloc-filter', 'month');
+      mSel.setAttribute('aria-label', 'Chọn tháng phân bổ');
+      for (const opt of OVERVIEW_MONTH_OPTIONS) {
+        const o = doc.createElement('option');
+        o.value = opt.key;
+        o.textContent = opt.label;
+        if (allocState.ym === opt.key) o.selected = true;
+        mSel.appendChild(o);
+      }
+      mSel.addEventListener('change', () => {
+        allocState.ym = mSel.value;
+        paintAlloc();
+      });
+
+      const oSel = doc.createElement('select');
+      oSel.className = 'ops-ca-select ops-ca-select-office';
+      oSel.setAttribute('data-cost-alloc-filter', 'office');
+      oSel.setAttribute('aria-label', 'Chọn văn phòng');
+      [
+        { key: 'ALL', label: 'Tất cả văn phòng' },
+        { key: 'VPHN', label: 'Hà Nội' },
+        { key: 'VPDN', label: 'Đà Nẵng' },
+        { key: 'VPPT', label: 'Phú Thọ' },
+        { key: 'HQ', label: 'Toàn công ty' }
+      ].forEach((o) => {
+        const opt = doc.createElement('option');
+        opt.value = o.key;
+        opt.textContent = o.label;
+        if (allocState.office === o.key) opt.selected = true;
+        oSel.appendChild(opt);
+      });
+      oSel.addEventListener('change', () => {
+        allocState.office = oSel.value;
+        paintAlloc();
+      });
+
+      const sSel = doc.createElement('select');
+      sSel.className = 'ops-ca-select ops-ca-select-status';
+      sSel.setAttribute('data-cost-alloc-filter', 'status');
+      sSel.setAttribute('aria-label', 'Trạng thái phân bổ');
+      [
+        { key: 'ALL', label: 'Trạng thái' },
+        { key: 'ALLOCATING', label: 'Đang phân bổ' },
+        { key: 'COMPLETED', label: 'Đã phân bổ xong' },
+        { key: 'NOT_STARTED', label: 'Chưa bắt đầu' },
+        { key: 'MISMATCH', label: 'Chênh lệch đối soát' }
+      ].forEach((st) => {
+        const opt = doc.createElement('option');
+        opt.value = st.key;
+        opt.textContent = st.label;
+        if (allocState.status === st.key) opt.selected = true;
+        sSel.appendChild(opt);
+      });
+      sSel.addEventListener('change', () => {
+        allocState.status = sSel.value;
+        paintAlloc();
+      });
+
+      const qInp = doc.createElement('input');
+      qInp.type = 'search';
+      qInp.className = 'ops-ca-search';
+      qInp.placeholder = 'Tìm khoản chi, mã phiếu...';
+      qInp.value = allocState.query;
+      qInp.setAttribute('data-cost-alloc-filter', 'search');
+      qInp.addEventListener('input', () => {
+        allocState.query = qInp.value;
+        paintAlloc();
+      });
+
+      const moreBtn = el(doc, 'button', `ops-ca-btn ops-ca-filter-btn${allocState.filterPanelOpen ? ' is-active' : ''}`, 'Bộ lọc');
+      moreBtn.type = 'button';
+      moreBtn.addEventListener('click', () => {
+        allocState.filterPanelOpen = !allocState.filterPanelOpen;
+        paintAlloc();
+      });
+
+      const excelBtn = el(doc, 'button', 'ops-ca-btn ops-ca-desk-only', 'Xuất Excel');
+      excelBtn.type = 'button';
+      excelBtn.setAttribute('data-action', 'export-cost-allocation-excel');
+      excelBtn.addEventListener('click', () => handleExportCostAllocExcel(filtered));
+
+      fBar.append(mSel, oSel);
+      if (canMutate) {
+        const mobCreateBtn = el(doc, 'button', 'ops-ca-btn ops-ca-mob-only ops-ca-mob-create-btn', '+ Phân bổ');
+        mobCreateBtn.type = 'button';
+        mobCreateBtn.setAttribute('data-action', 'create-cost-allocation-mobile');
+        mobCreateBtn.addEventListener('click', openCreateAllocationModal);
+        fBar.appendChild(mobCreateBtn);
+      }
+      fBar.append(sSel, qInp, moreBtn, excelBtn);
+      wrap.appendChild(fBar);
+
+      if (allocState.filterPanelOpen) {
+        const extraRow = el(doc, 'div', 'ops-fin-pill-row');
+        const mismatchBtn = el(
+          doc,
+          'button',
+          `ops-fin-pill-btn${allocState.onlyMismatch ? ' is-active' : ''}`,
+          'Chỉ khoản chênh lệch đối soát'
+        );
+        mismatchBtn.type = 'button';
+        mismatchBtn.addEventListener('click', () => {
+          allocState.onlyMismatch = !allocState.onlyMismatch;
+          paintAlloc();
+        });
+        extraRow.appendChild(mismatchBtn);
+        wrap.appendChild(extraRow);
+      }
+
+      if (allocState.error) {
+        wrap.appendChild(el(doc, 'div', 'ops-alert ops-alert-red', allocState.error));
+      }
+
+      // 2. 1 Summary Block of 4 Metrics
+      const sumGrid = el(doc, 'div', 'ops-ca-mob-summary-2x2');
+      sumGrid.setAttribute('data-cost-alloc-summary', 'true');
+      [
+        { key: 'total', lbl: 'Tổng giá trị phân bổ', val: sumTotalApproved, cls: '' },
+        { key: 'this_month', lbl: 'Chi phí tháng này', val: sumThisMonth, cls: '' },
+        { key: 'allocated', lbl: 'Đã phân bổ lũy kế', val: sumAllocatedCum, cls: '' },
+        { key: 'remaining', lbl: 'Còn phân bổ', val: sumRemaining, cls: 'is-terracotta' }
+      ].forEach((m) => {
+        const c = el(doc, 'div', 'ops-ca-kpi-card');
+        c.setAttribute('data-cost-alloc-metric', m.key);
+        c.append(
+          el(doc, 'div', 'ops-ca-kpi-lbl', m.lbl),
+          el(doc, 'div', `ops-ca-kpi-val${m.cls ? ` ${m.cls}` : ''}`, formatReserveCommaVnd(m.val))
+        );
+        sumGrid.appendChild(c);
+      });
+      wrap.appendChild(sumGrid);
+
+      // 3. Meta bar ({N} khoản chi · Tháng MM/YYYY | 10 dòng v / Xuất Excel ›)
+      const ymLabel = (OVERVIEW_MONTH_OPTIONS.find((o) => o.key === allocState.ym)?.label) || `Tháng ${allocState.ym}`;
+      const metaRow = el(doc, 'div', 'ops-ca-meta-row');
+      metaRow.appendChild(el(doc, 'span', '', `${filtered.length} khoản chi \u00b7 ${ymLabel}`));
+
+      const metaRight = el(doc, 'div', 'ops-fin-inline-flex');
+      const psSel = doc.createElement('select');
+      psSel.className = 'ops-ca-select ops-ca-desk-only';
+      psSel.style.minHeight = '32px';
+      psSel.style.fontSize = '12.5px';
+      psSel.setAttribute('aria-label', 'Số dòng hiển thị');
+      [
+        { val: 10, lbl: '10 dòng' },
+        { val: 50, lbl: '50 dòng' },
+        { val: 9999, lbl: 'Tất cả' }
+      ].forEach((opt) => {
+        const o = doc.createElement('option');
+        o.value = String(opt.val);
+        o.textContent = opt.lbl;
+        if (allocState.pageSize === opt.val) o.selected = true;
+        psSel.appendChild(o);
+      });
+      psSel.addEventListener('change', () => {
+        allocState.pageSize = Number(psSel.value) || 10;
+        paintAlloc();
+      });
+
+      const mobExcelLink = el(doc, 'button', 'ops-ca-detail-link ops-ca-mob-only', 'Xuất Excel \u203a');
+      mobExcelLink.type = 'button';
+      mobExcelLink.style.color = '#134636';
+      mobExcelLink.addEventListener('click', () => handleExportCostAllocExcel(filtered));
+
+      metaRight.append(psSel, mobExcelLink);
+      metaRow.appendChild(metaRight);
+      wrap.appendChild(metaRow);
+
+      const visibleRows = filtered.slice(0, allocState.pageSize);
+
+      // 4. Desktop 8-Column Table (exact order from TaiChinh-Desktop-PhanBoChiPhi.png + TỔNG footer)
+      const deskCard = el(doc, 'div', 'ops-ca-desktop-card');
+      const tScroll = el(doc, 'div', 'ops-ca-table-scroll');
+      const table = el(doc, 'table', 'ops-ca-table');
+      table.setAttribute('data-cost-alloc-table', 'true');
+      const thead = doc.createElement('thead');
+      const htr = doc.createElement('tr');
+      [
+        { lbl: 'Khoản chi / mã phiếu', num: false },
+        { lbl: 'Ngày chi', num: false },
+        { lbl: 'Kỳ phân bổ', num: false },
+        { lbl: 'Đã chi thật', num: true },
+        { lbl: 'Chi phí tháng này', num: true },
+        { lbl: 'Đã phân bổ', num: true },
+        { lbl: 'Còn phân bổ', num: true },
+        { lbl: 'Trạng thái', num: false }
+      ].forEach((col) => htr.appendChild(el(doc, 'th', col.num ? 'is-num' : '', col.lbl)));
+      thead.appendChild(htr);
+      table.appendChild(thead);
+
+      const tbody = doc.createElement('tbody');
+      if (allocState.loading && !allRecords.length) {
+        const tr = doc.createElement('tr');
+        const td = el(doc, 'td', 'ops-fin-empty', 'Đang tải danh sách phân bổ chi phí...');
+        td.colSpan = 8;
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+      } else if (!visibleRows.length) {
+        const tr = doc.createElement('tr');
+        const td = el(doc, 'td', 'ops-fin-empty', 'Chưa có khoản chi phân bổ nhiều kỳ nào trong bộ lọc hiện tại.');
+        td.colSpan = 8;
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+      } else {
+        for (const r of visibleRows) {
+          const tr = doc.createElement('tr');
+          tr.setAttribute('data-cost-alloc-row', r.voucherNo);
+
+          const tdName = doc.createElement('td');
+          tdName.append(
+            el(doc, 'span', 'ops-ca-title-main', r.title),
+            el(doc, 'span', 'ops-ca-title-sub', `${r.voucherNo} \u00b7 ${r.officeLabel}`)
+          );
+
+          const tdDate = el(doc, 'td', '', formatCostAllocDateVi(r.voucherDate));
+
+          const tdPeriod = doc.createElement('td');
+          tdPeriod.append(
+            el(doc, 'span', 'ops-ca-title-main', r.periodRangeLabel),
+            el(doc, 'span', 'ops-ca-title-sub', `${r.periods} kỳ`)
+          );
+
+          const tdPaid = el(doc, 'td', 'is-num ops-ca-val-bold', formatReserveCommaVnd(r.actualPaidVnd));
+          const tdMonth = el(doc, 'td', 'is-num ops-ca-val-bold', formatReserveCommaVnd(r.expenseThisMonthVnd));
+          const tdCum = el(doc, 'td', 'is-num ops-ca-val-bold', formatReserveCommaVnd(r.allocatedCumulativeVnd));
+          const tdRem = el(doc, 'td', 'is-num ops-ca-val-terracotta', formatReserveCommaVnd(r.remainingAllocVnd));
+
+          const tdStatus = doc.createElement('td');
+          const stWrap = el(doc, 'div', 'ops-ca-status-cell');
+          stWrap.appendChild(el(
+            doc,
+            'span',
+            `ops-ca-status-lbl${r.statusKey === 'COMPLETED' ? ' is-done' : (r.hasReconciliationMismatch ? ' is-warn' : '')}`,
+            r.statusLabel
+          ));
+          const detBtn = el(doc, 'button', 'ops-ca-detail-link', 'Chi tiết \u203a');
+          detBtn.type = 'button';
+          detBtn.setAttribute('data-action', 'open-cost-alloc-detail');
+          detBtn.addEventListener('click', () => openCostAllocationDetailModal(r));
+          stWrap.appendChild(detBtn);
+          tdStatus.appendChild(stWrap);
+
+          tr.append(tdName, tdDate, tdPeriod, tdPaid, tdMonth, tdCum, tdRem, tdStatus);
+          tbody.appendChild(tr);
+        }
+      }
+      table.appendChild(tbody);
+
+      const tfoot = doc.createElement('tfoot');
+      const ftr = doc.createElement('tr');
+      ftr.setAttribute('data-cost-alloc-total-row', 'true');
+      ftr.append(
+        el(doc, 'td', '', 'TỔNG'),
+        el(doc, 'td', '', ''),
+        el(doc, 'td', '', ''),
+        el(doc, 'td', 'is-num', formatReserveCommaVnd(sumActualPaid)),
+        el(doc, 'td', 'is-num', formatReserveCommaVnd(sumThisMonth)),
+        el(doc, 'td', 'is-num', formatReserveCommaVnd(sumAllocatedCum)),
+        el(doc, 'td', 'is-num ops-ca-val-terracotta', formatReserveCommaVnd(sumRemaining)),
+        el(doc, 'td', '', '')
+      );
+      tfoot.appendChild(ftr);
+      table.appendChild(tfoot);
+      tScroll.appendChild(table);
+      deskCard.appendChild(tScroll);
+      wrap.appendChild(deskCard);
+
+      // 5. Mobile Stacked Cards (label on top / single-line comma VND below — NO number wrapping!)
+      const mobList = el(doc, 'div', 'ops-ca-mobile-list');
+      mobList.setAttribute('data-cost-alloc-mobile-cards', 'true');
+      if (allocState.loading && !allRecords.length) {
+        mobList.appendChild(el(doc, 'div', 'ops-card ops-fin-empty', 'Đang tải danh sách phân bổ chi phí...'));
+      } else if (!visibleRows.length) {
+        mobList.appendChild(el(doc, 'div', 'ops-card ops-fin-empty', 'Chưa có khoản chi phân bổ nhiều kỳ nào trong bộ lọc hiện tại.'));
+      } else {
+        for (const r of visibleRows) {
+          const mCard = el(doc, 'article', 'ops-ca-mob-card');
+          mCard.setAttribute('data-cost-alloc-mobile-card', r.voucherNo);
+
+          const mHead = el(doc, 'div', 'ops-ca-mob-head');
+          const mLeft = el(doc, 'div', '');
+          mLeft.append(
+            el(doc, 'div', 'ops-ca-mob-title', r.title),
+            el(doc, 'div', 'ops-ca-mob-meta', `${r.voucherNo} \u00b7 ${r.officeLabel}`),
+            el(doc, 'div', 'ops-ca-mob-meta', `${formatCostAllocDateVi(r.voucherDate)} \u00b7 ${r.periodRangeLabel} \u00b7 ${r.periods} kỳ`)
+          );
+          mHead.append(mLeft, el(doc, 'span', 'ops-ca-status-lbl', r.statusLabel));
+          mCard.appendChild(mHead);
+
+          const mGrid = el(doc, 'div', 'ops-ca-mob-grid');
+          [
+            ['Đã chi thật', formatReserveCommaVnd(r.actualPaidVnd), ''],
+            ['Chi phí tháng này', formatReserveCommaVnd(r.expenseThisMonthVnd), ''],
+            ['Đã phân bổ', formatReserveCommaVnd(r.allocatedCumulativeVnd), ''],
+            ['Còn phân bổ', formatReserveCommaVnd(r.remainingAllocVnd), 'is-terracotta']
+          ].forEach(([lbl, val, cls]) => {
+            const cell = el(doc, 'div', 'ops-ca-mob-cell');
+            cell.append(
+              el(doc, 'span', 'ops-ca-mob-cell-lbl', lbl),
+              el(doc, 'span', `ops-ca-mob-cell-val${cls ? ` ${cls}` : ''}`, val)
+            );
+            mGrid.appendChild(cell);
+          });
+          mCard.appendChild(mGrid);
+
+          const mFoot = el(doc, 'div', 'ops-ca-mob-foot');
+          const mDetBtn = el(doc, 'button', 'ops-ca-detail-link', 'Chi tiết \u203a');
+          mDetBtn.type = 'button';
+          mDetBtn.setAttribute('data-action', 'open-cost-alloc-detail-mobile');
+          mDetBtn.addEventListener('click', () => openCostAllocationDetailModal(r));
+          mFoot.appendChild(mDetBtn);
+          mCard.appendChild(mFoot);
+          mobList.appendChild(mCard);
+        }
+      }
+      wrap.appendChild(mobList);
+
+      subHost.appendChild(wrap);
+    };
+
+    paintAlloc();
+    await loadAllocationVouchers();
   }
 
   // --------------------------------------------------------------------------
@@ -5940,12 +6811,15 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     const lblSpan = el(doc, 'span', 'ops-fin-mobile-menu-trigger-lbl', currentLabel);
     const rightSpan = el(doc, 'span', 'ops-fin-mobile-menu-trigger-right');
     const isLiveEnv = activeEnv === 'live';
-    const envBadge = el(
-      doc,
-      'span',
-      `ops-fin-mobile-env-pill${isLiveEnv ? '' : ' is-pilot'}`,
-      isLiveEnv ? 'LIVE' : 'PILOT'
-    );
+    if (!isLiveEnv) {
+      const envBadge = el(
+        doc,
+        'span',
+        'ops-fin-mobile-env-pill is-pilot',
+        'PILOT'
+      );
+      rightSpan.appendChild(envBadge);
+    }
     const chevSvg = doc.createElementNS(SVG_NS, 'svg');
     chevSvg.setAttribute('viewBox', '0 0 20 20');
     chevSvg.setAttribute('width', '15');
@@ -5959,7 +6833,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     const chevPath = doc.createElementNS(SVG_NS, 'path');
     chevPath.setAttribute('d', 'M5 7.5l5 5 5-5');
     chevSvg.appendChild(chevPath);
-    rightSpan.append(envBadge, chevSvg);
+    rightSpan.appendChild(chevSvg);
     trigger.append(lblSpan, rightSpan);
     trigger.addEventListener('click', () => openFinanceMobileMenuSheet(currentId));
     row.appendChild(trigger);
@@ -5979,11 +6853,18 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       : (isDisbursementZone
         ? { id: 'disbursement', label: 'Đề nghị chi', subTabs: [{ id: 'pending_approval', label: 'Đề nghị chi' }] }
         : (isClassifyZone
-          ? { id: 'cashflow_classify', label: 'Phân loại chi', subTabs: [{ id: 'unclassified', label: 'Phân loại chi' }] }
+          ? {
+              id: 'cashflow_classify',
+              label: 'Phân loại chi',
+              subTabs: [
+                { id: 'unclassified', label: 'Danh sách chi' },
+                { id: 'cost_allocation', label: 'Phân bổ chi phí' }
+              ]
+            }
           : (FINANCE_HUB_4_ZONES.find((z) => z.id === zoneKey) || FINANCE_HUB_4_ZONES[0])));
     const effectiveSubTab = subTabKey || zoneDef.subTabs[0].id;
 
-    // v6.11.65 Item #12 (Desktop >= 1024px) + v6.11.69 Unified Mobile Finance Shell (< 1024px)
+    // v6.11.65 Item #12 + v6.11.79 Rev2: Unified 1-Row Top Menu (Desktop >= 1024px) & Mobile Shell (< 1024px)
     ensureReserveFundM02Styles(doc);
     const visibleZones = FINANCE_HUB_4_ZONES.filter((z) => {
       if (accountingSubrole === 'accountant_tax') return z.id === 'reconcile';
@@ -5997,16 +6878,16 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     unifiedBar.setAttribute('data-finance-zone-nav', 'true');
 
     const barLeft = el(doc, 'div', 'ops-fin-unified-left');
-    if (accountingSubrole !== 'accountant_tax') {
-      const backBtn = el(doc, 'button', 'ops-fin-unified-back');
-      backBtn.type = 'button';
-      backBtn.setAttribute('data-action', 'back-to-finance-hub');
-      backBtn.append(createHubIconSvg(doc, 'back'), el(doc, 'span', '', 'Tổng quan'));
-      backBtn.addEventListener('click', () => openSection('hub', {}));
-      barLeft.appendChild(backBtn);
-    }
-
     const pillsWrap = el(doc, 'div', 'ops-fin-unified-pills');
+
+    if (accountingSubrole !== 'accountant_tax') {
+      const hubBtn = el(doc, 'button', 'ops-fin-unified-pill', 'Tổng quan');
+      hubBtn.type = 'button';
+      hubBtn.setAttribute('data-action', 'back-to-finance-hub');
+      hubBtn.setAttribute('data-finance-tab', 'hub');
+      hubBtn.addEventListener('click', () => openSection('hub', {}));
+      pillsWrap.appendChild(hubBtn);
+    }
     if (allowPaymentHub) {
       const payTabBtn = el(doc, 'button', `ops-fin-unified-pill${zoneDef.id === 'payment' ? ' is-active' : ''}`, 'Thanh toán');
       payTabBtn.type = 'button';
@@ -6040,34 +6921,83 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     }
     barLeft.appendChild(pillsWrap);
 
-    const roleRightLabel = isFounder
-      ? 'Founder'
-      : (accountingSubrole === 'accountant_general'
-        ? 'Kế toán tổng hợp'
-        : (accountingSubrole === 'accountant_payment'
-          ? 'Kế toán thanh toán'
-          : (accountingSubrole === 'accountant_tax'
-            ? 'Kế toán thuế'
-            : (canMutate ? 'Kế toán' : 'Chỉ xem'))));
-    const roleSpan = el(doc, 'span', 'ops-fin-unified-role', roleRightLabel);
-    roleSpan.setAttribute('data-finance-role-label', 'true');
     const unifiedLiveSlot = el(doc, 'span', 'ops-fin-live-pill-slot');
     unifiedLiveSlot.setAttribute('data-ops-live-pill-slot', '1');
-    unifiedBar.append(barLeft, unifiedLiveSlot, roleSpan, buildMobileFinanceShellRow(zoneDef.id, zoneDef.label));
+    const isLiveEnvSub = activeEnv === 'live';
+    const subRightGrp = el(doc, 'div', 'ops-fin-unified-right-grp');
+    subRightGrp.appendChild(unifiedLiveSlot);
+    if (!isLiveEnvSub) {
+      subRightGrp.appendChild(el(doc, 'span', 'ops-ov-env-pill is-pilot', 'PILOT'));
+    }
+    unifiedBar.append(barLeft, subRightGrp, buildMobileFinanceShellRow(zoneDef.id, zoneDef.label));
     root.appendChild(unifiedBar);
     if (typeof ctx.syncLiveStatusPill === 'function') {
       ctx.syncLiveStatusPill();
     }
 
-    // Compact inline sub-tab chips ONLY for multi-subtab non-reports zones (removes bulky 2-col subBar!)
+    // Compact inline sub-tabs:
+    // - Reports & Payroll/Commissions: NO outer sub-tabs (handled cleanly inside each module)
+    // - Debts: Single horizontal row on Desktop combining [Công nợ Khách & NCC | Công nợ Giám đốc] + divider + [Phải thu khách | Phải trả NCC]
+    // - Phân loại chi: [Danh sách chi | Phân bổ chi phí] + right-aligned "+ Tạo phân bổ" slot on Desktop
     const visibleSubTabs = zoneDef.subTabs.filter((st) => {
-      if (zoneDef.id === 'reports') return false;
+      if (zoneDef.id === 'reports' || zoneDef.id === 'payroll_commissions') return false;
       if (st.id === 'director_debt' && !allowDirectorDebt) return false;
       if (accountingSubrole === 'accountant_tax' && st.id !== 'vat_invoices') return false;
       if (accountingSubrole === 'accountant_payment' && st.id === 'vat_invoices') return false;
       return true;
     });
-    if (visibleSubTabs.length > 1) {
+
+    let debtsSideTabsSlot = null;
+    let costAllocCreateSlot = null;
+
+    if (zoneDef.id === 'debts') {
+      const debtsTopRow = el(doc, 'div', 'ops-debts-top-row');
+      debtsTopRow.setAttribute('data-debts-combined-bar', 'true');
+      if (visibleSubTabs.length > 1) {
+        const inlineSubBar = el(doc, 'div', 'ops-fin-inline-subtabs ops-debts-primary-tabs');
+        inlineSubBar.setAttribute('data-zone-subtabs', zoneDef.id);
+        for (const st of visibleSubTabs) {
+          const sb = el(doc, 'button', `ops-fin-inline-subbtn${effectiveSubTab === st.id ? ' is-active' : ''}`, st.label);
+          sb.type = 'button';
+          sb.setAttribute('data-zone-subtab', st.id);
+          sb.addEventListener('click', () => {
+            activeSubTab = st.id;
+            mountSubSection(zoneDef.id, st.id, { ...subParams, subTab: st.id });
+          });
+          inlineSubBar.appendChild(sb);
+        }
+        debtsTopRow.appendChild(inlineSubBar);
+      }
+      if (effectiveSubTab !== 'director_debt') {
+        if (visibleSubTabs.length > 1) {
+          const vdiv = el(doc, 'span', 'ops-debts-vdiv');
+          vdiv.setAttribute('aria-hidden', 'true');
+          debtsTopRow.appendChild(vdiv);
+        }
+        debtsSideTabsSlot = el(doc, 'div', 'ops-debts-side-slot');
+        debtsSideTabsSlot.setAttribute('data-debts-side-tabs-slot', 'true');
+        debtsTopRow.appendChild(debtsSideTabsSlot);
+      }
+      root.appendChild(debtsTopRow);
+    } else if (zoneDef.id === 'cashflow_classify' && visibleSubTabs.length > 1) {
+      const cfSubRow = el(doc, 'div', 'ops-cf-subtabs-row');
+      const inlineSubBar = el(doc, 'div', 'ops-fin-inline-subtabs');
+      inlineSubBar.setAttribute('data-zone-subtabs', zoneDef.id);
+      for (const st of visibleSubTabs) {
+        const sb = el(doc, 'button', `ops-fin-inline-subbtn${effectiveSubTab === st.id ? ' is-active' : ''}`, st.label);
+        sb.type = 'button';
+        sb.setAttribute('data-zone-subtab', st.id);
+        sb.addEventListener('click', () => {
+          activeSubTab = st.id;
+          mountSubSection(zoneDef.id, st.id, { ...subParams, subTab: st.id });
+        });
+        inlineSubBar.appendChild(sb);
+      }
+      costAllocCreateSlot = el(doc, 'div', 'ops-cf-create-slot');
+      costAllocCreateSlot.setAttribute('data-cost-alloc-create-slot', 'true');
+      cfSubRow.append(inlineSubBar, costAllocCreateSlot);
+      root.appendChild(cfSubRow);
+    } else if (visibleSubTabs.length > 1) {
       const inlineSubBar = el(doc, 'div', 'ops-fin-inline-subtabs');
       inlineSubBar.setAttribute('data-zone-subtabs', zoneDef.id);
       for (const st of visibleSubTabs) {
@@ -6091,6 +7021,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
     const childCtx = {
       ...ctx,
+      ...(debtsSideTabsSlot ? { debtsSideTabsSlot } : {}),
       onBackToFinanceHub: () => openSection('hub', {}),
       onOpenFinanceSection: (sec, p = {}) => openSection(sec, p)
     };
@@ -6111,10 +7042,17 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           params: { ...subParams, subTab: effectiveSubTab }
         });
       } else if (zoneDef.id === 'cashflow_classify' && allowClassify) {
-        maybeCleanup = await mountOpsCashflowClassifySection(subHost, {
-          ...childCtx,
-          params: { ...subParams, subTab: effectiveSubTab }
-        });
+        if (effectiveSubTab === 'cost_allocation') {
+          await renderCostAllocationPanel(subHost, {
+            createBtnSlot: costAllocCreateSlot,
+            initialYm: subParams?.ym || ''
+          });
+        } else {
+          maybeCleanup = await mountOpsCashflowClassifySection(subHost, {
+            ...childCtx,
+            params: { ...subParams, subTab: effectiveSubTab }
+          });
+        }
       } else if (zoneDef.id === 'reconcile') {
         if (effectiveSubTab === 'vat_invoices') {
           const mod = await import('./OpsInvoiceView.js');
@@ -6157,13 +7095,16 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           maybeCleanup = await mod.renderOpsReconcileView(subHost, childCtx, debtChildParams);
         }
       } else if (zoneDef.id === 'payroll_commissions') {
-        if (effectiveSubTab === 'payroll_multi_period') {
-          renderPayrollMultiPeriodPanel(subHost);
-        } else {
-          const mod = await import('./OpsCommissionView.js');
-          if (destroyed || seq !== renderSeq) return;
-          maybeCleanup = await mod.renderOpsCommissionView(subHost, childCtx, subParams);
-        }
+        const mod = await import('./OpsCommissionView.js');
+        if (destroyed || seq !== renderSeq) return;
+        const commChildParams = {
+          ...subParams,
+          ...(effectiveSubTab === 'payroll_multi_period' || effectiveSubTab === 'payroll' ? { mainTab: 'payroll' } : {})
+        };
+        maybeCleanup = await mod.renderOpsCommissionView(subHost, {
+          ...childCtx,
+          renderPayrollPanel: (targetHost) => renderPayrollOnlyPanel(targetHost)
+        }, commChildParams);
       } else if (zoneDef.id === 'reports') {
         if (effectiveSubTab === 'reserve_funds' || effectiveSubTab === 'report_2027_dp') {
           await renderReports2027AndReservePanel(subHost);
@@ -6302,63 +7243,69 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       return sel;
     };
 
-    // Helper: Dark VIỆC CỦA TÔI pill + expandable task breakdown
-    const buildTasksPill = ({ countText, taskItems = [] }) => {
-      const tasksWrap = el(doc, 'div', 'ops-ov-tasks-wrap');
-      const hero = el(doc, 'section', 'ops-ov-tasks-pill');
-      hero.setAttribute('data-finance-hero', 'my-tasks');
-
-      const topBar = el(doc, 'div', 'ops-ov-tasks-bar');
-      const txtWrap = el(doc, 'div', 'ops-ov-tasks-text');
-      txtWrap.append(
-        el(doc, 'span', 'ops-ov-tasks-kicker', 'VIỆC CỦA TÔI'),
-        el(doc, 'span', 'ops-ov-tasks-title', countText)
-      );
-
-      const ctaBtn = el(
-        doc,
-        'button',
-        'ops-ov-tasks-cta',
-        tasksExpanded ? 'Thu gọn \u2039' : 'Mở danh sách \u203a'
-      );
-      ctaBtn.type = 'button';
-      ctaBtn.setAttribute('data-action', 'toggle-my-tasks');
-      ctaBtn.addEventListener('click', () => {
+    // Helper: Compact warm-amber "{N} việc cần xử lý ›" pill button (Rev2 — replaces bulky dark black bar!)
+    const buildCompactTasksPillBtn = (labelText, extraCls = '') => {
+      const btn = el(doc, 'button', `ops-ov-tasks-compact-pill${extraCls ? ` ${extraCls}` : ''}`, `${labelText} \u203a`);
+      btn.type = 'button';
+      btn.setAttribute('data-finance-hero', 'my-tasks');
+      btn.setAttribute('data-action', 'toggle-my-tasks');
+      btn.setAttribute('aria-expanded', tasksExpanded ? 'true' : 'false');
+      btn.addEventListener('click', () => {
         tasksExpanded = !tasksExpanded;
         renderHub();
       });
-      topBar.append(txtWrap, ctaBtn);
-      hero.appendChild(topBar);
+      return btn;
+    };
 
-      if (tasksExpanded && taskItems.length > 0) {
-        const list = el(doc, 'div', 'ops-ov-tasks-list');
-        for (const item of taskItems) {
-          const row = el(doc, 'button', 'ops-fin-m1-task-row');
-          row.type = 'button';
-          row.setAttribute('data-hub-task', item.key);
-          const leftTxt = el(doc, 'span', 'ops-fin-m1-task-lbl', item.label);
-          const rightWrap = el(doc, 'span', 'ops-fin-m1-task-right');
-          if (item.meta) {
-            rightWrap.appendChild(el(doc, 'span', 'ops-fin-m1-task-meta', item.meta));
-          }
-          if (item.count !== null && item.count !== undefined) {
-            const pill = el(
-              doc,
-              'span',
-              `ops-fin-m1-task-badge${item.count > 0 ? ' is-active' : ''}`,
-              String(item.count)
-            );
-            rightWrap.appendChild(pill);
-          }
-          rightWrap.appendChild(createHubIconSvg(doc, 'chevron'));
-          row.append(leftTxt, rightWrap);
-          row.addEventListener('click', item.onClick);
-          list.appendChild(row);
+    const buildTasksExpandableDrawer = (taskItems = []) => {
+      if (!tasksExpanded || !taskItems.length) return null;
+      const panel = el(doc, 'section', 'ops-ov-tasks-drawer');
+      panel.setAttribute('data-finance-tasks-drawer', 'true');
+      const dHead = el(doc, 'div', 'ops-ov-tasks-drawer-head');
+      dHead.appendChild(el(doc, 'strong', 'ops-ov-tasks-drawer-title', 'Danh sách việc cần xử lý'));
+      const closeBtn = el(doc, 'button', 'ops-ov-detail-link', 'Thu gọn \u2039');
+      closeBtn.type = 'button';
+      closeBtn.addEventListener('click', () => {
+        tasksExpanded = false;
+        renderHub();
+      });
+      dHead.appendChild(closeBtn);
+      panel.appendChild(dHead);
+
+      const list = el(doc, 'div', 'ops-ov-tasks-drawer-list');
+      for (const item of taskItems) {
+        const row = el(doc, 'button', 'ops-fin-m1-task-row');
+        row.type = 'button';
+        row.setAttribute('data-hub-task', item.key);
+        const leftTxt = el(doc, 'span', 'ops-fin-m1-task-lbl', item.label);
+        const rightWrap = el(doc, 'span', 'ops-fin-m1-task-right');
+        if (item.meta) {
+          rightWrap.appendChild(el(doc, 'span', 'ops-fin-m1-task-meta', item.meta));
         }
-        hero.appendChild(list);
+        if (item.count !== null && item.count !== undefined) {
+          const pill = el(
+            doc,
+            'span',
+            `ops-fin-m1-task-badge${item.count > 0 ? ' is-active' : ''}`,
+            String(item.count)
+          );
+          rightWrap.appendChild(pill);
+        }
+        rightWrap.appendChild(createHubIconSvg(doc, 'chevron'));
+        row.append(leftTxt, rightWrap);
+        row.addEventListener('click', item.onClick);
+        list.appendChild(row);
       }
+      panel.appendChild(list);
+      return panel;
+    };
 
-      tasksWrap.appendChild(hero);
+    // Helper: Compact tasks pill + expandable list for role dashboards (Tax / AGM / KTT)
+    const buildTasksPill = ({ countText, taskItems = [] }) => {
+      const tasksWrap = el(doc, 'div', 'ops-ov-tasks-wrap is-compact');
+      tasksWrap.appendChild(buildCompactTasksPillBtn(countText));
+      const drawer = buildTasksExpandableDrawer(taskItems);
+      if (drawer) tasksWrap.appendChild(drawer);
       return tasksWrap;
     };
 
@@ -6410,9 +7357,11 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       taxLiveSlot.setAttribute('data-ops-live-pill-slot', '1');
       deskBar.append(
         el(doc, 'span', 'ops-ov-role-topbar-title', 'Dashboard'),
-        taxLiveSlot,
-        el(doc, 'span', `ops-ov-env-pill${isLiveEnv ? '' : ' is-pilot'}`, envLabel)
+        taxLiveSlot
       );
+      if (!isLiveEnv) {
+        deskBar.appendChild(el(doc, 'span', 'ops-ov-env-pill is-pilot', envLabel));
+      }
       wrap.appendChild(deskBar);
 
       const ts = overviewState.taxStats;
@@ -6629,9 +7578,11 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       agmLiveSlot.setAttribute('data-ops-live-pill-slot', '1');
       deskBar.append(
         el(doc, 'span', 'ops-ov-role-topbar-title', 'Thanh toán'),
-        agmLiveSlot,
-        el(doc, 'span', `ops-ov-env-pill${isLiveEnv ? '' : ' is-pilot'}`, envLabel)
+        agmLiveSlot
       );
+      if (!isLiveEnv) {
+        deskBar.appendChild(el(doc, 'span', 'ops-ov-env-pill is-pilot', envLabel));
+      }
       wrap.appendChild(deskBar);
 
       const agm = overviewState.agmStats;
@@ -6908,9 +7859,11 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       kttLiveSlot.setAttribute('data-ops-live-pill-slot', '1');
       deskBar.append(
         el(doc, 'span', 'ops-ov-role-topbar-title', 'Tổng quan'),
-        kttLiveSlot,
-        el(doc, 'span', `ops-ov-env-pill${isLiveEnv ? '' : ' is-pilot'}`, envLabel)
+        kttLiveSlot
       );
+      if (!isLiveEnv) {
+        deskBar.appendChild(el(doc, 'span', 'ops-ov-env-pill is-pilot', envLabel));
+      }
       wrap.appendChild(deskBar);
 
       // Row 1: 3 action buttons ([Thanh toán], [Phiếu thu/chi], [Phân loại chi]) + dark VIỆC CỦA TÔI pill
@@ -7115,10 +8068,12 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     }
 
     // =========================================================================
-    // ROLE D: FOUNDER / MANAGER OVERVIEW (10-desktop.png & 09-mobile.png)
-    // NO verbose subtitle, NO Chỉ xem badge/banner (RBAC mutation guards kept!)
+    // ROLE D: FOUNDER / MANAGER OVERVIEW (Rev2: TaiChinh-Desktop-TongQuan-MotMenu & TaiChinh-Mobile-TongQuan-ViecCanXuLyGon)
+    // - Desktop: 1-row top menu + compact right-aligned "{N} việc cần xử lý ›" + "Làm mới" (NO black bar, NO 3 duplicate quick buttons!)
+    // - Mobile: 4 quick buttons below "Tổng quan v"; compact "{N} việc cần xử lý ›" right-aligned on "PHÂN HỆ TÀI CHÍNH" heading row!
     // =========================================================================
-    // Top bar: Desktop 1-row unified nav (Tổng quan active + 7 tabs + LIVE pill) + Mobile trigger bar
+    const tasksCountLabel = loadingSummary ? 'Đang tổng hợp...' : `${summary.totalPendingTasks} việc cần xử lý`;
+
     const unifiedTopBar = el(doc, 'div', 'ops-fin-unified-bar');
     unifiedTopBar.setAttribute('data-finance-topbar', 'unified-1row');
     unifiedTopBar.setAttribute('data-finance-zone-nav', 'true');
@@ -7134,6 +8089,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     if (allowPaymentHub) {
       const payTab = el(doc, 'button', 'ops-fin-unified-pill', 'Thanh toán');
       payTab.type = 'button';
+      payTab.setAttribute('data-finance-payment-tab', 'true');
       payTab.setAttribute('data-finance-tab', 'payment');
       payTab.addEventListener('click', () => openSection('payment', { workflowTab: 'pending_transfer' }));
       pillsWrap.appendChild(payTab);
@@ -7141,6 +8097,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     if (allowDisbursement) {
       const dncTab = el(doc, 'button', 'ops-fin-unified-pill', 'Đề nghị chi');
       dncTab.type = 'button';
+      dncTab.setAttribute('data-finance-disbursement-tab', 'true');
       dncTab.setAttribute('data-finance-tab', 'disbursement');
       dncTab.addEventListener('click', () => openSection('disbursement', {}));
       pillsWrap.appendChild(dncTab);
@@ -7148,6 +8105,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     if (allowClassify) {
       const cfTab = el(doc, 'button', 'ops-fin-unified-pill', 'Phân loại chi');
       cfTab.type = 'button';
+      cfTab.setAttribute('data-finance-classify-tab', 'true');
       cfTab.setAttribute('data-finance-tab', 'cashflow_classify');
       cfTab.addEventListener('click', () => openSection('cashflow_classify', {}));
       pillsWrap.appendChild(cfTab);
@@ -7161,38 +8119,52 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     }
     barLeft.appendChild(pillsWrap);
 
-    const envDesktopPill = el(doc, 'span', `ops-ov-env-pill ops-fin-unified-role${isLiveEnv ? '' : ' is-pilot'}`, envLabel);
+    const hubRightGrp = el(doc, 'div', 'ops-fin-unified-right-grp');
     const hubLiveSlot = el(doc, 'span', 'ops-fin-live-pill-slot');
     hubLiveSlot.setAttribute('data-ops-live-pill-slot', '1');
-    unifiedTopBar.append(barLeft, hubLiveSlot, envDesktopPill, buildMobileFinanceShellRow('hub', 'Tổng quan', 'ops-fin-mobile-hub-bar'));
+    hubRightGrp.appendChild(hubLiveSlot);
+    if (!isLiveEnv) {
+      hubRightGrp.appendChild(el(doc, 'span', 'ops-ov-env-pill is-pilot', envLabel));
+    }
+    hubRightGrp.appendChild(buildCompactTasksPillBtn(tasksCountLabel, 'ops-ov-tasks-pill-desktop'));
+    const deskRefreshBtn = el(doc, 'button', 'ops-fin-unified-pill ops-ov-refresh-desktop', 'Làm mới');
+    deskRefreshBtn.type = 'button';
+    deskRefreshBtn.disabled = loadingSummary;
+    deskRefreshBtn.setAttribute('data-action', 'refresh-finance-overview');
+    deskRefreshBtn.setAttribute('aria-label', 'Làm mới tổng quan Tài chính');
+    deskRefreshBtn.addEventListener('click', () => {
+      loadSummary();
+      loadOverviewData();
+    });
+    hubRightGrp.appendChild(deskRefreshBtn);
+
+    unifiedTopBar.append(barLeft, hubRightGrp, buildMobileFinanceShellRow('hub', 'Tổng quan', 'ops-fin-mobile-hub-bar'));
     wrap.appendChild(unifiedTopBar);
 
-    // Row 1: 4 action buttons ([Thanh toán], [Đề nghị chi], [Phân loại chi], [Làm mới]) + Dark VIỆC CỦA TÔI pill
-    const row1 = el(doc, 'div', 'ops-ov-row1');
+    // Mobile-ONLY 4 quick buttons ([Thanh toán], [Đề nghị chi], [Phân loại chi], [Làm mới]) — HIDDEN on Desktop >= 1024px!
+    const mobileQuickRow = el(doc, 'div', 'ops-ov-mobile-quick-row');
+    mobileQuickRow.setAttribute('data-overview-mobile-quick-actions', 'true');
     const acts = el(doc, 'div', 'ops-ov-actions is-4');
 
     const btnPay = el(doc, 'button', 'ops-ov-btn is-primary', 'Thanh toán');
     btnPay.type = 'button';
-    btnPay.setAttribute('data-finance-payment-tab', 'true');
-    btnPay.setAttribute('data-finance-tab', 'payment');
+    btnPay.setAttribute('data-finance-mobile-tab', 'payment');
     btnPay.addEventListener('click', () => openSection('payment', { workflowTab: 'pending_transfer' }));
 
     const btnDnc = el(doc, 'button', 'ops-ov-btn', 'Đề nghị chi');
     btnDnc.type = 'button';
-    btnDnc.setAttribute('data-finance-disbursement-tab', 'true');
-    btnDnc.setAttribute('data-finance-tab', 'disbursement');
+    btnDnc.setAttribute('data-finance-mobile-tab', 'disbursement');
     btnDnc.addEventListener('click', () => openSection('disbursement', {}));
 
     const btnClassify = el(doc, 'button', 'ops-ov-btn', 'Phân loại chi');
     btnClassify.type = 'button';
-    btnClassify.setAttribute('data-finance-classify-tab', 'true');
-    btnClassify.setAttribute('data-finance-tab', 'cashflow_classify');
+    btnClassify.setAttribute('data-finance-mobile-tab', 'cashflow_classify');
     btnClassify.addEventListener('click', () => openSection('cashflow_classify', {}));
 
     const btnRefresh = el(doc, 'button', 'ops-ov-btn', 'Làm mới');
     btnRefresh.type = 'button';
     btnRefresh.disabled = loadingSummary;
-    btnRefresh.setAttribute('data-action', 'refresh-finance-overview');
+    btnRefresh.setAttribute('data-action', 'refresh-finance-overview-mobile');
     btnRefresh.setAttribute('aria-label', 'Làm mới tổng quan Tài chính');
     btnRefresh.addEventListener('click', () => {
       loadSummary();
@@ -7200,14 +8172,8 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     });
 
     acts.append(btnPay, btnDnc, btnClassify, btnRefresh);
-    row1.append(
-      acts,
-      buildTasksPill({
-        countText: loadingSummary ? 'Đang tổng hợp...' : `${summary.totalPendingTasks} việc cần xử lý`,
-        taskItems: commonTaskBreakdown
-      })
-    );
-    wrap.appendChild(row1);
+    mobileQuickRow.appendChild(acts);
+    wrap.appendChild(mobileQuickRow);
 
     if (summaryError) {
       const warn = el(doc, 'div', 'ops-alert ops-alert-amber', `Lưu ý: ${summaryError}. Bạn vẫn có thể mở trực tiếp từng khu bên dưới.`);
@@ -7215,8 +8181,19 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       wrap.appendChild(warn);
     }
 
-    // Row 2: PHÂN HỆ TÀI CHÍNH (Desktop 4-col, Mobile 2x2)
-    wrap.appendChild(el(doc, 'div', 'ops-ov-sec-kicker', 'PHÂN HỆ TÀI CHÍNH'));
+    // Row 2: PHÂN HỆ TÀI CHÍNH heading row (+ Mobile right-aligned "{N} việc cần xử lý ›" pill)
+    const secHeadRow = el(doc, 'div', 'ops-ov-sec-head-row');
+    secHeadRow.setAttribute('data-overview-subsystems-head', 'true');
+    secHeadRow.append(
+      el(doc, 'div', 'ops-ov-sec-kicker', 'PHÂN HỆ TÀI CHÍNH'),
+      buildCompactTasksPillBtn(tasksCountLabel, 'ops-ov-tasks-pill-mobile')
+    );
+    wrap.appendChild(secHeadRow);
+
+    // Expandable task breakdown drawer (opens when user clicks "{N} việc cần xử lý ›" on Desktop or Mobile)
+    const expandedDrawer = buildTasksExpandableDrawer(commonTaskBreakdown);
+    if (expandedDrawer) wrap.appendChild(expandedDrawer);
+
     const zonesGrid = el(doc, 'div', 'ops-ov-zones-grid');
     zonesGrid.setAttribute('data-finance-zones-count', '4');
 
@@ -7226,8 +8203,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         legacyModuleKey: 'thuchi',
         icon: '=',
         title: 'Đối soát',
-        desktopSub: 'Thu / Chi · Sao kê',
-        mobileSub: 'Thu / Chi · Sao kê',
+        sub: 'Thu / Chi · Sao kê',
         overduePill: '',
         subLink: {
           subTab: 'vat_invoices',
@@ -7241,10 +8217,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         legacyModuleKey: 'congno',
         icon: 'đ',
         title: 'Công nợ',
-        desktopSub: summary.overdueDebtCount > 0
-          ? `Phải thu · Phải trả · ${summary.overdueDebtCount} quá hạn`
-          : 'Phải thu · Phải trả',
-        mobileSub: 'Phải thu · Phải trả',
+        sub: 'Phải thu · Phải trả',
         overduePill: summary.overdueDebtCount > 0 ? `${summary.overdueDebtCount} quá hạn` : '',
         subLink: allowDirectorDebt
           ? {
@@ -7260,8 +8233,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         legacyModuleKey: 'commissions',
         icon: '%',
         title: 'Lương & hoa hồng',
-        desktopSub: 'KPI · Lương · Hoa hồng',
-        mobileSub: 'KPI · Lương · Hoa hồng',
+        sub: 'KPI · Lương · Hoa hồng',
         overduePill: '',
         subLink: null
       },
@@ -7270,8 +8242,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         legacyModuleKey: 'reports',
         icon: '+',
         title: 'Báo cáo',
-        desktopSub: 'Tổng hợp · Quỹ dự phòng',
-        mobileSub: 'Tổng hợp · Quỹ dự phòng',
+        sub: 'Tổng hợp · Quỹ dự phòng',
         overduePill: '',
         subLink: null
       }
@@ -7295,15 +8266,14 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       top.append(left, el(doc, 'span', 'ops-ov-zone-chev', '\u203a'));
 
       const body = el(doc, 'div', 'ops-ov-zone-body');
-      body.append(
-        el(doc, 'span', 'ops-ov-zone-sub ops-ov-zone-sub-desktop', z.desktopSub),
-        el(doc, 'span', 'ops-ov-zone-sub ops-ov-zone-sub-mobile', z.mobileSub)
-      );
+      const subRow = el(doc, 'div', 'ops-ov-zone-sub-row');
+      subRow.appendChild(el(doc, 'span', 'ops-ov-zone-sub', z.sub));
       if (z.overduePill) {
-        const pill = el(doc, 'span', 'ops-ov-overdue-pill-mobile', z.overduePill);
+        const pill = el(doc, 'span', 'ops-ov-overdue-pill', z.overduePill);
         pill.setAttribute('data-overdue-pill', 'true');
-        body.appendChild(pill);
+        subRow.appendChild(pill);
       }
+      body.appendChild(subRow);
       if (z.subLink) {
         const slBtn = el(doc, 'button', 'ops-ov-zone-sublink', z.subLink.label);
         slBtn.type = 'button';
