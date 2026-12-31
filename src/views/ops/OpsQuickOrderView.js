@@ -1085,6 +1085,40 @@ const V10_STYLE_TEXT = `
   gap: 6px;
   min-width: 0;
 }
+.ops-qv10-shell.ops-v58-quick .ops-email-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.ops-qv10-shell.ops-v58-quick .ops-email-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: #F1F5F9;
+  color: #64748B;
+  border: 1px solid #E2E8F0;
+}
+.ops-qv10-shell.ops-v58-quick .ops-email-status-pill.is-verified {
+  background: #E6F4EC;
+  color: #0F5E4D;
+  border-color: #C5E2D2;
+}
+.ops-qv10-shell.ops-v58-quick .ops-email-status-pill.is-manual {
+  background: #FEF3C7;
+  color: #B45309;
+  border-color: #FDE68A;
+}
+.ops-qv10-shell.ops-v58-quick .ops-email-status-pill[hidden] {
+  display: none !important;
+}
 @media (min-width: 1024px) {
   .ops-view-host.is-wide-order-form,
   .ops-view-host:has(.ops-quick-wrap),
@@ -2994,7 +3028,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       const rows = filterQuickCustomersByMode(rawRows, 'RETAIL', q);
       retailDropdown.innerHTML = '';
       if (!rows.length) {
-        const empty = mkEl('div', 'ops-combo-item', q ? 'Không tìm thấy khách lẻ — bấm "+ Tạo khách mới".' : 'Chưa có khách lẻ trong danh sách — bấm "+ Tạo khách mới".');
+        const empty = mkEl('div', 'ops-combo-item ops-combo-empty-hint', 'Ko tìm thấy CTV/ khách?\nNhập để tạo ngay!');
+        empty.style.whiteSpace = 'pre-line';
         retailDropdown.appendChild(empty);
       } else {
         for (const c of rows.slice(0, 12)) {
@@ -3146,7 +3181,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       const rows = filterQuickCustomersByMode(rawRows, 'CTV_AGENCY', q);
       partnerDropdown.innerHTML = '';
       if (!rows.length) {
-        const empty = mkEl('div', 'ops-combo-item', q ? 'Không tìm thấy CTV/Đại lý — bấm "+ Tạo khách mới".' : 'Chưa có CTV/Đại lý trong danh sách — bấm "+ Tạo khách mới".');
+        const empty = mkEl('div', 'ops-combo-item ops-combo-empty-hint', 'Ko tìm thấy CTV/ khách?\nNhập để tạo ngay!');
+        empty.style.whiteSpace = 'pre-line';
         partnerDropdown.appendChild(empty);
       } else {
         for (const c of rows.slice(0, 12)) {
@@ -7337,8 +7373,12 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   emailNccCard.setAttribute('data-qv9-card', 'email-supplier');
 
   const emailNccHead = mkEl('div', 'ops-qv10-card-head');
+  const emailNccTitleGroup = mkEl('div', 'ops-email-title-group');
   const emailNccTitle = mkEl('h2', 'ops-qv10-card-title', isCompactMobileOrderViewport(doc) ? 'Email nhà cung cấp' : 'Email NCC');
   emailNccTitle.setAttribute('data-email-card-title', 'true');
+  const emailStatusTag = mkEl('span', 'ops-email-status-pill');
+  emailStatusTag.setAttribute('data-email-status-tag', 'true');
+  emailNccTitleGroup.append(emailNccTitle, emailStatusTag);
 
   const urgentLabel = mkEl('label', 'ops-qv9-urgent-pill');
   const urgentCheckbox = doc.createElement('input');
@@ -7351,7 +7391,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     resetSubmissionKey();
   });
   urgentLabel.append(urgentCheckbox, doc.createTextNode('Gấp'));
-  emailNccHead.append(emailNccTitle, urgentLabel);
+  emailNccHead.append(emailNccTitleGroup, urgentLabel);
 
   const emailToCcGrid = mkEl('div', 'ops-v58-email-grid');
   emailToCcGrid.setAttribute('data-email-tocc-visible', 'true');
@@ -7362,11 +7402,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   const emailLabel = mkEl('label', 'ops-label');
   const emailLabelText = mkEl('span', '', isCompactMobileOrderViewport(doc) ? 'To (Người nhận)' : 'To');
   emailLabelText.setAttribute('data-email-to-label', 'true');
-  const emailStatusTag = mkEl('span');
-  emailStatusTag.style.fontSize = '11.5px';
-  emailStatusTag.style.fontWeight = '600';
-  emailStatusTag.style.marginLeft = '6px';
-  emailLabel.append(emailLabelText, emailStatusTag);
+  emailLabel.append(emailLabelText);
   emailLabelRow.append(emailLabel);
 
   const emailInput = doc.createElement('input');
@@ -7601,13 +7637,22 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       const ccNote = state.verifiedSupplierCc.length ? ` (+${state.verifiedSupplierCc.length} CC)` : '';
       const verifiedStatusLbl = state.verifiedSupplierEmailStatusLabel || 'Đã xác minh';
       emailStatusTag.textContent = `${verifiedStatusLbl}${ccNote}`;
-      emailStatusTag.style.color = '#0F5E4D';
+      emailStatusTag.classList.add('is-verified');
+      emailStatusTag.classList.remove('is-manual');
+      emailStatusTag.hidden = false;
     } else if (state.bookingEmail) {
       emailStatusTag.textContent = 'Nhập tay cho đơn này';
-      emailStatusTag.style.color = '#B45309';
+      emailStatusTag.classList.remove('is-verified');
+      emailStatusTag.classList.add('is-manual');
+      emailStatusTag.hidden = false;
+    } else if (state.supplierCode) {
+      emailStatusTag.textContent = 'Chưa có email xác minh';
+      emailStatusTag.classList.remove('is-verified', 'is-manual');
+      emailStatusTag.hidden = false;
     } else {
-      emailStatusTag.textContent = state.supplierCode ? 'Chưa có email xác minh' : '';
-      emailStatusTag.style.color = '#6B7280';
+      emailStatusTag.textContent = '';
+      emailStatusTag.classList.remove('is-verified', 'is-manual');
+      emailStatusTag.hidden = true;
     }
   }
   updateEmailHint();

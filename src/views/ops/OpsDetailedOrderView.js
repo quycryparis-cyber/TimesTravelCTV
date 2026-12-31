@@ -157,28 +157,47 @@ function ensureCreateCustomerModalStyles(doc) {
   const st = doc.createElement('style');
   st.setAttribute('data-tt-ops-inline-style', 'ops-create-customer-modal-t35');
   st.textContent = [
-    '.ops-cm-backdrop{position:fixed;inset:0;z-index:1300;background:rgba(15,23,42,.48);display:flex;align-items:center;justify-content:center;padding:16px}',
-    '.ops-cm-dialog{width:100%;max-width:540px;max-height:92vh;overflow-y:auto;background:#FFFFFF;border:1px solid #E2E6E1;border-radius:16px;padding:18px 20px;box-shadow:0 20px 44px rgba(15,23,42,.22);display:flex;flex-direction:column;gap:12px;box-sizing:border-box}',
-    '.ops-cm-head{display:flex;align-items:center;justify-content:space-between;gap:12px}',
-    '.ops-cm-title{margin:0;font-size:18px;font-weight:800;color:#164637}',
-    '.ops-cm-close{border:0;background:transparent;color:#475569;font-size:22px;line-height:1;width:32px;height:32px;border-radius:8px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0}',
-    '.ops-cm-close:hover{background:#F1F5F9;color:#0F172A}',
-    '.ops-cm-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}',
+    '.ops-cm-backdrop{position:fixed;inset:0;z-index:99960 !important;pointer-events:auto !important;background:rgba(15,23,42,.52);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box}',
+    '.ops-cm-dialog{position:relative;z-index:1;pointer-events:auto;width:100%;max-width:700px;max-height:92vh;overflow-y:auto;background:#FFFFFF;border:1px solid #E2E6E1;border-radius:16px;padding:18px 22px;box-shadow:0 24px 52px rgba(15,23,42,.26);display:flex;flex-direction:column;gap:12px;box-sizing:border-box}',
+    '.ops-cm-grab{display:none;width:44px;height:4px;border-radius:999px;background:#CBD5E1;margin:0 auto 2px;flex-shrink:0}',
+    '.ops-cm-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding-bottom:10px;border-bottom:1px solid #E5E7EB}',
+    '.ops-cm-head-left{display:flex;flex-direction:column;gap:2px;min-width:0}',
+    '.ops-cm-title{margin:0;font-size:20px;font-weight:800;color:#164637;line-height:1.25}',
+    '.ops-cm-subtitle{margin:0;font-size:13px;font-weight:500;color:#64748B;line-height:1.35}',
+    '.ops-cm-subtitle-mob-req{display:none}',
+    '.ops-cm-close{border:1px solid #CBD5E1;background:#FFFFFF;color:#475569;font-size:20px;line-height:1;width:34px;height:34px;border-radius:8px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;flex-shrink:0}',
+    '.ops-cm-close:hover{background:#F1F5F9;color:#0F172A;border-color:#94A3B8}',
+    '.ops-cm-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px}',
     '.ops-cm-field{display:flex;flex-direction:column;gap:4px;min-width:0}',
-    '.ops-cm-field-type,.ops-cm-field-name{grid-column:1 / -1}',
-    '@media (min-width:640px){.ops-cm-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.ops-cm-field-type,.ops-cm-field-name{grid-column:auto}}',
+    '.ops-cm-field-full{grid-column:1 / -1}',
     '.ops-cm-label{font-size:12.5px;font-weight:700;color:#334155}',
     '.ops-cm-req-star{color:#C81E4E;font-weight:800}',
-    '.ops-cm-helper-req{font-size:12.5px;font-weight:700;color:#C81E4E;margin:0}',
-    '.ops-cm-helper-dup{font-size:12px;color:#64748B;margin:0}',
-    '.ops-cm-divider{border:0;border-top:1px solid #E5E7EB;margin:2px 0}',
-    '.ops-cm-foot{display:grid;grid-template-columns:minmax(84px,.32fr) minmax(0,1fr);gap:10px;align-items:center}',
-    '@media (min-width:640px){.ops-cm-foot{display:flex;justify-content:flex-end;gap:10px}}',
-    '.ops-cm-btn-cancel{border:1px solid #CBD5E1;background:#FFFFFF;color:#0F172A;font-size:13.5px;font-weight:700;border-radius:10px;padding:10px 18px;min-height:42px;cursor:pointer}',
-    '.ops-cm-btn-cancel:hover{background:#F8FAFC}',
-    '.ops-cm-btn-submit{border:0;background:#1B4D3E;color:#FFFFFF;font-size:13.5px;font-weight:800;border-radius:10px;padding:10px 22px;min-height:42px;cursor:pointer}',
-    '.ops-cm-btn-submit:hover:not(:disabled){background:#133A2E}',
+    '.ops-cm-dialog .ops-input,.ops-cm-dialog .ops-select{height:40px;min-height:40px;border-radius:10px;border:1px solid #D1D5DB;background:#F9FAFB;color:#0F172A;font-size:13.5px;padding:6px 12px;box-sizing:border-box;width:100%}',
+    '.ops-cm-dialog .ops-input:focus,.ops-cm-dialog .ops-select:focus{background:#FFFFFF;border-color:#1B4D3E;outline:none;box-shadow:0 0 0 3px rgba(27,77,62,.12)}',
+    '.ops-cm-mint-select,.ops-cm-mint-input{background:#E8F3EC !important;border-color:#8EBCA7 !important;color:#164637 !important;font-weight:600 !important}',
+    '.ops-cm-mint-input:placeholder-shown{background:#F9FAFB !important;border-color:#D1D5DB !important;color:#0F172A !important;font-weight:400 !important}',
+    '.ops-cm-mint-input:focus{background:#E8F3EC !important;border-color:#1B4D3E !important;color:#164637 !important}',
+    '.ops-cm-vat-box{display:flex;flex-direction:column;gap:10px;margin-top:2px}',
+    '.ops-cm-vat-toggle{width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:10px;border:1px solid #D5E7DD;background:#EEF6F1;cursor:pointer;text-align:left;box-sizing:border-box}',
+    '.ops-cm-vat-toggle:hover{background:#E4F1E9;border-color:#B5D7C5}',
+    '.ops-cm-vat-toggle-left{display:inline-flex;align-items:baseline;gap:8px;flex-wrap:wrap;min-width:0}',
+    '.ops-cm-vat-title{font-size:14px;font-weight:800;color:#164637}',
+    '.ops-cm-vat-opt{font-size:12.5px;font-weight:500;color:#64748B}',
+    '.ops-cm-vat-chevron{width:8px;height:8px;border-right:2px solid #164637;border-bottom:2px solid #164637;transform:rotate(45deg);transition:transform .16s ease;flex-shrink:0;margin-right:2px}',
+    '.ops-cm-vat-toggle[aria-expanded="true"] .ops-cm-vat-chevron{transform:rotate(-135deg);margin-top:4px}',
+    '.ops-cm-vat-body{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px}',
+    '.ops-cm-vat-body[hidden]{display:none !important}',
+    '.ops-cm-footer-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:10px;border-top:1px solid #E5E7EB;flex-wrap:wrap}',
+    '.ops-cm-footer-notes{display:flex;flex-direction:column;gap:3px;min-width:0}',
+    '.ops-cm-helper-req{font-size:12px;font-weight:600;color:#64748B;margin:0}',
+    '.ops-cm-helper-auto{font-size:12.5px;font-weight:500;color:#334155;margin:0}',
+    '.ops-cm-foot{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-shrink:0}',
+    '.ops-cm-btn-cancel{border:1px solid #CBD5E1;background:#FFFFFF;color:#164637;font-size:13.5px;font-weight:700;border-radius:10px;padding:10px 20px;min-height:42px;cursor:pointer;white-space:nowrap}',
+    '.ops-cm-btn-cancel:hover{background:#F8FAFC;border-color:#94A3B8}',
+    '.ops-cm-btn-submit{border:0;background:#A3164B;color:#FFFFFF;font-size:13.5px;font-weight:800;border-radius:10px;padding:10px 22px;min-height:42px;cursor:pointer;white-space:nowrap}',
+    '.ops-cm-btn-submit:hover:not(:disabled){background:#88123E}',
     '.ops-cm-btn-submit:disabled{opacity:.55;cursor:not-allowed}',
+    '@media (max-width:639px){.ops-cm-backdrop{align-items:flex-end;padding:0}.ops-cm-dialog{max-width:100%;max-height:92dvh;border-radius:20px 20px 0 0;padding:10px 16px 18px;gap:10px}.ops-cm-grab{display:block}.ops-cm-subtitle-mob-req{display:inline}.ops-cm-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.ops-cm-field-mob-full{grid-column:1 / -1}.ops-cm-vat-toggle-left{flex-direction:column;gap:2px}.ops-cm-vat-body{grid-template-columns:minmax(0,1fr);gap:10px}.ops-cm-footer-row{flex-direction:column;align-items:stretch;gap:10px;padding-top:8px}.ops-cm-helper-req{display:none}.ops-cm-foot{display:grid;grid-template-columns:minmax(88px,.32fr) minmax(0,1fr);gap:10px;width:100%;padding-top:8px;border-top:1px solid #E5E7EB}.ops-cm-btn-cancel,.ops-cm-btn-submit{width:100%}}',
     '.ops-customer-source-select{background:#E8F3EC!important;border:1px solid #8EBCA7!important;color:#164637!important;font-weight:700!important}',
     '.ops-customer-source-select.is-empty{background:#FFFFFF!important;border-color:#D1D5DB!important;color:#6B7280!important;font-weight:500!important}',
     '.ops-customer-source-select:focus{background:#E2F2E8!important;border-color:#1B4D3E!important}',
@@ -190,9 +209,10 @@ function ensureCreateCustomerModalStyles(doc) {
 }
 
 /**
- * M35.17 (IMG_17 Desktop & Mobile): Unified in-place "+ Tạo khách mới" Modal.
- * Strictly requires 4 fields: Loại khách *, Tên khách *, Điện thoại *, Nguồn khách * (6 canonical sources, no 'Tất cả').
- * Calls ops-customers with strictRequired: true, enforces duplicate phone check, and fills active order form directly.
+ * v6.11.68 (01-Tao-khach-moi-desktop.png & 02-Tao-khach-moi-mobile.png): Unified in-place "+ Tạo khách mới" Modal.
+ * Mounts inside #tt-ops-root (z-index: 99960 !important) so inputs are immediately focusable & typeable above workspace shell.
+ * Required (*): Loại khách *, Nguồn khách *, Tên khách / đại lý *, Điện thoại *.
+ * Optional: Email, Ngày sinh (dd/mm/yyyy), Địa chỉ, and collapsible Thông tin xuất VAT (Tên đơn vị, Mã số thuế, Địa chỉ hóa đơn, Email nhận hóa đơn).
  */
 export function openOrderCreateCustomerModal({
   doc: docArg,
@@ -210,6 +230,11 @@ export function openOrderCreateCustomerModal({
   ensureCreateCustomerModalStyles(doc);
   let closed = false;
   let submitting = false;
+  const isMobileViewport = Boolean(
+    doc?.defaultView
+    && Number(doc.defaultView.innerWidth) > 0
+    && Number(doc.defaultView.innerWidth) < 640
+  );
 
   const backdrop = doc.createElement('div');
   backdrop.className = 'ops-cm-backdrop';
@@ -237,11 +262,27 @@ export function openOrderCreateCustomerModal({
     if (ev.target === backdrop) close();
   });
 
+  const grabBar = doc.createElement('div');
+  grabBar.className = 'ops-cm-grab';
+  grabBar.setAttribute('aria-hidden', 'true');
+
   const head = doc.createElement('div');
   head.className = 'ops-cm-head';
+  const headLeft = doc.createElement('div');
+  headLeft.className = 'ops-cm-head-left';
   const titleEl = doc.createElement('h3');
   titleEl.className = 'ops-cm-title';
   titleEl.textContent = 'Tạo khách mới';
+  const subEl = doc.createElement('p');
+  subEl.className = 'ops-cm-subtitle';
+  subEl.setAttribute('data-modal-subtitle', 'true');
+  subEl.appendChild(doc.createTextNode('Hồ sơ chi tiết'));
+  const subMobReq = doc.createElement('span');
+  subMobReq.className = 'ops-cm-subtitle-mob-req';
+  subMobReq.textContent = ' \u00b7 * Bắt buộc';
+  subEl.appendChild(subMobReq);
+  headLeft.append(titleEl, subEl);
+
   const closeBtn = doc.createElement('button');
   closeBtn.type = 'button';
   closeBtn.className = 'ops-cm-close';
@@ -249,7 +290,7 @@ export function openOrderCreateCustomerModal({
   closeBtn.setAttribute('data-action', 'close-create-customer-modal');
   closeBtn.textContent = '\u00d7';
   closeBtn.addEventListener('click', close);
-  head.append(titleEl, closeBtn);
+  head.append(headLeft, closeBtn);
 
   const mkModalLabel = (text, required = false) => {
     const lbl = doc.createElement('label');
@@ -268,11 +309,11 @@ export function openOrderCreateCustomerModal({
   const gridEl = doc.createElement('div');
   gridEl.className = 'ops-cm-grid';
 
-  // 1. Loại khách *
+  // 1. Loại khách * (Row 1 Left — 2-col on both Desktop & Mobile)
   const typeWrap = doc.createElement('div');
   typeWrap.className = 'ops-cm-field ops-cm-field-type';
   const typeSel = doc.createElement('select');
-  typeSel.className = 'ops-select';
+  typeSel.className = 'ops-select ops-cm-mint-select';
   typeSel.setAttribute('data-modal-field', 'customerType');
   for (const optDef of [
     { value: 'RETAIL', label: 'Khách lẻ' },
@@ -287,29 +328,7 @@ export function openOrderCreateCustomerModal({
   typeSel.value = (initTypeNorm === 'AGENCY' || initTypeNorm === 'CTV') ? 'CTV' : 'RETAIL';
   typeWrap.append(mkModalLabel('Loại khách', true), typeSel);
 
-  // 2. Tên khách *
-  const nameWrap = doc.createElement('div');
-  nameWrap.className = 'ops-cm-field ops-cm-field-name';
-  const nameInp = doc.createElement('input');
-  nameInp.type = 'text';
-  nameInp.className = 'ops-input';
-  nameInp.setAttribute('data-modal-field', 'name');
-  nameInp.placeholder = 'Nguyễn Minh Anh';
-  nameInp.value = String(initialName || '').trim();
-  nameWrap.append(mkModalLabel('Tên khách', true), nameInp);
-
-  // 3. Điện thoại *
-  const phoneWrap = doc.createElement('div');
-  phoneWrap.className = 'ops-cm-field';
-  const phoneInp = doc.createElement('input');
-  phoneInp.type = 'tel';
-  phoneInp.className = 'ops-input';
-  phoneInp.setAttribute('data-modal-field', 'phone');
-  phoneInp.placeholder = 'Nhập SĐT';
-  phoneInp.value = String(initialPhone || '').trim();
-  phoneWrap.append(mkModalLabel('Điện thoại', true), phoneInp);
-
-  // 4. Nguồn khách *
+  // 2. Nguồn khách * (Row 1 Right — 2-col on both Desktop & Mobile)
   const srcWrap = doc.createElement('div');
   srcWrap.className = 'ops-cm-field';
   const srcSel = doc.createElement('select');
@@ -321,9 +340,31 @@ export function openOrderCreateCustomerModal({
   });
   srcWrap.append(mkModalLabel('Nguồn khách', true), srcSel);
 
+  // 3. Tên khách / đại lý * (Row 2 Left on Desktop; full-width on Mobile)
+  const nameWrap = doc.createElement('div');
+  nameWrap.className = 'ops-cm-field ops-cm-field-name ops-cm-field-mob-full';
+  const nameInp = doc.createElement('input');
+  nameInp.type = 'text';
+  nameInp.className = 'ops-input ops-cm-mint-input';
+  nameInp.setAttribute('data-modal-field', 'name');
+  nameInp.placeholder = 'Nhập tên khách / đại lý';
+  nameInp.value = String(initialName || '').trim();
+  nameWrap.append(mkModalLabel('Tên khách / đại lý', true), nameInp);
+
+  // 4. Điện thoại * (Row 2 Right on Desktop; full-width on Mobile)
+  const phoneWrap = doc.createElement('div');
+  phoneWrap.className = 'ops-cm-field ops-cm-field-mob-full';
+  const phoneInp = doc.createElement('input');
+  phoneInp.type = 'tel';
+  phoneInp.className = 'ops-input';
+  phoneInp.setAttribute('data-modal-field', 'phone');
+  phoneInp.placeholder = 'Nhập SĐT';
+  phoneInp.value = String(initialPhone || '').trim();
+  phoneWrap.append(mkModalLabel('Điện thoại', true), phoneInp);
+
   // 5. Email (optional)
   const emailWrap = doc.createElement('div');
-  emailWrap.className = 'ops-cm-field';
+  emailWrap.className = 'ops-cm-field ops-cm-field-mob-full';
   const emailInp = doc.createElement('input');
   emailInp.type = 'email';
   emailInp.className = 'ops-input';
@@ -333,7 +374,7 @@ export function openOrderCreateCustomerModal({
 
   // 6. Ngày sinh (optional, dd/mm/yyyy)
   const dobWrap = doc.createElement('div');
-  dobWrap.className = 'ops-cm-field';
+  dobWrap.className = 'ops-cm-field ops-cm-field-mob-full';
   const dobInp = doc.createElement('input');
   dobInp.type = 'text';
   dobInp.className = 'ops-input';
@@ -341,7 +382,91 @@ export function openOrderCreateCustomerModal({
   dobInp.placeholder = 'dd/mm/yyyy';
   dobWrap.append(mkModalLabel('Ngày sinh', false), dobInp);
 
-  gridEl.append(typeWrap, nameWrap, phoneWrap, srcWrap, emailWrap, dobWrap);
+  // 7. Địa chỉ (optional, full-width on both Desktop & Mobile)
+  const addrWrap = doc.createElement('div');
+  addrWrap.className = 'ops-cm-field ops-cm-field-full';
+  const addrInp = doc.createElement('input');
+  addrInp.type = 'text';
+  addrInp.className = 'ops-input';
+  addrInp.setAttribute('data-modal-field', 'address');
+  addrInp.placeholder = 'Nhập địa chỉ';
+  addrWrap.append(mkModalLabel('Địa chỉ', false), addrInp);
+
+  gridEl.append(typeWrap, srcWrap, nameWrap, phoneWrap, emailWrap, dobWrap, addrWrap);
+
+  // 8. Collapsible VAT Section: Thông tin xuất VAT (Không bắt buộc)
+  // Expanded by default on Desktop (>= 640px), collapsed by default on Mobile (< 640px)
+  const vatBox = doc.createElement('div');
+  vatBox.className = 'ops-cm-vat-box';
+  vatBox.setAttribute('data-modal-vat-section', 'true');
+
+  const vatToggleBtn = doc.createElement('button');
+  vatToggleBtn.type = 'button';
+  vatToggleBtn.className = 'ops-cm-vat-toggle';
+  vatToggleBtn.setAttribute('data-action', 'toggle-create-customer-vat');
+  vatToggleBtn.setAttribute('aria-expanded', isMobileViewport ? 'false' : 'true');
+  const vatToggleLeft = doc.createElement('span');
+  vatToggleLeft.className = 'ops-cm-vat-toggle-left';
+  const vatTitleSpan = doc.createElement('span');
+  vatTitleSpan.className = 'ops-cm-vat-title';
+  vatTitleSpan.textContent = 'Thông tin xuất VAT';
+  const vatOptSpan = doc.createElement('span');
+  vatOptSpan.className = 'ops-cm-vat-opt';
+  vatOptSpan.textContent = isMobileViewport ? 'Không bắt buộc' : '(Không bắt buộc)';
+  vatToggleLeft.append(vatTitleSpan, vatOptSpan);
+  const vatChevron = doc.createElement('span');
+  vatChevron.className = 'ops-cm-vat-chevron';
+  vatChevron.setAttribute('aria-hidden', 'true');
+  vatToggleBtn.append(vatToggleLeft, vatChevron);
+
+  const vatBody = doc.createElement('div');
+  vatBody.className = 'ops-cm-vat-body';
+  vatBody.setAttribute('data-modal-vat-body', 'true');
+  vatBody.hidden = isMobileViewport;
+
+  const compNameWrap = doc.createElement('div');
+  compNameWrap.className = 'ops-cm-field';
+  const compNameInp = doc.createElement('input');
+  compNameInp.type = 'text';
+  compNameInp.className = 'ops-input';
+  compNameInp.setAttribute('data-modal-field', 'companyName');
+  compNameInp.placeholder = 'Tên đơn vị xuất hóa đơn';
+  compNameWrap.append(mkModalLabel('Tên đơn vị', false), compNameInp);
+
+  const taxCodeWrap = doc.createElement('div');
+  taxCodeWrap.className = 'ops-cm-field';
+  const taxCodeInp = doc.createElement('input');
+  taxCodeInp.type = 'text';
+  taxCodeInp.className = 'ops-input';
+  taxCodeInp.setAttribute('data-modal-field', 'taxCode');
+  taxCodeInp.placeholder = 'Nhập mã số thuế';
+  taxCodeWrap.append(mkModalLabel('Mã số thuế', false), taxCodeInp);
+
+  const invAddrWrap = doc.createElement('div');
+  invAddrWrap.className = 'ops-cm-field';
+  const invAddrInp = doc.createElement('input');
+  invAddrInp.type = 'text';
+  invAddrInp.className = 'ops-input';
+  invAddrInp.setAttribute('data-modal-field', 'invoiceAddress');
+  invAddrInp.placeholder = 'Địa chỉ hóa đơn';
+  invAddrWrap.append(mkModalLabel('Địa chỉ hóa đơn', false), invAddrInp);
+
+  const invEmailWrap = doc.createElement('div');
+  invEmailWrap.className = 'ops-cm-field';
+  const invEmailInp = doc.createElement('input');
+  invEmailInp.type = 'email';
+  invEmailInp.className = 'ops-input';
+  invEmailInp.setAttribute('data-modal-field', 'invoiceEmail');
+  invEmailInp.placeholder = 'Email nhận HĐ';
+  invEmailWrap.append(mkModalLabel('Email nhận hóa đơn', false), invEmailInp);
+
+  vatBody.append(compNameWrap, taxCodeWrap, invAddrWrap, invEmailWrap);
+  vatToggleBtn.addEventListener('click', () => {
+    const nextOpen = vatBody.hidden;
+    vatBody.hidden = !nextOpen;
+    vatToggleBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+  });
+  vatBox.append(vatToggleBtn, vatBody);
 
   const errEl = doc.createElement('div');
   errEl.className = 'ops-alert ops-alert-red';
@@ -354,16 +479,18 @@ export function openOrderCreateCustomerModal({
   dupEl.setAttribute('data-modal-duplicate-review', 'true');
   dupEl.hidden = true;
 
+  const footerRow = doc.createElement('div');
+  footerRow.className = 'ops-cm-footer-row';
+
+  const footerNotes = doc.createElement('div');
+  footerNotes.className = 'ops-cm-footer-notes';
   const helperReq = doc.createElement('p');
   helperReq.className = 'ops-cm-helper-req';
   helperReq.textContent = '* Thông tin bắt buộc';
-
-  const helperDup = doc.createElement('p');
-  helperDup.className = 'ops-cm-helper-dup';
-  helperDup.textContent = 'Kiểm tra trùng hồ sơ theo số điện thoại trước khi tạo.';
-
-  const divider = doc.createElement('hr');
-  divider.className = 'ops-cm-divider';
+  const helperAuto = doc.createElement('p');
+  helperAuto.className = 'ops-cm-helper-auto';
+  helperAuto.textContent = 'Lưu xong tự chọn khách vừa tạo vào đơn.';
+  footerNotes.append(helperReq, helperAuto);
 
   const foot = doc.createElement('div');
   foot.className = 'ops-cm-foot';
@@ -378,7 +505,7 @@ export function openOrderCreateCustomerModal({
   submitBtn.type = 'button';
   submitBtn.className = 'ops-cm-btn-submit';
   submitBtn.setAttribute('data-action', 'submit-create-customer-modal');
-  submitBtn.textContent = 'Tạo khách';
+  submitBtn.textContent = 'Lưu & chọn khách';
 
   function setModalError(msg) {
     if (!msg) {
@@ -389,6 +516,84 @@ export function openOrderCreateCustomerModal({
     errEl.hidden = false;
     errEl.textContent = msg;
   }
+
+  const renderDuplicateMatches = (matches, headline, fallbackPhone = '') => {
+    dupEl.hidden = false;
+    dupEl.innerHTML = '';
+    const warn = doc.createElement('div');
+    warn.className = 'ops-alert ops-alert-amber';
+    warn.style.margin = '0';
+    const wTitle = doc.createElement('div');
+    wTitle.style.fontWeight = '700';
+    wTitle.textContent = headline || 'Số điện thoại này đã tồn tại — chọn dùng hồ sơ cũ:';
+    warn.appendChild(wTitle);
+    for (const ex of matches) {
+      const row = doc.createElement('div');
+      row.style.display = 'flex';
+      row.style.alignItems = 'center';
+      row.style.justifyContent = 'space-between';
+      row.style.gap = '8px';
+      row.style.marginTop = '6px';
+      const info = doc.createElement('span');
+      info.style.fontSize = '12.5px';
+      const exCode = ex.profileCode || ex.customerCode || ex.customerId || '';
+      const exName = ex.aliasName || ex.ctvName || ex.defaultGuestRepName || ex.name || 'Hồ sơ cũ';
+      info.textContent = `${exName} \u00b7 ${formatDetailedCustomerTypeLabel(ex.customerType)}${exCode ? ` \u00b7 ${exCode}` : ''} \u00b7 ${ex.phone || fallbackPhone}`;
+      const useBtn = doc.createElement('button');
+      useBtn.type = 'button';
+      useBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      useBtn.setAttribute('data-action', 'use-existing-modal-customer');
+      useBtn.textContent = 'Dùng hồ sơ này';
+      useBtn.addEventListener('click', () => {
+        onSelectCustomer(ex);
+        onToast?.(`Đã chọn hồ sơ "${exName}" vào đơn.`, 'success');
+        close();
+      });
+      row.append(info, useBtn);
+      warn.appendChild(row);
+    }
+    dupEl.appendChild(warn);
+  };
+
+  let dupLookupSeq = 0;
+  async function checkDuplicateHintOnBlur() {
+    if (closed || submitting || !client || typeof client.searchCustomers !== 'function') return;
+    const rawPhone = phoneInp.value.trim();
+    const digits = rawPhone.replace(/\D+/g, '');
+    const rawName = nameInp.value.trim();
+    const q = digits.length >= 8 ? digits : (rawName.length >= 3 ? rawName : '');
+    if (!q) return;
+    const seq = ++dupLookupSeq;
+    try {
+      const sr = await client.searchCustomers(q, { limit: 10 });
+      if (closed || submitting || seq !== dupLookupSeq) return;
+      const rows = Array.isArray(sr?.customers) ? sr.customers : (Array.isArray(sr?.items) ? sr.items : []);
+      const tail = digits.length >= 9 ? digits.slice(-9) : digits;
+      const foldName = rawName.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase().trim();
+      const matched = rows.filter((row) => {
+        const d = String(row?.phone || '').replace(/\D+/g, '');
+        const phoneHit = digits.length >= 8 && d.length >= 8 && (d === digits || (tail.length >= 9 && d.endsWith(tail)));
+        if (phoneHit) return true;
+        if (!digits && foldName.length >= 3) {
+          const rn = String(row?.aliasName || row?.displayName || row?.defaultGuestRepName || row?.name || '')
+            .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase().trim();
+          return Boolean(rn && rn === foldName);
+        }
+        return false;
+      });
+      if (matched.length) {
+        renderDuplicateMatches(
+          matched.slice(0, 3),
+          digits.length >= 8 ? 'Phát hiện SĐT trùng hồ sơ đã có — chọn dùng hồ sơ cũ:' : 'Phát hiện tên trùng hồ sơ đã có — bạn có muốn dùng hồ sơ cũ:',
+          rawPhone
+        );
+      }
+    } catch (_) {
+      // Non-blocking duplicate preview only
+    }
+  }
+  phoneInp.addEventListener('blur', checkDuplicateHintOnBlur);
+  nameInp.addEventListener('blur', checkDuplicateHintOnBlur);
 
   submitBtn.addEventListener('click', async () => {
     if (submitting || closed) return;
@@ -403,6 +608,11 @@ export function openOrderCreateCustomerModal({
     const cSource = normalizeStrictOrderCustomerSourceKey(srcSel.value);
     const cEmail = emailInp.value.trim();
     const cDobRaw = dobInp.value.trim();
+    const cAddress = addrInp.value.trim();
+    const cCompanyName = compNameInp.value.trim();
+    const cTaxCode = taxCodeInp.value.trim();
+    const cInvoiceAddress = invAddrInp.value.trim();
+    const cInvoiceEmail = invEmailInp.value.trim();
 
     if (!cType) {
       setModalError('Vui lòng chọn Loại khách (*).');
@@ -410,7 +620,7 @@ export function openOrderCreateCustomerModal({
       return;
     }
     if (!cName) {
-      setModalError('Vui lòng nhập Tên khách (*).');
+      setModalError('Vui lòng nhập Tên khách / đại lý (*).');
       nameInp.focus();
       return;
     }
@@ -429,6 +639,15 @@ export function openOrderCreateCustomerModal({
       emailInp.focus();
       return;
     }
+    if (cInvoiceEmail && !cInvoiceEmail.includes('@')) {
+      setModalError('Email nhận hóa đơn không hợp lệ.');
+      if (vatBody.hidden) {
+        vatBody.hidden = false;
+        vatToggleBtn.setAttribute('aria-expanded', 'true');
+      }
+      invEmailInp.focus();
+      return;
+    }
     let birthDateIso = '';
     if (cDobRaw) {
       birthDateIso = parseDateDdMmYyyyToIso(cDobRaw);
@@ -444,44 +663,6 @@ export function openOrderCreateCustomerModal({
       return;
     }
 
-    const renderDuplicateMatches = (matches, headline) => {
-      dupEl.hidden = false;
-      dupEl.innerHTML = '';
-      const warn = doc.createElement('div');
-      warn.className = 'ops-alert ops-alert-amber';
-      warn.style.margin = '0';
-      const wTitle = doc.createElement('div');
-      wTitle.style.fontWeight = '700';
-      wTitle.textContent = headline || 'Số điện thoại này đã tồn tại — chọn dùng hồ sơ cũ:';
-      warn.appendChild(wTitle);
-      for (const ex of matches) {
-        const row = doc.createElement('div');
-        row.style.display = 'flex';
-        row.style.alignItems = 'center';
-        row.style.justifyContent = 'space-between';
-        row.style.gap = '8px';
-        row.style.marginTop = '6px';
-        const info = doc.createElement('span');
-        info.style.fontSize = '12.5px';
-        const exCode = ex.profileCode || ex.customerCode || ex.customerId || '';
-        const exName = ex.aliasName || ex.ctvName || ex.defaultGuestRepName || ex.name || 'Hồ sơ cũ';
-        info.textContent = `${exName} \u00b7 ${formatDetailedCustomerTypeLabel(ex.customerType)}${exCode ? ` \u00b7 ${exCode}` : ''} \u00b7 ${ex.phone || cPhone}`;
-        const useBtn = doc.createElement('button');
-        useBtn.type = 'button';
-        useBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
-        useBtn.setAttribute('data-action', 'use-existing-modal-customer');
-        useBtn.textContent = 'Dùng hồ sơ này';
-        useBtn.addEventListener('click', () => {
-          onSelectCustomer(ex);
-          onToast?.(`Đã chọn hồ sơ "${exName}" vào đơn.`, 'success');
-          close();
-        });
-        row.append(info, useBtn);
-        warn.appendChild(row);
-      }
-      dupEl.appendChild(warn);
-    };
-
     const extractExistingMatches = (sourceObj) => {
       if (!sourceObj || typeof sourceObj !== 'object') return [];
       const payload = sourceObj.payload && typeof sourceObj.payload === 'object' ? sourceObj.payload : sourceObj;
@@ -496,7 +677,7 @@ export function openOrderCreateCustomerModal({
 
     submitting = true;
     submitBtn.disabled = true;
-    submitBtn.textContent = 'Đang tạo...';
+    submitBtn.textContent = 'Đang lưu...';
     try {
       const res = await client.createCustomer({
         strictRequired: true,
@@ -508,13 +689,18 @@ export function openOrderCreateCustomerModal({
         phone: cPhone,
         customerSource: cSource,
         email: cEmail,
-        birthDate: birthDateIso
+        birthDate: birthDateIso,
+        address: cAddress,
+        companyName: cCompanyName,
+        taxCode: cTaxCode,
+        invoiceAddress: cInvoiceAddress,
+        invoiceEmail: cInvoiceEmail
       });
       if (closed) return;
       const resMatches = extractExistingMatches(res);
       if (res?.duplicate === true || resMatches.length > 0) {
         if (resMatches.length) {
-          renderDuplicateMatches(resMatches, res?.message || 'Số điện thoại này đã tồn tại — chọn dùng hồ sơ cũ:');
+          renderDuplicateMatches(resMatches, res?.message || 'Số điện thoại này đã tồn tại — chọn dùng hồ sơ cũ:', cPhone);
         } else {
           setModalError(res?.message || 'Số điện thoại này đã có trong danh sách khách hàng.');
         }
@@ -535,7 +721,12 @@ export function openOrderCreateCustomerModal({
         phone: created.phone || cPhone,
         customerSource: resolvedSource,
         email: created.email || cEmail,
-        birthDate: created.birthDate || birthDateIso
+        birthDate: created.birthDate || birthDateIso,
+        address: created.address || cAddress,
+        companyName: created.companyName || cCompanyName,
+        taxCode: created.taxCode || cTaxCode,
+        invoiceAddress: created.invoiceAddress || cInvoiceAddress,
+        invoiceEmail: created.invoiceEmail || cInvoiceEmail
       });
       onToast?.(res?.notice || 'Đã tạo khách mới và điền thẳng vào đơn.', 'success');
       close();
@@ -565,7 +756,7 @@ export function openOrderCreateCustomerModal({
         }
         if (closed) return;
         if (existingList.length) {
-          renderDuplicateMatches(existingList, err?.message || 'Số điện thoại này đã tồn tại — chọn dùng hồ sơ cũ:');
+          renderDuplicateMatches(existingList, err?.message || 'Số điện thoại này đã tồn tại — chọn dùng hồ sơ cũ:', cPhone);
         } else {
           const exCode = err?.payload?.existingProfileCode ? ` (${err.payload.existingProfileCode})` : '';
           setModalError(err?.message || `Số điện thoại này đã có trong danh sách khách hàng${exCode}. Vui lòng chọn từ ô tìm kiếm.`);
@@ -577,15 +768,17 @@ export function openOrderCreateCustomerModal({
       if (!closed) {
         submitting = false;
         submitBtn.disabled = false;
-        submitBtn.textContent = 'Tạo khách';
+        submitBtn.textContent = 'Lưu & chọn khách';
       }
     }
   });
 
   foot.append(cancelBtn, submitBtn);
-  dialog.append(head, gridEl, errEl, dupEl, helperReq, helperDup, divider, foot);
+  footerRow.append(footerNotes, foot);
+  dialog.append(grabBar, head, gridEl, vatBox, errEl, dupEl, footerRow);
   backdrop.appendChild(dialog);
-  (doc.body || hostEl).appendChild(backdrop);
+  const mountTarget = doc.getElementById('tt-ops-root') || doc.body || hostEl;
+  mountTarget.appendChild(backdrop);
   if (typeof nameInp.focus === 'function') nameInp.focus();
 
   return { close, element: backdrop, dialog };
@@ -1347,8 +1540,13 @@ function ensureDetailedV10Styles(doc) {
     '.ops-do-rooms-total-inline strong{font-size:16px;font-weight:800;color:#0F5132;font-variant-numeric:tabular-nums}',
     '.ops-do-email-inline-bar{margin-top:8px;padding-top:12px;border-top:1px solid #ECE7DF;display:flex;flex-direction:column;gap:8px}',
     '.ops-do-email-head-row{display:flex;align-items:center;justify-content:space-between;gap:8px}',
+    '.ops-do-email-title-group{display:inline-flex;align-items:center;gap:8px;min-width:0;flex-wrap:nowrap}',
     '.ops-do-email-title-desktop{display:none;font-size:13px;font-weight:800;color:#0F3D2E;white-space:nowrap}',
-    '.ops-do-email-title-mobile{display:inline;font-size:16px;font-weight:800;color:#0F3D2E}',
+    '.ops-do-email-title-mobile{display:inline;font-size:16px;font-weight:800;color:#0F3D2E;white-space:nowrap}',
+    '.ops-do-email-tag{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600;line-height:1.3;white-space:nowrap;flex-shrink:0;background:#F1F5F9;color:#64748B;border:1px solid #E2E8F0}',
+    '.ops-do-email-tag.is-verified{background:#E6F4EC;color:#0F5E4D;border-color:#C5E2D2}',
+    '.ops-do-email-tag.is-manual{background:#FEF3C7;color:#B45309;border-color:#FDE68A}',
+    '.ops-do-email-tag[hidden]{display:none!important}',
     '.ops-do-email-fields-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}',
     '.ops-do-email-field{display:flex;flex-direction:column;gap:4px;min-width:0}',
     '.ops-do-email-urgent-lbl{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:700;color:#A3164B;cursor:pointer;white-space:nowrap;user-select:none}',
@@ -3217,8 +3415,9 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       retailDropdown.innerHTML = '';
       if (!rows.length) {
         const empty = doc.createElement('div');
-        empty.className = 'ops-combo-item';
-        empty.textContent = q ? 'Không có khách lẻ khớp — bấm "+ Tạo khách mới".' : 'Chưa có khách lẻ trong danh sách — bấm "+ Tạo khách mới".';
+        empty.className = 'ops-combo-item ops-combo-empty-hint';
+        empty.style.whiteSpace = 'pre-line';
+        empty.textContent = 'Ko tìm thấy CTV/ khách?\nNhập để tạo ngay!';
         retailDropdown.appendChild(empty);
       } else {
         for (const c of rows.slice(0, 12)) {
@@ -3383,8 +3582,9 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       partnerDropdown.innerHTML = '';
       if (!rows.length) {
         const empty = doc.createElement('div');
-        empty.className = 'ops-combo-item';
-        empty.textContent = q ? 'Không có CTV/Đại lý khớp — bấm "+ Tạo khách mới".' : 'Chưa có CTV/Đại lý trong danh sách — bấm "+ Tạo khách mới".';
+        empty.className = 'ops-combo-item ops-combo-empty-hint';
+        empty.style.whiteSpace = 'pre-line';
+        empty.textContent = 'Ko tìm thấy CTV/ khách?\nNhập để tạo ngay!';
         partnerDropdown.appendChild(empty);
       } else {
         for (const c of rows.slice(0, 12)) {
@@ -5325,12 +5525,18 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       renderEmailCcWrapChips(doc, refs.ccChipsWrap, svc.bookingCcText, svc.bookingEmail);
     }
     if (refs.toVerifiedTag) {
-      const badgeLabel = svc.verifiedSupplierEmail
+      const hasVerified = Boolean(
+        svc.verifiedSupplierEmail
+        && (!svc.bookingEmail || svc.bookingEmail.toLowerCase() === svc.verifiedSupplierEmail.toLowerCase())
+      );
+      const isManual = !hasVerified && Boolean(svc.bookingEmail);
+      const badgeLabel = hasVerified
         ? (svc.emailStatusLabel || (svc.selectedSupplier ? getSupplierEmailStatusBadgeLabel(svc.selectedSupplier) : 'Đã xác minh'))
-        : '';
-      refs.toVerifiedTag.hidden = !svc.verifiedSupplierEmail;
+        : (isManual ? 'Nhập tay cho đơn này' : (svc.supplierCode ? 'Chưa có email xác minh' : ''));
+      refs.toVerifiedTag.hidden = !badgeLabel;
       refs.toVerifiedTag.textContent = badgeLabel;
-      refs.toVerifiedTag.classList.toggle('is-verified', Boolean(svc.verifiedSupplierEmail));
+      refs.toVerifiedTag.classList.toggle('is-verified', hasVerified);
+      refs.toVerifiedTag.classList.toggle('is-manual', isManual);
     }
 
     // Update individual room/surcharge subtotal badges + Desktop Thành tiền column + M09-D mint calculation pill
@@ -9088,12 +9294,28 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
 
         const emailHeadRow = doc.createElement('div');
         emailHeadRow.className = 'ops-do-email-head-row';
+        const emailTitleGroup = doc.createElement('div');
+        emailTitleGroup.className = 'ops-do-email-title-group';
         const emailTitleDesk = doc.createElement('span');
         emailTitleDesk.className = 'ops-do-email-title-desktop';
         emailTitleDesk.textContent = 'Email NCC';
         const emailTitleMob = doc.createElement('span');
         emailTitleMob.className = 'ops-do-email-title-mobile';
         emailTitleMob.textContent = 'Email nhà cung cấp';
+        const toTag = doc.createElement('span');
+        toTag.setAttribute('data-email-status-tag', 'true');
+        const initHasVerified = Boolean(
+          svc.verifiedSupplierEmail
+          && (!svc.bookingEmail || svc.bookingEmail.toLowerCase() === svc.verifiedSupplierEmail.toLowerCase())
+        );
+        const initIsManual = !initHasVerified && Boolean(svc.bookingEmail);
+        const initBadgeLabel = initHasVerified
+          ? (svc.emailStatusLabel || (svc.selectedSupplier ? getSupplierEmailStatusBadgeLabel(svc.selectedSupplier) : 'Đã xác minh'))
+          : (initIsManual ? 'Nhập tay cho đơn này' : (svc.supplierCode ? 'Chưa có email xác minh' : ''));
+        toTag.className = `ops-do-email-tag${initHasVerified ? ' is-verified' : ''}${initIsManual ? ' is-manual' : ''}`;
+        toTag.textContent = initBadgeLabel;
+        toTag.hidden = !initBadgeLabel;
+        emailTitleGroup.append(emailTitleDesk, emailTitleMob, toTag);
 
         const urgentLbl = doc.createElement('label');
         urgentLbl.className = 'ops-do-email-urgent-lbl';
@@ -9108,7 +9330,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           resetSubmissionKey();
         });
         urgentLbl.append(urgentChk, doc.createTextNode('Gấp'));
-        emailHeadRow.append(emailTitleDesk, emailTitleMob, urgentLbl);
+        emailHeadRow.append(emailTitleGroup, urgentLbl);
 
         const emailFieldsGrid = doc.createElement('div');
         emailFieldsGrid.className = 'ops-do-email-fields-grid';
@@ -9124,14 +9346,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         toSubSpan.className = 'ops-do-email-to-sub';
         toSubSpan.textContent = ' (Người nhận)';
         toLblTxt.appendChild(toSubSpan);
-        const toTag = doc.createElement('span');
-        const initBadgeLabel = svc.verifiedSupplierEmail
-          ? (svc.emailStatusLabel || (svc.selectedSupplier ? getSupplierEmailStatusBadgeLabel(svc.selectedSupplier) : 'Đã xác minh'))
-          : '';
-        toTag.className = `ops-do-email-tag${svc.verifiedSupplierEmail ? ' is-verified' : ''}`;
-        toTag.textContent = initBadgeLabel;
-        toTag.hidden = !svc.verifiedSupplierEmail;
-        toLbl.append(toLblTxt, toTag);
+        toLbl.append(toLblTxt);
         const toInput = doc.createElement('input');
         toInput.type = 'email';
         toInput.className = 'ops-input';
@@ -9141,6 +9356,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         toInput.disabled = isLockedOrder;
         toInput.addEventListener('input', () => {
           svc.bookingEmail = toInput.value.trim();
+          syncServiceCardDom(svc);
           resetSubmissionKey();
         });
         toField.append(toLbl, toInput);

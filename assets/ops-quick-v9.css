@@ -640,24 +640,29 @@
 [data-create-customer-modal="true"].ops-cm-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1300;
-  background: rgba(15, 23, 42, 0.48);
+  z-index: 99960 !important;
+  pointer-events: auto !important;
+  background: rgba(15, 23, 42, 0.52);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 16px;
+  box-sizing: border-box;
 }
 
 [data-create-customer-modal="true"] .ops-cm-dialog {
+  position: relative;
+  z-index: 1;
+  pointer-events: auto;
   width: 100%;
-  max-width: 540px;
+  max-width: 700px;
   max-height: 92vh;
   overflow-y: auto;
   background: #ffffff;
   border: 1px solid #e2e6e1;
   border-radius: 16px;
-  padding: 18px 20px;
-  box-shadow: 0 20px 44px rgba(15, 23, 42, 0.22);
+  padding: 18px 22px;
+  box-shadow: 0 24px 52px rgba(15, 23, 42, 0.26);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -667,24 +672,78 @@
 [data-create-customer-modal="true"] .ops-cm-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 10px 14px;
 }
 
-[data-create-customer-modal="true"] .ops-cm-field-type,
-[data-create-customer-modal="true"] .ops-cm-field-name {
+[data-create-customer-modal="true"] .ops-cm-field-full {
   grid-column: 1 / -1;
 }
 
-@media (min-width: 640px) {
-  [data-create-customer-modal="true"] .ops-cm-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
+[data-create-customer-modal="true"] .ops-cm-btn-submit {
+  background: #a3164b;
+  color: #ffffff;
+}
+
+@media (max-width: 639px) {
+  [data-create-customer-modal="true"].ops-cm-backdrop {
+    align-items: flex-end;
+    padding: 0;
   }
 
-  [data-create-customer-modal="true"] .ops-cm-field-type,
-  [data-create-customer-modal="true"] .ops-cm-field-name {
-    grid-column: auto;
+  [data-create-customer-modal="true"] .ops-cm-dialog {
+    max-width: 100%;
+    max-height: 92dvh;
+    border-radius: 20px 20px 0 0;
+    padding: 10px 16px 18px;
   }
+
+  [data-create-customer-modal="true"] .ops-cm-field-mob-full {
+    grid-column: 1 / -1;
+  }
+}
+
+.ops-email-title-group,
+.ops-do-email-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+
+.ops-email-status-pill,
+.ops-do-email-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: #f1f5f9;
+  color: #64748b;
+  border: 1px solid #e2e8f0;
+}
+
+.ops-email-status-pill.is-verified,
+.ops-do-email-tag.is-verified {
+  background: #e6f4ec;
+  color: #0f5e4d;
+  border-color: #c5e2d2;
+}
+
+.ops-email-status-pill.is-manual,
+.ops-do-email-tag.is-manual {
+  background: #fef3c7;
+  color: #b45309;
+  border-color: #fde68a;
+}
+
+.ops-combo-empty-hint {
+  white-space: pre-line;
+  line-height: 1.4;
 }
 
 .ops-do-wrap [data-payment-schedule-summary="true"] {
@@ -713,6 +772,10 @@
  * Zero Unicode Emoji, Zero External CDN.
  * ============================================================================ */
 @media (min-width: 1024px) {
+  .ops-main:has(.ops-quick-wrap, .ops-detailed-wrap) {
+    padding: 8px 18px 10px !important;
+  }
+
   .ops-view-host.is-wide-order-form,
   .ops-view-host:has(.ops-quick-wrap),
   .ops-view-host:has(.ops-detailed-wrap),
@@ -861,35 +924,35 @@
     border-radius: 10px;
   }
 
-  /* v6.11.65 — Compact Desktop 1366x768 vertical rhythm (Quick & Detailed, font-size >= 13px preserved) */
+  /* v6.11.65 / v6.11.68 — Compact Desktop 1366x768 vertical rhythm (Quick & Detailed, font-size >= 13px & NL/TE/EB preserved) */
   .ops-qv10-shell {
-    padding: 0 0 6px;
+    padding: 0 0 4px;
   }
 
   .ops-qv10-topbar {
-    margin-bottom: 4px;
+    margin-bottom: 2px;
   }
 
   .ops-qv10-shell.ops-v58-quick .ops-qv10-controls-bar {
-    padding: 5px 12px;
-    margin-bottom: 6px;
+    padding: 4px 12px;
+    margin-bottom: 4px;
   }
 
   .ops-qv10-shell.ops-v58-quick .ops-qv10-layout,
   .ops-qv10-shell.ops-v58-quick .ops-v58-services-list {
-    gap: 6px;
+    gap: 5px;
   }
 
   .ops-qv10-shell.ops-v58-quick .ops-qv10-card {
-    padding: 8px 14px;
+    padding: 6px 12px;
   }
 
   .ops-qv10-shell.ops-v58-quick .ops-qv10-card-head {
-    margin-bottom: 6px;
+    margin-bottom: 4px;
   }
 
   .ops-qv10-shell.ops-v58-quick .ops-v58-svc-meta {
-    margin-bottom: 6px;
+    margin-bottom: 4px;
   }
 
   .ops-qv10-shell.ops-v58-quick .ops-v58-room-head {
@@ -900,8 +963,8 @@
   .ops-qv10-shell.ops-v58-quick .ops-input,
   .ops-qv10-shell.ops-v58-quick .ops-select,
   .ops-qv10-shell.ops-v58-quick .tt-drp-trigger {
-    height: 34px;
-    min-height: 34px;
+    height: 32px;
+    min-height: 32px;
     font-size: 13px;
   }
 
@@ -912,45 +975,45 @@
 
   .ops-qv10-shell.ops-v58-quick .ops-v64-supplier-note-col textarea,
   .ops-qv10-shell.ops-v58-quick .ops-v58-internal-note-card textarea {
-    min-height: 54px;
-    height: 54px;
+    min-height: 44px;
+    height: 44px;
     font-size: 13px;
   }
 
   .ops-qv10-shell.ops-v58-quick .ops-v58-summary-footer {
-    margin-top: 6px;
-    padding-top: 8px;
+    margin-top: 4px;
+    padding-top: 6px;
   }
 
   .ops-qv10-shell.ops-v58-quick .ops-v58-actions-row .ops-v58-btn-cancel,
   .ops-qv10-shell.ops-v58-quick .ops-v58-actions-row .ops-qv10-btn-secondary,
   .ops-qv10-shell.ops-v58-quick .ops-v58-actions-row .ops-qv10-btn-primary {
     min-height: 34px;
-    padding: 6px 18px;
+    padding: 5px 16px;
   }
 
   .ops-do-wrap.ops-detailed-wrap {
-    gap: 6px;
+    gap: 5px;
   }
 
   .ops-do-wrap.ops-detailed-wrap .ops-do-controls-bar {
-    padding: 5px 12px;
+    padding: 4px 12px;
   }
 
   .ops-do-wrap.ops-detailed-wrap .ops-do-order-name-field {
-    padding: 4px 0;
+    padding: 3px 0;
   }
 
   .ops-do-wrap.ops-detailed-wrap .ops-do-card,
   .ops-do-wrap.ops-detailed-wrap .ops-do-summary-card {
-    padding: 8px 14px;
+    padding: 6px 12px;
   }
 
   .ops-do-wrap.ops-detailed-wrap .ops-do-card .ops-input,
   .ops-do-wrap.ops-detailed-wrap .ops-do-card .ops-select,
   .ops-do-wrap.ops-detailed-wrap .ops-do-svc-card .tt-drp-trigger {
-    height: 34px;
-    min-height: 34px;
+    height: 32px;
+    min-height: 32px;
     font-size: 13px;
   }
 
@@ -962,8 +1025,8 @@
 
   .ops-do-wrap.ops-detailed-wrap .ops-do-v64-sup-note-col textarea,
   .ops-do-wrap.ops-detailed-wrap .ops-do-v64-int-note-col textarea {
-    min-height: 54px;
-    height: 54px;
+    min-height: 44px;
+    height: 44px;
     font-size: 13px;
   }
 
@@ -971,6 +1034,6 @@
   .ops-do-wrap.ops-detailed-wrap .ops-do-act-row .ops-do-cancel-btn,
   .ops-do-wrap.ops-detailed-wrap .ops-do-act-row .ops-do-save-btn {
     min-height: 34px;
-    padding: 6px 18px;
+    padding: 5px 16px;
   }
 }

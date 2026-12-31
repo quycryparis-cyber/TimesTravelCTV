@@ -660,6 +660,9 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
         canDeleteOrder: false,
         canViewStaff: false,
         canViewStaffSensitive: false,
+        canCreateEditOrder: true,
+        canRequestVat: true,
+        canRequestVatInvoice: true,
         pilotPersonaActive: '',
         permissions: { ...laPerms, ops_access: true, ops_orders: true, ops_finance: true, ops_commissions: true }
       }
@@ -708,6 +711,14 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
   const isPhuongLinhAgmEmail = !isSuperAdmin && (email === 'agm.timestravel@gmail.com' || email.startsWith('agm.'));
   if (isPhuongLinhAdosEmail) {
     staffRole = 'sales';
+    // v6.11.68: Strip any payment-only permissions from ados@timestravel.vn while keeping NV007 (no double commission)
+    delete perms.col_BL;
+    delete perms.ops_payment_only;
+    delete perms.payment_only;
+    delete perms.canManagePaymentUnc;
+    if (!staffIdUpper) {
+      staffIdUpper = PAYMENT_ACCOUNTANT_STAFF_ID;
+    }
   } else if (isPhuongLinhAgmEmail) {
     staffRole = 'accountant_payment';
   }
@@ -803,8 +814,28 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
   );
   const canViewProfitAndCommission = Boolean(!isTaxAccountant && !isPaymentAccountant && (isSuperAdmin || isGeneralAccountant || isManager || isFounderViewer || isCeo || staffRole === 'sales'));
   const canViewNetCost = Boolean(!isTaxAccountant && (isSuperAdmin || isGeneralAccountant || isManager || isFounderViewer || isCeo || isOperator || isProduct || staffRole === 'sales'));
-  const canIssueVat = Boolean(isSuperAdmin || isTaxAccountant || isGeneralAccountant);
-  const canExecutePayment = Boolean(isSuperAdmin || isPaymentAccountant || isGeneralAccountant);
+  const canCreateEditOrder = Boolean(
+    isSuperAdmin
+    || isPhuongLinhAdosEmail
+    || perms.canCreateEditOrder === true
+    || (perms.canCreateEditOrder !== false && (
+      perms.ops_orders === true
+      || staffRole === 'sales'
+      || isManager
+      || isOperator
+      || isGeneralAccountant
+    ))
+  );
+  const canRequestVat = Boolean(
+    isSuperAdmin
+    || isPhuongLinhAdosEmail
+    || isGeneralAccountant
+    || perms.canRequestVatInvoice === true
+    || perms.canRequestVat === true
+    || (perms.canRequestVatInvoice !== false && canCreateEditOrder)
+  );
+  const canIssueVat = Boolean(!isPhuongLinhAdosEmail && (isSuperAdmin || isTaxAccountant || isGeneralAccountant));
+  const canExecutePayment = Boolean(!isPhuongLinhAdosEmail && (isSuperAdmin || isPaymentAccountant || isGeneralAccountant));
   const canApproveAdvance = Boolean(isSuperAdmin || isFounderViewer || isGeneralAccountant);
   const resolvedDataEnv = resolvedLockEnv === 'live' ? 'live' : 'pilot';
   const draftActorForUnifiedRbac = {
@@ -875,7 +906,11 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     canSeeActualPaid,
     canViewProfitAndCommission,
     canViewNetCost,
+    canCreateEditOrder,
+    canRequestVat,
+    canRequestVatInvoice: canRequestVat,
     canIssueVat,
+    canManagePaymentUnc: Boolean(!isPhuongLinhAdosEmail && (isSuperAdmin || isPaymentAccountant || perms.canManagePaymentUnc === true)),
     canExecutePayment,
     canApproveAdvance,
     isProduct,
@@ -905,7 +940,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
         : (isSuperAdmin || perms.canUseAiGmail === true || staffRole === 'it' || staffRole === 'admin')
     ),
     canDisbursePayment: Boolean(
-      isLanAnhInternalAccountant(email) || isTaxAccountant || isCeo
+      isPhuongLinhAdosEmail || isLanAnhInternalAccountant(email) || isTaxAccountant || isCeo
         ? false
         : (isPaymentAccountant || perms.canDisbursePayment === true || (isStrictAccountant && perms.canDisbursePayment !== false))
     ),
@@ -1013,7 +1048,15 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       canViewAllOrders: !isPhuongLinhAdosEmail && !isPay75 && Boolean(
         isSuperAdmin75 || isGen75 || isTax75 || isCeo75 || scope75 === 'all'
       ),
-      canCreateEditOrder: p75.canCreateEditOrder === true,
+      canCreateEditOrder: Boolean(
+        isSuperAdmin75
+        || isPhuongLinhAdosEmail
+        || p75.canCreateEditOrder === true
+        || (p75.canCreateEditOrder !== false && (
+          p75.ops_orders === true
+          || (resolvedRole75 === 'sales' && !isAcc75)
+        ))
+      ),
       canSendSupplierEmail: p75.canSendSupplierEmail === true,
       preferredSenderMailbox: String(rec?.preferredSenderMailbox || actor.preferredSenderMailbox || '').trim().toLowerCase(),
       canCreateReceiptVoucher: p75.canCreateReceiptVoucher === true,
@@ -1055,9 +1098,10 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       canViewDutySchedule: p75.canViewDutySchedule === true,
       canViewCtvVoucherReport: p75.canViewCtvVoucherReport === true,
       canManageCommitCatalog: p75.canManageCommitCatalog === true,
-      canManageVatInvoice: p75.canManageVatInvoice === true,
-      canIssueVat: p75.canManageVatInvoice === true,
-      canRequestVatInvoice: p75.canRequestVatInvoice === true,
+      canManageVatInvoice: !isPhuongLinhAdosEmail && p75.canManageVatInvoice === true,
+      canIssueVat: !isPhuongLinhAdosEmail && p75.canManageVatInvoice === true,
+      canRequestVatInvoice: Boolean(isPhuongLinhAdosEmail || p75.canRequestVatInvoice === true || p75.canRequestVat === true || isSuperAdmin75),
+      canRequestVat: Boolean(isPhuongLinhAdosEmail || p75.canRequestVatInvoice === true || p75.canRequestVat === true || isSuperAdmin75),
       canCreateDisbursementProposal: Boolean(
         isSuperAdmin75
         || p75.canCreateDisbursementProposal === true

@@ -450,6 +450,27 @@ function sanitizeCustomerProfileForOutput(doc = {}, { scope = 'self', actorEmail
     ? (phones[0]?.raw || doc.phone || '')
     : (phones[0]?.raw || '');
   const memberCode = String(doc.memberCode || doc.ctvCode || '').trim().toUpperCase();
+  const savedInvoiceCompanies = Array.isArray(doc.savedInvoiceCompanies)
+    ? doc.savedInvoiceCompanies
+      .filter((item) => item && typeof item === 'object')
+      .map((item) => ({
+        ...(item.id ? { id: String(item.id) } : {}),
+        ...(item.companyId ? { companyId: String(item.companyId) } : {}),
+        taxCode: sanitizeOpsText(item.taxCode || '', 32),
+        companyName: sanitizeOpsText(item.companyName || '', 160),
+        companyAddress: sanitizeOpsText(item.companyAddress || item.invoiceAddress || '', 240),
+        buyerEmail: sanitizeOpsText(item.buyerEmail || item.invoiceEmail || '', 200),
+        ...(item.verificationStatus ? { verificationStatus: String(item.verificationStatus) } : {}),
+        ...(item.verifiedGdt !== undefined ? { verifiedGdt: Boolean(item.verifiedGdt) } : {}),
+        ...(item.savedAt ? { savedAt: String(item.savedAt) } : {}),
+        ...(scope === 'all' && item.savedBy ? { savedBy: String(item.savedBy) } : {})
+      }))
+    : [];
+  const savedVatProfiles = Array.isArray(doc.savedVatProfiles)
+    ? doc.savedVatProfiles
+      .filter((item) => item && typeof item === 'object')
+      .map((item) => ({ ...item }))
+    : null;
 
   // Strictly omit `gender`, strip legacy `'outside_web'`, and never leak other sales' metadata
   return {
@@ -470,6 +491,7 @@ function sanitizeCustomerProfileForOutput(doc = {}, { scope = 'self', actorEmail
     phones,
     email: doc.email || '',
     birthDate: sanitizeBirthDate(doc.birthDate || doc.dob || ''),
+    address: sanitizeOpsText(doc.address || '', 240),
     ctvUid: doc.ctvUid || '',
     ctvName: doc.ctvName || '',
     verified: isCustomerVerifiedForPhone(doc),
@@ -482,6 +504,10 @@ function sanitizeCustomerProfileForOutput(doc = {}, { scope = 'self', actorEmail
     customerSourceLabel: srcNorm.label,
     companyName: doc.companyName || '',
     taxCode: doc.taxCode || '',
+    invoiceAddress: sanitizeOpsText(doc.invoiceAddress || doc.companyAddress || '', 240),
+    invoiceEmail: sanitizeOpsText(doc.invoiceEmail || doc.buyerEmail || '', 200),
+    savedInvoiceCompanies,
+    ...(savedVatProfiles ? { savedVatProfiles } : {}),
     notes: scope === 'all' ? (doc.notes || '') : (doc.createdBy === actorEmail ? (doc.notes || '') : ''),
     quarantineStatus: scope === 'all' ? String(doc.quarantineStatus || '') : '',
     quarantineReason: scope === 'all' ? String(doc.quarantineReason || '') : '',
@@ -1165,6 +1191,22 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
     const activationStatus = (customerType === 'RETAIL' && !ctvUid)
       ? ''
       : (initialVerified ? 'ACTIVATED' : 'UNREGISTERED');
+    const address = sanitizeOpsText(src?.address || '', 240);
+    const companyName = sanitizeOpsText(src?.companyName || '', 160);
+    const taxCode = sanitizeOpsText(src?.taxCode || '', 32);
+    const invoiceAddress = sanitizeOpsText(src?.invoiceAddress || src?.companyAddress || '', 240);
+    const rawInvoiceEmail = sanitizeOpsText(src?.invoiceEmail || src?.buyerEmail || '', 200).toLowerCase();
+    const invoiceEmail = rawInvoiceEmail && rawInvoiceEmail.includes('@') ? normalizeEmail(rawInvoiceEmail) : '';
+    const initialSavedInvoiceCompanies = (companyName || taxCode)
+      ? [{
+        taxCode,
+        companyName,
+        companyAddress: invoiceAddress,
+        buyerEmail: invoiceEmail,
+        savedAt: nowIso,
+        savedBy: actor.email
+      }]
+      : [];
     const doc = {
       customerId,
       masterId: customerId,
@@ -1182,6 +1224,7 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
       phones: phonesArray,
       email,
       birthDate,
+      address,
       ctvUid,
       ctvName,
       verified: initialVerified,
@@ -1190,8 +1233,11 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
       sourceLabel,
       customerSource: sourceChannel,
       customerSourceLabel: sourceLabel,
-      companyName: sanitizeOpsText(src?.companyName || '', 160),
-      taxCode: sanitizeOpsText(src?.taxCode || '', 32),
+      companyName,
+      taxCode,
+      invoiceAddress,
+      invoiceEmail,
+      savedInvoiceCompanies: initialSavedInvoiceCompanies,
       notes: sanitizeOpsText(src?.notes || '', 1000),
       active: true,
       createdBy: targetSalesEmail,
@@ -5517,6 +5563,17 @@ export async function onRequestPost(context) {
     if (!auth.actor.isSuperAdmin && !auth.actor.pilotPersonaActive && auth.actor.email) {
       const adminSnap = await fsGetDoc(env, auth.saToken, 'portal_admins', auth.actor.email, fetcher).catch(() => null);
       if (adminSnap?.data) {
+        const isAdosSelf = String(auth.actor.email || '').trim().toLowerCase() === 'ados@timestravel.vn';
+        const mergedPerms = {
+          ...(auth.actor.permissions || {}),
+          ...(adminSnap.data.permissions && typeof adminSnap.data.permissions === 'object' ? adminSnap.data.permissions : {})
+        };
+        if (isAdosSelf) {
+          delete mergedPerms.col_BL;
+          delete mergedPerms.ops_payment_only;
+          delete mergedPerms.payment_only;
+          delete mergedPerms.canManagePaymentUnc;
+        }
         crmActor = {
           ...auth.actor,
           active: adminSnap.data.active,
@@ -5526,26 +5583,40 @@ export async function onRequestPost(context) {
           status: adminSnap.data.status,
           trangThai: adminSnap.data.trangThai,
           ...(adminSnap.data.rbacSource !== undefined ? { rbacSource: adminSnap.data.rbacSource } : {}),
-          permissions: {
-            ...(auth.actor.permissions || {}),
-            ...(adminSnap.data.permissions && typeof adminSnap.data.permissions === 'object' ? adminSnap.data.permissions : {})
-          },
+          permissions: mergedPerms,
           ...(adminSnap.data.canUsePersonalCrm !== undefined ? { canUsePersonalCrm: adminSnap.data.canUsePersonalCrm } : {}),
           ...(adminSnap.data.canReadCompanyCrm !== undefined ? { canReadCompanyCrm: adminSnap.data.canReadCompanyCrm } : {}),
           ...(adminSnap.data.canManageMasterCrm !== undefined ? { canManageMasterCrm: adminSnap.data.canManageMasterCrm } : {}),
-          ...(adminSnap.data.canCreateEditOrder !== undefined ? { canCreateEditOrder: adminSnap.data.canCreateEditOrder } : {})
+          ...(isAdosSelf
+            ? { canCreateEditOrder: true }
+            : (adminSnap.data.canCreateEditOrder !== undefined ? { canCreateEditOrder: adminSnap.data.canCreateEditOrder } : {}))
         };
       }
     }
 
-    // v6.11.65 (Item #14): On Live while crmEnabledLive !== true, allow ONLY order-flow quick customer
-    // search/create (action === 'search' || action === 'create') in strict scope='self' for active staff
-    // with canCreateEditOrder === true. NEVER opens crm_list or company-wide CRM on Live!
+    // v6.11.65 (Item #14) & v6.11.68: On Live while crmEnabledLive !== true, allow ONLY order-flow quick customer
+    // search/create (action === 'search' || action === 'create') in strict scope='self' for ANY active order-capable
+    // staff (canCreateEditOrder, ops_orders, sales, ados@timestravel.vn, managers/founders).
+    // NEVER opens crm_list or company-wide CRM on Live!
     const isOrderQuickCustomerAction = action === 'search' || action === 'create';
     const actorPerms = (crmActor.permissions && typeof crmActor.permissions === 'object') ? crmActor.permissions : {};
+    const actorEmailLowerLive = String(crmActor.email || '').trim().toLowerCase();
+    const roleLowerLive = String(crmActor.staffRole || crmActor.role || '').trim().toLowerCase();
     const hasExplicitOrderCreateEditPerm = Boolean(
       crmActor.canCreateEditOrder === true
-      || (crmActor.canCreateEditOrder !== false && actorPerms.canCreateEditOrder === true)
+      || actorEmailLowerLive === 'ados@timestravel.vn'
+      || crmActor.isSuperAdmin === true
+      || crmActor.isFounderViewer === true
+      || (crmActor.canCreateEditOrder !== false && (
+        actorPerms.canCreateEditOrder === true
+        || actorPerms.ops_orders === true
+        || roleLowerLive === 'sales'
+        || crmActor.isManager === true
+        || crmActor.isCeo === true
+        || crmActor.isOperator === true
+        || crmActor.isGeneralAccountant === true
+        || ['manager', 'ops_manager', 'director', 'founder', 'super_admin', 'admin', 'team_lead', 'ceo', 'operator', 'ops_operator'].includes(roleLowerLive)
+      ))
     );
     const statusLowerLive = String(crmActor.status || crmActor.trangThai || '').trim().toLowerCase();
     const isInactiveStaffLive = Boolean(
@@ -5555,7 +5626,6 @@ export async function onRequestPost(context) {
       || crmActor.loginLocked === true
       || ['inactive', 'departed', 'resigned', 'locked', 'deleted', 'disabled', 'nghi viec', 'nghỉ việc'].includes(statusLowerLive)
     );
-    const roleLowerLive = String(crmActor.staffRole || crmActor.role || '').trim().toLowerCase();
     const isNonStaffExternalLive = Boolean(
       crmActor.isCtv === true
       || ['ctv', 'guest', 'quick_code', 'access_code'].includes(roleLowerLive)
