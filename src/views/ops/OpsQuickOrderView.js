@@ -792,7 +792,7 @@ const V10_STYLE_TEXT = `
 
 /* v6.11.58 — Desktop 1-row Horizontal Layout, Mobile 4-col with Số đêm *, Inline + Thêm dịch vụ & Uncollapsed To/CC */
 .ops-qv10-shell.ops-v58-quick {
-  max-width: 1280px;
+  max-width: 1340px;
 }
 .ops-qv10-shell.ops-v58-quick .ops-req-star {
   color: #DC2626;
@@ -966,9 +966,9 @@ const V10_STYLE_TEXT = `
   width: 100%;
   min-height: 44px;
   padding: 10px 16px;
-  border-radius: 12px;
-  border: 1px solid #1B4D3E;
-  background: #1B4D3E;
+  border-radius: 10px;
+  border: 1px solid #134E3A;
+  background: #134E3A;
   color: #FFFFFF;
   font-size: 14px;
   font-weight: 700;
@@ -979,8 +979,8 @@ const V10_STYLE_TEXT = `
   gap: 6px;
 }
 .ops-qv10-shell.ops-v58-quick .ops-v58-add-service-btn:hover:not(:disabled) {
-  background: #133A2E;
-  border-color: #133A2E;
+  background: #0E3B2C;
+  border-color: #0E3B2C;
 }
 .ops-qv10-shell.ops-v58-quick .ops-v58-add-service-btn:disabled {
   opacity: 0.5;
@@ -1072,7 +1072,81 @@ const V10_STYLE_TEXT = `
 .ops-qv10-shell.ops-v58-quick .ops-v58-btn-cancel:hover {
   background: #F8FAFC;
 }
+.ops-qv10-shell.ops-v58-quick .ops-v64-qr-col {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+.ops-qv10-shell.ops-v58-quick .ops-v64-email-main-col,
+.ops-qv10-shell.ops-v58-quick .ops-v64-supplier-note-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
 @media (min-width: 1024px) {
+  .ops-view-host.is-wide-order-form,
+  .ops-view-host:has(.ops-quick-wrap),
+  .ops-view-host:has(.ops-qv10-shell) {
+    max-width: 1360px !important;
+  }
+  .ops-qv10-shell.ops-v58-quick,
+  .ops-quick-wrap {
+    max-width: 1340px !important;
+    width: 100%;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-qv9-title {
+    color: #134E3A;
+    font-size: 24px;
+    font-weight: 800;
+  }
+  .ops-qv10-shell.ops-v58-quick > .ops-card {
+    background: transparent !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-controls-bar {
+    background: #FFFFFF;
+    border: 1px solid #E5E4DF;
+    border-radius: 14px;
+    padding: 10px 14px;
+    margin-bottom: 12px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-tabs {
+    background: transparent;
+    padding: 0;
+    gap: 8px;
+    min-width: 300px;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-tab {
+    border: 1px solid #DCDAD4;
+    background: #FFFFFF;
+    color: #1F2937;
+    min-height: 36px;
+    padding: 6px 16px;
+    border-radius: 9px;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-tab.is-active,
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-tab[aria-selected="true"] {
+    background: #134E3A;
+    border-color: #134E3A;
+    color: #FFFFFF;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-btn-find {
+    background: #9B1D3D;
+    border-radius: 9px;
+    padding: 0 18px;
+    height: 36px;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-card-title {
+    color: #134E3A;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-link-crimson {
+    color: #9B1D3D;
+  }
   .ops-qv10-shell.ops-v58-quick .ops-v58-svc-num {
     display: inline;
   }
@@ -1085,9 +1159,9 @@ const V10_STYLE_TEXT = `
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-cust-row {
     display: grid;
-    grid-template-columns: minmax(100px, 0.88fr) minmax(130px, 1.2fr) minmax(145px, 1.35fr) minmax(108px, 0.95fr) minmax(148px, 1.3fr) 66px 60px 60px;
+    grid-template-columns: minmax(96px, 0.88fr) minmax(126px, 1.2fr) minmax(136px, 1.32fr) minmax(104px, 0.96fr) minmax(130px, 1.22fr) minmax(114px, 0.92fr) minmax(114px, 0.92fr) minmax(114px, 0.92fr);
     gap: 10px;
-    align-items: start;
+    align-items: end;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-cust-row > .ops-qv10-cust-grid,
   .ops-qv10-shell.ops-v58-quick .ops-v58-cust-row > .ops-qv10-pax-row {
@@ -1096,10 +1170,35 @@ const V10_STYLE_TEXT = `
   .ops-qv10-shell.ops-v58-quick .ops-qv10-cust-grid [data-guest-rep-field="true"] {
     grid-column: auto;
   }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-cust-row .ops-qv10-stepper {
+    min-width: 112px;
+    height: 38px;
+    min-height: 38px;
+  }
   .ops-qv10-shell.ops-v58-quick .ops-v58-cust-row .ops-qv10-step-btn {
-    width: 18px;
-    font-size: 13px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    min-width: 32px;
+    min-height: 36px;
+    height: 36px;
+    font-size: 16px;
+    font-weight: 700;
     padding: 0;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-cust-row .ops-qv10-stepper input {
+    min-width: 36px;
+    min-height: 36px;
+    height: 36px;
+    font-size: 14px;
+    font-weight: 700;
+    -moz-appearance: textfield;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-cust-row .ops-qv10-stepper input::-webkit-inner-spin-button,
+  .ops-qv10-shell.ops-v58-quick .ops-v58-cust-row .ops-qv10-stepper input::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-svc-meta {
     display: grid;
@@ -1121,9 +1220,11 @@ const V10_STYLE_TEXT = `
     display: grid;
     grid-template-columns: minmax(165px, 2.1fr) 78px 72px minmax(92px, 0.9fr) minmax(112px, 1.05fr) minmax(108px, 1.05fr) minmax(104px, 1.05fr) minmax(100px, 0.95fr) 28px;
     gap: 8px;
-    padding: 0 2px 6px;
-    border-bottom: 1px solid #ECEAE4;
-    margin-bottom: 4px;
+    padding: 7px 10px;
+    background: #F4F3EF;
+    border-radius: 8px;
+    border-bottom: 0;
+    margin-bottom: 8px;
     font-size: 12px;
     font-weight: 700;
     color: #475569;
@@ -1158,7 +1259,7 @@ const V10_STYLE_TEXT = `
     display: block;
     grid-column: 8;
     text-align: right;
-    font-size: 13.5px;
+    font-size: 14px;
     font-weight: 800;
     color: #111827;
     white-space: nowrap;
@@ -1201,8 +1302,85 @@ const V10_STYLE_TEXT = `
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-email-note-row {
     width: 100%;
-    grid-template-columns: minmax(0, 2.2fr) minmax(260px, 1fr);
-    align-items: start;
+    display: grid;
+    grid-template-columns: minmax(420px, 1.9fr) minmax(240px, 1fr) minmax(240px, 1fr);
+    gap: 16px;
+    align-items: stretch;
+    background: #FFFFFF;
+    border: 1px solid #E5E4DF;
+    border-radius: 16px;
+    padding: 15px 16px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+    box-sizing: border-box;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-email-note-row > [data-qv10-card="email-supplier"],
+  .ops-qv10-shell.ops-v58-quick .ops-v58-email-note-row > [data-qv10-card="email-supplier"] > .ops-field {
+    display: contents !important;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v64-email-main-col {
+    grid-column: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v64-email-main-col .ops-qv10-card-head {
+    margin-bottom: 2px;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v64-supplier-note-col {
+    grid-column: 2;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v64-supplier-note-col > .ops-label {
+    margin: 0 !important;
+    font-size: 14.5px;
+    font-weight: 800;
+    color: #134E3A;
+    line-height: 1.35;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v64-supplier-note-col textarea {
+    flex: 1 1 auto;
+    min-height: 86px;
+    border-color: #EED4DC;
+    background: #FDFBFC;
+    resize: vertical;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-internal-note-card {
+    grid-column: 3;
+    background: transparent !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-internal-note-card .ops-qv10-card-head {
+    margin-bottom: 0 !important;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-internal-note-card .ops-qv10-card-title {
+    font-size: 14.5px;
+    font-weight: 800;
+    color: #134E3A;
+    line-height: 1.35;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-internal-note-card [data-action="toggle-internal-note"] {
+    display: none;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-internal-note-card textarea[data-field="internalNote"][hidden] {
+    display: block !important;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-internal-note-card textarea {
+    flex: 1 1 auto;
+    min-height: 86px;
+    background: #F9FAFB;
+    border-color: #E2E5E9;
+    resize: vertical;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-email-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -1211,9 +1389,13 @@ const V10_STYLE_TEXT = `
   .ops-qv10-shell.ops-v58-quick .ops-v58-email-grid [data-email-row="to"],
   .ops-qv10-shell.ops-v58-quick .ops-v58-email-grid [data-email-row="cc"] {
     display: grid;
-    grid-template-columns: 72px minmax(0, 1fr);
+    grid-template-columns: 42px minmax(0, 1fr);
     align-items: center;
     gap: 8px;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-email-grid [data-email-row="to"] .ops-room-label-row,
+  .ops-qv10-shell.ops-v58-quick .ops-v58-email-grid [data-email-row="cc"] .ops-label {
+    margin: 0;
   }
   .ops-qv10-shell.ops-v58-quick .ops-qv10-mobile-send-email-btn {
     display: none;
@@ -1223,24 +1405,72 @@ const V10_STYLE_TEXT = `
     gap: 8px;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-summary-metrics {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: minmax(115px, 1fr) minmax(85px, 0.78fr) minmax(135px, 1.15fr) minmax(125px, 1.1fr) minmax(120px, 1.05fr) minmax(150px, 1.25fr) minmax(145px, 1.15fr);
     gap: 14px;
+    align-items: center;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-summary-metrics.is-no-payable {
+    grid-template-columns: minmax(115px, 1fr) minmax(85px, 0.78fr) minmax(135px, 1.15fr) minmax(125px, 1.1fr) minmax(150px, 1.25fr) minmax(145px, 1.15fr);
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-metric-crimson {
+    color: #9B1D3D;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-metric-profit-box {
+    background: #E6F4EC;
+    border: 1px solid #C5E2D2;
+    border-radius: 10px;
+    padding: 8px 14px;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-metric-profit-box .ops-v58-metric-val {
+    color: #134E3A;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v64-qr-col {
+    grid-column: auto;
+    justify-content: flex-end;
+    align-items: stretch;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v64-qr-col .ops-qv10-inline-qr-trigger {
+    width: 100%;
+    min-height: 48px;
+    padding: 10px 20px;
+    background: #134E3A;
+    border-color: #134E3A;
+    color: #FFFFFF;
+    font-size: 14.5px;
+    font-weight: 800;
+    border-radius: 10px;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v64-qr-col .ops-qv10-inline-qr-trigger:hover:not(:disabled) {
+    background: #0E3B2C;
+    border-color: #0E3B2C;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-summary-footer {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
+    margin-top: 2px;
+    padding: 8px 2px 2px;
+    border-top: 0;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-actions-row {
     display: inline-flex;
     align-items: center;
     gap: 10px;
   }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-actions-row .ops-v58-btn-cancel,
   .ops-qv10-shell.ops-v58-quick .ops-v58-actions-row .ops-qv10-btn-secondary,
   .ops-qv10-shell.ops-v58-quick .ops-v58-actions-row .ops-qv10-btn-primary {
     width: auto;
-    min-width: 110px;
-    padding: 10px 20px;
+    min-width: 96px;
+    min-height: 40px;
+    padding: 8px 20px;
+    border-radius: 10px;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-actions-row .ops-qv10-btn-primary {
+    background: #134E3A;
+  }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-actions-row .ops-qv10-btn-primary:hover:not(:disabled) {
+    background: #0E3B2C;
   }
 }
 `;
@@ -1768,6 +1998,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   const doc = ctx.doc || hostEl.ownerDocument || document;
   ensureCommitStylesheet(doc);
   hostEl.innerHTML = '';
+  if (hostEl?.classList) hostEl.classList.add('is-wide-order-form');
 
   const initOrderType = normalizeOrderTypeInput(params.orderType);
   const initServiceType = initOrderType === 'BOOKING'
@@ -2055,7 +2286,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   // ---------------------------------------------------------------------------
   // Shell, Header, Readonly GMT+7 Booking Date, 3 Tabs & Unified Code Bar
   // ---------------------------------------------------------------------------
-  const wrap = mkEl('div', 'ops-qv10-shell ops-v58-quick');
+  const wrap = mkEl('div', 'ops-qv10-shell ops-v58-quick ops-quick-wrap');
   wrap.setAttribute('data-quick-order-v10', 'true');
   wrap.setAttribute('data-quick-order-v9', 'true');
   wrap.setAttribute('data-quick-order-v58', 'true');
@@ -7146,8 +7377,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   const noteTextarea = doc.createElement('textarea');
   noteTextarea.className = 'ops-textarea ops-note-box';
   noteTextarea.setAttribute('data-field', 'supplierNote');
-  noteTextarea.rows = 2;
-  noteTextarea.placeholder = 'Nhập ghi chú cho nhà cung cấp';
+  noteTextarea.rows = 3;
+  noteTextarea.placeholder = 'Nhập ghi chú cho NCC...';
   noteTextarea.value = state.supplierNote;
   noteTextarea.disabled = isPersonaReadOnly;
   noteTextarea.addEventListener('input', () => {
@@ -7197,10 +7428,18 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   quickPilotSimRow.append(quickSimOkBtn, quickSimErrBtn);
 
   emailFootRow.append(quickPilotSimRow, useLastRecipientBtn);
-  emailField.append(emailToCcGrid, mobileQuickSendEmailBtn, noteLabel, noteTextarea, voucherEmailPreviewBox, emailFootRow);
-  emailNccCard.append(emailNccHead, emailField);
+  const emailMainCol = mkEl('div', 'ops-v64-email-main-col');
+  emailMainCol.setAttribute('data-quick-email-main-col', 'true');
+  emailMainCol.append(emailNccHead, emailToCcGrid, mobileQuickSendEmailBtn, voucherEmailPreviewBox, emailFootRow);
 
-  // Ghi chú nội bộ card (matching Desktop mockup right next to Email NCC)
+  const supplierNoteCol = mkEl('div', 'ops-field ops-v64-supplier-note-col');
+  supplierNoteCol.setAttribute('data-quick-supplier-note-col', 'true');
+  supplierNoteCol.append(noteLabel, noteTextarea);
+
+  emailField.append(emailMainCol, supplierNoteCol);
+  emailNccCard.append(emailField);
+
+  // Ghi chú nội bộ card (matching Desktop mockup right next to Ghi chú cho nhà cung cấp)
   const internalNoteCard = mkEl('div', 'ops-qv10-card ops-v58-internal-note-card');
   internalNoteCard.setAttribute('data-qv10-card', 'internal-note');
   const internalNoteHead = mkEl('div', 'ops-qv10-card-head');
@@ -7215,7 +7454,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   internalNoteTextarea.className = 'ops-textarea';
   internalNoteTextarea.setAttribute('data-field', 'internalNote');
   internalNoteTextarea.rows = 3;
-  internalNoteTextarea.placeholder = 'Ghi chú nội bộ (chỉ nhân sự nội bộ xem, không gửi NCC)';
+  internalNoteTextarea.placeholder = 'Nhập ghi chú nội bộ...';
   internalNoteTextarea.value = state.internalNote;
   internalNoteTextarea.disabled = isPersonaReadOnly;
   internalNoteTextarea.hidden = !state.internalNoteOpen;
@@ -7234,6 +7473,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   function syncQuickEmailActionsVisibility() {
     useLastRecipientBtn.hidden = !state.supplierCode;
     quickPilotSimRow.hidden = !(isPilotEnv && state.supplierCode);
+    emailFootRow.hidden = useLastRecipientBtn.hidden && quickPilotSimRow.hidden;
     if (isPersonaReadOnly) {
       quickSimOkBtn.disabled = true;
       quickSimErrBtn.disabled = true;
@@ -8097,11 +8337,13 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   quickInlineQrTriggerBtn.setAttribute('data-action', 'toggle-quick-inline-qr');
   quickInlineQrTriggerBtn.setAttribute('aria-expanded', 'false');
   quickInlineQrTriggerBtn.disabled = isPersonaReadOnly;
-  const quickInlineQrTriggerWrap = mkEl('div', 'ops-qv10-inline-qr-trigger-row');
+  const quickInlineQrTriggerWrap = mkEl('div', 'ops-qv10-inline-qr-trigger-row ops-v64-qr-col');
+  quickInlineQrTriggerWrap.setAttribute('data-summary-qr-col', 'true');
   quickInlineQrTriggerWrap.appendChild(quickInlineQrTriggerBtn);
-  mReceivable.col.appendChild(quickInlineQrTriggerWrap);
 
+  const canViewQuickNet = actor.canViewNet !== false && actor.permissions?.canViewNet !== false;
   const mPayable = mkMetric('Tổng phải chi', 'data-summary-payable-total', 'Chờ NET');
+  mPayable.col.hidden = !canViewQuickNet;
   const payableTotalVal = mPayable.val;
 
   const mProfit = mkMetric('Lợi nhuận', 'data-summary-profit-value', 'Chờ NET', 'ops-v58-metric-teal');
@@ -8113,13 +8355,15 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   profitLine.textContent = '';
   profitLine.append(profitSrPrefix, profitAmountSpan);
 
+  summaryMetricsGrid.classList.toggle('is-no-payable', !canViewQuickNet);
   summaryMetricsGrid.append(
     mServiceTotal.col,
     mSurcharge.col,
     mAdjustment.col,
     mReceivable.col,
     mPayable.col,
-    mProfit.col
+    mProfit.col,
+    quickInlineQrTriggerWrap
   );
 
   const receivableNote = mkEl('p', 'ops-help');
@@ -8127,8 +8371,9 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   receivableNote.hidden = true;
 
   const summaryFooter = mkEl('div', 'ops-v58-summary-footer');
+  summaryFooter.setAttribute('data-quick-bottom-footer', 'true');
   const footerNoteWrap = mkEl('div');
-  const quickFooterNote = mkEl('p', 'ops-v58-footer-note', 'Giá minh họa \u00b7 CODE và NET có thể bổ sung sau');
+  const quickFooterNote = mkEl('p', 'ops-v58-footer-note', 'CODE và NET có thể bổ sung sau');
   quickFooterNote.setAttribute('data-quick-footer-note', 'true');
   const footnote = mkEl('p', 'ops-help');
   footnote.style.marginTop = '4px';
@@ -8251,7 +8496,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     openOrToggleQuickInlineQr({ forceOpen: false });
   });
 
-  summaryCard.append(summaryMetricsGrid, quickInlineQrSlot, summaryFooter);
+  summaryCard.append(summaryMetricsGrid, quickInlineQrSlot);
 
   function syncFinancialUi() {
     const fin = computeFinancialSummary();
@@ -8315,11 +8560,12 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   servicesListHost.append(serviceCard, extraServicesHost);
 
   const emailAndNoteRow = mkEl('div', 'ops-v58-email-note-row');
+  emailAndNoteRow.setAttribute('data-email-note-row', 'true');
   emailAndNoteRow.append(emailNccCard, internalNoteCard);
 
   const detailSection = mkEl('div', 'ops-qv10-layout ops-v58-quick-layout');
   detailSection.setAttribute('data-quick-detail-section', 'true');
-  detailSection.append(customerCard, servicesListHost, addServiceBtn, emailAndNoteRow, summaryCard);
+  detailSection.append(customerCard, servicesListHost, addServiceBtn, emailAndNoteRow, summaryCard, summaryFooter);
 
   form.append(topFeedbackStack, detailSection);
   card.append(readOnlyBanner, errorBox, controlsBar, form);
@@ -9990,6 +10236,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
 
   return () => {
     destroyed = true;
+    if (hostEl?.classList) hostEl.classList.remove('is-wide-order-form');
     collapseQuickInlineQr();
     if (activeCreateCustomerModal) {
       activeCreateCustomerModal.close();
