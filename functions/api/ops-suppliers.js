@@ -215,6 +215,10 @@ const COMMIT_2027_MAPPINGS_DOC_ID = 'commit_2027_mappings';
 const COMMIT_2027_CONTRACTS_DOC_ID = 'commit_2027_contracts';
 const COMMIT_2027_TTL_MS = 30 * 60 * 1000; // 30 minutes read-through TTL
 const COMMIT_2027_ERROR_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes cooldown after Sheets API error
+export const SUPPLIER_PHONE_TTL_MS = 30 * 60 * 1000; // 30 minutes read-through TTL for Supplier Phone sync (M35.01)
+export const SUPPLIER_PHONE_ERROR_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes error cooldown for Supplier Phone sync
+export const SUPPLIER_PHONE_SYNC_META_COLLECTION = 'ops_meta';
+export const SUPPLIER_PHONE_SYNC_META_DOC_ID = 'supplier_phone_sync_state';
 const SHEETS_READONLY_SCOPE = 'https://www.googleapis.com/auth/spreadsheets.readonly';
 const COMMIT_2027_SHEET_RANGES = COMMIT_2027_V3_READ_RANGES;
 const SEED_CHUNK_SIZE = 180; // <= 180 * 2 + 6 + 2 = 368 writes/tx (< 500 cap)
@@ -530,6 +534,13 @@ export function planSupplierPhonesThreeTierSync({
       const sc = cleanOpsDocId(s.shortSupplierCode, 40).toUpperCase();
       if (sc && !byCode.has(sc)) byCode.set(sc, s);
     }
+    if (Array.isArray(s.legacyCodes)) {
+      for (const rawLc of s.legacyCodes) {
+        const lc = cleanOpsDocId(rawLc || '', 40).toUpperCase();
+        if (lc && !byCode.has(lc)) byCode.set(lc, s);
+        if (lc && lc !== code && !aliasToCanonical.has(lc)) aliasToCanonical.set(lc, code);
+      }
+    }
     if (s.legacySupplierCode) {
       const lc = cleanOpsDocId(s.legacySupplierCode, 40).toUpperCase();
       if (lc) aliasToCanonical.set(lc, code);
@@ -537,6 +548,8 @@ export function planSupplierPhonesThreeTierSync({
     for (const fidCandidate of [s.facilityId, s.catalogHotelId, s.supplierId]) {
       const fid = cleanOpsDocId(fidCandidate || '', 96);
       if (fid && !byFacilityId.has(fid)) byFacilityId.set(fid, s);
+      const fidLower = fid.toLowerCase();
+      if (fidLower && !byFacilityId.has(fidLower)) byFacilityId.set(fidLower, s);
     }
   }
 
@@ -547,7 +560,11 @@ export function planSupplierPhonesThreeTierSync({
       const canon = aliasToCanonical.get(c) || c;
       if (byCode.has(canon)) return byCode.get(canon);
     }
-    if (fid && byFacilityId.has(fid)) return byFacilityId.get(fid);
+    if (fid) {
+      if (byFacilityId.has(fid)) return byFacilityId.get(fid);
+      const fidLower = fid.toLowerCase();
+      if (byFacilityId.has(fidLower)) return byFacilityId.get(fidLower);
+    }
     return null;
   };
 
@@ -581,7 +598,9 @@ export function planSupplierPhonesThreeTierSync({
     if (!sup) continue;
     const canonicalCode = cleanOpsDocId(sup.supplierCode || sup.id || '', 40).toUpperCase();
     const rawG = sanitizeSupplierPhoneRawText(r[ksColG] ?? '');
-    tier1ByCode.set(canonicalCode, { rowNumber: 5 + i, phoneG: rawG, sup });
+    if (!tier1ByCode.has(canonicalCode) || rawG) {
+      tier1ByCode.set(canonicalCode, { rowNumber: 5 + i, phoneG: rawG, sup });
+    }
   }
 
   // Tier 2: COMMIT - VOUCHER - TOP ACCOUNT (header row 5, F=5, V=21)
@@ -610,7 +629,9 @@ export function planSupplierPhonesThreeTierSync({
     if (!sup) continue;
     const canonicalCode = cleanOpsDocId(sup.supplierCode || sup.id || '', 40).toUpperCase();
     const rawF = sanitizeSupplierPhoneRawText(r[cColF] ?? '');
-    tier2ByCode.set(canonicalCode, { rowNumber: 5 + i, phoneF: rawF, sup });
+    if (!tier2ByCode.has(canonicalCode) || rawF) {
+      tier2ByCode.set(canonicalCode, { rowNumber: 5 + i, phoneF: rawF, sup });
+    }
   }
 
   // Tier 3: KHÁCH SẠN KHÁC (header row 5, C=2, I=8) — ONLY coded rows matching existing Web supplier!
@@ -648,7 +669,9 @@ export function planSupplierPhonesThreeTierSync({
     }
     const canonicalCode = cleanOpsDocId(sup.supplierCode || sup.id || '', 40).toUpperCase();
     const rawI = sanitizeSupplierPhoneRawText(r[kColI] ?? '');
-    tier3ByCode.set(canonicalCode, { rowNumber: 5 + i, phoneI: rawI, sup });
+    if (!tier3ByCode.has(canonicalCode) || rawI) {
+      tier3ByCode.set(canonicalCode, { rowNumber: 5 + i, phoneI: rawI, sup });
+    }
   }
 
   const allTouchedCodes = new Set([
@@ -3752,6 +3775,330 @@ async function handleSyncCommitVoucherTopAccSheet(env, saToken, actor, body, fet
 }
 
 /**
+ * M35.01 Auto 30-min TTL Read-Through Supplier Phone Sync helper (`ops_meta/supplier_phone_sync_state`).
+ * - Skips automatically when `hasInlineCatalog === true`, `skipReadThrough === true`, or SA credentials are absent.
+ * - Uses 30-min TTL (`SUPPLIER_PHONE_TTL_MS`) and 10-min error cooldown (`SUPPLIER_PHONE_ERROR_COOLDOWN_MS`).
+ * - Reads KS TOÀN QUỐC (`A5:T1000`), COMMIT - VOUCHER - TOP ACCOUNT (`A5:X400`), KHÁCH SẠN KHÁC (`A5:I400`) in 1 `values:batchGet`.
+ * - Applies updates in-memory immediately and persists to `ops_suppliers` + `ops_meta/supplier_phone_sync_state`.
+ * - Fail-Closed & Zero-Wipe: NEVER throws, NEVER fails handleList, NEVER wipes existing Web phones on Sheets 403/404/5xx.
+ * - Security: ONLY surfaces public `serviceAccountEmail`, NEVER private key or bearer tokens.
+ */
+export async function maybeReadThroughSyncSupplierPhones(env, saToken, suppliersList = [], fetcher = fetch, opts = {}) {
+  const safeEnv = env && typeof env === 'object' ? env : {};
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const nowMs = Number.isFinite(Number(safeOpts.nowMs)) ? Number(safeOpts.nowMs) : Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const serviceAccountEmail = sanitizeOpsText(safeEnv.FB_SA_CLIENT_EMAIL || '', 160);
+  const hasSaCreds = Boolean(String(safeEnv.FB_SA_CLIENT_EMAIL || '').trim() && String(safeEnv.FB_SA_PRIVATE_KEY || '').trim());
+
+  let sheetId = '';
+  try {
+    sheetId = resolveSupplierMasterSheetId(safeEnv, {
+      supplierMasterSheetId: safeOpts.sheetId || SERVICE_SUPPLIER_MASTER_SHEET_ID
+    });
+  } catch {
+    return {
+      synced: false,
+      appliedUpdates: [],
+      phoneSyncMeta: {
+        status: 'sheet_error',
+        lastErrorStatus: 403,
+        lastErrorAt: nowIso,
+        lastSyncedAt: '',
+        sheetId: '',
+        serviceAccountEmail,
+        errorMessage: 'Mã Google Sheet nằm trong danh sách cấm truy cập (Fail-Closed).',
+        zeroWipeProtected: true
+      }
+    };
+  }
+
+  if (safeOpts.hasInlineCatalog === true || safeOpts.skipReadThrough === true) {
+    return {
+      synced: false,
+      appliedUpdates: [],
+      phoneSyncMeta: {
+        status: 'skipped',
+        reason: safeOpts.hasInlineCatalog === true ? 'inline_catalog' : 'skip_read_through',
+        lastErrorStatus: 0,
+        lastErrorAt: '',
+        lastSyncedAt: '',
+        sheetId,
+        serviceAccountEmail
+      }
+    };
+  }
+
+  if (!hasSaCreds) {
+    return {
+      synced: false,
+      appliedUpdates: [],
+      phoneSyncMeta: {
+        status: 'skipped',
+        reason: 'missing_sa_credentials',
+        lastErrorStatus: 0,
+        lastErrorAt: '',
+        lastSyncedAt: '',
+        sheetId,
+        serviceAccountEmail
+      }
+    };
+  }
+
+  if (!sheetId || (await isForbiddenTargetSheetId(sheetId))) {
+    return {
+      synced: false,
+      appliedUpdates: [],
+      phoneSyncMeta: {
+        status: 'sheet_error',
+        lastErrorStatus: 403,
+        lastErrorAt: nowIso,
+        lastSyncedAt: '',
+        sheetId: '',
+        serviceAccountEmail,
+        errorMessage: 'Mã Google Sheet không hợp lệ hoặc nằm trong danh sách cấm (Fail-Closed).',
+        zeroWipeProtected: true
+      }
+    };
+  }
+
+  let meta = null;
+  if (safeOpts.metaDoc && safeOpts.metaDoc.loaded === true) {
+    meta = safeOpts.metaDoc.data && typeof safeOpts.metaDoc.data === 'object' ? safeOpts.metaDoc.data : null;
+  } else {
+    const loadedDoc = await fsGetDoc(
+      safeEnv,
+      saToken,
+      SUPPLIER_PHONE_SYNC_META_COLLECTION,
+      SUPPLIER_PHONE_SYNC_META_DOC_ID,
+      fetcher
+    ).catch(() => null);
+    meta = loadedDoc?.data && typeof loadedDoc.data === 'object' ? loadedDoc.data : null;
+  }
+
+  const forceRefresh = safeOpts.forceRefresh === true;
+  const lastSyncedAt = String(meta?.lastSyncedAt || '').trim();
+  const lastSyncedMs = lastSyncedAt ? Date.parse(lastSyncedAt) : 0;
+  const lastErrorAt = String(meta?.lastErrorAt || '').trim();
+  const lastErrorMs = lastErrorAt ? Date.parse(lastErrorAt) : 0;
+  const prevErrorStatus = Number(meta?.lastErrorStatus || 0) || 0;
+
+  const isCacheFresh = !forceRefresh
+    && lastSyncedMs > 0
+    && Number.isFinite(lastSyncedMs)
+    && (nowMs - lastSyncedMs) >= 0
+    && (nowMs - lastSyncedMs) < SUPPLIER_PHONE_TTL_MS;
+
+  if (isCacheFresh) {
+    return {
+      synced: false,
+      appliedUpdates: [],
+      phoneSyncMeta: {
+        status: 'cached',
+        lastSyncedAt,
+        lastErrorStatus: 0,
+        lastErrorAt: '',
+        updatedCount: Number(meta?.lastUpdatedCount || 0) || 0,
+        sheetId,
+        serviceAccountEmail,
+        ttlMs: SUPPLIER_PHONE_TTL_MS
+      }
+    };
+  }
+
+  const inErrorCooldown = !forceRefresh
+    && lastErrorMs > 0
+    && Number.isFinite(lastErrorMs)
+    && (nowMs - lastErrorMs) >= 0
+    && (nowMs - lastErrorMs) < SUPPLIER_PHONE_ERROR_COOLDOWN_MS;
+
+  if (inErrorCooldown) {
+    return {
+      synced: false,
+      appliedUpdates: [],
+      phoneSyncMeta: {
+        status: 'sheet_error',
+        cooldownActive: true,
+        lastSyncedAt,
+        lastErrorStatus: prevErrorStatus || 502,
+        lastErrorAt,
+        sheetId,
+        serviceAccountEmail,
+        errorMessage: sanitizeOpsText(meta?.lastErrorMessage || '', 240),
+        cooldownMs: SUPPLIER_PHONE_ERROR_COOLDOWN_MS,
+        zeroWipeProtected: true
+      }
+    };
+  }
+
+  const persistErrorState = async (errStatus, errMsg) => {
+    const errMetaDoc = {
+      ...(meta && typeof meta === 'object' ? meta : {}),
+      sheetId,
+      serviceAccountEmail,
+      lastSyncedAt,
+      lastErrorStatus: errStatus,
+      lastErrorAt: nowIso,
+      lastErrorMessage: sanitizeOpsText(errMsg || '', 240),
+      updatedAt: nowIso
+    };
+    await runFirestoreTransaction(safeEnv, saToken, async (tx) => {
+      tx.set(SUPPLIER_PHONE_SYNC_META_COLLECTION, SUPPLIER_PHONE_SYNC_META_DOC_ID, errMetaDoc);
+    }, { fetcher }).catch(() => null);
+    return {
+      synced: false,
+      appliedUpdates: [],
+      phoneSyncMeta: {
+        status: 'sheet_error',
+        cooldownActive: false,
+        lastSyncedAt,
+        lastErrorStatus: errStatus,
+        lastErrorAt: nowIso,
+        sheetId,
+        serviceAccountEmail,
+        errorMessage: sanitizeOpsText(errMsg || '', 240),
+        zeroWipeProtected: true
+      }
+    };
+  };
+
+  try {
+    const sheetsToken = await resolveSheetsTokenForRead(safeEnv, saToken, fetcher, { readonly: true });
+    const safeKs = KS_TOAN_QUOC_TAB_SPEC.title.replace(/'/g, "''");
+    const safeCommit = COMMIT_VOUCHER_TOP_ACC_TAB_TITLE.replace(/'/g, "''");
+    const safeKsKhac = KHACH_SAN_KHAC_TAB_TITLE.replace(/'/g, "''");
+    const ranges = [
+      `'${safeKs}'!A5:T1000`,
+      `'${safeCommit}'!A5:X400`,
+      `'${safeKsKhac}'!A5:I400`
+    ];
+    const readParams = ranges.map((r) => `ranges=${encodeURIComponent(r)}`).join('&');
+    const readRes = await fetcher(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?${readParams}&valueRenderOption=FORMATTED_VALUE`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${sheetsToken}` }
+      }
+    );
+
+    if (!readRes || !readRes.ok) {
+      const errStatus = Number(readRes?.status) || 502;
+      const errMsg = errStatus === 403
+        ? `Tài khoản dịch vụ ${serviceAccountEmail || '(chưa cấu hình)'} chưa có quyền đọc Google Sheet Nguồn hàng (${sheetId}); giữ nguyên SĐT hiện có trên Web.`
+        : (errStatus === 404
+          ? `Không tìm thấy Google Sheet Nguồn hàng (${sheetId}) hoặc sai tên tab; giữ nguyên SĐT hiện có trên Web.`
+          : `Google Sheets API trả lỗi HTTP ${errStatus}; giữ nguyên SĐT hiện có trên Web.`);
+      return await persistErrorState(errStatus, errMsg);
+    }
+
+    const readJson = await readRes.json().catch(() => null);
+    const vr = Array.isArray(readJson?.valueRanges) ? readJson.valueRanges : [];
+    if (vr.length === 0) {
+      return {
+        synced: false,
+        appliedUpdates: [],
+        phoneSyncMeta: {
+          status: 'cached',
+          lastSyncedAt,
+          lastErrorStatus: 0,
+          lastErrorAt: '',
+          updatedCount: 0,
+          sheetId,
+          serviceAccountEmail,
+          zeroWipeProtected: true
+        }
+      };
+    }
+
+    const ksValues = Array.isArray(vr[0]?.values) ? vr[0].values : [];
+    const commitValues = Array.isArray(vr[1]?.values) ? vr[1].values : [];
+    const ksKhacValues = Array.isArray(vr[2]?.values) ? vr[2].values : [];
+
+    const plan = planSupplierPhonesThreeTierSync({
+      suppliers: Array.isArray(suppliersList) ? suppliersList : [],
+      ksValues,
+      commitValues,
+      ksKhacValues,
+      nowIso
+    });
+
+    // Apply updates in-memory IMMEDIATELY to suppliersList
+    if (plan.updates.length > 0 && Array.isArray(suppliersList)) {
+      const updatesByCode = new Map(plan.updates.map((u) => [u.supplierCode, u.nextDoc]));
+      for (const item of suppliersList) {
+        if (!item || typeof item !== 'object') continue;
+        const code = cleanOpsDocId(item.supplierCode || item.id || '', 40).toUpperCase();
+        if (code && updatesByCode.has(code)) {
+          Object.assign(item, updatesByCode.get(code));
+        }
+      }
+    }
+
+    const nextMetaDoc = {
+      sheetId,
+      serviceAccountEmail,
+      lastSyncedAt: nowIso,
+      lastUpdatedCount: plan.updates.length,
+      lastEvaluatedCount: plan.summary.evaluatedCount,
+      lastPreservedWebPhoneCount: plan.summary.preservedWebPhoneCount,
+      lastErrorStatus: 0,
+      lastErrorAt: '',
+      lastErrorMessage: '',
+      updatedAt: nowIso
+    };
+
+    // Persist durable updates to ops_suppliers + ops_meta/supplier_phone_sync_state
+    if (plan.updates.length > 0) {
+      for (let start = 0; start < plan.updates.length; start += 400) {
+        const slice = plan.updates.slice(start, start + 400);
+        const isLastSlice = (start + 400) >= plan.updates.length;
+        await runFirestoreTransaction(safeEnv, saToken, async (tx) => {
+          for (const u of slice) {
+            tx.set(OPS_COLLECTIONS.SUPPLIERS, u.supplierCode, {
+              ...u.nextDoc,
+              updatedBy: 'system:phone_read_through',
+              updatedAt: nowIso
+            });
+          }
+          if (isLastSlice) {
+            tx.set(SUPPLIER_PHONE_SYNC_META_COLLECTION, SUPPLIER_PHONE_SYNC_META_DOC_ID, nextMetaDoc);
+          }
+        }, { fetcher }).catch(() => null);
+      }
+    } else {
+      await runFirestoreTransaction(safeEnv, saToken, async (tx) => {
+        tx.set(SUPPLIER_PHONE_SYNC_META_COLLECTION, SUPPLIER_PHONE_SYNC_META_DOC_ID, nextMetaDoc);
+      }, { fetcher }).catch(() => null);
+    }
+
+    return {
+      synced: true,
+      appliedUpdates: plan.updates,
+      summary: plan.summary,
+      phoneSyncMeta: {
+        status: 'synced',
+        lastSyncedAt: nowIso,
+        lastErrorStatus: 0,
+        lastErrorAt: '',
+        updatedCount: plan.updates.length,
+        evaluatedCount: plan.summary.evaluatedCount,
+        preservedWebPhoneCount: plan.summary.preservedWebPhoneCount,
+        sheetId,
+        serviceAccountEmail,
+        ttlMs: SUPPLIER_PHONE_TTL_MS
+      }
+    };
+  } catch (err) {
+    const errStatus = Number(err?.status) || 502;
+    const errMsg = sanitizeOpsText(
+      err?.message || `Không thể đọc Google Sheet Nguồn hàng (${sheetId}); giữ nguyên SĐT hiện có trên Web.`,
+      240
+    );
+    return await persistErrorState(errStatus, errMsg);
+  }
+}
+
+/**
  * M35.01 Handler: 3-tier Supplier Phone Sync (Sheet -> Web `ops_suppliers`).
  * Priority: KS TOÀN QUỐC (Col G) -> COMMIT - VOUCHER - TOP ACCOUNT (Col F, kept separately if differs) -> KHÁCH SẠN KHÁC (Col I, coded C rows ONLY).
  * - Preserves exact text format (leading 0, +84, spaces, multiple numbers, Sales notes).
@@ -3841,29 +4188,51 @@ async function handleSyncSupplierPhonesFromSheet(env, saToken, actor, body, fetc
     nowIso
   });
 
-  if (!dryRun && plan.updates.length > 0) {
-    for (let start = 0; start < plan.updates.length; start += 400) {
-      const slice = plan.updates.slice(start, start + 400);
-      await runFirestoreTransaction(env, saToken, async (tx) => {
-        for (const u of slice) {
-          tx.set(OPS_COLLECTIONS.SUPPLIERS, u.supplierCode, {
-            ...u.nextDoc,
-            updatedBy: actor.email || '',
-            updatedAt: nowIso
-          });
-        }
-        appendOpsAuditInTx(tx, {
-          actor,
-          action: 'sync_supplier_phones_from_sheet',
-          entityType: 'supplier_phone_sync',
-          entityId: sheetId,
-          dataEnv: 'live',
-          detail: {
-            batchUpdatedCount: slice.length,
-            ...plan.summary
+  if (!dryRun) {
+    const nextPhoneMeta = {
+      sheetId,
+      serviceAccountEmail: sanitizeOpsText(env?.FB_SA_CLIENT_EMAIL || '', 160),
+      lastSyncedAt: nowIso,
+      lastUpdatedCount: plan.updates.length,
+      lastEvaluatedCount: plan.summary.evaluatedCount,
+      lastPreservedWebPhoneCount: plan.summary.preservedWebPhoneCount,
+      lastErrorStatus: 0,
+      lastErrorAt: '',
+      lastErrorMessage: '',
+      updatedAt: nowIso
+    };
+    if (plan.updates.length > 0) {
+      for (let start = 0; start < plan.updates.length; start += 400) {
+        const slice = plan.updates.slice(start, start + 400);
+        const isLastSlice = (start + 400) >= plan.updates.length;
+        await runFirestoreTransaction(env, saToken, async (tx) => {
+          for (const u of slice) {
+            tx.set(OPS_COLLECTIONS.SUPPLIERS, u.supplierCode, {
+              ...u.nextDoc,
+              updatedBy: actor.email || '',
+              updatedAt: nowIso
+            });
           }
-        });
-      }, { fetcher });
+          if (isLastSlice) {
+            tx.set(SUPPLIER_PHONE_SYNC_META_COLLECTION, SUPPLIER_PHONE_SYNC_META_DOC_ID, nextPhoneMeta);
+          }
+          appendOpsAuditInTx(tx, {
+            actor,
+            action: 'sync_supplier_phones_from_sheet',
+            entityType: 'supplier_phone_sync',
+            entityId: sheetId,
+            dataEnv: 'live',
+            detail: {
+              batchUpdatedCount: slice.length,
+              ...plan.summary
+            }
+          });
+        }, { fetcher });
+      }
+    } else {
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        tx.set(SUPPLIER_PHONE_SYNC_META_COLLECTION, SUPPLIER_PHONE_SYNC_META_DOC_ID, nextPhoneMeta);
+      }, { fetcher }).catch(() => null);
     }
   }
 
@@ -5782,14 +6151,16 @@ async function resolveCanonicalSupplierDoc(env, saToken, rawCode, fetcher) {
 
 /* ==================== ACTION HANDLERS ==================== */
 
-async function handleList(env, saToken, body, fetcher, corsHeaders) {
+async function handleList(env, saToken, body, fetcher, corsHeaders, nowMs = Date.now()) {
   const hasInlineCatalog = Boolean(body?.catalogByFacilityId || body?.catalogHotels);
   const vaultKey = String(body?.vaultKey || env?.CTV_VAULT_KEY || '').trim();
+  const phoneSyncStateDocName = fsDocName(env, SUPPLIER_PHONE_SYNC_META_COLLECTION, SUPPLIER_PHONE_SYNC_META_DOC_ID);
   const batchDocNames = [
     fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID),
     fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_MAPPINGS_DOC_ID),
     fsDocName(env, 'portal_public', PUBLIC_SUPPLIER_MEMBERSHIP_DOC_ID),
-    fsDocName(env, 'portal_public', 'design')
+    fsDocName(env, 'portal_public', 'design'),
+    phoneSyncStateDocName
   ];
   const priceAuditDocName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, PRICE_AUDIT_DOC_ID);
   const vaultMetaDocName = vaultKey ? fsDocName(env, `portal_vault/${encodeURIComponent(vaultKey)}/meta`, 'index') : '';
@@ -5818,6 +6189,7 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
           commit2027MappingsDoc: bMap.get(batchDocNames[1])?.exists ? { data: bMap.get(batchDocNames[1]).data } : null,
           publicMembershipsDoc: bMap.get(batchDocNames[2])?.exists ? { data: bMap.get(batchDocNames[2]).data } : null,
           portalDesignDoc: bMap.get(batchDocNames[3])?.exists ? { data: bMap.get(batchDocNames[3]).data } : null,
+          phoneSyncStateDoc: bMap.get(phoneSyncStateDocName)?.exists ? { data: bMap.get(phoneSyncStateDocName).data } : null,
           priceAuditDoc: !hasInlineCatalog && bMap.get(priceAuditDocName)?.exists ? { data: bMap.get(priceAuditDocName).data } : null,
           vaultMetaDoc: !hasInlineCatalog && vaultMetaDocName && bMap.get(vaultMetaDocName)?.exists ? { data: bMap.get(vaultMetaDocName).data } : null,
           publicCatalogDoc: !hasInlineCatalog && bMap.get(publicCatalogDocName)?.exists ? { data: bMap.get(publicCatalogDocName).data } : null,
@@ -5828,18 +6200,19 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
     } catch {
       // Fallback for minimal test mocks without :batchGet
     }
-    const [qD, mD, pmD, pdD, aD, vD, pD, tD, lD] = await Promise.all([
+    const [qD, mD, pmD, pdD, psD, aD, vD, pD, tD, lD] = await Promise.all([
       fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID, countedFetcher).catch(() => null),
       fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_MAPPINGS_DOC_ID, countedFetcher).catch(() => null),
       fsGetDoc(env, saToken, 'portal_public', PUBLIC_SUPPLIER_MEMBERSHIP_DOC_ID, countedFetcher).catch(() => null),
       fsGetDoc(env, saToken, 'portal_public', 'design', countedFetcher).catch(() => null),
+      hasInlineCatalog ? Promise.resolve(null) : fsGetDoc(env, saToken, SUPPLIER_PHONE_SYNC_META_COLLECTION, SUPPLIER_PHONE_SYNC_META_DOC_ID, countedFetcher).catch(() => null),
       hasInlineCatalog ? Promise.resolve(null) : fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, PRICE_AUDIT_DOC_ID, countedFetcher).catch(() => null),
       (hasInlineCatalog || !vaultKey) ? Promise.resolve(null) : fsGetDoc(env, saToken, `portal_vault/${encodeURIComponent(vaultKey)}/meta`, 'index', countedFetcher).catch(() => null),
       hasInlineCatalog ? Promise.resolve(null) : fsGetDoc(env, saToken, 'portal_public', 'catalog_index', countedFetcher).catch(() => null),
       hasInlineCatalog ? Promise.resolve(null) : fsGetDoc(env, saToken, 'portal_public', 'tickets_index', countedFetcher).catch(() => null),
       hasInlineCatalog ? Promise.resolve(null) : fsGetDoc(env, saToken, 'portal_public', 'landtours_index', countedFetcher).catch(() => null)
     ]);
-    return { queueDoc: qD, commit2027MappingsDoc: mD, publicMembershipsDoc: pmD, portalDesignDoc: pdD, priceAuditDoc: aD, vaultMetaDoc: vD, publicCatalogDoc: pD, ticketsDoc: tD, landtoursDoc: lD };
+    return { queueDoc: qD, commit2027MappingsDoc: mD, publicMembershipsDoc: pmD, portalDesignDoc: pdD, phoneSyncStateDoc: psD, priceAuditDoc: aD, vaultMetaDoc: vD, publicCatalogDoc: pD, ticketsDoc: tD, landtoursDoc: lD };
   }
 
   const [allDocs, commitDocs, allotStaffDocs, allotCtvDocs, singleDocs] = await Promise.all([
@@ -5854,12 +6227,41 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
     commit2027MappingsDoc,
     publicMembershipsDoc,
     portalDesignDoc,
+    phoneSyncStateDoc,
     priceAuditDoc,
     vaultMetaDoc,
     publicCatalogDoc,
     ticketsDoc,
     landtoursDoc
   } = singleDocs;
+
+  // M35.01 Auto 30-min TTL Read-Through Supplier Phone Sync (KS TOÀN QUỐC -> COMMIT -> KHÁCH SẠN KHÁC)
+  const rawSuppliersForPhoneSync = (Array.isArray(allDocs) ? allDocs : []).map((d) => ({
+    supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+    ...(d?.data || {})
+  }));
+  const phoneSyncResult = await maybeReadThroughSyncSupplierPhones(
+    env,
+    saToken,
+    rawSuppliersForPhoneSync,
+    fetcher,
+    {
+      hasInlineCatalog,
+      skipReadThrough: body?.skipPhoneReadThrough === true || body?.skipReadThrough === true,
+      forceRefresh: body?.forcePhoneRefresh === true,
+      nowMs,
+      metaDoc: { loaded: true, data: phoneSyncStateDoc?.data || null }
+    }
+  );
+  if (Array.isArray(phoneSyncResult?.appliedUpdates) && phoneSyncResult.appliedUpdates.length > 0) {
+    const updatedPhonesByCode = new Map(phoneSyncResult.appliedUpdates.map((u) => [u.supplierCode, u.nextDoc]));
+    for (const d of (Array.isArray(allDocs) ? allDocs : [])) {
+      const code = cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase();
+      if (code && updatedPhonesByCode.has(code)) {
+        d.data = { ...(d.data || {}), ...updatedPhonesByCode.get(code) };
+      }
+    }
+  }
 
   // Build lookup of already-linked canonical Live suppliers so stale historical ambiguous_queue
   // rows NEVER wipe fundGroups or inflate pending counts for cleanly linked suppliers.
@@ -6304,6 +6706,7 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
       landtoursCount: landtoursItems.length,
       subrequestCount
     },
+    phoneSyncMeta: phoneSyncResult.phoneSyncMeta,
     appliedFundGroups: selectedFundGroups,
     appliedPriceSheetStatuses: selectedPriceStatuses,
     nextPageToken: '',
@@ -19289,7 +19692,7 @@ export async function onRequestPost(context) {
       return await handleSyncSupplierCreditsSheet2027(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
     }
     if (action === 'list' || action === 'list_suppliers') {
-      return await handleList(env, auth.saToken, body, fetcher, corsHeaders);
+      return await handleList(env, auth.saToken, body, fetcher, corsHeaders, nowMs);
     }
     if (action === 'get_supplier') {
       return await handleGetSupplier(env, auth.saToken, body, fetcher, corsHeaders);
