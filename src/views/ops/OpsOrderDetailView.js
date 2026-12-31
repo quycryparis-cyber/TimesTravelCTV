@@ -445,21 +445,24 @@ function normalizeBookingDateIso(raw) {
  * #4 Shared "Tuổi bé / Ngày sinh" evaluation. Raw string typed by Sales is NEVER rewritten;
  * ages are recomputed against the item's current check-in date every time.
  */
-function evaluateChildAgesInput({ children, rawInput, checkIn }) {
+function evaluateChildAgesInput({ children, infants = 0, rawInput, checkIn }) {
   const kids = Math.max(0, Math.floor(Number(children) || 0));
-  if (kids <= 0) {
+  const infs = Math.max(0, Math.floor(Number(infants) || 0));
+  if (kids <= 0 && infs <= 0) {
     return parseChildAgesAndBirthdates('', { expectedCount: 0 });
   }
+  const expectedCount = (kids > 0 && infs > 0) ? null : (kids > 0 ? kids : infs);
   const ci = String(checkIn || '').trim().slice(0, 10);
   return parseChildAgesAndBirthdates(String(rawInput ?? ''), {
-    expectedCount: kids,
+    expectedCount,
     checkInDate: /^\d{4}-\d{2}-\d{2}$/.test(ci) ? ci : undefined
   });
 }
 
-function applyChildAgesResultToPayload(target, res, children) {
+function applyChildAgesResultToPayload(target, res, children, infants = 0) {
   const kids = Math.max(0, Math.floor(Number(children) || 0));
-  if (kids <= 0 || !res || res.ok !== true) {
+  const infs = Math.max(0, Math.floor(Number(infants) || 0));
+  if ((kids <= 0 && infs <= 0) || !res || res.ok !== true) {
     target.childAgesRaw = '';
     target.childAgesEntries = [];
     target.childAgesText = '';
@@ -1814,7 +1817,7 @@ function ensureOrderDetailV688Styles(doc) {
       align-items: start;
     }
     :where(#tt-ops-root) .ops-od-v62-cust-grid.is-desktop.is-has-assignee {
-      grid-template-columns: minmax(110px, 0.85fr) minmax(140px, 1.15fr) minmax(140px, 1.15fr) minmax(108px, 0.85fr) minmax(142px, 1.1fr) minmax(200px, 1.55fr);
+      grid-template-columns: minmax(112px, 0.85fr) minmax(150px, 1.15fr) minmax(155px, 1.2fr) minmax(112px, 0.85fr) minmax(152px, 1.15fr) minmax(220px, 1.65fr);
     }
     :where(#tt-ops-root) .ops-od-v62-cust-grid.is-mobile {
       display: grid;
@@ -3347,7 +3350,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     stickySaveDotEl.classList.toggle('is-clean', !dirty);
     stickySaveTextEl.textContent = dirty
       ? (stickySaveIsMobile ? 'Chưa lưu' : 'Có thay đổi chưa lưu')
-      : (stickySaveIsMobile ? 'Đã lưu' : 'Đã đồng bộ');
+      : 'Đã lưu';
   }
 
   function syncOrderReceivableFromItemsLive() {
@@ -3420,6 +3423,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       }
       const itemChildAgesRes = evaluateChildAgesInput({
         children: dirtyIt.children,
+        infants: dirtyIt.infants,
         rawInput: dirtyIt.childAgesRaw ?? dirtyIt.childAgesText ?? dirtyIt.childAges ?? '',
         checkIn: dirtyIt.checkIn
       });
@@ -3429,7 +3433,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         if (badInp && typeof badInp.focus === 'function') badInp.focus();
         return;
       }
-      applyChildAgesResultToPayload(dirtyIt, itemChildAgesRes, dirtyIt.children);
+      applyChildAgesResultToPayload(dirtyIt, itemChildAgesRes, dirtyIt.children, dirtyIt.infants);
     }
     const sellResBeforeSave = !customerOnly ? computeOrderDetailSellingTotal(items) : { hasSellingData: false, sellingTotal: 0 };
     if (!customerOnly && (liveSellEdited || dirtyItemsToSave.length > 0)) {
@@ -4045,56 +4049,118 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     }
 
     const card = doc.createElement('section');
-    card.className = 'ops-linked-vouchers-card';
+    card.className = `ops-linked-vouchers-card${isMobileLayout ? '' : ' is-desktop-inline-bar'}`;
     card.style.marginBottom = '0';
     card.setAttribute('data-ops-linked-vouchers', 'true');
 
-    const head = doc.createElement('div');
-    head.className = 'ops-linked-vouchers-head';
-    const headLeft = doc.createElement('div');
-    headLeft.style.display = 'flex';
-    headLeft.style.alignItems = 'baseline';
-    headLeft.style.flexWrap = 'wrap';
-    headLeft.style.gap = '6px 10px';
-    const titleEl = doc.createElement('h2');
-    titleEl.className = 'ops-section-title';
-    titleEl.style.margin = '0';
-    titleEl.textContent = 'Chứng từ của đơn';
-    headLeft.appendChild(titleEl);
+    if (!isMobileLayout) {
+      const inlineRow = doc.createElement('div');
+      inlineRow.className = 'ops-od-v64-voucher-inline-row';
 
-    const headRight = doc.createElement('div');
-    headRight.className = 'ops-linked-vouchers-counts';
-    if (typeof ctx.navigate === 'function') {
-      const openFinBtn = doc.createElement('button');
-      openFinBtn.type = 'button';
-      openFinBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
-      openFinBtn.setAttribute('data-action', 'jump-linked-finance');
-      openFinBtn.textContent = 'Mở Tài chính / Phiếu thu-chi';
-      openFinBtn.addEventListener('click', () => {
-        ctx.navigate('vouchers', { orderCode: order.orderCode });
+      const inlineLeft = doc.createElement('div');
+      inlineLeft.className = 'ops-od-v64-voucher-inline-left';
+      const lblEl = doc.createElement('span');
+      lblEl.className = 'ops-od-v64-voucher-inline-title';
+      lblEl.textContent = 'Chứng từ:';
+      inlineLeft.appendChild(lblEl);
+
+      const deskTabs = [
+        { key: 'PTC', label: `Thu chờ (${ptcList.length})`, rows: ptcList },
+        { key: 'PT', label: `Thu (${ptList.length})`, rows: ptList }
+      ];
+      if (showPaid) {
+        deskTabs.push({ key: 'PC', label: `Chi (${pcList.length})`, rows: pcList });
+      }
+      if (adjList.length > 0) {
+        deskTabs.push({ key: 'ADJ', label: `Điều chỉnh (${adjList.length})`, rows: adjList });
+      }
+
+      const tabBar = doc.createElement('div');
+      tabBar.className = 'ops-od-vtab-bar';
+      deskTabs.forEach((tb, tIdx) => {
+        if (tIdx > 0) {
+          const sep = doc.createElement('span');
+          sep.className = 'ops-od-v64-voucher-sep';
+          sep.setAttribute('aria-hidden', 'true');
+          sep.textContent = '\u00b7';
+          tabBar.appendChild(sep);
+        }
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = `ops-od-vtab${activeVoucherTab === tb.key ? ' is-active' : ''}`;
+        btn.setAttribute('data-voucher-tab', tb.key);
+        btn.textContent = tb.label;
+        btn.addEventListener('click', () => {
+          activeVoucherTab = tb.key;
+          userSelectedVoucherTab = true;
+          renderLinkedVouchersSlot();
+        });
+        tabBar.appendChild(btn);
       });
-      headRight.appendChild(openFinBtn);
-    }
+      inlineLeft.appendChild(tabBar);
+      inlineRow.appendChild(inlineLeft);
 
-    head.append(headLeft, headRight);
-    card.appendChild(head);
+      if (typeof ctx.navigate === 'function') {
+        const openFinBtn = doc.createElement('button');
+        openFinBtn.type = 'button';
+        openFinBtn.className = 'ops-od-v64-voucher-open-fin-link';
+        openFinBtn.setAttribute('data-action', 'jump-linked-finance');
+        openFinBtn.textContent = 'Mở Tài chính';
+        openFinBtn.addEventListener('click', () => {
+          ctx.navigate('vouchers', { orderCode: order.orderCode });
+        });
+        inlineRow.appendChild(openFinBtn);
+      }
 
-    const tabBar = doc.createElement('div');
-    tabBar.className = 'ops-od-vtab-bar';
-    for (const tb of tabs) {
-      const btn = doc.createElement('button');
-      btn.type = 'button';
-      btn.className = `ops-od-vtab${activeVoucherTab === tb.key ? ' is-active' : ''}`;
-      btn.setAttribute('data-voucher-tab', tb.key);
-      btn.textContent = tb.label;
-      btn.addEventListener('click', () => {
-        activeVoucherTab = tb.key;
-        userSelectedVoucherTab = true;
-        renderLinkedVouchersSlot();
-      });
-      tabBar.appendChild(btn);
+      card.appendChild(inlineRow);
+    } else {
+      const head = doc.createElement('div');
+      head.className = 'ops-linked-vouchers-head';
+      const headLeft = doc.createElement('div');
+      headLeft.style.display = 'flex';
+      headLeft.style.alignItems = 'baseline';
+      headLeft.style.flexWrap = 'wrap';
+      headLeft.style.gap = '6px 10px';
+      const titleEl = doc.createElement('h2');
+      titleEl.className = 'ops-section-title';
+      titleEl.style.margin = '0';
+      titleEl.textContent = 'Chứng từ của đơn';
+      headLeft.appendChild(titleEl);
+
+      const headRight = doc.createElement('div');
+      headRight.className = 'ops-linked-vouchers-counts';
+      if (typeof ctx.navigate === 'function') {
+        const openFinBtn = doc.createElement('button');
+        openFinBtn.type = 'button';
+        openFinBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
+        openFinBtn.setAttribute('data-action', 'jump-linked-finance');
+        openFinBtn.textContent = 'Mở Tài chính / Phiếu thu-chi';
+        openFinBtn.addEventListener('click', () => {
+          ctx.navigate('vouchers', { orderCode: order.orderCode });
+        });
+        headRight.appendChild(openFinBtn);
+      }
+
+      head.append(headLeft, headRight);
+      card.appendChild(head);
+
+      const tabBar = doc.createElement('div');
+      tabBar.className = 'ops-od-vtab-bar';
+      for (const tb of tabs) {
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = `ops-od-vtab${activeVoucherTab === tb.key ? ' is-active' : ''}`;
+        btn.setAttribute('data-voucher-tab', tb.key);
+        btn.textContent = tb.label;
+        btn.addEventListener('click', () => {
+          activeVoucherTab = tb.key;
+          userSelectedVoucherTab = true;
+          renderLinkedVouchersSlot();
+        });
+        tabBar.appendChild(btn);
+      }
+      card.appendChild(tabBar);
     }
-    card.appendChild(tabBar);
 
     const activeRows = (tabs.find((t) => t.key === activeVoucherTab) || tabs[0])?.rows || [];
 
@@ -5588,13 +5654,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     wrap.appendChild(conflictSlot);
     renderConflictBannerSlot();
 
-    // 1. Primary Order Subheader (1:1 IMG_30 Desktop & IMG_31 Mobile):
-    //    Left: [<-] + Prominent orderCode + Copy + Vietnamese status pill | Right: SINGLE immutable "Ngày đặt: DD/MM/YYYY · HH:mm"
+    // 1. Primary Order Subheader (1:1 03-Sua-don-desktop-CHOT.png Desktop 1 single row & Mobile unchanged):
     const header = doc.createElement('div');
-    header.className = 'ops-detail-header ops-od-v32-header';
+    header.className = `ops-detail-header ops-od-v32-header${isMobileLayout ? '' : ' is-desktop-v64'}`;
 
     const idRow = doc.createElement('div');
-    idRow.className = 'ops-od-identity-row ops-od-v32-subhead';
+    idRow.className = `ops-od-identity-row ops-od-v32-subhead${isMobileLayout ? '' : ' is-desktop-single-row'}`;
 
     const idLeft = doc.createElement('div');
     idLeft.className = 'ops-od-v32-subhead-left';
@@ -5721,10 +5786,17 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       idRight.appendChild(missBadge);
     }
 
-    idRow.append(idLeft, idRight);
-    header.appendChild(idRow);
+    if (!isMobileLayout) {
+      const envNorm = String(order.dataEnv || ctx?.bootstrap?.config?.activeDataEnv || 'live').trim().toLowerCase();
+      const isLiveEnv = envNorm === 'live';
+      const envPill = doc.createElement('span');
+      envPill.className = `ops-od-v64-env-pill ${isLiveEnv ? 'is-live' : 'is-test'}`;
+      envPill.setAttribute('data-order-env-pill', isLiveEnv ? 'live' : 'test');
+      envPill.textContent = isLiveEnv ? 'LIVE' : 'TEST';
+      idRight.appendChild(envPill);
+    }
 
-    // Compact secondary ops utility row (Lock/Unlock, Cancel flow, Finance drawer, Comments, CTV Loyalty 3-dot)
+    // Compact ops utility bar (Desktop: inline inside idRow on ONE single row; Mobile: below idRow)
     const opsBar = doc.createElement('div');
     opsBar.className = 'ops-od-v32-opsbar';
 
@@ -5811,7 +5883,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         finBtn.setAttribute('data-persona-readonly-label', 'true');
         finBtn.textContent = 'Tài chính · Chế độ Chỉ xem (Chưa nghiệm thu)';
       } else {
-        finBtn.textContent = 'Mở Tài chính / Phiếu thu-chi';
+        finBtn.textContent = isMobileLayout ? 'Mở Tài chính / Phiếu thu-chi' : 'Tài chính / Phiếu thu-chi';
       }
       finBtn.addEventListener('click', () => {
         ctx.onOpenFinanceDrawer({
@@ -5926,8 +5998,19 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       opsBar.appendChild(moreWrap);
     }
 
-    if (opsBar.childNodes.length > 0) {
-      header.appendChild(opsBar);
+    if (!isMobileLayout) {
+      idRow.appendChild(idLeft);
+      if (opsBar.childNodes.length > 0) {
+        idRow.appendChild(opsBar);
+      }
+      idRow.appendChild(idRight);
+      header.appendChild(idRow);
+    } else {
+      idRow.append(idLeft, idRight);
+      header.appendChild(idRow);
+      if (opsBar.childNodes.length > 0) {
+        header.appendChild(opsBar);
+      }
     }
 
     if (isPersonaReadOnlyActor()) {
@@ -6465,7 +6548,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     const offerRow = doc.createElement('div');
     offerRow.className = 'ops-od-offer-row';
     const offerTitle = doc.createElement('strong');
-    offerTitle.textContent = 'Ưu đãi CTV (Chỉ đọc):';
+    offerTitle.textContent = isMobileLayout ? 'Ưu đãi CTV (Chỉ đọc):' : 'Ưu đãi CTV:';
 
     const ctvOfferCode = String(
       order.voucherRefundReviewCode
@@ -6514,7 +6597,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       offerValPill.textContent = 'Đơn Zalo / ngoài Web: không áp dụng ưu đãi';
     } else {
       offerValPill.className = 'ops-od-offer-pill is-muted';
-      offerValPill.textContent = 'Không áp dụng ưu đãi';
+      offerValPill.textContent = isMobileLayout ? 'Không áp dụng ưu đãi' : 'Không áp dụng';
     }
 
     offerRow.append(offerTitle, offerValPill);
@@ -6573,6 +6656,13 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     offerStrip.append(offerRow, offerHelpPop);
     if (!isMobileLayout) {
       offerStrip.classList.add('is-inline-head');
+      if (custHeadRight.childNodes.length > 0) {
+        const sepDot = doc.createElement('span');
+        sepDot.className = 'ops-od-v64-head-sep';
+        sepDot.setAttribute('aria-hidden', 'true');
+        sepDot.textContent = '\u00b7';
+        custHeadRight.appendChild(sepDot);
+      }
       custHeadRight.appendChild(offerStrip);
     } else {
       custBody.appendChild(offerStrip);
@@ -7323,7 +7413,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         vatBtn.setAttribute('aria-expanded', inlineVatOpen ? 'true' : 'false');
         vatBtn.textContent = curVatStatus === 'issued'
           ? `Đã xuất VAT${inlineVatState.invoiceNumber || order.invoiceNumber ? ` (${inlineVatState.invoiceNumber || order.invoiceNumber})` : ''}`
-          : (curVatLabel ? `VAT: ${curVatLabel}` : 'Yêu cầu xuất VAT');
+          : (curVatLabel ? `VAT: ${curVatLabel}` : 'Yêu cầu VAT');
         vatBtn.addEventListener('click', () => {
           inlineVatOpen = !inlineVatOpen;
           if (inlineVatOpen && !inlineVatLoaded) {
@@ -7872,12 +7962,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       }
     };
 
-    // 1. Compact 1-Row Service Header (1:1 Mockup: bold supplier name left; light-green "N đêm" pill + ⋯ menu right)
+    // 1. Compact 1-Row Service Header (Desktop 1:1 03-Sua-don-desktop-CHOT.png: Left-aligned name | Center handover pill | Right ... menu)
     const bar = doc.createElement('div');
     bar.className = 'ops-od-svc-bar ops-od-v32-svc-head';
 
     const headTopRow = doc.createElement('div');
-    headTopRow.className = 'ops-od-v32-svc-head-top';
+    headTopRow.className = `ops-od-v32-svc-head-top${isMobileLayout ? '' : ' is-desktop-v64'}`;
 
     const titleRowSvc = doc.createElement('div');
     titleRowSvc.className = 'ops-od-v32-svc-title-row';
@@ -7900,31 +7990,41 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       titleRowSvc.appendChild(huyBadge);
     }
 
+    let desktopCenterSlot = null;
+    if (!isMobileLayout) {
+      desktopCenterSlot = doc.createElement('div');
+      desktopCenterSlot.className = 'ops-od-v64-svc-head-center';
+    }
+
     if (itemCodeDisplay && st !== 'cancelled') {
       const returnedOnBar = item.codeReturnedToCtv === true;
       const busyOnBar = busyCodeReturnItemIds.has(item.itemId);
+      const handoverParent = desktopCenterSlot || titleRowSvc;
       if (returnedOnBar) {
         const who = String(item.codeReturnedByName || item.codeReturnedBy || '').trim();
         const when = item.codeReturnedAt ? formatVietnamOrderDateTime(item.codeReturnedAt) : '';
         const retInfo = doc.createElement('span');
-        retInfo.className = 'ops-od-code-pill is-set';
+        retInfo.className = `ops-od-code-pill is-set${desktopCenterSlot ? ' ops-od-v64-handover-pill' : ''}`;
         retInfo.setAttribute('data-code-handed-over', item.itemId);
         retInfo.textContent = `Đã bàn giao CODE${who ? ` · ${who}` : ''}${when ? ` · ${when}` : ''}`;
-        titleRowSvc.appendChild(retInfo);
+        handoverParent.appendChild(retInfo);
       } else if (!isCardReadOnly) {
         const quickReturnBtn = doc.createElement('button');
         quickReturnBtn.type = 'button';
-        quickReturnBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+        quickReturnBtn.className = `ops-btn ops-btn-outline ops-btn-sm${desktopCenterSlot ? ' ops-od-v64-handover-btn' : ''}`;
         quickReturnBtn.setAttribute('data-action', 'handover-code-inline');
         quickReturnBtn.setAttribute('data-item-id', item.itemId);
         quickReturnBtn.disabled = busyOnBar;
         quickReturnBtn.textContent = busyOnBar ? 'Đang bàn giao...' : 'Gửi / Bàn giao CODE';
         quickReturnBtn.addEventListener('click', () => runMarkCodeReturned({ channel: 'inline_button' }));
-        titleRowSvc.appendChild(quickReturnBtn);
+        handoverParent.appendChild(quickReturnBtn);
       }
     }
 
     headTopRow.appendChild(titleRowSvc);
+    if (desktopCenterSlot) {
+      headTopRow.appendChild(desktopCenterSlot);
+    }
 
     const barRight = doc.createElement('div');
     barRight.className = 'ops-od-svc-bar-right';
@@ -8276,10 +8376,13 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       card.appendChild(bannersWrap);
     }
 
+    let codeHandoverDetailsRef = null;
     const appendCodeHandoverDetails = (containerEl) => {
       if (!itemCodeDisplay || st === 'cancelled') return;
       const crDetails = doc.createElement('details');
-      crDetails.className = 'ops-od-v32-code-handover-details';
+      crDetails.className = `ops-od-v32-code-handover-details${isMobileLayout ? '' : ' is-desktop-btn-controlled'}`;
+      crDetails.setAttribute('data-code-handover-details', item.itemId);
+      codeHandoverDetailsRef = crDetails;
       const crSummary = doc.createElement('summary');
       crSummary.className = 'ops-od-v32-code-handover-sum';
       crSummary.textContent = `Mẫu bàn giao CODE ${itemCodeDisplay} cho CTV / khách`;
@@ -8594,6 +8697,21 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       });
 
       sfRight.append(sendSupBtn, sendCustBtn);
+      if (!isMobileLayout && itemCodeDisplay && st !== 'cancelled') {
+        const codeTplBtn = doc.createElement('button');
+        codeTplBtn.type = 'button';
+        codeTplBtn.className = 'ops-od-v32-outline-btn ops-od-v64-code-tpl-btn';
+        codeTplBtn.setAttribute('data-action', 'toggle-code-handover-template');
+        codeTplBtn.setAttribute('data-item-id', item.itemId);
+        codeTplBtn.setAttribute('aria-expanded', 'false');
+        codeTplBtn.textContent = 'Mẫu bàn giao CODE';
+        codeTplBtn.addEventListener('click', () => {
+          if (!codeHandoverDetailsRef) return;
+          codeHandoverDetailsRef.open = !codeHandoverDetailsRef.open;
+          codeTplBtn.setAttribute('aria-expanded', codeHandoverDetailsRef.open ? 'true' : 'false');
+        });
+        sfRight.appendChild(codeTplBtn);
+      }
       svcFoot.appendChild(sfRight);
       if (desktopAddSvcBtn) {
         const addWrapDesk = doc.createElement('div');
@@ -8970,13 +9088,19 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           renderAll();
         }
       });
-      // Format DateRangePicker trigger concisely as "01/01 → 03/01" + chevron icon so Mobile 2-col never wraps/overflows
+      // Format DateRangePicker trigger: Desktop "DD/MM/YYYY - DD/MM/YYYY" (03-Sua-don-desktop-CHOT); Mobile "DD/MM → DD/MM"
       const drpTriggerBtn = drpHost.querySelector('.tt-drp-trigger');
       const drpLabelSpan = drpHost.querySelector('.tt-drp-label');
       if (isRangeDateService && drpLabelSpan && item.checkIn && item.checkOut) {
-        const d1 = formatDateDdMm(item.checkIn);
-        const d2 = formatDateDdMm(item.checkOut);
-        if (d1 && d2) drpLabelSpan.textContent = `${d1} → ${d2}`;
+        if (!isMobileLayout) {
+          const d1Full = formatDateDdMmYyyy(item.checkIn);
+          const d2Full = formatDateDdMmYyyy(item.checkOut);
+          if (d1Full && d2Full) drpLabelSpan.textContent = `${d1Full} - ${d2Full}`;
+        } else {
+          const d1 = formatDateDdMm(item.checkIn);
+          const d2 = formatDateDdMm(item.checkOut);
+          if (d1 && d2) drpLabelSpan.textContent = `${d1} → ${d2}`;
+        }
       }
       if (drpTriggerBtn) {
         drpTriggerBtn.appendChild(createDetailSvgIcon(doc, 'chevron'));
@@ -9026,14 +9150,15 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         r1Direct.appendChild(nightsBox);
       }
 
-      // Meta row wrapper: Desktop 1 horizontal row (Nhận – trả phòng | CODE | Người lớn | Trẻ em | Em bé); Mobile 2 rows
+      // Meta row wrapper: Desktop 1 horizontal row (Nhận – trả phòng | CODE | Người lớn | Trẻ em | Em bé [| Tuổi bé / Ngày sinh]); Mobile 2 rows
+      const initHasMinorPax = (Number(item.children) || 0) > 0 || (Number(item.infants) || 0) > 0;
       const metaRowWrap = doc.createElement('div');
-      metaRowWrap.className = `ops-od-v59-svc-meta-row${hasStructuredLines ? ' has-pax' : ''}`;
+      metaRowWrap.className = `ops-od-v59-svc-meta-row${hasStructuredLines ? ' has-pax' : ''}${hasStructuredLines && initHasMinorPax ? ' has-child-ages' : ''}`;
       metaRowWrap.appendChild(r1Direct);
       editorBody.appendChild(metaRowWrap);
 
       if (hasStructuredLines) {
-        // Row 2 (Mobile) / Cols 3..5 (Desktop): 3 equal-width Pax inputs (Người lớn | Trẻ em | Em bé) + conditional Tuổi bé
+        // Row 2 (Mobile) / Cols 3..5 (Desktop): 3 Pax stepper inputs (Người lớn | Trẻ em | Em bé) + conditional inline Tuổi bé / Ngày sinh
         const paxGrid = doc.createElement('div');
         paxGrid.className = 'ops-pax-grid ops-od-v55-pax-grid';
         const paxDefs = [
@@ -9044,11 +9169,42 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         let childAgesWrapRef = null;
         let syncItemChildAgesHint = () => {};
         let childAgesInpRef = null;
+
+        const syncMinorChildAgesVisibility = () => {
+          const hasMinors = (Number(item.children) || 0) > 0 || (Number(item.infants) || 0) > 0;
+          metaRowWrap.classList.toggle('has-child-ages', hasMinors);
+          if (childAgesWrapRef) {
+            childAgesWrapRef.hidden = !hasMinors;
+          }
+          if (!hasMinors) {
+            item.childAgesRaw = '';
+            item.childAgesText = '';
+            item.childAgesEntries = [];
+            item.childAgesPublic = [];
+            if (childAgesInpRef) childAgesInpRef.value = '';
+          }
+          syncItemChildAgesHint();
+        };
+
         for (const pd of paxDefs) {
           const pBox = doc.createElement('div');
           pBox.className = 'ops-pax-box';
           const l = doc.createElement('label');
           l.textContent = pd.label;
+
+          const stepperWrap = doc.createElement('div');
+          stepperWrap.className = 'ops-od-v64-pax-stepper';
+          stepperWrap.setAttribute('data-pax-stepper', pd.key);
+
+          const decBtn = doc.createElement('button');
+          decBtn.type = 'button';
+          decBtn.className = 'ops-od-v64-pax-step-btn';
+          decBtn.setAttribute('data-action', 'pax-dec');
+          decBtn.setAttribute('data-pax-field', pd.key);
+          decBtn.setAttribute('data-item-id', item.itemId);
+          decBtn.setAttribute('aria-label', `Giảm ${pd.label}`);
+          decBtn.textContent = '\u2212';
+
           const inp = doc.createElement('input');
           inp.type = 'number';
           inp.min = '0';
@@ -9056,28 +9212,43 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           inp.setAttribute('data-field', pd.key);
           inp.setAttribute('data-item-id', item.itemId);
           inp.value = String(Math.max(0, Number(item[pd.key]) || 0));
+
+          const incBtn = doc.createElement('button');
+          incBtn.type = 'button';
+          incBtn.className = 'ops-od-v64-pax-step-btn';
+          incBtn.setAttribute('data-action', 'pax-inc');
+          incBtn.setAttribute('data-pax-field', pd.key);
+          incBtn.setAttribute('data-item-id', item.itemId);
+          incBtn.setAttribute('aria-label', `Tăng ${pd.label}`);
+          incBtn.textContent = '+';
+
+          const applyPaxValue = (nextVal) => {
+            const clamped = Math.max(0, Math.min(999, Math.floor(Number(nextVal) || 0)));
+            item[pd.key] = clamped;
+            if (String(inp.value) !== String(clamped)) inp.value = String(clamped);
+            if (pd.key === 'children' || pd.key === 'infants') {
+              syncMinorChildAgesVisibility();
+            }
+            markDirty(item.itemId);
+          };
+
+          decBtn.addEventListener('click', () => applyPaxValue((Number(item[pd.key]) || 0) - 1));
+          incBtn.addEventListener('click', () => applyPaxValue((Number(item[pd.key]) || 0) + 1));
           inp.addEventListener('input', () => {
             item[pd.key] = Math.max(0, Math.floor(Number(inp.value) || 0));
-            if (pd.key === 'children' && childAgesWrapRef) {
-              const hasKids = item.children > 0;
-              childAgesWrapRef.hidden = !hasKids;
-              if (!hasKids) {
-                item.childAgesRaw = '';
-                item.childAgesText = '';
-                item.childAgesEntries = [];
-                item.childAgesPublic = [];
-                if (childAgesInpRef) childAgesInpRef.value = '';
-              }
-              syncItemChildAgesHint();
+            if (pd.key === 'children' || pd.key === 'infants') {
+              syncMinorChildAgesVisibility();
             }
             markDirty(item.itemId);
           });
-          pBox.append(l, inp);
+
+          stepperWrap.append(decBtn, inp, incBtn);
+          pBox.append(l, stepperWrap);
           paxGrid.appendChild(pBox);
         }
         metaRowWrap.appendChild(paxGrid);
 
-        if (Number(item.children) > 0) {
+        if (initHasMinorPax) {
           if (item.childAgesRaw === undefined || item.childAgesRaw === null) {
             item.childAgesRaw = normalizeChildAgesText(item.childAgesText ?? item.childAges ?? '');
           }
@@ -9086,9 +9257,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           item.childAgesText = '';
         }
         const childAgesWrap = doc.createElement('div');
-        childAgesWrap.className = 'ops-field';
+        childAgesWrap.className = 'ops-field ops-od-v64-child-ages-field';
         childAgesWrap.setAttribute('data-item-child-ages', item.itemId);
-        childAgesWrap.hidden = !(Number(item.children) > 0);
+        childAgesWrap.hidden = !initHasMinorPax;
         childAgesWrapRef = childAgesWrap;
 
         const childAgesLbl = doc.createElement('label');
@@ -9106,7 +9277,8 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         childAgesHint.setAttribute('data-child-ages-hint', item.itemId);
 
         syncItemChildAgesHint = () => {
-          if (!(Number(item.children) > 0)) {
+          const hasMinors = (Number(item.children) || 0) > 0 || (Number(item.infants) || 0) > 0;
+          if (!hasMinors) {
             childAgesInp.classList.remove('is-error');
             childAgesInp.removeAttribute('aria-invalid');
             childAgesHint.textContent = '';
@@ -9114,6 +9286,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           }
           const res = evaluateChildAgesInput({
             children: item.children,
+            infants: item.infants,
             rawInput: childAgesInp.value,
             checkIn: item.checkIn
           });
@@ -9132,7 +9305,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         });
         syncItemChildAgesHint();
         childAgesWrap.append(childAgesLbl, childAgesInp, childAgesHint);
-        editorBody.appendChild(childAgesWrap);
+        metaRowWrap.appendChild(childAgesWrap);
 
         const linesDivider = doc.createElement('div');
         linesDivider.className = 'ops-od-v32-svc-divider';
