@@ -4908,9 +4908,13 @@ export function buildSalesExport14Model(orders = [], {
         .map((it) => sanitizeOpsText(it.supplierName || it.serviceName || it.title || '', 100))
         .filter(Boolean)
     ));
-    const supplierSummary = supplierNames.length > 0
+    const isCancelledOrder = isCancelledOrderForExport(o);
+    const rawSupplierSummary = supplierNames.length > 0
       ? supplierNames.join(' · ')
       : sanitizeOpsText(o.primaryServiceName || o.serviceName || o.orderTitle || '', 140);
+    const supplierSummary = isCancelledOrder && !/\[ĐÃ HỦY\]/i.test(rawSupplierSummary)
+      ? sanitizeOpsText(rawSupplierSummary ? `[ĐÃ HỦY] ${rawSupplierSummary}` : '[ĐÃ HỦY]', 160)
+      : rawSupplierSummary;
 
     const rawCodeCandidates = [];
     for (const it of activeItems) {
@@ -4947,7 +4951,9 @@ export function buildSalesExport14Model(orders = [], {
       : Math.round(Number(o.orderProfit !== undefined && o.orderProfit !== null ? o.orderProfit : (totalReceivableVnd - Number(totalPayableVnd))) || 0);
 
     let estimatedCommissionDisplay;
-    if (hasMissingNet) {
+    if (isCancelledOrder) {
+      estimatedCommissionDisplay = 0;
+    } else if (hasMissingNet) {
       estimatedCommissionDisplay = 'Chờ NET';
       pendingCommissionOrdersCount += 1;
     } else if (!hasValidSellPrice(o)) {
@@ -4977,13 +4983,15 @@ export function buildSalesExport14Model(orders = [], {
     const customerSource = sanitizeOpsText(o.customerSource || o.source || o.leadSource || '', 80);
     const bookingDate = o._bookedIso || String(o.bookingDate || o.bookedDate || '').slice(0, 10);
 
-    sumReceivableVnd += totalReceivableVnd;
-    sumRemainingReceivableVnd += remainingReceivableVnd;
-    if (hasMissingNet) {
-      missingNetOrdersCount += 1;
-    } else {
-      sumPayableVnd += Number(totalPayableVnd);
-      sumProfitVnd += Number(profitVnd);
+    if (!isCancelledOrder) {
+      sumReceivableVnd += totalReceivableVnd;
+      sumRemainingReceivableVnd += remainingReceivableVnd;
+      if (hasMissingNet) {
+        missingNetOrdersCount += 1;
+      } else {
+        sumPayableVnd += Number(totalPayableVnd);
+        sumProfitVnd += Number(profitVnd);
+      }
     }
 
     // Strictly emit ONLY the 14 canonical keys (ZERO forbidden columns!)
@@ -5035,11 +5043,21 @@ export function buildSalesExport14Model(orders = [], {
   };
 }
 
+function isCancelledOrderForExport(o) {
+  if (!o || typeof o !== 'object') return false;
+  if (o.isCancelled === true || o.isDeleted === true) return true;
+  const st = String(o.status ?? o.orderStatus ?? '').trim().toLowerCase();
+  if (st === OPS_ITEM_STATUSES.CANCELLED || st === 'cancelled' || st === 'deleted') return true;
+  return /\[ĐÃ HỦY\]/i.test(String(o.note || ''));
+}
+
+const SAFE_REPORT_SUMMARY_FORMULA_RE = /^(?:SUM\([A-Z]+\d+:[A-Z]+\d+\)|SUMIF\([A-Z]+\d+:[A-Z]+\d+,"<>\*\[ĐÃ HỦY\]\*",[A-Z]+\d+:[A-Z]+\d+\))$/i;
+
 export function buildKieuGiang23SheetValuesMatrix({ columns = KIEU_GIANG_23_COLUMNS, summaryTopRow = {}, rows = [] } = {}) {
   const summaryValues = columns.map((col) => {
     const rawVal = summaryTopRow?.[col.key];
-    if (rawVal && typeof rawVal === 'object' && typeof rawVal.formula === 'string' && /^SUM\([A-Z]+\d+:[A-Z]+\d+\)$/i.test(rawVal.formula.trim())) {
-      return `=${rawVal.formula.trim().toUpperCase()}`;
+    if (rawVal && typeof rawVal === 'object' && typeof rawVal.formula === 'string' && SAFE_REPORT_SUMMARY_FORMULA_RE.test(rawVal.formula.trim())) {
+      return `=${rawVal.formula.trim()}`;
     }
     return '';
   });
@@ -5217,26 +5235,32 @@ export function buildKieuGiang23ExportModel(orders = [], {
       ? ''
       : Math.round(Number(o.orderProfit !== undefined && o.orderProfit !== null ? o.orderProfit : (tr - Number(netNum))) || 0);
 
-    sumReceivable += tr;
-    sumActualReceived += ar;
-    sumRemainingReceivable += remRec;
-    if (hasMissingNet) {
-      missingNetOrdersCount += 1;
-    } else {
-      sumNet += Number(netNum);
-      sumProfit += Number(orderProfit);
-      if (canSeeActualPaid && typeof remainingPayable === 'number') {
-        sumRemainingPayable += remainingPayable;
-      }
-    }
-    if (canSeeActualPaid) {
-      sumActualPaid += apNum;
-    }
-
+    const isCancelledOrder = isCancelledOrderForExport(o);
     const hasManualNoteKey = Object.prototype.hasOwnProperty.call(notesMap, code);
-    const note = hasManualNoteKey
+    const rawNote = hasManualNoteKey
       ? sanitizeOpsText(notesMap[code] ?? '', 300)
       : sanitizeOpsText(o.manualPrivateNote ?? o.note ?? '', 300);
+    const note = isCancelledOrder && !/\[ĐÃ HỦY\]/i.test(rawNote)
+      ? sanitizeOpsText(rawNote ? `[ĐÃ HỦY] ${rawNote}` : '[ĐÃ HỦY]', 300)
+      : rawNote;
+
+    if (!isCancelledOrder) {
+      sumReceivable += tr;
+      sumActualReceived += ar;
+      sumRemainingReceivable += remRec;
+      if (hasMissingNet) {
+        missingNetOrdersCount += 1;
+      } else {
+        sumNet += Number(netNum);
+        sumProfit += Number(orderProfit);
+        if (canSeeActualPaid && typeof remainingPayable === 'number') {
+          sumRemainingPayable += remainingPayable;
+        }
+      }
+      if (canSeeActualPaid) {
+        sumActualPaid += apNum;
+      }
+    }
 
     const creatorName = sanitizeOpsText(
       o.creatorName || o.createdByName || o.salesStaffName || o.salesName || '',
@@ -5270,7 +5294,9 @@ export function buildKieuGiang23ExportModel(orders = [], {
       orderProfit,
       creatorName,
       note,
-      operatorName
+      operatorName,
+      isCancelled: isCancelledOrder,
+      orderStatus: isCancelledOrder ? 'cancelled' : String(o.status || 'confirmed').trim().toLowerCase()
     };
   });
 
@@ -5287,10 +5313,14 @@ export function buildKieuGiang23ExportModel(orders = [], {
     }
     const letter = colIndexToSheetLetter(cIdx);
     const sumVal = rows.reduce((acc, r) => {
+      if (isCancelledOrderForExport(r)) return acc;
       const n = Number(r?.[col.key]);
       return acc + (r?.[col.key] !== '' && Number.isFinite(n) ? n : 0);
     }, 0);
-    summaryTopRow[col.key] = { formula: `SUM(${letter}3:${letter}${lastRow})`, value: Math.round(sumVal) };
+    summaryTopRow[col.key] = {
+      formula: `SUMIF(V3:V${lastRow},"<>*[ĐÃ HỦY]*",${letter}3:${letter}${lastRow})`,
+      value: Math.round(sumVal)
+    };
   });
 
   const columns = KIEU_GIANG_23_COLUMNS.map((c) => ({ ...c }));

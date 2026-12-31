@@ -2736,16 +2736,40 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       });
       if (destroyed) return;
       pilot7StepResult = res || null;
-      const passed = Number(res?.passedSteps ?? 0);
-      const total = Number(res?.totalSteps ?? 7);
+      const passed = Number(res?.passedSteps ?? (Array.isArray(res?.steps) ? res.steps.filter((s) => s?.passed).length : 0));
+      const total = Number(res?.totalSteps ?? (Array.isArray(res?.steps) ? res.steps.length : 7));
+      const allPassed = res?.allPassed !== undefined ? Boolean(res.allPassed) : (res?.ok === true && passed === total);
       ctx.onToast?.(
-        `Nghiệm thu TEST 7 bước cô lập (${res?.isolatedPrefix || `pilot__${pilotYm}`}): ${passed}/${total} bước đạt (0% chạm Live).`,
-        passed === total ? 'success' : 'warn'
+        res?.message || `Nghiệm thu TEST 7 bước cô lập (${res?.isolatedPrefix || `pilot__${pilotYm}`}): ${passed}/${total} bước đạt (0% chạm Live · Đã dọn sạch / 0 bản ghi rác).`,
+        allPassed ? 'success' : 'warn'
       );
     } catch (err) {
       if (destroyed) return;
-      pilot7StepResult = { ok: false, error: err?.message || 'Không thể chạy nghiệm thu TEST 7 bước.' };
-      ctx.onToast?.(pilot7StepResult.error, 'error');
+      const errPayload = err?.payload && typeof err.payload === 'object' ? err.payload : null;
+      if (errPayload && Array.isArray(errPayload.steps) && errPayload.steps.length > 0) {
+        const passed = Number(errPayload.passedSteps ?? errPayload.steps.filter((s) => s?.passed).length);
+        const total = Number(errPayload.totalSteps ?? errPayload.steps.length);
+        pilot7StepResult = {
+          ...errPayload,
+          passedSteps: passed,
+          totalSteps: total,
+          allPassed: passed === total,
+          message: errPayload.message || `Nghiệm thu TEST 7 bước: ${passed}/${total} bước đạt (0% chạm Live).`
+        };
+        ctx.onToast?.(pilot7StepResult.message, passed === total ? 'success' : 'warn');
+      } else {
+        const rawMsg = String(err?.message || '').trim();
+        const friendlyMsg = (!rawMsg || /^HTTP_\d+$/i.test(rawMsg))
+          ? 'Không thể hoàn tất nghiệm thu TEST 7 bước (vui lòng tải lại trang hoặc kiểm tra kết nối máy chủ).'
+          : rawMsg;
+        pilot7StepResult = {
+          ok: false,
+          allPassed: false,
+          error: friendlyMsg,
+          message: friendlyMsg
+        };
+        ctx.onToast?.(friendlyMsg, 'error');
+      }
     } finally {
       runningPilot7Step = false;
       if (!destroyed) render();
@@ -4280,26 +4304,155 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     }
 
     if (pilot7StepResult) {
+      const pSteps = Array.isArray(pilot7StepResult.steps) ? pilot7StepResult.steps : [];
+      const pPassed = Number(
+        pilot7StepResult.passedSteps ?? (pSteps.length > 0 ? pSteps.filter((s) => s?.passed).length : 0)
+      );
+      const pTotal = Number(pilot7StepResult.totalSteps ?? (pSteps.length > 0 ? pSteps.length : 7));
+      const pAllPassed = pilot7StepResult.allPassed !== undefined
+        ? Boolean(pilot7StepResult.allPassed)
+        : (pilot7StepResult.ok === true && pPassed === pTotal);
+      const livePeriod = String(pilot7StepResult.livePeriodProtected || 'live__2026-12');
+      const liveUntouched = pilot7StepResult.liveUntouched !== false;
+      const cleanupVerified = pilot7StepResult.cleanupVerified !== false && pSteps.length > 0;
+      const cleanupSummary = String(
+        pilot7StepResult.cleanupSummary
+        || 'Chạy cô lập hoàn toàn trên bộ nhớ thử nghiệm (Pilot) — 0 ghi dữ liệu Live, 0 phát sinh chứng từ/bản ghi rác cần xóa.'
+      );
+      const liveEnabledState = pilot7StepResult.commission2027LiveEnabled === true;
+
       const pCard = el(doc, 'section', 'ops-card ops-form-stack');
       pCard.setAttribute('data-pilot-7step-result', 'true');
-      const pPassed = Number(pilot7StepResult.passedSteps ?? 0);
-      const pTotal = Number(pilot7StepResult.totalSteps ?? 7);
-      pCard.appendChild(el(
+      pCard.style.border = pAllPassed ? '1px solid #B7DEC9' : '1px solid #F59E0B';
+      pCard.style.background = '#FFFFFF';
+      pCard.style.gap = '10px';
+
+      const pHead = el(doc, 'div', '');
+      pHead.style.display = 'flex';
+      pHead.style.flexWrap = 'wrap';
+      pHead.style.alignItems = 'center';
+      pHead.style.justifyContent = 'space-between';
+      pHead.style.gap = '8px';
+
+      const pHeadLeft = el(doc, 'div', '');
+      pHeadLeft.style.display = 'flex';
+      pHeadLeft.style.flexWrap = 'wrap';
+      pHeadLeft.style.alignItems = 'center';
+      pHeadLeft.style.gap = '8px';
+
+      const pTitle = el(
         doc,
         'strong',
         '',
-        pilot7StepResult.ok
-          ? `Nghiệm thu TEST 7 bước cô lập (${pilot7StepResult.isolatedPrefix || 'pilot__2027-01'}): ${pPassed}/${pTotal} bước ĐẠT · live__2026-12 an toàn 100% · Live đang khóa`
-          : `Nghiệm thu TEST 7 bước: ${pilot7StepResult.error || `${pPassed}/${pTotal} bước đạt`}`
-      ));
-      if (Array.isArray(pilot7StepResult.steps)) {
-        const ul = doc.createElement('ul');
-        ul.style.margin = '4px 0 0';
-        ul.style.paddingLeft = '18px';
-        for (const st of pilot7StepResult.steps) {
-          ul.appendChild(el(doc, 'li', '', `[${st.passed ? 'DAT' : 'LOI'}] Bước ${st.step}: ${st.title}`));
+        `Kết quả nghiệm thu TEST 7 bước cô lập (${pilot7StepResult.isolatedPrefix || 'pilot__2027-01'})`
+      );
+      const pScoreBadge = el(
+        doc,
+        'span',
+        `ops-comm-status-pill ${pAllPassed ? 'is-mint' : 'is-amber'}`,
+        pAllPassed ? `${pPassed}/${pTotal} bước ĐẠT` : `${pPassed}/${pTotal} bước đạt`
+      );
+      pScoreBadge.setAttribute('data-pilot-7step-badge', 'score');
+      pHeadLeft.append(pTitle, pScoreBadge);
+
+      const closeBtn = el(doc, 'button', 'ops-comm-btn is-sm', 'Đóng kết quả TEST');
+      closeBtn.type = 'button';
+      closeBtn.setAttribute('data-action', 'close-pilot-7step-result');
+      closeBtn.addEventListener('click', () => {
+        pilot7StepResult = null;
+        render();
+      });
+
+      pHead.append(pHeadLeft, closeBtn);
+      pCard.appendChild(pHead);
+
+      if (pSteps.length > 0 || pilot7StepResult.ok) {
+        const badgeRow = el(doc, 'div', '');
+        badgeRow.setAttribute('data-pilot-7step-verifications', 'true');
+        badgeRow.style.display = 'flex';
+        badgeRow.style.flexWrap = 'wrap';
+        badgeRow.style.gap = '6px';
+
+        const liveBadge = el(
+          doc,
+          'span',
+          `ops-comm-status-pill ${liveUntouched ? 'is-mint' : 'is-burgundy'}`,
+          liveUntouched ? `0% chạm Live (${livePeriod})` : `Cảnh báo phạm vi Live (${livePeriod})`
+        );
+        liveBadge.setAttribute('data-pilot-7step-badge', 'live-untouched');
+
+        const cleanBadge = el(
+          doc,
+          'span',
+          `ops-comm-status-pill ${cleanupVerified ? 'is-mint' : 'is-amber'}`,
+          cleanupVerified ? 'Đã dọn sạch / 0 bản ghi rác' : 'Cần kiểm tra dọn dữ liệu thử nghiệm'
+        );
+        cleanBadge.setAttribute('data-pilot-7step-badge', 'cleanup');
+
+        const lockStateBadge = el(
+          doc,
+          'span',
+          `ops-comm-status-pill ${liveEnabledState ? 'is-amber' : 'is-neutral'}`,
+          liveEnabledState
+            ? 'Khóa hoa hồng thật (Live): Đang bật Live 2027'
+            : 'Khóa hoa hồng thật (Live): Đang khóa an toàn'
+        );
+        lockStateBadge.setAttribute('data-pilot-7step-badge', 'live-lock-state');
+
+        badgeRow.append(liveBadge, cleanBadge, lockStateBadge);
+        pCard.appendChild(badgeRow);
+
+        const cleanNote = el(doc, 'div', 'ops-help', cleanupSummary);
+        cleanNote.setAttribute('data-pilot-7step-cleanup-summary', 'true');
+        pCard.appendChild(cleanNote);
+      } else if (pilot7StepResult.error || pilot7StepResult.message) {
+        const errBar = el(doc, 'div', 'ops-alert ops-alert-amber', String(pilot7StepResult.message || pilot7StepResult.error));
+        pCard.appendChild(errBar);
+      }
+
+      if (pSteps.length > 0) {
+        const stepList = el(doc, 'div', '');
+        stepList.setAttribute('data-pilot-7step-list', 'true');
+        stepList.style.display = 'flex';
+        stepList.style.flexDirection = 'column';
+        stepList.style.gap = '6px';
+
+        for (const st of pSteps) {
+          const row = el(doc, 'div', '');
+          row.setAttribute('data-pilot-7step-item', String(st.step ?? ''));
+          row.style.border = st.passed ? '1px solid #E2E7E4' : '1px solid #FCA5A5';
+          row.style.background = st.passed ? '#FAFBF9' : '#FEF2F2';
+          row.style.borderRadius = '10px';
+          row.style.padding = '8px 10px';
+          row.style.display = 'flex';
+          row.style.flexDirection = 'column';
+          row.style.gap = '3px';
+
+          const topLine = el(doc, 'div', '');
+          topLine.style.display = 'flex';
+          topLine.style.alignItems = 'center';
+          topLine.style.gap = '8px';
+          topLine.style.flexWrap = 'wrap';
+
+          const stPill = el(
+            doc,
+            'span',
+            `ops-comm-status-pill ${st.passed ? 'is-mint' : 'is-burgundy'}`,
+            st.passed ? 'ĐẠT' : 'LỖI'
+          );
+          const stTitle = el(doc, 'strong', '', `Bước ${st.step}: ${st.title || ''}`);
+          topLine.append(stPill, stTitle);
+          row.appendChild(topLine);
+
+          if (st.detail) {
+            const detEl = el(doc, 'div', 'ops-help', String(st.detail));
+            detEl.setAttribute('data-pilot-7step-detail', String(st.step ?? ''));
+            detEl.style.color = '#334155';
+            row.appendChild(detEl);
+          }
+          stepList.appendChild(row);
         }
-        pCard.appendChild(ul);
+        pCard.appendChild(stepList);
       }
       sec.appendChild(pCard);
     }

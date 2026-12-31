@@ -139,17 +139,19 @@ export function coerceAccountingNumberCell(rawVal) {
   return rounded === 0 ? 0 : rounded;
 }
 
+const SAFE_XLSX_SUMMARY_FORMULA_RE = /^(?:SUM\([A-Z]+\d+:[A-Z]+\d+\)|SUMIF\([A-Z]+\d+:[A-Z]+\d+,"<>\*\[ĐÃ HỦY\]\*",[A-Z]+\d+:[A-Z]+\d+\))$/i;
+
 function buildWorksheetXml(columns, rows, summaryTopRow = null, { freezeRows = null, isFirstSheet = true } = {}) {
   const xmlRows = [];
   let nextRowNum = 1;
 
-  // Optional Row 1: Summary top row (supports plain numbers, strings, OR { formula: 'SUM(...)', value } for Kiều Giang 23-col Row 1)
+  // Optional Row 1: Summary top row (supports plain numbers, strings, OR { formula: 'SUM(...)' / 'SUMIF(...)', value } for Row 1)
   if (summaryTopRow && typeof summaryTopRow === 'object') {
     const sumCells = columns.map((col, cIdx) => {
       const ref = `${colIndexToLetter(cIdx)}${nextRowNum}`;
       const rawVal = summaryTopRow[col.key];
-      if (rawVal && typeof rawVal === 'object' && typeof rawVal.formula === 'string' && /^SUM\([A-Z]+\d+:[A-Z]+\d+\)$/i.test(rawVal.formula.trim())) {
-        const safeF = xmlEscape(rawVal.formula.trim().toUpperCase());
+      if (rawVal && typeof rawVal === 'object' && typeof rawVal.formula === 'string' && SAFE_XLSX_SUMMARY_FORMULA_RE.test(rawVal.formula.trim())) {
+        const safeF = rawVal.formula.trim().replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
         const coercedCached = coerceAccountingNumberCell(rawVal.value);
         const cached = coercedCached !== null ? `<v>${coercedCached}</v>` : '';
         return `<c r="${ref}" s="7"><f>${safeF}</f>${cached}</c>`;
@@ -467,6 +469,14 @@ export const KIEU_GIANG_23_COLUMNS = Object.freeze([
   { key: 'operatorName', header: 'Nhân viên Điều hành', type: 'string', width: 20 }
 ]);
 
+function isCancelledKieuGiangRow(r) {
+  if (!r || typeof r !== 'object') return false;
+  if (r.isCancelled === true || r.isDeleted === true) return true;
+  const st = String(r.status ?? r.orderStatus ?? '').trim().toLowerCase();
+  if (st === 'cancelled' || st === 'deleted') return true;
+  return /\[ĐÃ HỦY\]/i.test(String(r.note || ''));
+}
+
 export function buildKieuGiang23SummaryRow(rows = [], { hideActualPaid = false } = {}) {
   const list = Array.isArray(rows) ? rows : [];
   const lastRow = Math.max(3, list.length + 2);
@@ -482,10 +492,16 @@ export function buildKieuGiang23SummaryRow(rows = [], { hideActualPaid = false }
     }
     const letter = colIndexToLetter(cIdx);
     const sumVal = list.reduce((acc, r) => {
-      const n = Number(r?.[col.key]);
+      if (isCancelledKieuGiangRow(r)) return acc;
+      const raw = r?.[col.key];
+      if (raw === '' || raw === null || raw === undefined) return acc;
+      const n = Number(raw);
       return acc + (Number.isFinite(n) ? n : 0);
     }, 0);
-    summary[col.key] = { formula: `SUM(${letter}3:${letter}${lastRow})`, value: Math.round(sumVal) };
+    summary[col.key] = {
+      formula: `SUMIF(V3:V${lastRow},"<>*[ĐÃ HỦY]*",${letter}3:${letter}${lastRow})`,
+      value: Math.round(sumVal)
+    };
   });
   return summary;
 }
