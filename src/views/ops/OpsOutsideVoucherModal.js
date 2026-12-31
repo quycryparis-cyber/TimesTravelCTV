@@ -776,6 +776,14 @@ const MODAL_CSS = `
   font-size: 11.5px;
   color: #64748B;
 }
+@media (max-width: 1023.98px) {
+  .ops-m07-page { gap: 8px; }
+  .ops-m07-back-link { display: none; }
+  .ops-m07-page-title { font-size: 18px; }
+  .ops-m07-tabs { padding: 3px; border-radius: 12px; gap: 4px; }
+  .ops-m07-tab-btn { padding: 7px 6px; font-size: 12.5px; border-radius: 9px; }
+  .ops-m07-tab-btn.is-active { background: #FDECEF; color: #9F1239; font-weight: 800; }
+}
 `;
 
 function ensureModalStyles(doc) {
@@ -2012,6 +2020,18 @@ function normalizeOrderOptions(rawOrders = []) {
   return out;
 }
 
+function normalizeInternalLabelUi(raw, { hasOrderCode = false, fallback = '' } = {}) {
+  const s = String(raw || '').trim();
+  if (!hasOrderCode) {
+    if (!s) return fallback;
+    const low = s.toLowerCase();
+    if (low === 'chi ngoài đơn' || low === 'chi ngoài đơn hàng' || low === 'chi ngoai don' || low === 'chi ngoai don hang') {
+      return 'Chi nội bộ';
+    }
+  }
+  return s || fallback;
+}
+
 function normalizeProposalRecord(raw = {}) {
   const p = raw && typeof raw === 'object' ? raw : {};
   const dncNo = String(p.dncNo || p.proposalNo || p.code || p.id || '').trim().toUpperCase();
@@ -2019,6 +2039,7 @@ function normalizeProposalRecord(raw = {}) {
   const kindRaw = String(p.kind || p.disbursementKind || (p.orderCode ? 'order' : 'outside_order')).trim().toLowerCase();
   const kind = kindRaw === 'outside_order' || kindRaw === 'outside' ? 'outside_order' : 'order';
   const orderCode = kind === 'order' ? String(p.orderCode || '').trim().toUpperCase() : '';
+  const hasOrderCode = Boolean(orderCode);
   const pcVoucherNo = String(p.linkedPcVoucherNo || p.pcVoucherNo || p.voucherNo || '').trim().toUpperCase();
   const amountVnd = Math.max(0, Math.round(Number(p.amountVnd ?? p.amount ?? 0) || 0));
   const paidBeforeVnd = Math.max(0, Math.round(Number(p.paidBeforeVnd ?? p.supplierAlreadyPaidBeforeVnd ?? p.previousPaidVnd ?? p.alreadyPaidVnd ?? 0) || 0));
@@ -2039,15 +2060,21 @@ function normalizeProposalRecord(raw = {}) {
     kind,
     orderCode,
     supplierCode: String(p.supplierCode || '').trim().toUpperCase(),
-    supplierName: String(p.supplierName || p.supplierShortName || p.beneficiaryName || p.recipientName || (kind === 'outside_order' ? 'Chi nội bộ' : 'Nhà cung cấp')).trim(),
-    supplierShortName: String(p.supplierShortName || p.supplierName || p.beneficiaryName || p.recipientName || '').trim(),
+    supplierName: normalizeInternalLabelUi(
+      p.supplierName || p.supplierShortName || p.beneficiaryName || p.recipientName,
+      { hasOrderCode, fallback: kind === 'outside_order' ? 'Chi nội bộ' : 'Nhà cung cấp' }
+    ),
+    supplierShortName: normalizeInternalLabelUi(
+      p.supplierShortName || p.supplierName || p.beneficiaryName || p.recipientName,
+      { hasOrderCode, fallback: '' }
+    ),
     amountVnd,
     paidBeforeVnd,
     actualPaidVnd,
     remainingToPayVnd,
     dueAt: String(p.dueAt || p.dueAtIso || p.paymentDueAt || (p.dueDate ? `${p.dueDate}${p.dueTime ? `T${p.dueTime}` : ''}` : '') || '').trim(),
     fundAccountGroup: normalizeM07FundValue(p.fundAccountGroup || p.accountGroup || p.sourceGroup || 'COMPANY_BANK'),
-    content: String(p.content || p.reason || p.description || '').trim(),
+    content: normalizeInternalLabelUi(p.content || p.reason || p.description, { hasOrderCode, fallback: '' }),
     attachments,
     createdByName: String(p.createdByName || p.proposerName || p.createdByEmail || 'Phương Linh').trim(),
     createdByEmail: String(p.createdByEmail || '').trim().toLowerCase(),
@@ -3230,7 +3257,7 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
       ? activeItem.attachments.map((a) => a.fileName || a.name || 'Chứng từ').join(', ')
       : 'Không có';
     const kvRows = [
-      ['Mã đơn', activeItem.orderCode || 'Chi ngoài đơn', 'orderCode'],
+      ['Mã đơn', activeItem.orderCode || 'Chi nội bộ', 'orderCode'],
       ['Người đề nghị', activeItem.createdByName, 'createdByName'],
       ['Nội dung chi', activeItem.content || '—', 'content'],
       ['Chứng từ', attText, 'attachments'],
@@ -3394,7 +3421,7 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
 
     const kv = m07El(doc, 'dl', 'ops-m07-kv');
     const rows = [
-      ['Mã đơn', active.orderCode || 'Chi ngoài đơn', 'orderCode'],
+      ['Mã đơn', active.orderCode || 'Chi nội bộ', 'orderCode'],
       ['NCC', active.supplierShortName || active.supplierName, 'supplier'],
       ['Hạn chi', formatM07DateTimeVi(active.dueAt), 'dueAt'],
       ['Nguồn chi', formatM07FundLabel(active.fundAccountGroup), 'fundAccountGroup'],
@@ -3523,7 +3550,7 @@ export async function mountOpsDisbursementSection(hostEl, ctx = {}) {
       const kv = m07El(doc, 'dl', 'ops-m07-kv');
       const rows = [
         ['Đề nghị', `${it.dncNo} \u00b7 ${it.createdByName}`],
-        ['Mã đơn', it.orderCode || 'Chi ngoài đơn'],
+        ['Mã đơn', it.orderCode || 'Chi nội bộ'],
         ['Nguồn chi', formatM07FundLabel(it.fundAccountGroup)],
         ['Số tiền', formatVnd(it.status === 'paid' ? (it.actualPaidVnd || it.amountVnd) : it.amountVnd)]
       ];
@@ -3720,8 +3747,14 @@ export async function mountOpsCashflowClassifySection(hostEl, ctx = {}) {
       id: String(it.id || txId),
       voucherNo: voucherNo || txId,
       statusLabel: String(it.statusLabel || 'Đã chi').trim(),
-      scopeLabel: String(it.scopeLabel || (it.orderCode ? `Đơn ${it.orderCode}` : 'Chi ngoài đơn hàng')).trim(),
-      content: String(it.content || it.description || it.reason || '—').trim(),
+      scopeLabel: normalizeInternalLabelUi(
+        it.scopeLabel,
+        { hasOrderCode: Boolean(it.orderCode), fallback: it.orderCode ? `Đơn ${it.orderCode}` : 'Chi nội bộ' }
+      ),
+      content: normalizeInternalLabelUi(
+        it.content || it.description || it.reason,
+        { hasOrderCode: Boolean(it.orderCode), fallback: '—' }
+      ),
       fundAccountGroup: normalizeM07FundValue(it.fundAccountGroup || it.accountGroup || 'COMPANY_BANK'),
       sheetTab: String(it.sheetTab || '').trim(),
       amountVnd: Math.max(0, Math.round(Number(it.amountVnd ?? it.amount ?? it.actualPaidVnd ?? 0) || 0)),
@@ -3988,7 +4021,7 @@ export async function mountOpsCashflowClassifySection(hostEl, ctx = {}) {
     }
     header.append(
       m07El(doc, 'h1', 'ops-m07-page-title', 'Phân loại chi'),
-      m07El(doc, 'p', 'ops-m07-page-sub', 'Kế toán tổng hợp \u00b7 Khoản chi ngoài đơn')
+      m07El(doc, 'p', 'ops-m07-page-sub', 'Kế toán tổng hợp \u00b7 Khoản chi nội bộ')
     );
     root.appendChild(header);
 

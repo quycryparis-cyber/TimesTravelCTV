@@ -127,7 +127,18 @@ const V6110_SCOPED_CSS = `
 .ops-comm-progress-fill { height:100%; border-radius:999px; transition:width 0.2s; background:#16794B; }
 .ops-comm-progress-fill.is-amber { background:#D97706; }
 .ops-comm-progress-fill.is-burgundy { background:#9F1239; }
-.ops-comm-kpi-mobile-summary { display:none; background:#FFFFFF; border:1px solid #E2E7E4; border-radius:14px; padding:14px; flex-direction:column; gap:10px; }
+.ops-comm-kpi-mobile-summary { display:none; background:#FFFFFF; border:1px solid #DDE5E0; border-radius:14px; padding:12px 14px; flex-direction:column; gap:8px; }
+.ops-comm-kpi-mob-top { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.ops-comm-kpi-mob-col { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.ops-comm-kpi-mob-col + .ops-comm-kpi-mob-col { border-left:1px solid #E5ECE8; padding-left:12px; }
+.ops-comm-kpi-mob-counts { font-size:12px; color:#64748B; font-weight:500; line-height:1.35; }
+.ops-comm-kpi-mob-hdr { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(0,0.75fr) minmax(0,0.55fr) minmax(0,0.7fr); gap:6px; padding:8px 12px; background:#E3F1EA; border-radius:10px; font-size:12px; font-weight:800; color:#113B2B; align-items:center; }
+.ops-comm-kpi-mob-hdr span:not(:first-child) { text-align:right; }
+.ops-comm-kpi-mob-row { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(0,0.75fr) minmax(0,0.55fr) minmax(0,0.7fr); gap:6px; align-items:center; background:#FFFFFF; border:1px solid #DDE5E0; border-radius:12px; padding:10px 12px; cursor:pointer; }
+.ops-comm-kpi-mob-row:active { background:#F5FAF7; }
+.ops-comm-kpi-mob-num { text-align:right; font-size:13px; font-weight:800; color:#112A22; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.ops-comm-kpi-mob-pct { display:inline-flex; align-items:center; justify-content:flex-end; gap:5px; font-size:13px; font-weight:800; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.ops-comm-kpi-mob-chev { color:#9F1239; font-weight:800; font-size:14px; }
 .ops-comm-kpi-counts-3 { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; padding-top:8px; border-top:1px solid #EDF1EF; font-size:12px; }
 .ops-comm-filter-strip { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .ops-comm-filter-strip .ops-input, .ops-comm-filter-strip .ops-select { min-height:38px; border-radius:10px; max-width:100%; }
@@ -224,8 +235,26 @@ const V6110_SCOPED_CSS = `
 .ops-comm-6state-val { font-size:15.5px; font-weight:800; color:#113B2B; font-variant-numeric:tabular-nums; line-height:1.2; }
 .ops-comm-6state-val.is-amber { color:#B45309; font-size:13px; }
 .ops-comm-6state-sub { font-size:11px; color:#64748B; line-height:1.3; }
-@media (max-width: 1023px) {
-  .ops-comm-hero .ops-comm-main-tabs { order:3; flex:1 0 100%; width:100%; }
+@media (max-width: 1023.98px) {
+  .ops-comm-page { gap:8px; }
+  .ops-comm-page .ops-form-stack { gap:8px; }
+  .ops-comm-hero { gap:8px; }
+  .ops-comm-hero-left { display:none; }
+  .ops-comm-hero .ops-comm-main-tabs { order:1; flex:1 0 100%; width:100%; padding:3px; border-radius:12px; }
+  .ops-comm-main-tab { padding:8px 6px; font-size:13px; border-radius:9px; color:#1E293B; }
+  .ops-comm-main-tab.is-active { background:#FDECEF; color:#9F1239; font-weight:800; }
+  .ops-comm-hero-actions { order:2; width:100%; justify-content:flex-end; gap:6px; }
+  .ops-comm-filter-strip { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:8px; align-items:center; }
+  .ops-comm-filter-strip input[type="month"] { grid-column:span 3; width:100%; min-height:38px; padding:6px 10px; font-size:13px; }
+  .ops-comm-filter-strip .ops-select { grid-column:span 3; width:100%; min-height:38px; padding:6px 10px; font-size:13px; }
+  .ops-comm-filter-strip .ops-comm-filter-search { grid-column:span 4; width:100%; min-width:0; min-height:38px; padding:6px 10px; font-size:13px; }
+  .ops-comm-filter-strip .ops-comm-btn { grid-column:span 2; width:100%; min-height:38px; padding:6px 8px; font-size:13px; }
+  .ops-comm-filter-strip .ops-comm-filter-page-size { grid-column:span 6; justify-self:end; width:auto !important; min-height:32px; padding:4px 10px; font-size:12.5px; }
+  .ops-comm-table-card { display:none; }
+  .ops-comm-mobile-list { display:flex; gap:7px; }
+  .ops-comm-mobile-footer { display:grid; }
+  .ops-comm-kpi-grid-4.is-kpi-desktop-4 { display:none; }
+  .ops-comm-kpi-mobile-summary { display:flex; }
 }
 /* v6.11.68 Desktop Compactness (>= 1024px ONLY — matches 01-KPI-hoa-hong-desktop-gon.png; Mobile < 1024px untouched) */
 @media (min-width: 1024px) {
@@ -275,13 +304,6 @@ const V6110_SCOPED_CSS = `
   .ops-comm-policy-grid { grid-template-columns:1fr; }
   .ops-comm-policy-cards-3 { grid-template-columns:1fr; }
   .ops-comm-policy-tier-row { grid-template-columns:1fr 1fr; }
-}
-@media (max-width: 720px) {
-  .ops-comm-table-card { display:none; }
-  .ops-comm-mobile-list { display:flex; }
-  .ops-comm-mobile-footer { display:grid; }
-  .ops-comm-kpi-grid-4.is-kpi-desktop-4 { display:none; }
-  .ops-comm-kpi-mobile-summary { display:flex; }
 }
 `;
 
@@ -3639,13 +3661,13 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     );
     sec.appendChild(desk4);
 
-    // Mobile compact KPI summary card (M03-01)
+    // Mobile compact KPI summary card (03-KPI-mobile-gon / M03-01)
     const mobSum = el(doc, 'section', 'ops-comm-kpi-mobile-summary');
     mobSum.setAttribute('data-kpi-summary-mobile', 'true');
-    const mobTop = el(doc, 'div', 'ops-comm-two-col');
-    const mL = el(doc, 'div', '');
+    const mobTop = el(doc, 'div', 'ops-comm-kpi-mob-top');
+    const mL = el(doc, 'div', 'ops-comm-kpi-mob-col');
     mL.append(el(doc, 'div', 'ops-comm-kpi-label', 'Chỉ tiêu KPI'), el(doc, 'div', 'ops-comm-kpi-val', totalTargetVnd > 0 ? formatMillionVi(totalTargetVnd) : 'Chưa giao KPI'));
-    const mR = el(doc, 'div', '');
+    const mR = el(doc, 'div', 'ops-comm-kpi-mob-col');
     mR.append(el(doc, 'div', 'ops-comm-kpi-label', 'LN đủ điều kiện'), el(doc, 'div', 'ops-comm-kpi-val', formatMillionVi(totalEligibleVnd)));
     mobTop.append(mL, mR);
     const mTrack = el(doc, 'div', 'ops-comm-progress-track');
@@ -3658,11 +3680,11 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       el(doc, 'span', 'ops-comm-kpi-val is-amber', totalTargetVnd > 0 ? `Còn ${formatMillionVi(overallShortfallVnd)}` : 'Chưa có mẫu số KPI')
     );
     mLine.lastChild.style.fontSize = '12.5px';
-    const mCounts = el(doc, 'div', 'ops-comm-kpi-counts-3');
-    mCounts.append(
-      el(doc, 'span', '', `Đạt ${achievedCnt} NV`),
-      el(doc, 'span', '', `95–<100% ${nearCnt} NV`),
-      el(doc, 'span', '', `Dưới 95% ${belowCnt} NV${unassignedCnt > 0 ? ` · Chưa giao ${unassignedCnt}` : ''}`)
+    const mCounts = el(
+      doc,
+      'div',
+      'ops-comm-kpi-mob-counts',
+      `${achievedCnt} đạt \u00b7 ${belowCnt + nearCnt} dưới 95%${unassignedCnt > 0 ? ` \u00b7 ${unassignedCnt} chưa giao KPI` : ''}`
     );
     mobSum.append(mobTop, mTrack, mLine, mCounts);
     sec.appendChild(mobSum);
@@ -3771,31 +3793,32 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     tableCard.appendChild(tableScroll);
     sec.appendChild(tableCard);
 
-    // Mobile stacked KPI cards (M03-01 — 0 horizontal scroll)
+    // Mobile compact KPI rows (03-KPI-mobile-gon — 0 horizontal scroll, crisp 4-col strip)
     const mobList = el(doc, 'div', 'ops-comm-mobile-list');
     mobList.setAttribute('data-kpi-mobile-cards', 'true');
+    const mobHdr = el(doc, 'div', 'ops-comm-kpi-mob-hdr');
+    ['Nhân viên / VP', 'KPI', 'LN', '% đạt'].forEach((h) => mobHdr.appendChild(el(doc, 'span', '', h)));
+    mobList.appendChild(mobHdr);
     for (const r of paged.items) {
-      const card = el(doc, 'article', 'ops-comm-mobile-card');
+      const card = el(doc, 'article', 'ops-comm-kpi-mob-row');
       card.setAttribute('data-kpi-mobile-staff', r.staffId);
       card.addEventListener('click', () => {
         selectedKpiDetailStaffId = r.staffId;
         kpiDetailSubTab = 'current_orders';
         render();
       });
-      const top = el(doc, 'div', 'ops-comm-mobile-card-top');
       const left = el(doc, 'div', '');
       left.append(
-        el(doc, 'span', 'ops-comm-staff-name', `${r.staffName}${r.branchLabel ? ` · ${r.branchLabel}` : ''}`),
-        el(doc, 'span', 'ops-comm-staff-branch', r.kpiTargetVnd !== null ? `${formatMillionPlain(r.eligibleProfitVnd)} / ${formatMillionVi(r.kpiTargetVnd)}` : `${formatMillionVi(r.eligibleProfitVnd)} · Chưa giao KPI`)
+        el(doc, 'span', 'ops-comm-staff-name', r.staffName),
+        el(doc, 'span', 'ops-comm-staff-branch', r.branchLabel || r.branchCode || '—')
       );
-      const pctEl = el(doc, 'strong', '', r.kpiTargetVnd === null ? 'Chưa giao KPI' : formatPctVi(r.kpiPct));
-      pctEl.style.color = r.kpiTargetVnd === null ? '#475569' : (r.kpiPct !== null && r.kpiPct >= 100 ? '#16794B' : (r.kpiPct !== null && r.kpiPct >= 95 ? '#B45309' : '#9F1239'));
-      top.append(left, pctEl);
-      const track = el(doc, 'div', 'ops-comm-progress-track');
-      const fill = el(doc, 'div', `ops-comm-progress-fill ${kpiBarToneClass(r.kpiPct)}`);
-      fill.style.width = `${Math.max(0, Math.min(100, Number(r.kpiPct) || 0))}%`;
-      track.appendChild(fill);
-      card.append(top, track);
+      const kpiCol = el(doc, 'span', 'ops-comm-kpi-mob-num', r.kpiTargetVnd !== null ? formatMillionVi(r.kpiTargetVnd) : '—');
+      const lnCol = el(doc, 'span', 'ops-comm-kpi-mob-num', formatMillionPlain(r.eligibleProfitVnd));
+      const pctCol = el(doc, 'span', 'ops-comm-kpi-mob-pct');
+      const pctTxt = el(doc, 'span', '', r.kpiTargetVnd === null ? '—' : formatPctVi(r.kpiPct));
+      pctTxt.style.color = r.kpiTargetVnd === null ? '#475569' : (r.kpiPct !== null && r.kpiPct >= 100 ? '#16794B' : (r.kpiPct !== null && r.kpiPct >= 95 ? '#B45309' : '#113B2B'));
+      pctCol.append(pctTxt, el(doc, 'span', 'ops-comm-kpi-mob-chev', '\u203A'));
+      card.append(left, kpiCol, lnCol, pctCol);
       mobList.appendChild(card);
     }
     sec.appendChild(mobList);

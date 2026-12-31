@@ -1093,6 +1093,24 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
     const fundAccountGroup = resolveCanonicalFundAccountGroup(v.fundAccountGroup || v.accountGroup || '', v.paymentMethod || '');
     const pendingLike = isPendingOrUnverifiedVoucher(v, vt);
     const isOutsidePc = vt === VOUCHER_TYPES.PAYMENT && !String(v.orderCode || '').trim();
+    const rawReason = String(v.reason || '').trim();
+    const rawParty = String(v.partyName || '').trim();
+    const rawSupplier = String(v.supplierName || '').trim();
+    const rawReceiver = String(v.receiverName || '').trim();
+    const normLegacyOutside = (txt) => {
+      if (!isOutsidePc || !txt) return txt;
+      const low = txt.toLowerCase();
+      if (low === 'chi ngoài đơn' || low === 'chi ngoài đơn hàng' || low === 'chi ngoai don' || low === 'chi ngoai don hang') {
+        return 'Chi nội bộ';
+      }
+      return txt;
+    };
+    if (isOutsidePc) {
+      if (rawReason) v.reason = normLegacyOutside(rawReason);
+      if (rawParty) v.partyName = normLegacyOutside(rawParty);
+      if (rawSupplier) v.supplierName = normLegacyOutside(rawSupplier);
+      if (rawReceiver) v.receiverName = normLegacyOutside(rawReceiver);
+    }
     const normApprovalStatus = isOutsidePc
       ? (String(v.approvalStatus || '').trim().toLowerCase() || OUTSIDE_PC_APPROVAL_STATUSES.PENDING_APPROVAL)
       : String(v.approvalStatus || '').trim().toLowerCase();
@@ -8020,10 +8038,23 @@ async function handleListDisbursementProposals(env, saToken, actor, config, body
     const mainTab = classifyProposalMainTab(d);
     const amountVnd = Math.max(0, Math.round(Number(d.amountVnd ?? d.amount) || 0));
     const linkedPcVoucherNo = String(d.linkedPcVoucherNo || '').trim().toUpperCase();
+    const isOutsideItem = !String(d.orderCode || '').trim();
+    const normLegacyProposalTxt = (txt) => {
+      const s = String(txt || '').trim();
+      if (!isOutsideItem || !s) return s;
+      const low = s.toLowerCase();
+      if (low === 'chi ngoài đơn' || low === 'chi ngoài đơn hàng' || low === 'chi ngoai don' || low === 'chi ngoai don hang') {
+        return 'Chi nội bộ';
+      }
+      return s;
+    };
     const item = {
       ...d,
       id: proposalNo,
       proposalNo,
+      supplierName: normLegacyProposalTxt(d.supplierName) || (isOutsideItem ? 'Chi nội bộ' : String(d.supplierName || '')),
+      content: normLegacyProposalTxt(d.content),
+      reason: normLegacyProposalTxt(d.reason),
       status,
       statusLabel: DISBURSEMENT_PROPOSAL_STATUS_LABELS[status] || status,
       mainTab,
@@ -8247,7 +8278,7 @@ async function handleSaveDisbursementProposal(env, saToken, actor, config, body,
   const content = sanitizeOpsText(raw.content || raw.reason || raw.description || '', 500);
   if (!isOrderDisb && !supplierName && !content) {
     return jsonResponse(
-      { ok: false, error: 'SUPPLIER_OR_CONTENT_REQUIRED', message: 'Chi ngoài đơn cần nhập tên nhà cung cấp/người nhận hoặc nội dung chi.' },
+      { ok: false, error: 'SUPPLIER_OR_CONTENT_REQUIRED', message: 'Chi nội bộ cần nhập tên nhà cung cấp/người nhận hoặc nội dung chi.' },
       400,
       corsHeaders
     );
@@ -8360,9 +8391,12 @@ async function handleSaveDisbursementProposal(env, saToken, actor, config, body,
       : DISBURSEMENT_PROPOSAL_STATUSES.DRAFT;
 
     const finalSupplierCode = isOrderDisb ? (orderFin?.supplierCode || supplierCode) : '';
+    const cleanOutsideSupplier = (!isOrderDisb && /^(?:chi ngoài đơn(?: hàng)?|chi ngoai don(?: hang)?)$/i.test(supplierName))
+      ? 'Chi nội bộ'
+      : supplierName;
     const finalSupplierName = isOrderDisb
       ? (supplierName || orderFin?.supplierName || 'Nhà cung cấp')
-      : (supplierName || 'Chi ngoài đơn hàng');
+      : (cleanOutsideSupplier || 'Chi nội bộ');
 
     const proposalDoc = {
       ...(prev || {}),
@@ -8529,7 +8563,7 @@ async function handleSubmitDisbursementProposal(env, saToken, actor, config, bod
   );
   if (!isOrderDisb && !supplierName && !content) {
     return jsonResponse(
-      { ok: false, error: 'SUPPLIER_OR_CONTENT_REQUIRED', message: 'Chi ngoài đơn cần nhập tên nhà cung cấp hoặc nội dung chi.' },
+      { ok: false, error: 'SUPPLIER_OR_CONTENT_REQUIRED', message: 'Chi nội bộ cần nhập tên nhà cung cấp hoặc nội dung chi.' },
       400,
       corsHeaders
     );
@@ -8639,9 +8673,12 @@ async function handleSubmitDisbursementProposal(env, saToken, actor, config, bod
       ? normalizeDisbursementAttachments(raw.attachments)
       : (Array.isArray(prev?.attachments) ? prev.attachments : []);
     const finalSupplierCode = isOrderDisb ? (orderFin?.supplierCode || supplierCode) : '';
+    const cleanOutsideSupplier = (!isOrderDisb && /^(?:chi ngoài đơn(?: hàng)?|chi ngoai don(?: hang)?)$/i.test(supplierName))
+      ? 'Chi nội bộ'
+      : supplierName;
     const finalSupplierName = isOrderDisb
       ? (supplierName || orderFin?.supplierName || 'Nhà cung cấp')
-      : (supplierName || 'Chi ngoài đơn hàng');
+      : (cleanOutsideSupplier || 'Chi nội bộ');
     const insufficient = isOrderDisb ? Boolean(orderFin?.insufficientCustomerReceipt) : false;
     const customerPaidVnd = isOrderDisb ? (orderFin?.customerPaidVnd || 0) : 0;
     const customerShortfallVnd = isOrderDisb ? (orderFin?.customerShortfallVnd || 0) : 0;
@@ -9051,17 +9088,27 @@ async function executeDoubleLockedIssuePcForDnc({
       proposalCreatedByName: String(dnc.createdByName || ''),
       proposalCreatedByStaffId: String(dnc.createdByStaffId || ''),
       supplierCode: String(dnc.supplierCode || '').trim().toUpperCase(),
-      supplierName: String(dnc.supplierName || ''),
-      partyName: String(dnc.supplierName || ''),
-      recipientName: String(dnc.supplierName || ''),
-      receiverName: String(dnc.supplierName || ''),
+      supplierName: (!isOrderDisb && /^(?:chi ngoài đơn(?: hàng)?|chi ngoai don(?: hang)?)$/i.test(String(dnc.supplierName || '').trim()))
+        ? 'Chi nội bộ'
+        : String(dnc.supplierName || (!isOrderDisb ? 'Chi nội bộ' : '')),
+      partyName: (!isOrderDisb && /^(?:chi ngoài đơn(?: hàng)?|chi ngoai don(?: hang)?)$/i.test(String(dnc.supplierName || '').trim()))
+        ? 'Chi nội bộ'
+        : String(dnc.supplierName || (!isOrderDisb ? 'Chi nội bộ' : '')),
+      recipientName: (!isOrderDisb && /^(?:chi ngoài đơn(?: hàng)?|chi ngoai don(?: hang)?)$/i.test(String(dnc.supplierName || '').trim()))
+        ? 'Chi nội bộ'
+        : String(dnc.supplierName || (!isOrderDisb ? 'Chi nội bộ' : '')),
+      receiverName: (!isOrderDisb && /^(?:chi ngoài đơn(?: hàng)?|chi ngoai don(?: hang)?)$/i.test(String(dnc.supplierName || '').trim()))
+        ? 'Chi nội bộ'
+        : String(dnc.supplierName || (!isOrderDisb ? 'Chi nội bộ' : '')),
       payerName: '',
       amount: approvedAmountVnd,
       signedAmount: -approvedAmountVnd,
       approvedAmountVnd,
       actualPaidVnd: 0,
       remainingToPayVnd: approvedAmountVnd,
-      reason: String(dnc.content || (isOrderDisb ? `Chi thanh toán NCC đơn ${dnc.orderCode}` : 'Chi ngoài đơn hàng')),
+      reason: (!isOrderDisb && /^(?:chi ngoài đơn(?: hàng)?|chi ngoai don(?: hang)?)$/i.test(String(dnc.content || '').trim()))
+        ? 'Chi nội bộ'
+        : String(dnc.content || (isOrderDisb ? `Chi thanh toán NCC đơn ${dnc.orderCode}` : 'Chi nội bộ')),
       note: String(dnc.note || ''),
       attachments: Array.isArray(dnc.attachments) ? dnc.attachments : [],
       dueDate: String(dnc.dueDate || ''),
