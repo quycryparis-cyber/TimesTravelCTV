@@ -14,8 +14,11 @@
 import { mountDateRangePicker } from '../../utils/DateRangePicker.js';
 import {
   openOutsideVoucherModal,
-  canActorCreateOutsideVoucherUi
+  canActorCreateOutsideVoucherUi,
+  openDisbursementApprovalModal,
+  canActorApproveDisbursementUi
 } from './OpsOutsideVoucherModal.js';
+export { openDisbursementApprovalModal };
 import {
   OPS_TAX_CSS_CLASSES,
   isTaxAccountantActorUi
@@ -74,10 +77,10 @@ const V696_SCOPED_CSS = `
   background: #F4F5F6;
   color: #243147;
   min-height: 100%;
-  padding: 12px 12px 24px;
+  padding: 10px 10px 22px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
   font-family: var(--ops-font-sans, 'Be Vietnam Pro', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
   box-sizing: border-box;
 }
@@ -86,10 +89,190 @@ const V696_SCOPED_CSS = `
 }
 @media (min-width: 768px) {
   .ops-r696-page {
-    padding: 18px 20px 32px;
-    max-width: 1120px;
+    padding: 12px 16px 26px;
+    max-width: 1360px;
     margin: 0 auto;
     width: 100%;
+  }
+}
+/* v6.11.65 (Hạng mục 11 D03/D04): Founder Pending Disbursement Approval Row */
+.ops-r696-pending-bar {
+  background: #FFFFFF;
+  border: 1px solid #E5E9EF;
+  border-radius: 14px;
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  position: relative;
+}
+.ops-r696-pending-bar::before {
+  content: '';
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 3px;
+  background: #9B4C2B;
+}
+.ops-r696-pending-lead {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 10px;
+  flex-shrink: 0;
+  min-width: 134px;
+}
+.ops-r696-pending-lead-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.ops-r696-pending-title {
+  font-size: 14px;
+  font-weight: 800;
+  color: #16302B;
+}
+.ops-r696-pending-cnt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: #FCEADF;
+  color: #9B4C2B;
+  font-size: 12px;
+  font-weight: 800;
+}
+.ops-r696-pending-sub {
+  font-size: 12px;
+  color: #6B788A;
+  font-weight: 500;
+}
+.ops-r696-pending-items {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+}
+.ops-r696-pending-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-left: 14px;
+  border-left: 1px solid #EDF1F4;
+  flex: 1;
+  min-width: 240px;
+}
+.ops-r696-pending-item-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ops-r696-pending-item-code {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #16302B;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ops-r696-pending-item-desc {
+  font-size: 12px;
+  color: #6B788A;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ops-r696-pending-item-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.ops-r696-pending-item-amt {
+  font-size: 14px;
+  font-weight: 800;
+  color: #143D33;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ops-r696-pending-approve-btn {
+  border: 1px solid #CBE4D7;
+  background: #E7F3EC;
+  color: #14483A;
+  border-radius: 9px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  font-family: inherit;
+}
+.ops-r696-pending-approve-btn:hover {
+  background: #14483A;
+  border-color: #14483A;
+  color: #FFFFFF;
+}
+.ops-r696-pending-all-btn {
+  border: 0;
+  background: transparent;
+  color: #9B4C2B;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  padding: 4px 2px;
+  flex-shrink: 0;
+  font-family: inherit;
+}
+@media (max-width: 767px) {
+  .ops-r696-pending-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 12px 12px 12px 16px;
+  }
+  .ops-r696-pending-lead {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding-left: 6px;
+    min-width: 0;
+  }
+  .ops-r696-pending-sub {
+    display: none;
+  }
+  .ops-r696-pending-items {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    overflow: visible;
+  }
+  .ops-r696-pending-item {
+    padding: 9px 0 9px 6px;
+    border-left: 0;
+    border-top: 1px solid #EDF1F4;
+    min-width: 0;
+  }
+  .ops-r696-pending-item:first-child {
+    border-top: 0;
+    padding-top: 2px;
+  }
+  .ops-r696-pending-all-desktop {
+    display: none;
+  }
+}
+@media (min-width: 768px) {
+  .ops-r696-pending-all-mobile {
+    display: none;
   }
 }
 .ops-r696-header {
@@ -1754,6 +1937,38 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
   root.setAttribute('data-role-key', state.roleKey);
   hostEl.appendChild(root);
 
+  let pendingDisbursements = [];
+  const win = doc.defaultView || globalThis.window;
+  const isFounderApprover = () => state.roleKey === V696_DASHBOARD_ROLES.FOUNDER && canActorApproveDisbursementUi(actor);
+
+  async function loadPendingDisbursements() {
+    if (destroyed || !isFounderApprover()) {
+      pendingDisbursements = [];
+      return;
+    }
+    if (!ctx.client || typeof ctx.client.listDisbursementProposals !== 'function') {
+      pendingDisbursements = [];
+      return;
+    }
+    try {
+      const res = await ctx.client.listDisbursementProposals({ status: 'pending_approval', sortBy: 'due_asc' });
+      if (destroyed) return;
+      const list = Array.isArray(res?.proposals) ? res.proposals : (Array.isArray(res?.items) ? res.items : []);
+      pendingDisbursements = list.filter((p) => String(p?.status || 'pending_approval').trim().toLowerCase() === 'pending_approval');
+    } catch (_) {
+      // Non-blocking: keep Dashboard rendering even if proposals endpoint fails
+    }
+  }
+
+  const onDisbursementUpdated = async () => {
+    if (destroyed || !isFounderApprover()) return;
+    await loadPendingDisbursements();
+    if (!destroyed) render();
+  };
+  if (win && typeof win.addEventListener === 'function') {
+    win.addEventListener('tt-ops-disbursement-updated', onDisbursementUpdated);
+  }
+
   function buildRequestPayload() {
     const out = {
       roleKey: state.roleKey,
@@ -1844,6 +2059,12 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
       if (destroyed || mySeq !== loadSeq) return;
       data = res && typeof res === 'object' ? res : {};
       state.roleKey = resolveV696DashboardRoleKey(actor, data.roleKey || '');
+      if (isFounderApprover()) {
+        await loadPendingDisbursements();
+        if (destroyed || mySeq !== loadSeq) return;
+      } else {
+        pendingDisbursements = [];
+      }
       const respYm = String(data.filters?.ym || data.ym || '').trim();
       if (/^\d{4}-\d{2}$/.test(respYm)) {
         state.resolvedYm = respYm;
@@ -2153,6 +2374,89 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
         onClick: () => callNavigate('suppliers', { subview: 'fund_voucher', branch: state.branch })
       }
     ]));
+
+    // v6.11.65 (Hạng mục 11 D03/D04): "Chờ chị duyệt" row ONLY for Founder (canApproveDisbursement),
+    // placed directly BELOW 4 shortcuts and BEFORE 4 filter dropdowns!
+    if (isFounderApprover()) {
+      const pendingList = Array.isArray(pendingDisbursements) ? pendingDisbursements : [];
+      if (pendingList.length > 0) {
+        const bar = el(doc, 'section', 'ops-r696-pending-bar');
+        bar.setAttribute('data-founder-pending-disbursements', 'true');
+        bar.setAttribute('data-pending-count', String(pendingList.length));
+
+        const openAll = () => callNavigate('finance', { section: 'disbursement', subTab: 'pending_approval' });
+
+        const lead = el(doc, 'div', 'ops-r696-pending-lead');
+        const leadTop = el(doc, 'div', 'ops-r696-pending-lead-top');
+        leadTop.append(
+          el(doc, 'span', 'ops-r696-pending-title', 'Chờ chị duyệt'),
+          el(doc, 'span', 'ops-r696-pending-cnt', String(pendingList.length))
+        );
+        const allMobBtn = el(doc, 'button', 'ops-r696-pending-all-btn ops-r696-pending-all-mobile', 'Tất cả \u203a');
+        allMobBtn.type = 'button';
+        allMobBtn.setAttribute('data-action', 'founder-dash-pending-all-mobile');
+        allMobBtn.addEventListener('click', openAll);
+        lead.append(leadTop, el(doc, 'span', 'ops-r696-pending-sub', 'Đề nghị chi'), allMobBtn);
+        bar.appendChild(lead);
+
+        const itemsWrap = el(doc, 'div', 'ops-r696-pending-items');
+        for (const p of pendingList.slice(0, 3)) {
+          const dncNo = String(p.proposalNo || p.dncNo || p.id || '').trim().toUpperCase();
+          const proposer = String(p.createdByName || 'Phương Linh').trim();
+          const kindRaw = String(p.disbursementKind || p.kind || (p.orderCode ? 'order' : 'outside_order')).trim().toLowerCase();
+          const kindLabel = kindRaw === 'order' ? 'Chi đơn hàng' : 'Chi nội bộ';
+          const amt = Math.max(0, Math.round(Number(p.amountVnd ?? p.amount ?? 0) || 0));
+          const amtStr = `${String(amt).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}đ`;
+
+          const slot = el(doc, 'div', 'ops-r696-pending-item');
+          slot.setAttribute('data-founder-pending-item', dncNo);
+
+          const meta = el(doc, 'div', 'ops-r696-pending-item-meta');
+          meta.append(
+            el(doc, 'span', 'ops-r696-pending-item-code', `${dncNo} \u00b7 ${proposer}`),
+            el(doc, 'span', 'ops-r696-pending-item-desc', `${kindLabel}${p.content ? ` \u00b7 ${p.content}` : ''}`)
+          );
+
+          const right = el(doc, 'div', 'ops-r696-pending-item-right');
+          right.appendChild(el(doc, 'strong', 'ops-r696-pending-item-amt', amtStr));
+          const approveBtn = el(doc, 'button', 'ops-r696-pending-approve-btn', 'Duyệt \u203a');
+          approveBtn.type = 'button';
+          approveBtn.setAttribute('data-action', 'founder-dash-approve-dnc');
+          approveBtn.setAttribute('data-dnc-no', dncNo);
+          approveBtn.addEventListener('click', () => {
+            openDisbursementApprovalModal(ctx, p, {
+              onResolved: async () => {
+                await loadPendingDisbursements();
+                if (!destroyed) render();
+                if (typeof ctx.onRefreshNotifications === 'function') {
+                  ctx.onRefreshNotifications();
+                }
+              }
+            });
+          });
+          right.appendChild(approveBtn);
+
+          slot.append(meta, right);
+          itemsWrap.appendChild(slot);
+        }
+        bar.appendChild(itemsWrap);
+
+        const allDeskBtn = el(doc, 'button', 'ops-r696-pending-all-btn ops-r696-pending-all-desktop', 'Tất cả \u203a');
+        allDeskBtn.type = 'button';
+        allDeskBtn.setAttribute('data-action', 'founder-dash-pending-all');
+        allDeskBtn.addEventListener('click', openAll);
+        bar.appendChild(allDeskBtn);
+
+        root.appendChild(bar);
+      } else {
+        const collapsed = el(doc, 'div', '');
+        collapsed.hidden = true;
+        collapsed.setAttribute('data-founder-pending-disbursements', 'true');
+        collapsed.setAttribute('data-founder-pending-collapsed', 'true');
+        collapsed.setAttribute('data-pending-count', '0');
+        root.appendChild(collapsed);
+      }
+    }
 
     // 4 filter dropdowns
     const filterGrid = el(doc, 'div', 'ops-r696-filters is-4');
@@ -3792,6 +4096,9 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
 
   return () => {
     destroyed = true;
+    if (win && typeof win.removeEventListener === 'function') {
+      win.removeEventListener('tt-ops-disbursement-updated', onDisbursementUpdated);
+    }
     destroyPeriodPicker();
   };
 }
