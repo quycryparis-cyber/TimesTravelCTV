@@ -832,6 +832,7 @@ function ensureCompactOrderListStyles(doc) {
 }
 
 const COMMENTS_MODAL_STYLE_ID = 'tt-ol-v61164-comments-modal-style';
+const SUMMARY_BAR_STYLE_ID = 'tt-ol-v61165-summary-bar-style';
 
 const ORDER_COMMENT_ROLE_LABELS = Object.freeze({
   sales: 'Sales',
@@ -946,7 +947,7 @@ function ensureOrderCommentsModalStyles(doc) {
   const style = doc.createElement('style');
   style.id = COMMENTS_MODAL_STYLE_ID;
   style.textContent = [
-    '.tt-ol-cmt-backdrop{position:fixed;inset:0;z-index:1200;background:rgba(15,23,42,0.45);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;}',
+    '.tt-ol-cmt-backdrop{position:fixed;inset:0;z-index:10020;background:rgba(15,23,42,0.45);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;}',
     '.tt-ol-cmt-dialog{position:relative;display:flex;flex-direction:column;width:calc(100vw - 32px);max-width:560px;max-height:82vh;min-height:360px;background:#FFFFFF;border-radius:18px;box-shadow:0 24px 60px rgba(15,23,42,0.24);overflow:hidden;box-sizing:border-box;font-family:"Inter","Be Vietnam Pro",system-ui,-apple-system,sans-serif;}',
     '.tt-ol-cmt-drag-pill{display:none;width:44px;height:4px;border-radius:999px;background:#CBD5E1;margin:10px auto 2px;flex:0 0 auto;}',
     '.tt-ol-cmt-head{flex:0 0 auto;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:18px 20px 14px;border-bottom:1px solid #E5E7EB;background:#FFFFFF;}',
@@ -956,7 +957,7 @@ function ensureOrderCommentsModalStyles(doc) {
     '.tt-ol-cmt-close{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;padding:0;border-radius:10px;border:1px solid #E2E8F0;background:#FFFFFF;color:#475569;font-size:20px;line-height:1;font-weight:600;cursor:pointer;}',
     '.tt-ol-cmt-close:hover{background:#F8FAFC;border-color:#CBD5E1;color:#0F172A;}',
     '.tt-ol-cmt-close:focus-visible{outline:2px solid #9B1D3D;outline-offset:2px;}',
-    '.tt-ol-cmt-feed{flex:1 1 auto;overflow-y:auto;padding:16px 20px;display:flex;flex-direction:column;gap:14px;background:#FFFFFF;min-height:180px;}',
+    '.tt-ol-cmt-feed{flex:1 1 auto;overflow-y:auto;overscroll-behavior:contain;padding:16px 20px;display:flex;flex-direction:column;gap:14px;background:#FFFFFF;min-height:180px;}',
     '.tt-ol-cmt-date-sep{align-self:center;text-align:center;font-size:12.5px;line-height:1.3;font-weight:500;color:#64748B;margin:4px 0;}',
     '.tt-ol-cmt-msg{display:flex;flex-direction:column;gap:6px;max-width:84%;min-width:0;}',
     '.tt-ol-cmt-msg.is-other{align-self:flex-start;}',
@@ -976,20 +977,225 @@ function ensureOrderCommentsModalStyles(doc) {
     '.tt-ol-cmt-input{flex:1 1 auto;min-width:0;height:46px;min-height:46px;max-height:110px;padding:11px 14px;border-radius:12px;border:1px solid #D1D5DB;background:#F9FAFB;color:#111827;font-family:inherit;font-size:14.5px;line-height:1.4;resize:none;box-sizing:border-box;}',
     '.tt-ol-cmt-input::placeholder{color:#64748B;}',
     '.tt-ol-cmt-input:focus{outline:none;background:#FFFFFF;border-color:#9B1D3D;box-shadow:0 0 0 3px rgba(155,29,61,0.12);}',
+    '.tt-ol-cmt-input:disabled{background:#F1F5F9;color:#94A3B8;cursor:not-allowed;}',
     '.tt-ol-cmt-send-btn{flex:0 0 auto;height:46px;min-width:74px;padding:0 20px;border:0;border-radius:12px;background:#9B1D3D;color:#FFFFFF;font-family:inherit;font-size:14.5px;font-weight:700;cursor:pointer;white-space:nowrap;}',
     '.tt-ol-cmt-send-btn:hover:not(:disabled){background:#7F1531;}',
     '.tt-ol-cmt-send-btn:disabled{opacity:0.6;cursor:not-allowed;}',
     '.tt-ol-cmt-foot-note{font-size:12px;line-height:1.3;color:#64748B;font-weight:500;}',
     '.tt-ol-cmt-backdrop.is-mobile-sheet{padding:0;align-items:flex-end;justify-content:stretch;}',
-    '.tt-ol-cmt-backdrop.is-mobile-sheet .tt-ol-cmt-dialog{position:fixed;left:0;right:0;bottom:0;width:100%;max-width:none;max-height:86vh;min-height:52vh;border-radius:20px 20px 0 0;box-shadow:0 -10px 36px rgba(15,23,42,0.2);}',
+    '.tt-ol-cmt-backdrop.is-mobile-sheet .tt-ol-cmt-dialog{position:fixed;left:0;right:0;bottom:0;width:100%;max-width:none;max-height:86vh;max-height:86dvh;min-height:52vh;border-radius:20px 20px 0 0;box-shadow:0 -10px 36px rgba(15,23,42,0.2);}',
     '.tt-ol-cmt-backdrop.is-mobile-sheet .tt-ol-cmt-drag-pill{display:block;}',
     '.tt-ol-cmt-backdrop.is-mobile-sheet .tt-ol-cmt-head{padding:10px 18px 14px;}',
     '.tt-ol-cmt-backdrop.is-mobile-sheet .tt-ol-cmt-feed{padding:14px 18px;}',
     '.tt-ol-cmt-backdrop.is-mobile-sheet .tt-ol-cmt-foot{padding:12px 18px calc(14px + env(safe-area-inset-bottom,0px));}',
-    '@media (max-width:767.98px){.tt-ol-cmt-backdrop{padding:0;align-items:flex-end;justify-content:stretch;}.tt-ol-cmt-dialog{position:fixed;left:0;right:0;bottom:0;width:100%;max-width:none;max-height:86vh;min-height:52vh;border-radius:20px 20px 0 0;box-shadow:0 -10px 36px rgba(15,23,42,0.2);}.tt-ol-cmt-drag-pill{display:block;}.tt-ol-cmt-head{padding:10px 18px 14px;}.tt-ol-cmt-feed{padding:14px 18px;}.tt-ol-cmt-foot{padding:12px 18px calc(14px + env(safe-area-inset-bottom,0px));}}'
+    '@media (max-width:767.98px){.tt-ol-cmt-backdrop{padding:0;align-items:flex-end;justify-content:stretch;}.tt-ol-cmt-dialog{position:fixed;left:0;right:0;bottom:0;width:100%;max-width:none;max-height:86vh;max-height:86dvh;min-height:52vh;border-radius:20px 20px 0 0;box-shadow:0 -10px 36px rgba(15,23,42,0.2);}.tt-ol-cmt-drag-pill{display:block;}.tt-ol-cmt-head{padding:10px 18px 14px;}.tt-ol-cmt-feed{padding:14px 18px;}.tt-ol-cmt-foot{padding:12px 18px calc(14px + env(safe-area-inset-bottom,0px));}}'
   ].join('\n');
   const target = doc.head || doc.documentElement || doc.body;
   if (target) target.appendChild(style);
+}
+
+function ensureOrderListSummaryBarStyles(doc) {
+  if (!doc || typeof doc.getElementById !== 'function') return;
+  if (doc.getElementById(SUMMARY_BAR_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = SUMMARY_BAR_STYLE_ID;
+  style.textContent = [
+    '.tt-ol-summary-bar-slot{position:sticky;bottom:10px;z-index:40;margin-top:14px;}',
+    '@media (max-width:767.98px){.tt-ol-summary-bar-slot{position:sticky;bottom:6px;z-index:9995;margin-top:12px;}}',
+    '.tt-ol-summary-bar{background:#FFFFFF;border:1px solid #E2E8F0;border-radius:14px;box-shadow:0 -6px 24px rgba(15,23,42,0.08);box-sizing:border-box;font-family:"Inter","Be Vietnam Pro",system-ui,-apple-system,sans-serif;}',
+    '.tt-ol-summary-bar.is-desktop{padding:10px 18px 11px;}',
+    '.tt-ol-sum-top{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-bottom:8px;border-bottom:1px solid #F1F5F9;flex-wrap:wrap;}',
+    '.tt-ol-sum-top-left{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;}',
+    '.tt-ol-sum-title{font-size:11.5px;font-weight:800;letter-spacing:0.03em;color:#0F172A;text-transform:uppercase;white-space:nowrap;}',
+    '.tt-ol-sum-meta{font-size:12px;font-weight:500;color:#64748B;white-space:nowrap;}',
+    '.tt-ol-sum-pending-badge{font-size:12px;font-weight:600;color:#B45309;white-space:nowrap;}',
+    '.tt-ol-sum-top-right{display:flex;align-items:center;gap:10px;flex-shrink:0;}',
+    '.tt-ol-sum-pager{display:inline-flex;align-items:center;gap:5px;}',
+    '.tt-ol-sum-page-text{font-size:12px;font-weight:500;color:#64748B;margin-right:3px;white-space:nowrap;font-variant-numeric:tabular-nums;}',
+    '.tt-ol-sum-page-btn{display:inline-flex;align-items:center;justify-content:center;min-width:26px;height:26px;padding:0 7px;border-radius:999px;border:1px solid #E2E8F0;background:#FFFFFF;color:#334155;font-size:12px;font-weight:700;cursor:pointer;font-variant-numeric:tabular-nums;}',
+    '.tt-ol-sum-page-btn:hover:not(:disabled){background:#F8FAFC;border-color:#CBD5E1;}',
+    '.tt-ol-sum-page-btn.is-active{background:#134E3A;border-color:#134E3A;color:#FFFFFF;}',
+    '.tt-ol-sum-page-btn:disabled{opacity:0.45;cursor:not-allowed;}',
+    '.tt-ol-sum-page-ellipsis{font-size:12px;color:#94A3B8;padding:0 3px;user-select:none;}',
+    '.tt-ol-sum-unit{font-size:11.5px;font-weight:600;color:#64748B;letter-spacing:0.02em;white-space:nowrap;}',
+    '.tt-ol-sum-metrics{display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:8px;flex-wrap:nowrap;overflow-x:auto;}',
+    '.tt-ol-sum-metric{display:inline-flex;align-items:baseline;justify-content:space-between;gap:8px;flex:1 1 auto;min-width:0;padding:4px 8px;border-right:1px solid #F1F5F9;box-sizing:border-box;}',
+    '.tt-ol-sum-metric:last-child{border-right:0;}',
+    '.tt-ol-sum-metric.is-highlight{background:#E6F4EC;border-radius:10px;border-right:0;padding:5px 10px;}',
+    '.tt-ol-sum-metric-k{font-size:11.5px;font-weight:500;color:#64748B;white-space:nowrap;}',
+    '.tt-ol-sum-metric-v{font-size:13px;font-weight:800;color:#0F172A;white-space:nowrap;font-variant-numeric:tabular-nums;}',
+    '.tt-ol-sum-metric.is-highlight .tt-ol-sum-metric-k{color:#134E3A;font-weight:600;}',
+    '.tt-ol-sum-metric.is-highlight .tt-ol-sum-metric-v{color:#134E3A;}',
+    '.tt-ol-sum-metric-v.is-pending{color:#B45309;font-size:12px;font-weight:700;}',
+    '.tt-ol-summary-bar.is-mobile{border-radius:16px;box-shadow:0 -6px 22px rgba(15,23,42,0.12);padding:8px 10px;position:relative;z-index:9995;}',
+    '.tt-ol-sum-mob-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.15fr) 30px;align-items:center;gap:6px;}',
+    '.tt-ol-sum-mob-cell{display:flex;flex-direction:column;gap:2px;min-width:0;padding:4px;}',
+    '.tt-ol-sum-mob-cell.is-highlight{background:#E6F4EC;border-radius:10px;padding:5px 8px;}',
+    '.tt-ol-sum-mob-k{font-size:11px;font-weight:500;color:#64748B;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+    '.tt-ol-sum-mob-v{font-size:13.5px;font-weight:800;color:#0F172A;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;}',
+    '.tt-ol-sum-mob-cell.is-highlight .tt-ol-sum-mob-k{color:#134E3A;font-weight:600;}',
+    '.tt-ol-sum-mob-cell.is-highlight .tt-ol-sum-mob-v{color:#134E3A;}',
+    '.tt-ol-sum-mob-v.is-pending{color:#B45309;font-size:12px;font-weight:700;}',
+    '.tt-ol-sum-mob-toggle{display:inline-flex;align-items:center;justify-content:center;width:30px;height:36px;padding:0;border:0;border-radius:8px;background:transparent;color:#334155;cursor:pointer;}',
+    '.tt-ol-sum-mob-toggle svg{width:18px;height:18px;transition:transform 0.18s ease;}',
+    '.tt-ol-sum-mob-toggle.is-expanded svg{transform:rotate(180deg);}',
+    '.tt-ol-sum-mob-detail{padding:2px 2px 10px;margin-bottom:8px;border-bottom:1px solid #E2E8F0;}',
+    '.tt-ol-sum-mob-detail-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap;}',
+    '.tt-ol-sum-mob-detail-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;}',
+    '.tt-ol-sum-mob-detail-item{display:flex;flex-direction:column;gap:2px;padding:6px 8px;border-radius:10px;background:#F8FAFC;}',
+    '.tt-ol-sum-mob-detail-item.is-highlight{background:#E6F4EC;}'
+  ].join('\n');
+  const target = doc.head || doc.documentElement || doc.body;
+  if (target) target.appendChild(style);
+}
+
+export function formatSummaryVndComma(val, pendingLabel = 'Chờ giá/NET') {
+  if (val === null || val === undefined || val === '') return pendingLabel;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return pendingLabel;
+  return Math.round(n).toLocaleString('en-US');
+}
+
+export function buildOrderListPaginationSequence(currentPage = 1, totalPages = 1) {
+  const total = Math.max(1, Math.floor(Number(totalPages) || 1));
+  const cur = Math.min(total, Math.max(1, Math.floor(Number(currentPage) || 1)));
+  if (total <= 5) {
+    const out = [];
+    for (let i = 1; i <= total; i += 1) out.push(i);
+    return out;
+  }
+  const pages = new Set([1, total, cur]);
+  if (cur - 1 > 1) pages.add(cur - 1);
+  if (cur + 1 < total) pages.add(cur + 1);
+  const sorted = Array.from(pages).sort((a, b) => a - b);
+  const seq = [];
+  for (let i = 0; i < sorted.length; i += 1) {
+    if (i > 0 && sorted[i] - sorted[i - 1] > 1) seq.push('...');
+    seq.push(sorted[i]);
+  }
+  return seq;
+}
+
+export function computeLocalOrderListFilterSummary(orders = [], roleFlags = {}) {
+  const list = Array.isArray(orders) ? orders : [];
+  const canSeePaid = roleFlags?.canSeeActualPaid === true;
+  const isTax = roleFlags?.isTaxAccountant === true;
+
+  let activeOrderCount = 0;
+  let cancelledExcludedCount = 0;
+  let pendingPriceCount = 0;
+  let pendingNetCount = 0;
+  let pendingPriceOrNetCount = 0;
+  let completeReceivableCount = 0;
+  let completePayableCount = 0;
+  let completeProfitCount = 0;
+  let realizedProfitOrderCount = 0;
+
+  let totalReceivable = 0;
+  let actualReceived = 0;
+  let remainingReceivable = 0;
+  let totalPayable = 0;
+  let actualPaid = 0;
+  let remainingPayable = 0;
+  let projectedProfit = 0;
+  let actualProfit = 0;
+
+  for (const o of list) {
+    if (!o || typeof o !== 'object') continue;
+    const st = String(o.status || '').trim().toLowerCase();
+    if (st === 'cancelled' || st === 'canceled' || st === 'deleted' || o.isCancelled === true || o.isDeleted === true) {
+      cancelledExcludedCount += 1;
+      continue;
+    }
+    activeOrderCount += 1;
+
+    const isPendingPrice = Boolean(
+      String(o.pricingStatus || '').trim().toUpperCase() === 'PENDING_PRICE'
+      || o.isPendingPrice === true
+      || o.totalReceivable === null
+    );
+    const isPendingNet = Boolean(
+      Number(o.netMissingCount || 0) > 0
+      || o.hasCompleteNet === false
+      || o.hasMissingNet === true
+      || o.totalPayable === null
+      || o.totalNet === null
+    );
+
+    if (isPendingPrice) pendingPriceCount += 1;
+    if (isPendingNet) pendingNetCount += 1;
+    if (isPendingPrice || isPendingNet) pendingPriceOrNetCount += 1;
+
+    const ar = Math.max(0, Math.round(Number(o.actualReceived) || 0));
+    actualReceived += ar;
+
+    let tr = 0;
+    if (!isPendingPrice) {
+      completeReceivableCount += 1;
+      tr = Math.max(0, Math.round(Number(o.totalReceivable) || 0));
+      const remRec = (o.remainingReceivable !== undefined && o.remainingReceivable !== null && o.remainingReceivable !== '')
+        ? Math.max(0, Math.round(Number(o.remainingReceivable) || 0))
+        : Math.max(0, tr - ar);
+      totalReceivable += tr;
+      remainingReceivable += remRec;
+    }
+
+    const ap = Math.max(0, Math.round(Number(o.actualPaid) || 0));
+    actualPaid += ap;
+
+    let tp = 0;
+    if (!isPendingNet) {
+      completePayableCount += 1;
+      tp = Math.max(0, Math.round(Number(o.totalPayable ?? o.totalNet) || 0));
+      const remPay = resolveOrderRemainingPayable(o);
+      totalPayable += tp;
+      remainingPayable += remPay;
+    }
+
+    if (!isPendingPrice && !isPendingNet) {
+      completeProfitCount += 1;
+      const exp = resolveOrderProfit(o);
+      if (exp.value !== null) projectedProfit += exp.value;
+      const real = resolveOrderRealizedProfit(o);
+      if (real.isAvailable && real.value !== null) {
+        realizedProfitOrderCount += 1;
+        actualProfit += real.value;
+      }
+    }
+  }
+
+  const hasPendingPrice = pendingPriceCount > 0;
+  const hasPendingNet = pendingNetCount > 0;
+
+  const summary = {
+    totalMatchedCount: list.length,
+    activeOrderCount,
+    cancelledExcludedCount,
+    pendingPriceCount,
+    pendingNetCount,
+    pendingPriceOrNetCount,
+    hasPendingPrice,
+    hasPendingNet,
+    completeReceivableCount,
+    completePayableCount,
+    completeProfitCount,
+    realizedProfitOrderCount,
+    totalReceivable: (activeOrderCount > 0 && completeReceivableCount === 0 && hasPendingPrice) ? null : totalReceivable,
+    actualReceived,
+    remainingReceivable: (activeOrderCount > 0 && completeReceivableCount === 0 && hasPendingPrice) ? null : remainingReceivable
+  };
+
+  if (!isTax) {
+    summary.totalPayable = (activeOrderCount > 0 && completePayableCount === 0 && hasPendingNet) ? null : totalPayable;
+    if (canSeePaid) {
+      summary.actualPaid = actualPaid;
+      summary.remainingPayable = (activeOrderCount > 0 && completePayableCount === 0 && hasPendingNet) ? null : remainingPayable;
+    }
+    summary.projectedProfit = (activeOrderCount > 0 && completeProfitCount === 0 && (hasPendingPrice || hasPendingNet)) ? null : projectedProfit;
+    summary.actualProfit = (activeOrderCount > 0 && completeProfitCount === 0 && (hasPendingPrice || hasPendingNet)) ? null : actualProfit;
+  }
+
+  return summary;
 }
 
 export function buildSalesExport14WorkbookSpec(rawRows = [], { tabName = 'EXPORT' } = {}) {
@@ -1180,6 +1386,7 @@ function createDefaultState() {
     needFixOnly: false,
     exportMonth: getCurrentVnYm(),
     pageSize: '10',
+    page: 1,
     filterOpen: false,
     scrollTop: 0
   };
@@ -2608,6 +2815,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   ensureCompactOrderListStyles(doc);
   ensureV6104HeaderStyles(doc);
   ensureOrderCommentsModalStyles(doc);
+  ensureOrderListSummaryBarStyles(doc);
   const actor = ctx?.bootstrap?.actor || ctx?.actor || {};
   const client = ctx?.client || null;
   const roleFlags = resolveRoleContext(actor);
@@ -2728,6 +2936,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   });
 
   let allOrders = [];
+  let serverListMeta = { total: null, page: null, pageSize: null, totalPages: null, filterSummary: null };
+  let mobileSummaryExpanded = false;
   let uncAlerts = [];
   let uncDismissed = false;
   let isLoading = true;
@@ -2847,10 +3057,14 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
   let lastDesktopBp = '';
   let resizeTimer = null;
+  const resolveViewportBp = () => {
+    const w = Number(win?.innerWidth || 1366);
+    if (w < 768) return 'mobile';
+    return (w >= 1024 && w <= 1365) ? '1280' : '1366';
+  };
   const handleWindowResize = () => {
     if (destroyed) return;
-    const w = Number(win?.innerWidth || 1366);
-    const nextBp = (w >= 1024 && w <= 1365) ? '1280' : '1366';
+    const nextBp = resolveViewportBp();
     if (nextBp === lastDesktopBp) return;
     lastDesktopBp = nextBp;
     if (resizeTimer) clearTimeout(resizeTimer);
@@ -2861,7 +3075,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     }, 60);
   };
   if (win && typeof win.addEventListener === 'function') {
-    lastDesktopBp = (Number(win.innerWidth || 1366) >= 1024 && Number(win.innerWidth || 1366) <= 1365) ? '1280' : '1366';
+    lastDesktopBp = resolveViewportBp();
     win.addEventListener('resize', handleWindowResize, { passive: true });
   }
 
@@ -3178,21 +3392,36 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     sendErrEl.setAttribute('data-comments-send-error', 'true');
     sendErrEl.hidden = true;
 
+    const isReadOnlyModal = roleFlags.isPersonaReadOnly === true;
     const composerRow = el(doc, 'div', 'tt-ol-cmt-composer');
     const inputEl = doc.createElement('textarea');
     inputEl.className = 'tt-ol-cmt-input';
     inputEl.rows = 1;
-    inputEl.placeholder = 'Nhập bình luận...';
+    inputEl.placeholder = isReadOnlyModal ? 'Chế độ xem thử (chỉ xem)...' : 'Nhập bình luận...';
     inputEl.setAttribute('aria-label', 'Nhập bình luận');
     inputEl.setAttribute('data-field', 'order-comment-input');
+    if (isReadOnlyModal) {
+      inputEl.disabled = true;
+      inputEl.setAttribute('data-readonly-comment-input', 'true');
+    }
 
     const sendBtn = el(doc, 'button', 'tt-ol-cmt-send-btn', 'Gửi');
     sendBtn.type = 'button';
     sendBtn.setAttribute('data-action', 'send-order-comment');
+    if (isReadOnlyModal) {
+      sendBtn.disabled = true;
+      sendBtn.setAttribute('data-readonly-comment-send', 'true');
+    }
     composerRow.append(inputEl, sendBtn);
 
-    const footNote = el(doc, 'div', 'tt-ol-cmt-foot-note', 'Trao đổi nội bộ');
+    const footNote = el(
+      doc,
+      'div',
+      'tt-ol-cmt-foot-note',
+      isReadOnlyModal ? 'Chế độ chỉ xem — không thể gửi bình luận mới.' : 'Trao đổi nội bộ'
+    );
     footNote.setAttribute('data-comments-foot-note', 'true');
+    if (isReadOnlyModal) footNote.setAttribute('data-readonly-comment-note', 'true');
     foot.append(sendErrEl, composerRow, footNote);
     dialog.appendChild(foot);
 
@@ -3201,14 +3430,39 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       if (ev.target === backdrop) closeInlineModal();
     });
 
+    const handleVisualViewportChange = () => {
+      if (modalClosed || destroyed) return;
+      const vv = win?.visualViewport;
+      if (!vv || !isMobileViewport()) {
+        dialog.style.bottom = '';
+        dialog.style.maxHeight = '';
+        return;
+      }
+      const layoutH = Number(win.innerHeight || 0);
+      const vvH = Number(vv.height || 0);
+      const vvTop = Number(vv.offsetTop || 0);
+      const keyboardOffset = Math.max(0, Math.round(layoutH - (vvH + vvTop)));
+      dialog.style.bottom = keyboardOffset > 0 ? `${keyboardOffset}px` : '';
+      if (vvH > 0) {
+        const capped = Math.max(240, Math.round(vvH * 0.86));
+        dialog.style.maxHeight = `${capped}px`;
+      }
+    };
+
     const handleModalResize = () => {
       if (modalClosed || destroyed) return;
       const mob = isMobileViewport();
       backdrop.classList.toggle('is-mobile-sheet', mob);
       backdrop.setAttribute('data-modal-layout', mob ? 'mobile-sheet' : 'desktop-modal');
+      handleVisualViewportChange();
     };
     if (win && typeof win.addEventListener === 'function') {
       win.addEventListener('resize', handleModalResize, { passive: true });
+    }
+    if (win?.visualViewport && typeof win.visualViewport.addEventListener === 'function') {
+      win.visualViewport.addEventListener('resize', handleVisualViewportChange, { passive: true });
+      win.visualViewport.addEventListener('scroll', handleVisualViewportChange, { passive: true });
+      handleVisualViewportChange();
     }
 
     const syncOrderCountLocal = (nextCount) => {
@@ -3346,7 +3600,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     };
 
     const submitComment = async () => {
-      if (sending || modalClosed || destroyed) return;
+      if (isReadOnlyModal || sending || modalClosed || destroyed) return;
       const content = String(inputEl.value || '').trim();
       if (!content) {
         if (typeof inputEl.focus === 'function') inputEl.focus();
@@ -3415,7 +3669,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       } finally {
         sending = false;
         if (!modalClosed && !destroyed) {
-          sendBtn.disabled = false;
+          sendBtn.disabled = isReadOnlyModal;
         }
       }
     };
@@ -3432,6 +3686,10 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       modalClosed = true;
       if (win && typeof win.removeEventListener === 'function') {
         win.removeEventListener('resize', handleModalResize);
+      }
+      if (win?.visualViewport && typeof win.visualViewport.removeEventListener === 'function') {
+        win.visualViewport.removeEventListener('resize', handleVisualViewportChange);
+        win.visualViewport.removeEventListener('scroll', handleVisualViewportChange);
       }
       if (!destroyed) {
         writeScrollPos(scroller, savedScrollTop);
@@ -3974,6 +4232,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       closeExportMenu();
       if (state.orderType === tab.key) return;
       state.orderType = tab.key;
+      state.page = 1;
       state.scrollTop = 0;
       pageSizeState.resetVisibleLimit();
       syncSharedState(ctx, state);
@@ -4035,6 +4294,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     if (typeof exportBar !== 'undefined') exportBar.hidden = isCtvReqTab;
     if (typeof footMobile !== 'undefined') footMobile.hidden = isCtvReqTab;
     if (typeof footDesktop !== 'undefined') footDesktop.hidden = isCtvReqTab;
+    if (typeof summaryBarSlot !== 'undefined') summaryBarSlot.hidden = isCtvReqTab;
   }
 
   // Row 3: Compact Search + Filter button toolbar
@@ -4068,6 +4328,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   clearSearchBtn.addEventListener('click', () => {
     searchInput.value = '';
     state.q = '';
+    state.page = 1;
     clearSearchBtn.hidden = true;
     pageSizeState.resetVisibleLimit();
     syncSharedState(ctx, state);
@@ -4083,6 +4344,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
   searchInput.addEventListener('input', () => {
     state.q = searchInput.value;
+    state.page = 1;
     clearSearchBtn.hidden = !state.q;
     pageSizeState.resetVisibleLimit();
     syncSharedState(ctx, state);
@@ -4120,6 +4382,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     }
     quickSourceSel.addEventListener('change', () => {
       state.customerSource = getStrictOrderCustomerSourceKey(quickSourceSel.value);
+      state.page = 1;
       state.scrollTop = 0;
       pageSizeState.resetVisibleLimit();
       syncSharedState(ctx, state);
@@ -4695,7 +4958,21 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       collectionMethod: state.collectionMethod || '',
       ...(Array.isArray(state.accountGroups) && state.accountGroups.length > 0 ? { accountGroup: state.accountGroups } : {}),
       branch: roleFlags.canFilterBranch ? state.branch : '',
-      limit: 500
+      ...(() => {
+        const isMob = Number(win?.innerWidth || 1366) < 768;
+        const ps = pageSizeState.getPageSize();
+        if (isMob || ps === 'all') {
+          return { limit: 500, offset: 0, page: 1 };
+        }
+        const pageSizeNum = Math.max(1, Number(ps) || 10);
+        const curPage = Math.max(1, Math.floor(Number(state.page) || 1));
+        return {
+          limit: pageSizeNum,
+          pageSize: pageSizeNum,
+          page: curPage,
+          offset: (curPage - 1) * pageSizeNum
+        };
+      })()
     };
   }
 
@@ -4732,6 +5009,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     state.salesEmail = '';
     state.needFixOnly = false;
     if (closePanel) state.filterOpen = false;
+    state.page = 1;
     state.scrollTop = 0;
     pageSizeState.resetVisibleLimit();
     syncSharedState(ctx, state);
@@ -5065,6 +5343,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       rmBtn.setAttribute('aria-label', `Bỏ điều kiện ${item.label}`);
       rmBtn.addEventListener('click', () => {
         item.clear();
+        state.page = 1;
         state.scrollTop = 0;
         pageSizeState.resetVisibleLimit();
         syncSharedState(ctx, state);
@@ -5562,6 +5841,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       state.collectionMethod = collSel.value || '';
       state.paymentChannel = '';
       state.filterOpen = false;
+      state.page = 1;
       state.scrollTop = 0;
       pageSizeState.resetVisibleLimit();
       syncSharedState(ctx, state);
@@ -5584,6 +5864,10 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   // Content container (Mobile 3-role Cards + Desktop 3-role 1-row Table + Load More)
   const resultsSlot = el(doc, 'div', 'tt-ol-results-slot');
   surface.appendChild(resultsSlot);
+
+  // v6.11.65 (Item #9 — D01/D02): Floating bottom Filter Summary & Desktop Pagination Bar
+  const summaryBarSlot = el(doc, 'div', 'tt-ol-summary-bar-slot');
+  surface.appendChild(summaryBarSlot);
 
   // Footer instructions matching IMG_13 & IMG_15
   const footMobile = el(doc, 'p', 'tt-ol-foot-note tt-ol-foot-note-mobile', 'Bấm mã đơn để mở Chi tiết đơn. Số phòng chỉ xem trong Chi tiết đơn.');
@@ -7307,6 +7591,24 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       return btn;
     }
 
+    // v6.11.65 (Item #4): Mobile Sales / Manager ALWAYS see & click Bình luận even when commentCount === 0
+    if (
+      roleFlags.isSalesOnly
+      || roleFlags.roleKind === 'sales'
+      || roleFlags.roleKind === 'manager'
+      || roleFlags.isManager
+    ) {
+      const btn = el(doc, 'button', 'tt-ol-pill-comment is-muted');
+      btn.type = 'button';
+      btn.setAttribute('data-action', 'open-order-comments');
+      btn.appendChild(el(doc, 'span', '', 'Bình luận'));
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openOrderCommentsModal(order, btn);
+      });
+      return btn;
+    }
+
     return null;
   }
 
@@ -8856,18 +9158,302 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     }
   }
 
+  function createChevronUpSvg() {
+    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2.2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    const poly = doc.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+    poly.setAttribute('points', '18 15 12 9 6 15');
+    svg.appendChild(poly);
+    return svg;
+  }
+
+  function buildAuthorizedSummaryMetrics(summary) {
+    const pendingPriceLbl = summary.hasPendingPrice ? 'Chờ giá bán' : 'Chờ giá/NET';
+    const pendingNetLbl = summary.hasPendingNet ? 'Chờ NET' : 'Chờ giá/NET';
+    const metrics = [
+      { key: 'totalReceivable', label: 'Tổng thu', value: summary.totalReceivable, pendingLabel: pendingPriceLbl },
+      { key: 'actualReceived', label: 'Thực thu', value: summary.actualReceived, pendingLabel: 'Chờ giá/NET' },
+      { key: 'remainingReceivable', label: 'Còn thu', value: summary.remainingReceivable, pendingLabel: pendingPriceLbl }
+    ];
+    if (roleFlags.isTaxAccountant) {
+      return metrics;
+    }
+    metrics.push({
+      key: 'totalPayable',
+      label: 'Tổng chi',
+      value: summary.totalPayable,
+      pendingLabel: pendingNetLbl
+    });
+    if (roleFlags.canSeeActualPaid) {
+      metrics.push(
+        { key: 'actualPaid', label: 'Thực chi', value: summary.actualPaid, pendingLabel: 'Chờ NET' },
+        { key: 'remainingPayable', label: 'Còn chi', value: summary.remainingPayable, pendingLabel: pendingNetLbl }
+      );
+    }
+    if (roleFlags.showProfitCol) {
+      metrics.push(
+        { key: 'projectedProfit', label: 'LN dự kiến', value: summary.projectedProfit, pendingLabel: 'Chờ giá/NET' },
+        { key: 'actualProfit', label: 'LN thực tế', value: summary.actualProfit, pendingLabel: 'Chờ giá/NET', highlight: true }
+      );
+    }
+    return metrics;
+  }
+
+  function renderOrderListSummaryBar({ summary, currentPage, totalPages }) {
+    summaryBarSlot.innerHTML = '';
+    if (!summary || state.orderType === 'PENDING_ATTACH' || state.orderType === 'CTV_REQUESTS') return;
+
+    const isMob = Number(win?.innerWidth || 1366) < 768;
+    const metrics = buildAuthorizedSummaryMetrics(summary);
+    const activeCount = Math.max(0, Number(summary.activeOrderCount) || 0);
+    const pendingCount = Math.max(0, Number(summary.pendingPriceOrNetCount) || 0);
+    const cancelledExcluded = Math.max(0, Number(summary.cancelledExcludedCount) || 0);
+
+    if (isMob) {
+      // D02 Mobile: Floating sleek bar above .ops-bottom-nav (z-index 9995), 3 collapsed metrics + ^ detail toggle
+      // STRICT: ZERO "Trang" text and ZERO pagination buttons on Mobile!
+      const bar = el(doc, 'section', 'tt-ol-summary-bar is-mobile');
+      bar.setAttribute('data-order-list-summary-bar', 'true');
+      bar.setAttribute('data-summary-layout', 'mobile');
+      bar.setAttribute('data-active-order-count', String(activeCount));
+      bar.setAttribute('data-cancelled-excluded-count', String(cancelledExcluded));
+      bar.setAttribute('data-pending-price-net-count', String(pendingCount));
+
+      if (mobileSummaryExpanded) {
+        const detail = el(doc, 'div', 'tt-ol-sum-mob-detail');
+        detail.setAttribute('data-mobile-summary-detail', 'true');
+        const detailHead = el(doc, 'div', 'tt-ol-sum-mob-detail-head');
+        detailHead.appendChild(el(doc, 'span', 'tt-ol-sum-title', 'TỔNG THEO BỘ LỌC'));
+        const metaTxt = pendingCount > 0
+          ? `${activeCount} đơn \u00b7 ${pendingCount} chờ giá/NET`
+          : `${activeCount} đơn`;
+        const metaSpan = el(doc, 'span', 'tt-ol-sum-meta', metaTxt);
+        if (pendingCount > 0) metaSpan.setAttribute('data-summary-pending-badge', 'true');
+        detailHead.appendChild(metaSpan);
+        detail.appendChild(detailHead);
+
+        const grid = el(doc, 'div', 'tt-ol-sum-mob-detail-grid');
+        for (const m of metrics) {
+          const item = el(doc, 'div', `tt-ol-sum-mob-detail-item${m.highlight ? ' is-highlight' : ''}`);
+          item.setAttribute('data-summary-metric', m.key);
+          item.appendChild(el(doc, 'span', 'tt-ol-sum-mob-k', m.label));
+          const isPend = m.value === null || m.value === undefined;
+          const valEl = el(
+            doc,
+            'span',
+            `tt-ol-sum-mob-v${isPend ? ' is-pending' : ''}`,
+            formatSummaryVndComma(m.value, m.pendingLabel)
+          );
+          valEl.setAttribute('data-summary-metric-val', m.key);
+          item.appendChild(valEl);
+          grid.appendChild(item);
+        }
+        detail.appendChild(grid);
+        bar.appendChild(detail);
+      }
+
+      const byKey = new Map(metrics.map((m) => [m.key, m]));
+      const collapsedKeys = roleFlags.isTaxAccountant
+        ? ['totalReceivable', 'actualReceived', 'remainingReceivable']
+        : (roleFlags.isPaymentAccountant
+          ? ['totalReceivable', 'totalPayable', 'remainingPayable']
+          : ['totalReceivable', 'totalPayable', 'actualProfit']);
+
+      const row = el(doc, 'div', 'tt-ol-sum-mob-row');
+      row.setAttribute('data-mobile-summary-collapsed-row', 'true');
+      for (const k of collapsedKeys) {
+        const m = byKey.get(k);
+        if (!m) continue;
+        const isHi = k === 'actualProfit' || (roleFlags.isTaxAccountant && k === 'remainingReceivable') || (roleFlags.isPaymentAccountant && k === 'remainingPayable');
+        const cell = el(doc, 'div', `tt-ol-sum-mob-cell${isHi ? ' is-highlight' : ''}`);
+        cell.setAttribute('data-mobile-collapsed-metric', m.key);
+        cell.appendChild(el(doc, 'span', 'tt-ol-sum-mob-k', m.label));
+        const isPend = m.value === null || m.value === undefined;
+        const vEl = el(
+          doc,
+          'span',
+          `tt-ol-sum-mob-v${isPend ? ' is-pending' : ''}`,
+          formatSummaryVndComma(m.value, m.pendingLabel)
+        );
+        vEl.setAttribute('data-mobile-collapsed-val', m.key);
+        cell.appendChild(vEl);
+        row.appendChild(cell);
+      }
+
+      const toggleBtn = el(doc, 'button', `tt-ol-sum-mob-toggle${mobileSummaryExpanded ? ' is-expanded' : ''}`);
+      toggleBtn.type = 'button';
+      toggleBtn.setAttribute('data-action', 'toggle-mobile-summary-detail');
+      toggleBtn.setAttribute('aria-expanded', mobileSummaryExpanded ? 'true' : 'false');
+      toggleBtn.setAttribute('aria-label', mobileSummaryExpanded ? 'Thu gọn tổng theo bộ lọc' : 'Mở chi tiết tổng theo bộ lọc');
+      toggleBtn.appendChild(createChevronUpSvg());
+      toggleBtn.addEventListener('click', () => {
+        mobileSummaryExpanded = !mobileSummaryExpanded;
+        renderOrderListSummaryBar({ summary, currentPage, totalPages });
+      });
+      row.appendChild(toggleBtn);
+
+      bar.appendChild(row);
+      summaryBarSlot.appendChild(bar);
+      return;
+    }
+
+    // D01 Desktop: Floating Tourkit bottom bar with filter totals + real server pagination
+    const bar = el(doc, 'section', 'tt-ol-summary-bar is-desktop');
+    bar.setAttribute('data-order-list-summary-bar', 'true');
+    bar.setAttribute('data-summary-layout', 'desktop');
+    bar.setAttribute('data-active-order-count', String(activeCount));
+    bar.setAttribute('data-cancelled-excluded-count', String(cancelledExcluded));
+    bar.setAttribute('data-pending-price-net-count', String(pendingCount));
+
+    const topRow = el(doc, 'div', 'tt-ol-sum-top');
+    const topLeft = el(doc, 'div', 'tt-ol-sum-top-left');
+    topLeft.appendChild(el(doc, 'span', 'tt-ol-sum-title', 'TỔNG THEO BỘ LỌC'));
+    topLeft.appendChild(el(doc, 'span', 'tt-ol-sum-meta', `${activeCount} đơn`));
+    if (pendingCount > 0) {
+      topLeft.appendChild(el(doc, 'span', 'tt-ol-sum-meta', '\u00b7'));
+      const pendBadge = el(doc, 'span', 'tt-ol-sum-pending-badge', `${pendingCount} chờ giá/NET`);
+      pendBadge.setAttribute('data-summary-pending-badge', 'true');
+      topLeft.appendChild(pendBadge);
+    }
+
+    const topRight = el(doc, 'div', 'tt-ol-sum-top-right');
+    const pagerWrap = el(doc, 'div', 'tt-ol-sum-pager');
+    pagerWrap.setAttribute('data-summary-pagination', 'true');
+    const pageText = el(doc, 'span', 'tt-ol-sum-page-text', `Trang ${currentPage} / ${totalPages}`);
+    pageText.setAttribute('data-summary-page-indicator', 'true');
+    pagerWrap.appendChild(pageText);
+
+    const goToPage = (targetPage) => {
+      const clamped = Math.min(totalPages, Math.max(1, Math.floor(Number(targetPage) || 1)));
+      if (clamped === currentPage) return;
+      state.page = clamped;
+      state.scrollTop = 0;
+      syncSharedState(ctx, state);
+      loadData({ keepScroll: false });
+    };
+
+    const prevBtn = el(doc, 'button', 'tt-ol-sum-page-btn', '\u2039');
+    prevBtn.type = 'button';
+    prevBtn.disabled = currentPage <= 1;
+    prevBtn.setAttribute('data-page-action', 'prev');
+    prevBtn.setAttribute('aria-label', 'Trang trước');
+    prevBtn.addEventListener('click', () => goToPage(currentPage - 1));
+    pagerWrap.appendChild(prevBtn);
+
+    const seq = buildOrderListPaginationSequence(currentPage, totalPages);
+    for (const item of seq) {
+      if (item === '...') {
+        pagerWrap.appendChild(el(doc, 'span', 'tt-ol-sum-page-ellipsis', '...'));
+        continue;
+      }
+      const pBtn = el(doc, 'button', `tt-ol-sum-page-btn${item === currentPage ? ' is-active' : ''}`, String(item));
+      pBtn.type = 'button';
+      pBtn.setAttribute('data-page-num', String(item));
+      if (item === currentPage) pBtn.setAttribute('aria-current', 'page');
+      pBtn.addEventListener('click', () => goToPage(item));
+      pagerWrap.appendChild(pBtn);
+    }
+
+    const nextBtn = el(doc, 'button', 'tt-ol-sum-page-btn', '\u203a');
+    nextBtn.type = 'button';
+    nextBtn.disabled = currentPage >= totalPages;
+    nextBtn.setAttribute('data-page-action', 'next');
+    nextBtn.setAttribute('aria-label', 'Trang sau');
+    nextBtn.addEventListener('click', () => goToPage(currentPage + 1));
+    pagerWrap.appendChild(nextBtn);
+
+    topRight.append(pagerWrap, el(doc, 'span', 'tt-ol-sum-unit', 'VND'));
+    topRow.append(topLeft, topRight);
+    bar.appendChild(topRow);
+
+    const metricsRow = el(doc, 'div', 'tt-ol-sum-metrics');
+    for (const m of metrics) {
+      const cell = el(doc, 'div', `tt-ol-sum-metric${m.highlight ? ' is-highlight' : ''}`);
+      cell.setAttribute('data-summary-metric', m.key);
+      cell.appendChild(el(doc, 'span', 'tt-ol-sum-metric-k', m.label));
+      const isPend = m.value === null || m.value === undefined;
+      const valEl = el(
+        doc,
+        'span',
+        `tt-ol-sum-metric-v${isPend ? ' is-pending' : ''}`,
+        formatSummaryVndComma(m.value, m.pendingLabel)
+      );
+      valEl.setAttribute('data-summary-metric-val', m.key);
+      cell.appendChild(valEl);
+      metricsRow.appendChild(cell);
+    }
+    bar.appendChild(metricsRow);
+    summaryBarSlot.appendChild(bar);
+  }
+
   function renderResults() {
+    if (destroyed) return;
     if (state.orderType === 'PENDING_ATTACH') {
+      summaryBarSlot.innerHTML = '';
       renderPendingAttachView();
       return;
     }
     if (state.orderType === 'CTV_REQUESTS') {
+      summaryBarSlot.innerHTML = '';
       renderCtvRequestsView();
       return;
     }
-    // Issue #8 Invariant: Filter FIRST, then slice by pageSize (10 default | 50 | 100 | Toàn bộ progressive)
+    const isMobViewport = Number(win?.innerWidth || 1366) < 768;
     const filtered = filterOrdersLocally(allOrders, state, roleFlags);
-    const page = pageSizeState.slice(filtered);
+    const curPageSizeVal = pageSizeState.getPageSize();
+    const hasServerPagination = Boolean(
+      !isMobViewport
+      && curPageSizeVal !== 'all'
+      && serverListMeta.total !== null
+      && serverListMeta.total > allOrders.length
+    );
+    const pageSizeNum = curPageSizeVal === 'all' ? Math.max(1, filtered.length || 1) : Math.max(1, Number(curPageSizeVal) || 10);
+    const displayTotalCount = hasServerPagination ? serverListMeta.total : filtered.length;
+    const totalPages = (isMobViewport || curPageSizeVal === 'all')
+      ? 1
+      : (hasServerPagination
+        ? Math.max(1, Number(serverListMeta.totalPages) || Math.ceil(displayTotalCount / pageSizeNum))
+        : Math.max(1, Math.ceil(displayTotalCount / pageSizeNum)));
+    const currentPage = Math.min(totalPages, Math.max(1, Math.floor(Number(state.page) || serverListMeta.page || 1)));
+    state.page = currentPage;
+
+    let pageItems;
+    let isProgressiveAll = false;
+    let hasMoreProgressive = false;
+    let remainingProgressive = 0;
+
+    if (isMobViewport) {
+      // D02 Mobile: scroll through ALL matched orders (ZERO pagination truncation on Mobile)
+      pageItems = filtered;
+    } else if (hasServerPagination) {
+      // Server already sliced offset..offset+limit
+      pageItems = filtered;
+    } else if (curPageSizeVal === 'all') {
+      const prog = pageSizeState.slice(filtered);
+      pageItems = prog.items;
+      isProgressiveAll = prog.isProgressiveAll;
+      hasMoreProgressive = prog.hasMore;
+      remainingProgressive = prog.remainingCount;
+    } else {
+      const startIdx = (currentPage - 1) * pageSizeNum;
+      pageItems = filtered.slice(startIdx, startIdx + pageSizeNum);
+    }
+
+    const page = {
+      items: pageItems,
+      shownCount: pageItems.length,
+      totalCount: displayTotalCount,
+      isProgressiveAll,
+      hasMore: hasMoreProgressive,
+      remainingCount: remainingProgressive
+    };
+
     if (headCountPillEl) {
       headCountPillEl.textContent = `${page.totalCount} đơn`;
       headCountPillEl.setAttribute('data-ktth-order-count', String(page.totalCount));
@@ -8888,8 +9474,14 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       onPageSizeChange: (nextSize) => {
         pageSizeState.setPageSize(nextSize);
         state.pageSize = pageSizeState.getPageSize();
+        state.page = 1;
+        state.scrollTop = 0;
         syncSharedState(ctx, state);
-        renderResults();
+        if (hasServerPagination) {
+          loadData({ keepScroll: false });
+        } else {
+          renderResults();
+        }
       }
     });
 
@@ -8919,6 +9511,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
       quickBranchSel.addEventListener('change', () => {
         state.branch = quickBranchSel.value;
+        state.page = 1;
         state.scrollTop = 0;
         pageSizeState.resetVisibleLimit();
         syncSharedState(ctx, state);
@@ -8942,6 +9535,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     resultsSlot.innerHTML = '';
 
     if (isLoading && allOrders.length === 0) {
+      summaryBarSlot.innerHTML = '';
       const box = el(doc, 'div', 'tt-ol-state-box');
       box.appendChild(el(doc, 'p', 'tt-ol-state-title', 'Đang tải danh sách đơn...'));
       box.appendChild(el(doc, 'div', '', 'Vui lòng chờ trong giây lát.'));
@@ -8950,6 +9544,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     }
 
     if (errorMsg) {
+      summaryBarSlot.innerHTML = '';
       const box = el(doc, 'div', 'tt-ol-state-box is-error');
       box.appendChild(el(doc, 'p', 'tt-ol-state-title', 'Không thể tải danh sách đơn'));
       box.appendChild(el(doc, 'div', '', errorMsg));
@@ -8963,6 +9558,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     }
 
     if (page.totalCount === 0) {
+      summaryBarSlot.innerHTML = '';
       const box = el(doc, 'div', 'tt-ol-state-box');
       box.appendChild(el(doc, 'p', 'tt-ol-state-title', 'Chưa có đơn hàng phù hợp'));
       box.appendChild(el(doc, 'div', '', 'Thử thay đổi bộ lọc hoặc tạo đơn mới ngay.'));
@@ -8999,6 +9595,20 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     // #7.1 Admin-only soft-delete cleanup zone (clean drafts without CODE and without payments only)
     const adminZone = buildAdminSoftDeleteZone(filtered);
     if (adminZone) resultsSlot.appendChild(adminZone);
+
+    // v6.11.65 (Item #9 — D01/D02): Render floating bottom Filter Summary Bar
+    const canUseServerSummary = Boolean(
+      serverListMeta.filterSummary
+      && (hasServerPagination || filtered.length === allOrders.length)
+    );
+    const activeSummary = canUseServerSummary
+      ? serverListMeta.filterSummary
+      : computeLocalOrderListFilterSummary(filtered, roleFlags);
+    renderOrderListSummaryBar({
+      summary: activeSummary,
+      currentPage,
+      totalPages
+    });
   }
 
   async function loadData({ keepScroll = true, silent = false } = {}) {
@@ -9041,6 +9651,23 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       const rawList = ordersRes?.orders || ordersRes?.items || ordersRes?.rows || [];
       allOrders = Array.isArray(rawList) ? rawList.map(normalizeOrderRow) : [];
       allOrders.sort((a, b) => (b.updatedAtEpoch || 0) - (a.updatedAtEpoch || 0));
+      serverListMeta = {
+        total: (ordersRes?.total !== undefined && ordersRes?.total !== null && Number.isFinite(Number(ordersRes.total)))
+          ? Math.max(0, Number(ordersRes.total))
+          : null,
+        page: (ordersRes?.page !== undefined && ordersRes?.page !== null && Number.isFinite(Number(ordersRes.page)))
+          ? Math.max(1, Number(ordersRes.page))
+          : null,
+        pageSize: (ordersRes?.pageSize !== undefined && ordersRes?.pageSize !== null && Number.isFinite(Number(ordersRes.pageSize)))
+          ? Math.max(1, Number(ordersRes.pageSize))
+          : null,
+        totalPages: (ordersRes?.totalPages !== undefined && ordersRes?.totalPages !== null && Number.isFinite(Number(ordersRes.totalPages)))
+          ? Math.max(1, Number(ordersRes.totalPages))
+          : null,
+        filterSummary: (ordersRes?.filterSummary && typeof ordersRes.filterSummary === 'object')
+          ? ordersRes.filterSummary
+          : null
+      };
 
       if (uncRes) {
         const rawAlerts = uncRes?.alerts || uncRes?.items || [];
