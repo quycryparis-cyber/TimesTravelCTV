@@ -1,7 +1,7 @@
 {
-  "version": "6.11.83",
-  "releasedAt": "2026-12-31T16:18:00Z",
-  "build": "v6.11.83-pro-1",
-  "notes": "v6.11.83: Sửa triệt để Thông báo đẩy trên bản PWA cài về máy (Desktop PWA, Android WebAPK, iPhone Home Screen): performHardUpdate() trong pwa.js không gọi unregister() khi có PushSubscription mà update() tại chỗ để không mất đăng ký Push khi cập nhật app; PushManager.js dùng /firebase-client-config.json tuyệt đối, tự đăng ký /sw.js nếu PWA mới mở chưa kịp đăng ký và kiểm verifyLivePushSubscription() chống báo giả Đã bật.",
-  "updatedAt": "2026-12-31T23:18:00+07:00"
+  "version": "6.11.84",
+  "releasedAt": "2026-12-31T16:22:00Z",
+  "build": "v6.11.84-pro-1",
+  "notes": "v6.11.84 (Thẻ 36 Rev2 — Hoàn thiện chữ Tết & bố cục Mobile Cổng CTV): Chuẩn hóa font serif tiếng Việt ('Times New Roman', Cambria) trên slide Tết Cổng CTV (?tet_preview=1) để chữ 'Đón Tết như mơ' sắc nét 0 lỗi dấu, tối ưu vị trí đèn lồng trên Mobile 390px không che chữ; giữ trọn toàn bộ cải tiến Thẻ 36 Rev2 (NET 32,948,000đ, 8 màn hình Tài chính, thông báo CTV/Sales/NCC) và sửa Web Push PWA v6.11.83.",
+  "updatedAt": "2026-12-31T23:22:00+07:00"
 }
