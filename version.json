@@ -1,7 +1,7 @@
 {
-  "version": "6.11.85",
-  "releasedAt": "2026-12-31T16:28:00Z",
-  "build": "v6.11.85-pro-1",
-  "notes": "v6.11.85 (Thẻ 36 Rev2 — Fix SVG hoa mai vàng Mobile & căn đèn lồng Cổng CTV): Tách riêng ID gradient từng SVG (ttCtvTetLeft/Right/Mobile/Hero) trong CtvTetTheme.js để hoa mai và cành mai vàng hiển thị sắc nét 100% trên cả Mobile lẫn Hero Banner khi ẩn cành trái; đẩy cụm đèn lồng trên Mobile gọn sang phải để không chạm chữ 2027/rỡ; giữ tắt mặc định trên Live chờ Founder duyệt qua ?tet_preview=1.",
-  "updatedAt": "2026-12-31T23:28:00+07:00"
+  "version": "6.11.86",
+  "releasedAt": "2026-12-31T16:31:00Z",
+  "build": "v6.11.86-pro-1",
+  "notes": "v6.11.86: Tự động dọn sạch 100% dữ liệu test KLV 2026 (31 bảng nghiệp vụ) và đưa bộ đếm Live về số 1 vào đúng 00:00:00 ngày 01/01/2027 giờ Việt Nam (UTC+7), khóa chạy duy nhất 1 lần (COMPLETED), bảo toàn tuyệt đối dữ liệu tạo từ 00:00:00 01/01/2027 trở đi cùng 100% NCC, Bảng giá, Khách hàng, Nhân sự, Chính sách & Kết nối.",
+  "updatedAt": "2026-12-31T23:31:00+07:00"
 }

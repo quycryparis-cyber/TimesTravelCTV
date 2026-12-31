@@ -409,12 +409,20 @@ function toSafeMailboxView(docId, credDoc, actor) {
 }
 
 async function handleBootstrap(env, saToken, actor, fetcher, corsHeaders) {
-  const [config, rawCfgDoc, stampDoc, mailList] = await Promise.all([
+  const [config, rawCfgDoc, stampDoc, mailList, cutoverDoc] = await Promise.all([
     loadOpsSystemConfig(env, saToken, fetcher),
     fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null),
     fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'index_stamp', fetcher).catch(() => null),
-    fsListCollection(env, saToken, OPS_COLLECTIONS.MAIL_CREDENTIALS, { pageSize: 100 }, fetcher).catch(() => ({ docs: [] }))
+    fsListCollection(env, saToken, OPS_COLLECTIONS.MAIL_CREDENTIALS, { pageSize: 100 }, fetcher).catch(() => ({ docs: [] })),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, AUTO_RESET_2027_DOC_ID, fetcher).catch(() => null)
   ]);
+
+  if (Date.now() >= AUTO_RESET_2027_CUTOFF_MS && cutoverDoc?.data?.status !== 'COMPLETED') {
+    await executeAutoReset2027CutoverPass(env, saToken, fetcher, {
+      actorEmail: actor?.email || 'system@timestravel.vn',
+      maxCollectionsPerPass: 6
+    }).catch(() => null);
+  }
 
   const killSwitches = extractKillSwitchesFromDocs(config, rawCfgDoc?.data || {});
   const notificationThresholds = extractNotificationThresholdsFromDocs(config, rawCfgDoc?.data || {});
@@ -4063,19 +4071,33 @@ async function handleExecuteTestDataCleanup(env, saToken, actor, body, fetcher, 
   }, 200, corsHeaders);
 }
 
-const PRE_2027_RESET_COLLECTIONS = Object.freeze([
+export const AUTO_RESET_2027_CUTOFF_DATE = '2027-01-01';
+export const AUTO_RESET_2027_CUTOFF_ISO = '2026-12-31T17:00:00.000Z'; // 2027-01-01 00:00:00.000 +07:00 (Asia/Ho_Chi_Minh)
+export const AUTO_RESET_2027_CUTOFF_MS = Date.parse(AUTO_RESET_2027_CUTOFF_ISO);
+export const AUTO_RESET_2027_DOC_ID = 'auto_reset_2027_cutover';
+
+export const PRE_2027_RESET_COLLECTIONS = Object.freeze([
   OPS_COLLECTIONS.ORDERS,
   OPS_COLLECTIONS.ORDER_ITEMS,
   OPS_COLLECTIONS.VOUCHERS_CASH,
+  OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS,
   OPS_COLLECTIONS.BANK_TRANSACTIONS,
   OPS_COLLECTIONS.PAYMENT_ALLOCATIONS,
   OPS_COLLECTIONS.INVOICE_REQUESTS,
   OPS_COLLECTIONS.COMMISSIONS,
+  OPS_COLLECTIONS.COMMISSION_CLOSURES,
+  OPS_COLLECTIONS.COMMISSION_ADJUSTMENTS,
   OPS_COLLECTIONS.ORDER_COMMENTS,
   OPS_COLLECTIONS.NOTIFICATIONS,
   OPS_COLLECTIONS.ORDER_INDEX,
+  OPS_COLLECTIONS.LOOKUP_INDEX,
   OPS_COLLECTIONS.RECONCILE_REVIEW_QUEUE,
   OPS_COLLECTIONS.PILOT_SHEET_MIRRORS,
+  OPS_COLLECTIONS.EMAIL_THREADS,
+  OPS_COLLECTIONS.OUTBOUND_OUTBOX,
+  OPS_COLLECTIONS.DELETE_REQUESTS,
+  OPS_COLLECTIONS.IDEMPOTENCY,
+  OPS_COLLECTIONS.PILOT_CTV_REQUESTS,
   OPS_COLLECTIONS.SALES_POINTS_LEDGER,
   OPS_COLLECTIONS.SALES_POINTS_SUMMARY,
   OPS_COLLECTIONS.SALES_POINTS_PAYOUTS,
@@ -4087,6 +4109,203 @@ const PRE_2027_RESET_COLLECTIONS = Object.freeze([
   OPS_COLLECTIONS.CTV_VOUCHERS,
   OPS_COLLECTIONS.VOUCHER_HOLDS
 ]);
+
+/**
+ * Vietnam-timezone-exact predicate (2027-01-01 00:00:00+07:00 === 2026-12-31T17:00:00.000Z).
+ * Ensures records created at 2027-01-01 00:01+07:00 (whose UTC date is still 2026-12-31) are NEVER wiped.
+ */
+export function isRecordBefore2027VnMidnight(col, rowId, data, cutoffDate = AUTO_RESET_2027_CUTOFF_DATE, cutoffMs = AUTO_RESET_2027_CUTOFF_MS) {
+  const d = data || {};
+  const envStr = String(d.dataEnv || '').trim().toLowerCase();
+  if (envStr === 'pilot' || d.isTest === true) return true;
+
+  // Check full ISO timestamps first (exact epoch comparison against 2027-01-01T00:00:00+07:00)
+  for (const tsField of ['createdAt', 'bookedAt', 'updatedAt']) {
+    const rawTs = String(d[tsField] || '').trim();
+    if (rawTs.length >= 16 && rawTs.includes('T')) {
+      const parsedMs = Date.parse(rawTs);
+      if (Number.isFinite(parsedMs)) {
+        return parsedMs < cutoffMs;
+      }
+    }
+  }
+
+  // Fallback for date-only business fields (YYYY-MM-DD in VN local date)
+  for (const dateField of ['bookedDate', 'voucherDate', 'txDate', 'statementDate']) {
+    const rawDate = String(d[dateField] || '').trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+      return rawDate < cutoffDate;
+    }
+  }
+
+  // Sharded order index docs: wipe pilot or 2026 shards (preserve fresh >= 2027 shards without pre-cutoff timestamps)
+  if (col === OPS_COLLECTIONS.ORDER_INDEX) {
+    const idLower = String(rowId || '').toLowerCase();
+    if (idLower.includes('pilot') || /_m_202[0-6]/.test(idLower)) return true;
+  }
+  return false;
+}
+
+export async function executeAutoReset2027CutoverPass(env, saToken, fetcher, options = {}) {
+  const nowMs = Number.isFinite(options?.nowMs) ? Number(options.nowMs) : Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const actorEmail = String(options?.actorEmail || 'system-2027-cutover@timestravel.vn');
+  const maxCollectionsPerPass = Math.max(1, Math.min(12, Number(options?.maxCollectionsPerPass) || 6));
+
+  if (nowMs < AUTO_RESET_2027_CUTOFF_MS) {
+    return {
+      ok: true,
+      status: 'ARMED_WAITING_2027',
+      cutoffVn: '2027-01-01 00:00:00+07:00',
+      cutoffUtc: AUTO_RESET_2027_CUTOFF_ISO,
+      nowUtc: nowIso,
+      secondsRemaining: Math.max(0, Math.ceil((AUTO_RESET_2027_CUTOFF_MS - nowMs) / 1000)),
+      deletedThisPass: 0,
+      totalDeleted: 0,
+      hasMore: false
+    };
+  }
+
+  const stateDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, AUTO_RESET_2027_DOC_ID, fetcher).catch(() => null);
+  const state = stateDoc?.data || {};
+  if (state.status === 'COMPLETED') {
+    return {
+      ok: true,
+      status: 'COMPLETED',
+      alreadyCompleted: true,
+      completedAt: state.completedAt || null,
+      totalDeleted: Number(state.totalDeleted || 0),
+      countsByCollection: state.countsByCollection || {},
+      deletedThisPass: 0,
+      hasMore: false
+    };
+  }
+
+  let colIndex = Math.max(0, Number(state.nextCollectionIndex || 0));
+  const countsByCollection = { ...(state.countsByCollection || {}) };
+  let totalDeleted = Number(state.totalDeleted || 0);
+  let deletedThisPass = 0;
+  let collectionsProcessed = 0;
+  let hitPageCap = false;
+
+  while (colIndex < PRE_2027_RESET_COLLECTIONS.length && collectionsProcessed < maxCollectionsPerPass) {
+    const col = PRE_2027_RESET_COLLECTIONS[colIndex];
+    const docs = await fsDrainCollection(env, saToken, col, { pageSize: 200, maxDocs: 200, maxPages: 1 }, fetcher).catch(() => []);
+    const toDelete = [];
+    for (const row of docs) {
+      if (isHardProtectedTarget(col, row.id)) continue;
+      if (isRecordBefore2027VnMidnight(col, row.id, row.data, AUTO_RESET_2027_CUTOFF_DATE, AUTO_RESET_2027_CUTOFF_MS)) {
+        toDelete.push({ collection: col, docId: row.id });
+      }
+    }
+
+    if (toDelete.length > 0) {
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        for (const item of toDelete) {
+          tx.delete(item.collection, item.docId);
+        }
+      }, { fetcher });
+      deletedThisPass += toDelete.length;
+      totalDeleted += toDelete.length;
+      countsByCollection[col] = (countsByCollection[col] || 0) + toDelete.length;
+    }
+
+    collectionsProcessed += 1;
+    // If collection returned a full page of 200 and we deleted some, stay on this collection for the next pass to drain 100%
+    if (docs.length >= 200 && toDelete.length > 0) {
+      hitPageCap = true;
+      break;
+    }
+    colIndex += 1;
+  }
+
+  const doneAllCollections = !hitPageCap && colIndex >= PRE_2027_RESET_COLLECTIONS.length;
+
+  if (!doneAllCollections) {
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, AUTO_RESET_2027_DOC_ID, {
+        status: 'IN_PROGRESS',
+        cutoffDate: AUTO_RESET_2027_CUTOFF_DATE,
+        cutoffUtc: AUTO_RESET_2027_CUTOFF_ISO,
+        nextCollectionIndex: colIndex,
+        totalCollections: PRE_2027_RESET_COLLECTIONS.length,
+        totalDeleted,
+        countsByCollection,
+        startedAt: state.startedAt || nowIso,
+        updatedAt: nowIso,
+        triggeredBy: actorEmail
+      });
+    }, { fetcher });
+    return {
+      ok: true,
+      status: 'IN_PROGRESS',
+      nextCollectionIndex: colIndex,
+      totalCollections: PRE_2027_RESET_COLLECTIONS.length,
+      deletedThisPass,
+      totalDeleted,
+      countsByCollection,
+      hasMore: true
+    };
+  }
+
+  // Final pass complete: reset all Live counters to 1, write audit log, and permanently seal status = COMPLETED
+  const resetPrefixes = ['TIMESBK', 'TIMESDVL', 'TIMESTD', 'PT', 'PC', 'GD', 'PTC'];
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    for (const prefix of resetPrefixes) {
+      const counterId = `live_${prefix}`;
+      tx.set(OPS_COLLECTIONS.COUNTERS, counterId, {
+        counterId,
+        dataEnv: 'live',
+        prefix,
+        startNumber: 1,
+        currentSeq: 0,
+        isLockedByAccountant: true,
+        resetForAccountingStartDate: AUTO_RESET_2027_CUTOFF_DATE,
+        updatedBy: actorEmail,
+        updatedAt: nowIso
+      });
+    }
+    tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, AUTO_RESET_2027_DOC_ID, {
+      status: 'COMPLETED',
+      cutoffDate: AUTO_RESET_2027_CUTOFF_DATE,
+      cutoffUtc: AUTO_RESET_2027_CUTOFF_ISO,
+      nextCollectionIndex: PRE_2027_RESET_COLLECTIONS.length,
+      totalCollections: PRE_2027_RESET_COLLECTIONS.length,
+      totalDeleted,
+      countsByCollection,
+      resetPrefixes,
+      startedAt: state.startedAt || nowIso,
+      completedAt: nowIso,
+      updatedAt: nowIso,
+      triggeredBy: actorEmail
+    });
+    appendOpsAuditInTx(tx, {
+      actor: { email: actorEmail, staffRole: 'super_admin' },
+      action: 'auto_reset_2027_midnight_cutover',
+      entityType: 'system_config',
+      entityId: AUTO_RESET_2027_DOC_ID,
+      dataEnv: 'live',
+      detail: {
+        cutoffDate: AUTO_RESET_2027_CUTOFF_DATE,
+        cutoffUtc: AUTO_RESET_2027_CUTOFF_ISO,
+        totalDeleted,
+        countsByCollection,
+        resetPrefixes
+      }
+    });
+  }, { fetcher });
+
+  return {
+    ok: true,
+    status: 'COMPLETED',
+    completedAt: nowIso,
+    deletedThisPass,
+    totalDeleted,
+    countsByCollection,
+    resetPrefixes,
+    hasMore: false
+  };
+}
 
 function canManageSoftLaunchLive(actor) {
   if (!actor || typeof actor !== 'object') return false;
@@ -4180,12 +4399,7 @@ async function handleResetPre2027TestData(env, saToken, actor, body, fetcher, co
     const docs = await fsDrainCollection(env, saToken, col, { pageSize: 200, maxDocs: 400, maxPages: 2 }, fetcher).catch(() => []);
     for (const row of docs) {
       if (isHardProtectedTarget(col, row.id)) continue;
-      const d = row.data || {};
-      const envStr = String(d.dataEnv || '').trim().toLowerCase();
-      const docDate = String(d.bookedDate || d.voucherDate || d.txDate || d.createdAt || d.updatedAt || '').slice(0, 10);
-      const isIndexShard = col === OPS_COLLECTIONS.ORDER_INDEX;
-      const isBeforeCutoff = Boolean(docDate && /^\d{4}-\d{2}-\d{2}$/.test(docDate) && docDate < cutoffDate);
-      if (envStr === 'pilot' || d.isTest === true || isBeforeCutoff || isIndexShard) {
+      if (isRecordBefore2027VnMidnight(col, row.id, row.data, cutoffDate, AUTO_RESET_2027_CUTOFF_MS)) {
         targets.push({ collection: col, docId: row.id });
         countsByCollection[col] = (countsByCollection[col] || 0) + 1;
       }
@@ -4265,6 +4479,18 @@ export async function onRequestGet(context) {
   const action = String(url.searchParams.get('action') || '').trim().toLowerCase();
   if (action === 'get_public_brand_logo') {
     return handleGetPublicBrandLogo(env, fetcher, corsHeaders);
+  }
+  if (action === 'run_2027_cutover_check') {
+    try {
+      const saToken = await getSaToken(env, fetcher);
+      const result = await executeAutoReset2027CutoverPass(env, saToken, fetcher, {
+        actorEmail: 'scheduled-2027-midnight@timestravel.vn',
+        maxCollectionsPerPass: 6
+      });
+      return jsonResponse(result, 200, { ...corsHeaders, 'Cache-Control': 'no-store' });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: 'CUTOVER_CHECK_FAILED', message: err?.message || 'Lỗi kiểm tra chuyển giao 2027' }, 500, corsHeaders);
+    }
   }
   return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
 }
