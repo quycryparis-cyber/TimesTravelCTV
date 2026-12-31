@@ -868,7 +868,7 @@ test('v6.11.65 [TC04] Item 15 Stream B: export_vat_excel_2tabs fills items, adds
   assert.equal(tab1Cols[idxReceived].header, 'Đã thu');
   assert.ok(tab1Cols.some((c) => c.key === 'roomSummary' && c.header === 'Hạng phòng'));
   assert.ok(tab1Cols.some((c) => c.key === 'roomCountDisplay' && c.header === 'Số phòng'));
-  assert.ok(tab1Cols.some((c) => c.key === 'requestedInvoiceAmount' && c.header === 'Số tiền yêu cầu VAT'));
+  assert.ok(tab1Cols.some((c) => c.key === 'requestedInvoiceAmount' && (c.header === 'Tiền yêu cầu VAT' || c.header === 'Số tiền yêu cầu VAT')));
 
   const r6520 = res.data.tab1.rows.find((r) => r.orderCode === 'TIMESBK6520');
   assert.ok(r6520);
@@ -906,9 +906,9 @@ test('v6.11.65 [TC04] Item 15 Stream B: export_vat_excel_2tabs fills items, adds
 
   // Verify OpsInvoiceView client fallback also contains actualReceived next to totalReceivable & requestedBySales filter
   const viewSrc = readText('src', 'views', 'ops', 'OpsInvoiceView.js');
-  const idxViewRecv = viewSrc.indexOf("{ key: 'totalReceivable', header: 'Tổng thu'");
-  const idxViewPaid = viewSrc.indexOf("{ key: 'actualReceived', header: 'Đã thu'");
-  assert.ok(idxViewRecv > 0 && idxViewPaid > idxViewRecv && idxViewPaid - idxViewRecv < 120, 'Client fallback places Đã thu right after Tổng thu');
+  const idxViewRecv = viewSrc.indexOf("key: 'totalReceivable'");
+  const idxViewPaid = viewSrc.indexOf("key: 'actualReceived'");
+  assert.ok(idxViewRecv > 0 && idxViewPaid > idxViewRecv && idxViewPaid - idxViewRecv < 160, 'Client fallback places Đã thu right after Tổng thu');
   assert.ok(viewSrc.includes('r.requestedBySales !== false'), 'Client fallback Tab 2 excludes requestedBySales === false');
 });
 

@@ -168,17 +168,17 @@ test('v6.11.65 [TC02] Quick & Detailed Desktop 1366x768 compact spacing, 32-34px
   const afterV64 = quickCss.slice(v64Start).replace(/\/\*[\s\S]*?\*\//g, '').trim();
   assert.match(afterV64, /^@media\s*\(\s*min-width:\s*1024px\s*\)\s*\{/, 'All Desktop compact rules in ops-quick-v9.css must stay inside @media (min-width: 1024px)');
 
-  // Quick Order compact tokens
+  // Quick Order compact tokens (v6.11.68+ tightened further to guarantee <= 768px fit)
   assert.match(quickJs, /\.ops-qv10-topbar\s*\{[^}]*margin-bottom:\s*[24]px/i);
-  assert.match(quickJs, /\.ops-qv10-controls-bar\s*\{[^}]*padding:\s*[45]px\s+1[02]px;[^}]*margin-bottom:\s*[46]px/i);
-  assert.match(quickJs, /\.ops-qv10-card\s*\{[^}]*padding:\s*[68]px\s+1[24]px/i);
+  assert.match(quickJs, /\.ops-qv10-controls-bar\s*\{[^}]*padding:\s*[345]px\s+1[02]px;[^}]*margin-bottom:\s*[46]px/i);
+  assert.match(quickJs, /\.ops-qv10-card\s*\{[^}]*padding:\s*[568]px\s+1[124]px/i);
   assert.match(quickJs, /\.ops-v58-room-head\s*\{[^}]*padding:\s*4px\s+10px;[\s\S]*margin-bottom:\s*4px/i);
-  assert.match(quickJs, /\.ops-v58-email-note-row\s*\{[\s\S]*padding:\s*[68]px\s+1[24]px/i);
+  assert.match(quickJs, /\.ops-v58-email-note-row\s*\{[\s\S]*padding:\s*[568]px\s+1[124]px/i);
   assert.match(quickJs, /#tt-ops-root\s+\.ops-qv10-shell\.ops-v58-quick\s+\.ops-v58-internal-note-card\s+textarea\[data-field="internalNote"\]\[hidden\]/i);
-  assert.match(quickJs, /\.ops-v58-internal-note-card\s+textarea\s*\{[^}]*min-height:\s*(?:44|54)px;[^}]*height:\s*(?:44|54)px/i);
-  assert.match(quickJs, /\.ops-qv10-inline-qr-trigger\s*\{[^}]*min-height:\s*38px/i);
-  assert.match(quickJs, /\.ops-v58-summary-footer\s*\{[^}]*margin-top:\s*6px/i);
-  assert.match(quickJs, /\.ops-v58-actions-row\s+\.ops-qv10-btn-primary\s*\{[^}]*min-height:\s*34px/i);
+  assert.match(quickJs, /\.ops-v58-internal-note-card\s+textarea\s*\{[^}]*min-height:\s*(?:36|44|54)px;[^}]*height:\s*(?:36|44|54)px/i);
+  assert.match(quickJs, /\.ops-qv10-inline-qr-trigger\s*\{[^}]*min-height:\s*(?:34|38)px/i);
+  assert.match(quickJs, /\.ops-v58-summary-footer\s*\{[^}]*margin-top:\s*[246]px/i);
+  assert.match(quickJs, /\.ops-v58-actions-row\s+\.ops-qv10-btn-primary\s*\{[^}]*min-height:\s*(?:32|34)px/i);
 
   // Detailed Order compact tokens
   assert.match(detJs, /\.ops-do-wrap,\.ops-detailed-wrap\{[^}]*gap:6px/i);

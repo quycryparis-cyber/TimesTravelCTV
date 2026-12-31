@@ -410,7 +410,8 @@ test('TC03: M35.15 KTTH Mobile 4x2 grid (IMG_08) & Menu ... Hủy đơn <-> Hoà
   const menuActive = env.doc.querySelector('.tt-ol-action-menu.is-ktth-t35[data-menu-order="TIMESBK0127"]');
   assert.ok(menuActive);
   const activeMenuLabels = Array.from(menuActive.querySelectorAll('.tt-ol-action-item')).map((b) => b.textContent.trim());
-  assert.deepEqual(activeMenuLabels, ['Yêu cầu xuất VAT', 'Phiếu thu', 'Phiếu chi', 'Tạo QR', 'Hủy đơn']);
+  // v6.11.69 Group 4: added in-place 'Xem mail / Phản hồi NCC' & 'Gửi CODE cho khách' above Hủy đơn
+  assert.deepEqual(activeMenuLabels, ['Yêu cầu xuất VAT', 'Phiếu thu', 'Phiếu chi', 'Tạo QR', 'Xem mail / Phản hồi NCC', 'Gửi CODE cho khách', 'Hủy đơn']);
   assert.equal(menuActive.querySelector('[data-menu-action="uncancel-order"]'), null);
   assert.ok(menuActive.querySelector('[data-menu-action="cancel-order"]').classList.contains('is-danger'));
 

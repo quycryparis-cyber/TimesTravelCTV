@@ -1,6 +1,6 @@
 {
-  "version": "6.11.68",
-  "releasedAt": "2026-12-31T12:08:00+07:00",
-  "build": "v6.11.68-pro-1",
-  "notes": "v6.11.68: Khóa chặt Phiếu chi chưa khớp sao kê không cộng Thực chi/Đã chi/Lỗ-Lãi thực tế; sửa modal + Tạo khách mới nổi đúng lớp z-index + mở quyền Live cho Sales/ADOS; tách ADOS yêu cầu VAT đúng luồng; nâng menu ... dòng cuối tự lật lên trên thanh tổng; chuẩn hóa Excel 19 cột A:S (Đơn vị chuyển tiền, chặn xuất đơn hủy, số HĐ, NƯỚC NGOÀI) + lịch sử VAT đại lý; gom gọn bộ lọc 2 hàng không Nâng cao, Nhà cung cấp & toàn bộ Tài chính Desktop 1366x768."
+  "version": "6.11.69",
+  "releasedAt": "2026-12-31T13:30:00+07:00",
+  "build": "v6.11.69-pro-1",
+  "notes": "v6.11.69: Sửa xuất Excel Báo cáo So sánh/Thực tế/Dự kiến đọc đủ 7 dòng con (không biến 0 thành —); nâng Xuất Excel VAT 2 tab Kế toán thuế chuẩn 19 cột A:S (cột M Đơn vị chuyển tiền thật từ Đối soát 2027) + hiện Người chuyển dưới Đã thu cho Sales; sửa tab Chờ gắn đơn Desktop không cắt & mobile danh sách đơn/bộ lọc 2 cột; đồng bộ bộ menu Tài chính mobile 8 mục + So sánh mobile 7 nhóm + bỏ Báo cáo 2027 lặp trong Quỹ dự phòng + chuẩn hóa PC0002 Chi nội bộ; nâng luồng CODE NCC tự điền Gợi ý + chuông Sales + modal Phản hồi NCC (Reply All + 3 CC bắt buộc) + 2 mẫu email HTML Xác nhận phòng / Thanh toán CHỐT (640px responsive) + đính kèm tệp ảnh/PDF & lưu nghiệm thu 4 vai trò Go-Live."
 }
