@@ -97,25 +97,25 @@ export const DEFAULT_RESERVE_FUND_SEED_UI = Object.freeze([
 
 const RESERVE_FUND_M02_STYLE_ID = 'ops-reserve-fund-m02-style';
 const RESERVE_FUND_M02_CSS = `
-.ops-rf-wrap { display: flex; flex-direction: column; gap: 14px; }
-.ops-rf-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.ops-rf-title-row { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
-.ops-rf-title { margin: 0; font-size: 26px; font-weight: 800; color: #164637; letter-spacing: -0.02em; line-height: 1.2; }
-.ops-rf-sub { margin: 0; font-size: 13.5px; color: #64748B; font-weight: 500; }
+.ops-rf-wrap { display: flex; flex-direction: column; gap: 8px; }
+.ops-rf-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ops-rf-title-row { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.ops-rf-title { margin: 0; font-size: 22px; font-weight: 800; color: #164637; letter-spacing: -0.02em; line-height: 1.2; }
+.ops-rf-sub { margin: 0; font-size: 13px; color: #64748B; font-weight: 500; }
 .ops-rf-picker-wrap { position: relative; display: inline-flex; align-items: center; }
-.ops-rf-picker-btn { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 10px; border: 1px solid #D9E2EC; background: #FFFFFF; color: #111827; font-size: 14px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.ops-rf-picker-btn { display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 10px; border: 1px solid #D9E2EC; background: #FFFFFF; color: #111827; font-size: 13.5px; font-weight: 700; cursor: pointer; white-space: nowrap; }
 .ops-rf-picker-btn:hover { border-color: #1B4D3E; }
 .ops-rf-picker-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; min-width: 210px; max-height: 280px; overflow-y: auto; background: #FFFFFF; border: 1px solid #D9E2EC; border-radius: 12px; box-shadow: 0 10px 28px rgba(16, 42, 67, 0.14); padding: 6px; display: flex; flex-direction: column; gap: 2px; }
 .ops-rf-picker-opt { width: 100%; text-align: left; border: 0; background: transparent; padding: 8px 10px; border-radius: 8px; font-size: 13.5px; font-weight: 600; color: #102A43; cursor: pointer; }
 .ops-rf-picker-opt:hover { background: #F1F5F9; }
 .ops-rf-picker-opt.is-active { background: #E6F2EC; color: #164637; font-weight: 700; }
-.ops-rf-kpi-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-@media (min-width: 768px) { .ops-rf-kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; } }
-.ops-rf-kpi-card { background: #FFFFFF; border: 1px solid #E2E6E1; border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
+.ops-rf-kpi-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+@media (min-width: 768px) { .ops-rf-kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; } }
+.ops-rf-kpi-card { background: #FFFFFF; border: 1px solid #E2E6E1; border-radius: 12px; padding: 8px 11px; display: flex; flex-direction: column; gap: 4px; }
 .ops-rf-kpi-card.is-highlight { background: #FFFFFF; border-color: #E2E6E1; }
-.ops-rf-kpi-lbl { font-size: 13px; color: #64748B; font-weight: 500; }
-.ops-rf-kpi-val { font-size: 21px; font-weight: 800; color: #111827; font-variant-numeric: tabular-nums; line-height: 1.2; }
-.ops-rf-main-card { background: #FFFFFF; border: 1px solid #E2E6E1; border-radius: 14px; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+.ops-rf-kpi-lbl { font-size: 12.5px; color: #64748B; font-weight: 500; }
+.ops-rf-kpi-val { font-size: 19px; font-weight: 800; color: #111827; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.ops-rf-main-card { background: #FFFFFF; border: 1px solid #E2E6E1; border-radius: 14px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
 .ops-rf-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .ops-rf-sec-title { margin: 0; font-size: 18px; font-weight: 800; color: #164637; }
 .ops-rf-sec-right { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -244,7 +244,8 @@ const RESERVE_FUND_M02_CSS = `
   .ops-rf-m-cell-val { font-size: 12.5px; }
 }
 /* v6.11.65 Item #12 + v6.11.69 Unified Mobile Finance Shell (< 1024px) */
-.ops-fin-unified-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 14px; padding: 7px 12px; margin-bottom: 12px; }
+.ops-fin-unified-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 12px; padding: 4px 10px; margin-bottom: 6px; }
+.ops-fin-unified-right-grp { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; flex-shrink: 0; }
 .ops-fin-unified-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .ops-fin-unified-back { display: inline-flex; align-items: center; gap: 5px; border: 1px solid #D5DFDA; background: #F8FAF9; color: #164637; border-radius: 9px; padding: 6px 10px; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap; }
 .ops-fin-unified-back:hover { background: #E9F3EE; border-color: #164637; }
@@ -317,8 +318,8 @@ const RESERVE_FUND_M02_CSS = `
 .ops-ur-menu-opt { border: 0; background: transparent; text-align: left; padding: 7px 10px; border-radius: 8px; font-size: 13px; font-weight: 600; color: #1E293B; cursor: pointer; }
 .ops-ur-menu-opt:hover { background: #F1F6F3; }
 .ops-ur-menu-opt.is-active { background: #DFF0E7; color: #134636; font-weight: 700; }
-.ops-ur-kpi-grid { display: none; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.ops-ur-kpi-card { background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
+.ops-ur-kpi-grid { display: none; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.ops-ur-kpi-card { background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 12px; padding: 8px 11px; display: flex; flex-direction: column; gap: 4px; }
 .ops-ur-kpi-card.is-mint { background: #E3F1EA; border-color: #C2DFD0; }
 .ops-ur-kpi-card.is-pink { background: #FCE7EE; border-color: #F3C2D1; }
 .ops-ur-kpi-lbl { font-size: 13px; font-weight: 600; color: #475569; }
@@ -401,7 +402,7 @@ const RESERVE_FUND_M02_CSS = `
 }
 /* v6.11.68 Desktop Compactness (>= 1024px ONLY — Mobile < 1024px untouched) */
 @media (min-width: 1024px) {
-  .ops-fin-unified-bar { padding: 5px 10px; margin-bottom: 8px; gap: 8px; border-radius: 10px; }
+  .ops-fin-unified-bar { padding: 4px 10px; margin-bottom: 6px; gap: 8px; border-radius: 10px; }
   .ops-fin-unified-pill { padding: 5px 11px; font-size: 12.5px; border-radius: 8px; }
   .ops-fin-inline-subtabs { gap: 16px; margin: -2px 0 8px; padding: 0 2px 5px; border-bottom: 1px solid #E4EAE6; }
   .ops-fin-inline-subbtn { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; padding: 3px 2px; font-size: 12px; font-weight: 700; color: #64748B; }
@@ -6050,8 +6051,13 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
             : (canMutate ? 'Kế toán' : 'Chỉ xem'))));
     const roleSpan = el(doc, 'span', 'ops-fin-unified-role', roleRightLabel);
     roleSpan.setAttribute('data-finance-role-label', 'true');
-    unifiedBar.append(barLeft, roleSpan, buildMobileFinanceShellRow(zoneDef.id, zoneDef.label));
+    const unifiedLiveSlot = el(doc, 'span', 'ops-fin-live-pill-slot');
+    unifiedLiveSlot.setAttribute('data-ops-live-pill-slot', '1');
+    unifiedBar.append(barLeft, unifiedLiveSlot, roleSpan, buildMobileFinanceShellRow(zoneDef.id, zoneDef.label));
     root.appendChild(unifiedBar);
+    if (typeof ctx.syncLiveStatusPill === 'function') {
+      ctx.syncLiveStatusPill();
+    }
 
     // Compact inline sub-tab chips ONLY for multi-subtab non-reports zones (removes bulky 2-col subBar!)
     const visibleSubTabs = zoneDef.subTabs.filter((st) => {
@@ -6172,6 +6178,9 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         return;
       }
       childCleanup = maybeCleanup;
+      if (typeof ctx.syncLiveStatusPill === 'function') {
+        ctx.syncLiveStatusPill();
+      }
     } catch (err) {
       if (destroyed || seq !== renderSeq) return;
       subHost.innerHTML = '';
@@ -6397,8 +6406,11 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
       const deskBar = el(doc, 'div', 'ops-ov-role-topbar');
       deskBar.setAttribute('data-finance-topbar', 'role-overview');
+      const taxLiveSlot = el(doc, 'span', 'ops-fin-live-pill-slot');
+      taxLiveSlot.setAttribute('data-ops-live-pill-slot', '1');
       deskBar.append(
         el(doc, 'span', 'ops-ov-role-topbar-title', 'Dashboard'),
+        taxLiveSlot,
         el(doc, 'span', `ops-ov-env-pill${isLiveEnv ? '' : ' is-pilot'}`, envLabel)
       );
       wrap.appendChild(deskBar);
@@ -6597,6 +6609,9 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
       wrap.appendChild(vatSec);
       root.appendChild(wrap);
+    if (typeof ctx.syncLiveStatusPill === 'function') {
+      ctx.syncLiveStatusPill();
+    }
       return;
     }
 
@@ -6610,8 +6625,11 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
       const deskBar = el(doc, 'div', 'ops-ov-role-topbar');
       deskBar.setAttribute('data-finance-topbar', 'role-overview');
+      const agmLiveSlot = el(doc, 'span', 'ops-fin-live-pill-slot');
+      agmLiveSlot.setAttribute('data-ops-live-pill-slot', '1');
       deskBar.append(
         el(doc, 'span', 'ops-ov-role-topbar-title', 'Thanh toán'),
+        agmLiveSlot,
         el(doc, 'span', `ops-ov-env-pill${isLiveEnv ? '' : ' is-pilot'}`, envLabel)
       );
       wrap.appendChild(deskBar);
@@ -6826,6 +6844,9 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
       wrap.appendChild(paySec);
       root.appendChild(wrap);
+    if (typeof ctx.syncLiveStatusPill === 'function') {
+      ctx.syncLiveStatusPill();
+    }
       return;
     }
 
@@ -6883,8 +6904,11 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
       const deskBar = el(doc, 'div', 'ops-ov-role-topbar');
       deskBar.setAttribute('data-finance-topbar', 'role-overview');
+      const kttLiveSlot = el(doc, 'span', 'ops-fin-live-pill-slot');
+      kttLiveSlot.setAttribute('data-ops-live-pill-slot', '1');
       deskBar.append(
         el(doc, 'span', 'ops-ov-role-topbar-title', 'Tổng quan'),
+        kttLiveSlot,
         el(doc, 'span', `ops-ov-env-pill${isLiveEnv ? '' : ' is-pilot'}`, envLabel)
       );
       wrap.appendChild(deskBar);
@@ -7084,6 +7108,9 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
       wrap.appendChild(finSec);
       root.appendChild(wrap);
+    if (typeof ctx.syncLiveStatusPill === 'function') {
+      ctx.syncLiveStatusPill();
+    }
       return;
     }
 
@@ -7135,7 +7162,9 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     barLeft.appendChild(pillsWrap);
 
     const envDesktopPill = el(doc, 'span', `ops-ov-env-pill ops-fin-unified-role${isLiveEnv ? '' : ' is-pilot'}`, envLabel);
-    unifiedTopBar.append(barLeft, envDesktopPill, buildMobileFinanceShellRow('hub', 'Tổng quan', 'ops-fin-mobile-hub-bar'));
+    const hubLiveSlot = el(doc, 'span', 'ops-fin-live-pill-slot');
+    hubLiveSlot.setAttribute('data-ops-live-pill-slot', '1');
+    unifiedTopBar.append(barLeft, hubLiveSlot, envDesktopPill, buildMobileFinanceShellRow('hub', 'Tổng quan', 'ops-fin-mobile-hub-bar'));
     wrap.appendChild(unifiedTopBar);
 
     // Row 1: 4 action buttons ([Thanh toán], [Đề nghị chi], [Phân loại chi], [Làm mới]) + Dark VIỆC CỦA TÔI pill
@@ -7410,6 +7439,9 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
     wrap.appendChild(finSec);
     root.appendChild(wrap);
+    if (typeof ctx.syncLiveStatusPill === 'function') {
+      ctx.syncLiveStatusPill();
+    }
   }
 
   if (activeZone === 'hub') {

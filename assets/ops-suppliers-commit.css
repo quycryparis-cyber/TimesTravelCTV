@@ -2206,3 +2206,75 @@
     font-size: 13px;
   }
 }
+
+/* v6.11.78 — Compact vertical rhythm strictly scoped to Quỹ & Voucher, Cấn trừ NCC & Chưa làm giá (ZERO impact on Danh mục NCC or Commit/Top ACC) */
+[data-supplier-subview="fund_voucher"] .tt-m07-shell,
+[data-supplier-subview="credit_offset"] .tt-m07-shell {
+  gap: 6px;
+}
+
+[data-supplier-subview="fund_voucher"] .tt-m07-header-row,
+[data-supplier-subview="credit_offset"] .tt-m07-header-row {
+  gap: 6px;
+  padding: 6px 10px;
+}
+
+[data-supplier-subview="fund_voucher"] .tt-m07-seg,
+[data-supplier-subview="credit_offset"] .tt-m07-seg {
+  padding: 3px;
+}
+
+[data-supplier-subview="fund_voucher"] .tt-m07-seg-btn,
+[data-supplier-subview="credit_offset"] .tt-m07-seg-btn {
+  padding: 6px 8px;
+}
+
+[data-supplier-subview="fund_voucher"] .tt-m07-card,
+[data-supplier-subview="credit_offset"] .tt-m07-card {
+  padding: 8px 11px;
+}
+
+[data-supplier-subview="fund_voucher"] .tt-m07-divider,
+[data-supplier-subview="credit_offset"] .tt-m07-divider {
+  margin: 7px 0;
+}
+
+[data-supplier-subview="fund_voucher"] .tt-m07-status-tile,
+[data-supplier-subview="credit_offset"] .tt-m07-status-tile {
+  padding: 7px 10px;
+}
+
+[data-supplier-subview="fund_voucher"] .tt-m07-filter-bar,
+[data-supplier-subview="credit_offset"] .tt-m07-filter-bar {
+  padding: 6px 10px;
+  gap: 6px;
+}
+
+[data-supplier-subview="fund_voucher"] .tt-m07-card-list,
+[data-supplier-subview="credit_offset"] .tt-m07-card-list {
+  gap: 6px;
+}
+
+[data-supplier-subview="unpriced"] .tt-sup-unpriced-subtabs {
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+[data-supplier-subview="unpriced"] .tt-sup-unpriced-subtab {
+  min-height: 32px;
+  padding: 5px 8px;
+}
+
+[data-supplier-subview="unpriced"] .tt-sup-unpriced-toolbar {
+  margin-bottom: 6px;
+  padding: 6px 10px;
+}
+
+[data-supplier-subview="unpriced"] .tt-sup-email-subhead {
+  margin: 6px 0 4px;
+}
+
+[data-supplier-subview="unpriced"] .tt-sup-tech-queue-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+}

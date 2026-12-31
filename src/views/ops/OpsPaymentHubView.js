@@ -62,7 +62,7 @@ const PAYHUB_CSS = `
 .ops-payhub-v65 {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   max-width: 1360px;
   margin: 0 auto;
   width: 100%;
@@ -146,11 +146,11 @@ const PAYHUB_CSS = `
   background: #FFFFFF;
   border: 1px solid #E4EAE7;
   border-radius: 14px;
-  padding: 10px 12px;
+  padding: 7px 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 .ops-ph65-tabs {
@@ -188,11 +188,11 @@ const PAYHUB_CSS = `
   background: #FFFFFF;
   border: 1px solid #E4EAE7;
   border-radius: 14px;
-  padding: 12px 14px;
+  padding: 8px 11px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 .ops-ph65-metrics {
@@ -268,7 +268,7 @@ const PAYHUB_CSS = `
   font-size: 12.5px;
   font-weight: 700;
   text-align: left;
-  padding: 11px 14px;
+  padding: 8px 11px;
   white-space: nowrap;
 }
 .ops-ph65-table thead th.is-num,
@@ -277,7 +277,7 @@ const PAYHUB_CSS = `
   font-variant-numeric: tabular-nums;
 }
 .ops-ph65-table tbody td {
-  padding: 13px 14px;
+  padding: 9px 11px;
   border-bottom: 1px solid #EEF2F0;
   vertical-align: middle;
 }
@@ -1073,8 +1073,11 @@ export async function mountOpsPaymentHubView(host, ctx = {}, params = {}) {
     const subRoleText = access.subrole === 'accountant_payment'
       ? 'Kế toán thanh toán'
       : (access.subrole === 'accountant_general' ? 'Kế toán tổng hợp' : 'Quản trị thanh toán');
+    const livePillSlot = el(doc, 'span', 'ops-ph65-live-pill-slot');
+    livePillSlot.setAttribute('data-ops-live-pill-slot', '1');
     titleGrp.append(
       el(doc, 'h1', 'ops-ph65-title', 'Thanh toán'),
+      livePillSlot,
       el(doc, 'span', 'ops-ph65-sub', subRoleText)
     );
 
@@ -1165,6 +1168,10 @@ export async function mountOpsPaymentHubView(host, ctx = {}, params = {}) {
       renderMyProposalsTab();
     } else {
       renderVoucherTableTab(activeTab);
+    }
+
+    if (typeof ctx.syncLiveStatusPill === 'function') {
+      ctx.syncLiveStatusPill();
     }
 
     // Footer process strip (E01)
