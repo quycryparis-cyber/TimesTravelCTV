@@ -2539,10 +2539,6 @@ export async function renderOpsTaxQueueView(hostEl, ctx = {}, params = {}) {
     header.appendChild(hActions);
     wrap.appendChild(header);
 
-    if (!allowMutate) {
-      wrap.appendChild(el(doc, 'div', 'ops-tax-banner-info', 'Chế độ chỉ xem (Read-Only): các thao tác cập nhật trạng thái VAT đang tạm khóa.'));
-    }
-
     // Strictly 3 Internal Sub-tabs Bar
     const counts = computeQueueCounts();
     const subtabsBar = el(doc, 'div', OPS_TAX_CSS_CLASSES.subtabsBar);

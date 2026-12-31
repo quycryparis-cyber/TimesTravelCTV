@@ -3435,11 +3435,6 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
         )
       );
       container.appendChild(roPay);
-    } else if (!isAccountant && (actor?.isSuperAdmin || actor?.isFounderViewer || actor?.isManager)) {
-      const ro = el(doc, 'div', 'ops-fin-readonly-strip');
-      ro.setAttribute('data-readonly-finance', 'true');
-      ro.append(createInvIconSvg(doc, 'lock'), el(doc, 'span', '', 'Chế độ Chỉ xem (chỉ Kế toán Tổng hợp / Kế toán Thuế được xác minh & phát hành hóa đơn VAT)'));
-      container.appendChild(ro);
     }
 
     if (loading) {

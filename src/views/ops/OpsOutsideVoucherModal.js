@@ -4009,22 +4009,6 @@ export async function mountOpsCashflowClassifySection(hostEl, ctx = {}) {
     if (destroyed) return;
     root.innerHTML = '';
 
-    // Header (IMG_11/12)
-    const header = m07El(doc, 'div', 'ops-m07-header');
-    if (typeof ctx.onBackToFinanceHub === 'function') {
-      const backBtn = m07El(doc, 'button', 'ops-m07-back-link');
-      backBtn.type = 'button';
-      backBtn.setAttribute('data-action', 'cf-back-finance');
-      backBtn.append(createM07IconSvg(doc, 'back'), m07El(doc, 'span', '', 'Tài chính'));
-      backBtn.addEventListener('click', () => ctx.onBackToFinanceHub());
-      header.appendChild(backBtn);
-    }
-    header.append(
-      m07El(doc, 'h1', 'ops-m07-page-title', 'Phân loại chi'),
-      m07El(doc, 'p', 'ops-m07-page-sub', 'Kế toán tổng hợp \u00b7 Khoản chi nội bộ')
-    );
-    root.appendChild(header);
-
     // 3 Tabs: Chờ phân loại | Đã phân loại | Tất cả
     const tabBar = m07El(doc, 'div', 'ops-m07-tabs is-3col');
     tabBar.setAttribute('role', 'tablist');
