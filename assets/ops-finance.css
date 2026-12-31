@@ -5021,7 +5021,8 @@
 
 @media (max-width: 1023.98px) {
   #tt-ops-root .ops-fin-unified-bar > .ops-fin-unified-left,
-  #tt-ops-root .ops-fin-unified-bar > .ops-fin-unified-right {
+  #tt-ops-root .ops-fin-unified-bar > .ops-fin-unified-right,
+  #tt-ops-root .ops-fin-unified-bar > .ops-fin-unified-role {
     display: none;
   }
 }
