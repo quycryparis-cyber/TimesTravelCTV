@@ -1,7 +1,7 @@
 {
-  "version": "6.11.89",
-  "releasedAt": "2027-01-01T02:45:00Z",
-  "build": "v6.11.89-pro-1",
-  "notes": "v6.11.89 (Thẻ 36 Lần 2): Tổng quan Tài chính mặc định tháng hiện tại (01/2027); bỏ khối Quỹ dự phòng lặp dưới Báo cáo tổng hợp (giữ tab riêng & dòng Nhóm VII, xác minh trích 11.666.666đ = 140tr/12 + 8đ T12 không cộng trừ kép); khóa Fail-Closed EXT-03 mặc định không ghi ngược KPI lên Sheet; Header Email Tết đỏ ruby + nhánh mai vàng đúng mẫu cho 3 loại email; Tết Cổng CTV Desktop dê đính kim cương lóe sáng tại chỗ & Mobile đèn lồng hiện trọn hình không mũi tên che chữ (mặc định TẮT Tết Live).",
-  "updatedAt": "2027-01-01T09:45:00+07:00"
+  "version": "6.11.90",
+  "releasedAt": "2027-01-01T03:30:00Z",
+  "build": "v6.11.90-pro-1",
+  "notes": "v6.11.90 (Thẻ 36 Lần 3): Bật mặc định Live giao diện Tết Đinh Mùi 2027 trên Cổng CTV (giữ nguyên bố cục/chức năng .89 đã duyệt, giữ công tắc tắt riêng cho quản trị và người dùng, cách ly /KLV & catalog.html); tích hợp hướng dẫn Khu làm việc 22 mục cá nhân hóa theo màn hình & 7 vai trò vào các nút ? / Hướng dẫn đang có (0 thêm nút/hàng/đổi bố cục, tách riêng 3 hướng dẫn KPI | Lương & Bảo hiểm | Hoa hồng, mở/đóng không mất dữ liệu đang nhập).",
+  "updatedAt": "2027-01-01T10:30:00+07:00"
 }
