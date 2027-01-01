@@ -12527,8 +12527,16 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             fundAccountGroup,
             direction: row.direction,
             amount: row.amountVnd,
-            allocatedAmount: row.amountVnd,
+            allocatedAmount: effOffAmt,
             remainingAmount: 0,
+            ...(row.isMixedBooking2026 ? {
+              booking2026Classification: BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027,
+              isBooking2026: true,
+              isPureBooking2026: false,
+              isMixedBooking2026: true,
+              booking2026AmountVnd: row.booking2026AmountVnd,
+              allocatable2027Vnd: row.allocatable2027Vnd
+            } : {}),
             surplusPendingAmount: 0,
             surplusPendingVoucherNo: '',
             txDate: row.txDateIso,
