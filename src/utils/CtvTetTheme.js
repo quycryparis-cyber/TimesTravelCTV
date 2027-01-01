@@ -532,11 +532,16 @@ export function renderCtvTetHeroSlide({ doc } = {}) {
 
   const bgWrap = d.createElement('div');
   bgWrap.className = 'tt-ctv-tet-hero-bg';
-  bgWrap.setAttribute('aria-hidden', 'true');
-  bgWrap.innerHTML = buildCtvTetHeroArtworkSvg();
+  const heroImg = d.createElement('img');
+  heroImg.className = 'tt-ctv-tet-hero-img';
+  heroImg.src = './assets/tet-2027-hero-desktop.webp';
+  heroImg.alt = `${CTV_TET_COPY.eyebrow} — ${CTV_TET_COPY.headline} · ${CTV_TET_COPY.subheadline}`;
+  heroImg.decoding = 'async';
+  heroImg.setAttribute('draggable', 'false');
+  bgWrap.appendChild(heroImg);
 
   const copyWrap = d.createElement('div');
-  copyWrap.className = 'tt-ctv-tet-hero-copy';
+  copyWrap.className = 'tt-ctv-tet-hero-copy tt-ctv-tet-sr-only';
 
   const eyebrow = d.createElement('p');
   eyebrow.className = 'tt-ctv-tet-hero-eyebrow';
@@ -597,11 +602,11 @@ export function createCtvEdgeFireworkBurst(options = {}) {
 
   const rawCount = Number.isFinite(Number(opts.particleCount))
     ? Math.round(Number(opts.particleCount))
-    : (16 + Math.floor(rng() * 8));
-  const particleCount = Math.max(14, Math.min(26, rawCount));
+    : (20 + Math.floor(rng() * 6));
+  const particleCount = Math.max(16, Math.min(26, rawCount));
 
   const minDim = Math.min(viewportWidth, viewportHeight);
-  const baseSpeed = Math.max(42, Math.min(112, minDim * 0.13));
+  const baseSpeed = Math.max(58, Math.min(138, minDim * 0.16));
   const peakOpacity = Number((
     DEFAULT_PEAK_OPACITY_MIN + rng() * (DEFAULT_PEAK_OPACITY_MAX - DEFAULT_PEAK_OPACITY_MIN)
   ).toFixed(3));
@@ -609,9 +614,9 @@ export function createCtvEdgeFireworkBurst(options = {}) {
   const particles = [];
   for (let i = 0; i < particleCount; i += 1) {
     const baseAngle = (Math.PI * 2 * i) / particleCount;
-    const angle = baseAngle + (rng() - 0.5) * 0.16;
-    const speed = baseSpeed * (0.66 + rng() * 0.52);
-    const maxLife = Number((1.1 + rng() * 0.65).toFixed(3));
+    const angle = baseAngle + (rng() - 0.5) * 0.12;
+    const speed = baseSpeed * (0.62 + rng() * 0.56);
+    const maxLife = Number((1.15 + rng() * 0.65).toFixed(3));
     const color = palette[i % palette.length];
 
     particles.push({
@@ -627,9 +632,10 @@ export function createCtvEdgeFireworkBurst(options = {}) {
       alpha: peakOpacity,
       life: 0,
       maxLife,
-      radius: Number((1.2 + rng() * 1.15).toFixed(2)),
-      drag: 0.96,
-      gravity: 54,
+      radius: Number((0.9 + rng() * 0.65).toFixed(2)),
+      rayScale: Number((0.68 + rng() * 0.32).toFixed(2)),
+      drag: 0.962,
+      gravity: 38,
       color
     });
   }
@@ -764,34 +770,52 @@ function createCtvFireworksCanvasEngine(canvas, win) {
     if (!ctx) return;
     ctx.clearRect(0, 0, viewW, viewH);
 
+    // Long slender golden starburst rays (chùm tia mảnh, dài, lan ra rồi mờ dần — ZERO round dots!)
     for (const burst of bursts) {
-      if (burst.age < 0.2 && typeof ctx.arc === 'function') {
-        const flashAlpha = Math.max(0, (1 - burst.age / 0.2) * (burst.peakOpacity * 0.55));
-        ctx.save();
-        ctx.globalAlpha = flashAlpha;
-        ctx.fillStyle = '#F7E09E';
-        ctx.beginPath();
-        ctx.arc(burst.x, burst.y, 3 + burst.age * 22, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-
       for (const p of burst.particles) {
         if (p.alpha <= 0.008) continue;
+        const maxLife = Math.max(0.05, Number(p.maxLife) || 1.35);
+        const progress = Math.min(1, (Number(p.life) || 0) / maxLife);
+        const dx = p.x - p.originX;
+        const dy = p.y - p.originY;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 1.5) continue;
+
+        // Tail follows smoothly behind tip so each ray forms a long slender golden streak
+        const tailFrac = Math.min(0.76, Math.max(0.08, progress * 0.66));
+        const tailX = p.originX + dx * tailFrac;
+        const tailY = p.originY + dy * tailFrac;
+
         ctx.save();
-        ctx.globalAlpha = p.alpha;
-        ctx.strokeStyle = p.color;
-        ctx.fillStyle = p.color;
         ctx.lineCap = 'round';
-        ctx.lineWidth = Math.max(0.9, p.radius * 0.78);
+        ctx.lineWidth = Math.max(0.75, Math.min(1.45, (Number(p.radius) || 1.0) * (1 - progress * 0.35)));
+        if (typeof ctx.createLinearGradient === 'function') {
+          const grad = ctx.createLinearGradient(tailX, tailY, p.x, p.y);
+          grad.addColorStop(0, 'rgba(212, 175, 55, 0)');
+          grad.addColorStop(0.55, p.color);
+          grad.addColorStop(1, '#FFF3C4');
+          ctx.strokeStyle = grad;
+        } else {
+          ctx.strokeStyle = p.color;
+        }
+        ctx.globalAlpha = p.alpha;
         ctx.beginPath();
-        ctx.moveTo(p.prevX, p.prevY);
+        ctx.moveTo(tailX, tailY);
         ctx.lineTo(p.x, p.y);
         ctx.stroke();
 
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-        ctx.fill();
+        // Subtle inner secondary slender golden ray for rich starburst depth (0 round dots)
+        if (progress < 0.72) {
+          const innerStart = 0.06 + progress * 0.28;
+          const innerEnd = 0.38 + progress * 0.28;
+          ctx.globalAlpha = p.alpha * 0.52;
+          ctx.lineWidth = 0.65;
+          ctx.strokeStyle = p.color;
+          ctx.beginPath();
+          ctx.moveTo(p.originX + dx * innerStart, p.originY + dy * innerStart);
+          ctx.lineTo(p.originX + dx * innerEnd, p.originY + dy * innerEnd);
+          ctx.stroke();
+        }
         ctx.restore();
       }
     }
@@ -932,11 +956,21 @@ function mountOrRemoveHeaderBlossoms(doc, active) {
     decor.className = 'tt-ctv-tet-header-decor';
     decor.setAttribute('data-ctv-tet-layer', 'header-blossoms');
     decor.setAttribute('aria-hidden', 'true');
-    decor.innerHTML = [
-      buildCtvHeaderBlossomSvg('left'),
-      buildCtvHeaderBlossomSvg('right'),
-      buildCtvHeaderBlossomSvg('mobile-right')
-    ].join('');
+    const mkImg = (cls, src) => {
+      const img = doc.createElement('img');
+      img.className = `tt-ctv-tet-blossom ${cls}`;
+      img.src = src;
+      img.alt = '';
+      img.decoding = 'async';
+      img.setAttribute('aria-hidden', 'true');
+      img.setAttribute('draggable', 'false');
+      return img;
+    };
+    decor.append(
+      mkImg('tt-ctv-tet-blossom--left', './assets/tet-2027-header-left.webp'),
+      mkImg('tt-ctv-tet-blossom--right', './assets/tet-2027-header-right.webp'),
+      mkImg('tt-ctv-tet-blossom--mobile-right', './assets/tet-2027-header-mobile.webp')
+    );
     if (mast.firstChild) mast.insertBefore(decor, mast.firstChild);
     else mast.appendChild(decor);
   }

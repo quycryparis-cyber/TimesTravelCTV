@@ -4187,7 +4187,8 @@
   }
 }
 
-#tt-ops-root .ops-vch-mobile-stmt-btn {
+#tt-ops-root .ops-vch-mobile-stmt-btn,
+#tt-ops-root .ops-vch-mobile-excel-btn {
   display: none;
 }
 
@@ -4261,7 +4262,16 @@
   #tt-ops-root .ops-vch-title,
   #tt-ops-root .ops-vch-vat-btn,
   #tt-ops-root .ops-vch-row1-right .ops-vch-btn-statement,
-  #tt-ops-root .ops-vch-row1-right .ops-vch-guide-btn {
+  #tt-ops-root .ops-vch-row1-right .ops-vch-guide-btn,
+  #tt-ops-root .ops-vch-row1-right[data-thuchi-tab="PTC"] .ops-vch-btn-excel,
+  #tt-ops-root .ops-vch-row1-right[data-thuchi-tab="PT"] .ops-vch-btn-excel,
+  #tt-ops-root .ops-vch-row1-right[data-thuchi-tab="PC"] .ops-vch-btn-excel {
+    display: none;
+  }
+
+  #tt-ops-root .ops-vch-row1-right[data-thuchi-tab="PTC"]:not(:has(.ops-vch-btn-create)):not(:has([data-action="open-pilot-sim"])),
+  #tt-ops-root .ops-vch-row1-right[data-thuchi-tab="PT"]:not(:has(.ops-vch-btn-create)):not(:has([data-action="open-pilot-sim"])),
+  #tt-ops-root .ops-vch-row1-right[data-thuchi-tab="PC"]:not(:has(.ops-vch-btn-create)):not(:has([data-action="open-pilot-sim"])) {
     display: none;
   }
 
@@ -4311,7 +4321,39 @@
 
   #tt-ops-root .ops-vch-row2 {
     justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  #tt-ops-root .ops-vch-row2[data-thuchi-tab="PT"] {
+    flex-direction: column;
+    align-items: stretch;
     gap: 8px;
+  }
+
+  #tt-ops-root .ops-vch-row2[data-thuchi-tab="PT"] .ops-vch-row2-seg {
+    width: 100%;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+  }
+
+  #tt-ops-root .ops-vch-row2[data-thuchi-tab="PT"] .ops-vch-row2-right {
+    width: 100%;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  #tt-ops-root .ops-vch-row2[data-thuchi-tab="PT"] .ops-vch-qr-toggle {
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 5px;
+  }
+
+  #tt-ops-root .ops-vch-row2[data-thuchi-tab="PT"] .ops-vch-qr-btn {
+    padding: 5px 8px;
+    font-size: 12px;
+    white-space: nowrap;
   }
 
   #tt-ops-root .ops-vch-row2-counter,
@@ -4329,10 +4371,19 @@
     background: #FFFFFF;
     color: #143B2E;
     border-radius: 10px;
-    padding: 6px 14px;
-    font-size: 13px;
+    padding: 5px 10px;
+    font-size: 12.5px;
     font-weight: 800;
     cursor: pointer;
+    white-space: nowrap;
+  }
+
+  #tt-ops-root .ops-vch-mobile-excel-btn {
+    display: inline-flex;
+    min-height: 30px;
+    padding: 5px 11px;
+    font-size: 12.5px;
+    border-radius: 10px;
     white-space: nowrap;
   }
 

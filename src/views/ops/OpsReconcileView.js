@@ -8040,6 +8040,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
     const row1Right = el(doc, 'div', 'ops-vch-row1-right');
     row1Right.setAttribute('data-voucher-tab-action', 'true');
+    row1Right.setAttribute('data-thuchi-tab', thuchiTab);
 
     if (isPilotStrictAccountant) {
       const simBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Mô phỏng Pilot');
@@ -8142,9 +8143,10 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     const row2Wrap = el(doc, 'div', `ops-vch-row2-wrap${recSt.warnCapacity80 ? ' is-warn' : ''}`);
     row2Wrap.setAttribute('data-reconcile-2027-strip', 'true');
 
-    const row2 = el(doc, 'div', 'ops-vch-row2');
+    const row2 = el(doc, 'div', `ops-vch-row2${thuchiTab === 'PT' ? ' is-pt-tab' : ''}`);
     row2.setAttribute('data-vch-header-row', '2');
     row2.setAttribute('data-reconcile-2027-compact-bar', 'true');
+    row2.setAttribute('data-thuchi-tab', thuchiTab);
 
     const recLeft = el(doc, 'div', 'ops-vch-row2-seg');
     recLeft.appendChild(el(doc, 'strong', 'ops-vch-row2-brand', 'Đối soát 2027'));
@@ -8237,7 +8239,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         render();
       });
       row2Right.appendChild(barPgSel);
-      // Row 2 Mobile quick 'Nhập sao kê' button matching 05-Thu-Chi-mobile-gon.png
+      // Row 2 Mobile quick 'Nhập sao kê' + 'Xuất Excel' buttons (Rev3: 0 separate Xuất Excel row on mobile!)
       const mobStmtBtn = el(
         doc,
         'button',
@@ -8251,6 +8253,19 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         render();
       });
       row2Right.appendChild(mobStmtBtn);
+
+      const mobExportXlsxBtn = el(doc, 'button', 'ops-vch-btn-excel ops-vch-mobile-excel-btn', 'Xuất Excel');
+      mobExportXlsxBtn.type = 'button';
+      mobExportXlsxBtn.disabled = activeExportList.length === 0;
+      mobExportXlsxBtn.setAttribute('data-action', 'export-vouchers-xlsx-mobile');
+      mobExportXlsxBtn.addEventListener('click', handleExportActiveTabXlsx);
+      if (thuchiTab === 'PT') {
+        // Phiếu thu Mobile Row 1: Đối soát 2027 | Xuất Excel; Row 2: Tất cả phiếu | QR tự lập phiếu | Nhập sao kê
+        recLeft.appendChild(mobExportXlsxBtn);
+      } else {
+        // Phiếu thu chờ & Phiếu chi Mobile Single Row: Đối soát 2027 | Nhập sao kê | Xuất Excel
+        row2Right.appendChild(mobExportXlsxBtn);
+      }
     }
 
     row2.append(recLeft, row2Right);

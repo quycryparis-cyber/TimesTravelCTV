@@ -169,10 +169,10 @@ test('M37 [3/6]: Tết Hero Carousel Slide renders exact 3 serif lines + artwork
     assert.equal(slide.querySelector('.tt-ctv-tet-hero-title')?.textContent, 'Du xuân rực rỡ');
     assert.equal(slide.querySelector('.tt-ctv-tet-hero-sub')?.textContent, 'Đón Tết như mơ');
 
-    // Verify rich SVG artwork includes 2 silk lanterns, apricot branches, and golden clouds
-    assert.ok(slide.querySelector('.tt-ctv-tet-lantern-back'), 'Rear silk lantern present');
-    assert.ok(slide.querySelector('.tt-ctv-tet-lantern-main'), 'Foreground silk lantern present');
-    assert.ok(slide.querySelector('.tt-ctv-tet-hero-branches'), 'Apricot blossom branches present');
+    // Verify approved WebP hero artwork (exact approved red silk, 3D lantern, golden blossoms & typography)
+    const heroImg = slide.querySelector('img.tt-ctv-tet-hero-img');
+    assert.ok(heroImg, 'Approved hero WebP image must be rendered');
+    assert.equal(heroImg.getAttribute('src'), './assets/tet-2027-hero-desktop.webp');
 
     // Verify BenchmarkHub.js wiring contract
     assert.ok(hubSrc.includes("from '../utils/CtvTetTheme.js'"), 'BenchmarkHub must import CtvTetTheme.js');
