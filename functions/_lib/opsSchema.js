@@ -7317,6 +7317,8 @@ const RECONCILE_2027_TAB_COMPANY_BANK = Object.freeze({
   voucherCodeCol: 'U',
   voucherStatusCol: 'V',
   rowIdCol: 'AC',
+  booking2026Col: 'AN',
+  booking2026AmountCol: 'AO',
   protectedBankCols: Object.freeze([])
 });
 
@@ -7337,6 +7339,8 @@ const RECONCILE_2027_TAB_PL_ACCOUNT = Object.freeze({
   noteCol: 'Z',
   voucherCodeCol: 'AC',
   voucherStatusCol: 'AD',
+  booking2026Col: 'AN',
+  booking2026AmountCol: 'AO',
   protectedBankCols: Object.freeze(['U', 'V', 'W', 'X'])
 });
 
@@ -7358,6 +7362,8 @@ const RECONCILE_2027_TAB_NTS_ACCOUNT = Object.freeze({
   voucherCodeCol: 'U',
   voucherStatusCol: 'V',
   rowIdCol: 'AC',
+  booking2026Col: 'AN',
+  booking2026AmountCol: 'AO',
   protectedBankCols: Object.freeze([])
 });
 
@@ -7379,6 +7385,8 @@ const RECONCILE_2027_TAB_OTHER_SOURCE = Object.freeze({
   voucherCodeCol: 'U',
   voucherStatusCol: 'V',
   rowIdCol: 'AC',
+  booking2026Col: 'AN',
+  booking2026AmountCol: 'AO',
   protectedBankCols: Object.freeze([])
 });
 
