@@ -644,6 +644,51 @@ function foldVi(str) {
     .trim();
 }
 
+function isPureBooking2026Record(r) {
+  if (!r || typeof r !== 'object') return false;
+  if (r.booking2026Classification === 'PURE_2026') return true;
+  if (r.isPureBooking2026 === true) return true;
+  if (Number(r.bookingYear) === 2026) return true;
+  return r.isBooking2026 === true
+    && r.isMixedBooking2026 !== true
+    && r.booking2026Classification !== 'MIXED_2026_2027';
+}
+
+function getBooking2026SliceVnd(r, totalAmt = 0) {
+  const total = Math.max(0, Math.round(Number(totalAmt) || 0));
+  if (!r || typeof r !== 'object') return 0;
+  if (isPureBooking2026Record(r)) return total;
+  const rawSlice = Math.max(0, Math.round(Number(r.booking2026AmountVnd ?? r.booking2026Amount ?? 0) || 0));
+  return total > 0 ? Math.min(total, rawSlice) : rawSlice;
+}
+
+function hasBooking2026RequestFlag(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  return obj.isBooking2026 === true
+    || obj.isPureBooking2026 === true
+    || obj.isMixedBooking2026 === true
+    || Number(obj.bookingYear) === 2026
+    || obj.booking2026Classification === 'PURE_2026'
+    || obj.booking2026Classification === 'MIXED_2026_2027';
+}
+
+function hasReserveFundTie(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  const isQuyDuPhong = (s) => {
+    const up = String(s || '').trim().toUpperCase();
+    return up === 'QUY_DU_PHONG' || up.includes('QUY_DU_PHONG');
+  };
+  if (String(obj.reserveFundCode || '').trim()) return true;
+  if (String(obj.dpCode || '').trim()) return true;
+  if (Array.isArray(obj.reserveFundCodes) && obj.reserveFundCodes.some((c) => String(c || '').trim())) return true;
+  return isQuyDuPhong(obj.category30)
+    || isQuyDuPhong(obj.category30Id)
+    || isQuyDuPhong(obj.businessCategory)
+    || isQuyDuPhong(obj.fundKey)
+    || isQuyDuPhong(obj.fundLabel)
+    || isQuyDuPhong(obj.statusColumnLabel);
+}
+
 function forbiddenFinanceMutationResponse(actor, corsHeaders, message) {
   if (isPilotPersonaReadOnly(actor)) {
     return assertNotReadOnlyPersona(actor, corsHeaders, {
@@ -1164,6 +1209,8 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
   const excludeTestData = body?.excludeTestData === true;
   const testDataMode = String(body?.testDataMode || '').trim().toLowerCase();
   const canInspectTestMode = canManageTestDataFlagActor(actor);
+  const includeBooking2026 = body?.includeBooking2026 === true;
+  let booking2026Count = 0;
 
   for (const row of (listRes?.docs || [])) {
     const v = { ...(row.data || {}), voucherNo: String(row.data?.voucherNo || row.id || '') };
@@ -1177,6 +1224,9 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
     } else if (excludeTestData && isTestRec) {
       continue;
     }
+    const isPure2026Voucher = String(v.status || '').trim().toLowerCase() === 'classified_booking_2026'
+      || isPureBooking2026Record(v);
+    if (isPure2026Voucher && !includeBooking2026) continue;
     const rawVt = normalizeVoucherType(v.voucherType);
     if (rawVt === 'DNC') continue;
     const vt = v.voucherNo.toUpperCase().startsWith('PTC')
@@ -1278,7 +1328,14 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
 
     vouchers.push(enriched);
     if (enriched.status !== 'voided') {
-      const amt = Math.max(0, Math.round(Number(enriched.amount) || 0));
+      const isPure2026Enriched = String(enriched.status || '').trim().toLowerCase() === 'classified_booking_2026'
+        || isPureBooking2026Record(enriched);
+      if (isPure2026Enriched) {
+        booking2026Count += 1;
+        continue;
+      }
+      const rawAmt = Math.max(0, Math.round(Number(enriched.amount) || 0));
+      const amt = Math.max(0, rawAmt - getBooking2026SliceVnd(enriched, rawAmt));
       if (vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT || (vt === VOUCHER_TYPES.RECEIPT && pendingLike)) {
         if (PENDING_RECEIPT_STATUSES.has(String(enriched.status || 'pending').toLowerCase())) {
           pendingReceiptCount += 1;
@@ -1323,6 +1380,7 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
 
   const summary = {
     totalCount: vouchers.length,
+    booking2026Count,
     pendingReceiptCount,
     totalPendingReceiptAmount,
     qrAutoReceiptCount,
@@ -1408,6 +1466,20 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
   const rawOpexGroup = String(raw.opexGroup || body?.opexGroup || '').trim().toUpperCase();
   const rawCategory = String(raw.businessCategory || body?.businessCategory || '').trim().toUpperCase();
   const rawCategory30Input = raw.category30 !== undefined ? raw.category30 : (body?.category30 !== undefined ? body.category30 : '');
+  if (
+    (hasBooking2026RequestFlag(raw) || hasBooking2026RequestFlag(body))
+    && (Boolean(orderCode) || hasReserveFundTie(raw) || hasReserveFundTie(body))
+  ) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'BOOKING_2026_NO_2027_VOUCHER_OR_RESERVE',
+        message: 'Không được tạo phiếu PT/PC/PTC 2027 gắn mã đơn hàng 2027 hoặc Quỹ dự phòng (QUY_DU_PHONG) cho giao dịch Booking 2026.'
+      },
+      400,
+      corsHeaders
+    );
+  }
   const voucherDirection = voucherType === VOUCHER_TYPES.PAYMENT ? 'OUT' : 'IN';
   let category30 = '';
   let category30Label = '';
@@ -1851,18 +1923,31 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
     }
 
     let linkedBankTx = null;
-    if (bankTxId) {
-      const btName = fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, bankTxId);
-      const btMap = await tx.batchGet([btName]);
-      const btSnap = btMap.get(btName);
-      if (btSnap?.exists && btSnap.data) {
-        if (btSnap.data.linkedVoucherNo && btSnap.data.status !== 'unallocated') {
+    const txIdsToCheck = Array.from(new Set([bankTxId, linkedBankTxIdRaw].filter(Boolean)));
+    if (txIdsToCheck.length > 0) {
+      const btNames = txIdsToCheck.map((id) => fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, id));
+      const btMap = await tx.batchGet(btNames);
+      for (const checkId of txIdsToCheck) {
+        const btSnap = btMap.get(fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, checkId));
+        if (!btSnap?.exists || !btSnap.data) continue;
+        if (
+          String(btSnap.data.status || '').trim().toLowerCase() === 'classified_booking_2026'
+          || isPureBooking2026Record(btSnap.data)
+        ) {
           throw Object.assign(
-            new Error(`Giao dich ${bankTxId} da duoc lien ket voi phieu ${btSnap.data.linkedVoucherNo}.`),
-            { status: 409, code: 'BANK_TX_ALREADY_LINKED' }
+            new Error(`Giao dịch sao kê ${checkId} đã được phân loại Booking 2026 thuần — không thể tạo phiếu PT/PC/PTC 2027.`),
+            { status: 409, code: 'BANK_TX_IS_BOOKING_2026' }
           );
         }
-        linkedBankTx = btSnap.data;
+        if (checkId === bankTxId) {
+          if (btSnap.data.linkedVoucherNo && btSnap.data.status !== 'unallocated') {
+            throw Object.assign(
+              new Error(`Giao dich ${bankTxId} da duoc lien ket voi phieu ${btSnap.data.linkedVoucherNo}.`),
+              { status: 409, code: 'BANK_TX_ALREADY_LINKED' }
+            );
+          }
+          linkedBankTx = btSnap.data;
+        }
       }
     }
 
@@ -2455,6 +2540,15 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
     if (normalizeVoucherType(ptc.voucherType) !== EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT) {
       throw Object.assign(new Error('NOT_PENDING_RECEIPT'), { status: 409, code: 'NOT_PENDING_RECEIPT' });
     }
+    if (
+      String(ptc.status || '').trim().toLowerCase() === 'classified_booking_2026'
+      || isPureBooking2026Record(ptc)
+    ) {
+      throw Object.assign(
+        new Error('Phiếu thu chờ (PTC) đã được phân loại Booking 2026 thuần — không thể duyệt tạo Phiếu thu (PT) 2027.'),
+        { status: 409, code: 'PTC_CLASSIFIED_BOOKING_2026' }
+      );
+    }
     const dataEnv = ptc.dataEnv === 'live' ? 'live' : 'pilot';
 
     const idemKeyId = clientRequestId ? `vreq_${dataEnv}_${cleanOpsDocId(clientRequestId, 90)}` : '';
@@ -2488,9 +2582,57 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
 
     const ptcTotal = Math.max(0, Math.round(Number(ptc.amount) || 0));
     const ptcAllocatedBefore = Math.max(0, Math.round(Number(ptc.allocatedAmount) || 0));
-    const amount = ptc.remainingAmount !== undefined && ptc.remainingAmount !== null
+    const ptcBooking2026Slice = getBooking2026SliceVnd(ptc, ptcTotal);
+    const ptcAllocatable2027 = ptcBooking2026Slice > 0
+      ? Math.max(0, ptcTotal - ptcBooking2026Slice)
+      : (ptc.allocatable2027Vnd !== undefined && ptc.allocatable2027Vnd !== null
+          ? Math.max(0, Math.min(ptcTotal, Math.round(Number(ptc.allocatable2027Vnd) || 0)))
+          : ptcTotal);
+    const rawPtcRemaining = ptc.remainingAmount !== undefined && ptc.remainingAmount !== null
       ? Math.max(0, Math.round(Number(ptc.remainingAmount) || 0))
       : Math.max(0, ptcTotal - ptcAllocatedBefore);
+    const cappedPtcRemaining2027 = ptcBooking2026Slice > 0
+      ? Math.max(0, Math.min(rawPtcRemaining, Math.max(0, ptcAllocatable2027 - ptcAllocatedBefore)))
+      : rawPtcRemaining;
+    const requestedApproveAmount = (body?.amount !== undefined && body?.amount !== null && String(body.amount).trim() !== '')
+      ? Math.round(Number(body.amount) || 0)
+      : null;
+    if (ptcBooking2026Slice > 0) {
+      if (requestedApproveAmount !== null && requestedApproveAmount > cappedPtcRemaining2027) {
+        throw Object.assign(
+          new Error(`Số tiền duyệt (${requestedApproveAmount}) vượt quá phần Booking 2027 còn phân bổ (${cappedPtcRemaining2027}); phần Booking 2026 (${ptcBooking2026Slice}) đã bị khóa.`),
+          {
+            status: 409,
+            code: 'BOOKING_2026_PORTION_LOCKED',
+            payload: {
+              ptcTotal,
+              booking2026AmountVnd: ptcBooking2026Slice,
+              allocatable2027Vnd: ptcAllocatable2027,
+              remaining2027Vnd: cappedPtcRemaining2027,
+              requestedAmount: requestedApproveAmount
+            }
+          }
+        );
+      }
+      if (cappedPtcRemaining2027 <= 0) {
+        throw Object.assign(
+          new Error('Phần Booking 2027 của PTC này đã phân bổ hết; phần Booking 2026 còn lại đã bị khóa.'),
+          {
+            status: 409,
+            code: 'BOOKING_2026_PORTION_LOCKED',
+            payload: {
+              ptcTotal,
+              booking2026AmountVnd: ptcBooking2026Slice,
+              allocatable2027Vnd: ptcAllocatable2027,
+              remaining2027Vnd: 0
+            }
+          }
+        );
+      }
+    }
+    const amount = ptcBooking2026Slice > 0
+      ? (requestedApproveAmount !== null && requestedApproveAmount > 0 ? requestedApproveAmount : cappedPtcRemaining2027)
+      : rawPtcRemaining;
     const bankAccount = overrideBankAccount || String(ptc.bankAccount || '');
     const effectiveTxRef = bankTxRef || String(ptc.bankTxRef || ptc.txRef || ptc.linkedBankTxId || ptcVoucherNo);
     const reconcileIdemKey = sanitizeOpsText(body?.reconcileIdemKey || ptc.reconcileIdemKey || '', 64)
@@ -2616,6 +2758,40 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
     let gdTxId = existingGdId;
     const existingGdSnap = existingGdId ? extraMap.get(fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, existingGdId)) : null;
     const existingGd = existingGdSnap?.exists && existingGdSnap.data ? existingGdSnap.data : null;
+    if (existingGd) {
+      if (
+        String(existingGd.status || '').trim().toLowerCase() === 'classified_booking_2026'
+        || isPureBooking2026Record(existingGd)
+      ) {
+        throw Object.assign(
+          new Error(`Giao dịch sao kê ${existingGdId} đã được phân loại Booking 2026 thuần — không thể duyệt tạo PT 2027.`),
+          { status: 409, code: 'BANK_TX_IS_BOOKING_2026' }
+        );
+      }
+      const gdAmtCheck = Math.max(0, Math.round(Number(existingGd.amount) || ptcTotal));
+      const gdSliceCheck = getBooking2026SliceVnd(existingGd, gdAmtCheck);
+      if (gdSliceCheck > 0) {
+        const gdAllocBefore = Math.max(0, Math.round(Number(existingGd.allocatedAmount) || 0));
+        const gdAllocatable2027 = Math.max(0, gdAmtCheck - gdSliceCheck);
+        if (gdAllocBefore + amount > gdAllocatable2027) {
+          throw Object.assign(
+            new Error(`Số tiền duyệt (${amount}) vượt quá phần Booking 2027 còn phân bổ (${Math.max(0, gdAllocatable2027 - gdAllocBefore)}) trên giao dịch ${existingGdId}.`),
+            {
+              status: 409,
+              code: 'BOOKING_2026_PORTION_LOCKED',
+              payload: {
+                txId: existingGdId,
+                txAmount: gdAmtCheck,
+                booking2026AmountVnd: gdSliceCheck,
+                allocatable2027Vnd: gdAllocatable2027,
+                remaining2027Vnd: Math.max(0, gdAllocatable2027 - gdAllocBefore),
+                requestedAmount: amount
+              }
+            }
+          );
+        }
+      }
+    }
     if (!gdTxId) {
       gdTxId = await allocatePaddedCounterInTx(tx, env, dataEnv, 'GD', { minDigits: 4, defaultStart: 1 });
     }
@@ -2639,12 +2815,15 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
       : (ptc.approvedVoucherNo ? [ptc.approvedVoucherNo] : []);
     const nextApprovedNos = [...prevApprovedNos, ptVoucherNo];
 
+    const nextPtcAllocated = ptcBooking2026Slice > 0 ? (ptcAllocatedBefore + amount) : ptcTotal;
+    const nextPtcRemaining = ptcBooking2026Slice > 0 ? Math.max(0, ptcAllocatable2027 - nextPtcAllocated) : 0;
+    const nextPtcStatus = nextPtcRemaining === 0 ? 'approved' : 'pending';
     const updatedPtc = {
       ...ptc,
-      status: 'approved',
+      status: nextPtcStatus,
       exportablePdf: false,
-      allocatedAmount: ptcTotal,
-      remainingAmount: 0,
+      allocatedAmount: nextPtcAllocated,
+      remainingAmount: nextPtcRemaining,
       approvedVoucherNo: ptVoucherNo,
       approvedVoucherNos: nextApprovedNos,
       reconcileIdemKey,
@@ -2722,10 +2901,17 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
     const prevGdLinkedNos = Array.isArray(existingGd?.linkedVoucherNos) ? existingGd.linkedVoucherNos : [];
     const nextGdLinkedNos = Array.from(new Set([...prevGdLinkedNos, ptVoucherNo]));
     const gdTotalAmt = existingGd ? Math.max(0, Math.round(Number(existingGd.amount) || amount)) : amount;
+    const effectiveGd2026Slice = existingGd
+      ? Math.max(
+          getBooking2026SliceVnd(existingGd, gdTotalAmt),
+          gdTotalAmt === ptcTotal ? ptcBooking2026Slice : 0
+        )
+      : ptcBooking2026Slice;
+    const gdAllocatable2027 = Math.max(0, gdTotalAmt - effectiveGd2026Slice);
     const nextGdAllocated = order
-      ? Math.min(gdTotalAmt, Math.max(0, Math.round(Number(existingGd?.allocatedAmount) || 0)) + amount)
+      ? Math.min(gdAllocatable2027, Math.max(0, Math.round(Number(existingGd?.allocatedAmount) || 0)) + amount)
       : Math.max(0, Math.round(Number(existingGd?.allocatedAmount) || 0));
-    const nextGdRemaining = Math.max(0, gdTotalAmt - nextGdAllocated);
+    const nextGdRemaining = Math.max(0, gdAllocatable2027 - nextGdAllocated);
 
     const bankTxDoc = existingGd
       ? {
@@ -3074,6 +3260,15 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
     if (normalizeVoucherType(ptc.voucherType) !== EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT) {
       throw Object.assign(new Error('NOT_PENDING_RECEIPT'), { status: 409, code: 'NOT_PENDING_RECEIPT' });
     }
+    if (
+      String(ptc.status || '').trim().toLowerCase() === 'classified_booking_2026'
+      || isPureBooking2026Record(ptc)
+    ) {
+      throw Object.assign(
+        new Error('Phiếu thu chờ (PTC) đã được phân loại Booking 2026 thuần — không thể chuyển sang đơn hàng 2027.'),
+        { status: 409, code: 'PTC_CLASSIFIED_BOOKING_2026' }
+      );
+    }
 
     const dataEnv = ptc.dataEnv === 'live' ? 'live' : 'pilot';
 
@@ -3107,12 +3302,31 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
 
     const ptcTotal = Math.max(0, Math.round(Number(ptc.amount) || 0));
     const ptcAllocatedBefore = Math.max(0, Math.round(Number(ptc.allocatedAmount) || 0));
-    const ptcRemainingBefore = ptc.remainingAmount !== undefined && ptc.remainingAmount !== null
+    const ptcBooking2026Slice = getBooking2026SliceVnd(ptc, ptcTotal);
+    const ptcAllocatable2027 = ptcBooking2026Slice > 0
+      ? Math.max(0, ptcTotal - ptcBooking2026Slice)
+      : (ptc.allocatable2027Vnd !== undefined && ptc.allocatable2027Vnd !== null
+          ? Math.max(0, Math.min(ptcTotal, Math.round(Number(ptc.allocatable2027Vnd) || 0)))
+          : ptcTotal);
+    const rawPtcRemainingBefore = ptc.remainingAmount !== undefined && ptc.remainingAmount !== null
       ? Math.max(0, Math.round(Number(ptc.remainingAmount) || 0))
       : Math.max(0, ptcTotal - ptcAllocatedBefore);
+    const ptcRemainingBefore = ptcBooking2026Slice > 0
+      ? Math.max(0, Math.min(rawPtcRemainingBefore, Math.max(0, ptcAllocatable2027 - ptcAllocatedBefore)))
+      : rawPtcRemainingBefore;
 
     if (ptcRemainingBefore <= 0) {
-      throw Object.assign(new Error('PTC_NO_REMAINING_AMOUNT'), { status: 409, code: 'PTC_NO_REMAINING_AMOUNT' });
+      throw Object.assign(
+        new Error(
+          ptcBooking2026Slice > 0
+            ? 'Phần Booking 2027 của PTC này đã phân bổ hết; phần Booking 2026 còn lại đã bị khóa.'
+            : 'PTC_NO_REMAINING_AMOUNT'
+        ),
+        {
+          status: 409,
+          code: ptcBooking2026Slice > 0 ? 'BOOKING_2026_PORTION_LOCKED' : 'PTC_NO_REMAINING_AMOUNT'
+        }
+      );
     }
 
     const normalizedAllocations = parsedLines.map((l) => ({
@@ -3125,6 +3339,22 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
       throw Object.assign(new Error('INVALID_AMOUNT'), { status: 400, code: 'INVALID_AMOUNT' });
     }
     if (batchTotal > ptcRemainingBefore) {
+      if (ptcBooking2026Slice > 0) {
+        throw Object.assign(
+          new Error(`Tổng phân bổ (${batchTotal}) vượt quá phần Booking 2027 còn lại (${ptcRemainingBefore}); phần Booking 2026 (${ptcBooking2026Slice}) đã bị khóa.`),
+          {
+            status: 409,
+            code: 'BOOKING_2026_PORTION_LOCKED',
+            payload: {
+              ptcTotal,
+              booking2026AmountVnd: ptcBooking2026Slice,
+              allocatable2027Vnd: ptcAllocatable2027,
+              ptcRemaining: ptcRemainingBefore,
+              requestedTotal: batchTotal
+            }
+          }
+        );
+      }
       throw Object.assign(
         new Error(`Tong phan bo (${batchTotal}) vuot qua so du con lai cua phieu cho (${ptcRemainingBefore}).`),
         {
@@ -3212,6 +3442,40 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
 
     const existingGdSnap = existingGdId ? secondMap.get(fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, existingGdId)) : null;
     const existingGd = existingGdSnap?.exists && existingGdSnap.data ? existingGdSnap.data : null;
+    if (existingGd) {
+      if (
+        String(existingGd.status || '').trim().toLowerCase() === 'classified_booking_2026'
+        || isPureBooking2026Record(existingGd)
+      ) {
+        throw Object.assign(
+          new Error(`Giao dịch sao kê ${existingGdId} đã được phân loại Booking 2026 thuần — không thể chuyển sang đơn hàng 2027.`),
+          { status: 409, code: 'BANK_TX_IS_BOOKING_2026' }
+        );
+      }
+      const gdAmtCheck = Math.max(0, Math.round(Number(existingGd.amount) || ptcTotal));
+      const gdSliceCheck = getBooking2026SliceVnd(existingGd, gdAmtCheck);
+      if (gdSliceCheck > 0) {
+        const gdAllocBefore = Math.max(0, Math.round(Number(existingGd.allocatedAmount) || 0));
+        const gdAllocatable2027 = Math.max(0, gdAmtCheck - gdSliceCheck);
+        if (gdAllocBefore + batchTotal > gdAllocatable2027) {
+          throw Object.assign(
+            new Error(`Tổng phân bổ (${batchTotal}) vượt quá phần Booking 2027 còn lại (${Math.max(0, gdAllocatable2027 - gdAllocBefore)}) trên giao dịch ${existingGdId}.`),
+            {
+              status: 409,
+              code: 'BOOKING_2026_PORTION_LOCKED',
+              payload: {
+                txId: existingGdId,
+                txAmount: gdAmtCheck,
+                booking2026AmountVnd: gdSliceCheck,
+                allocatable2027Vnd: gdAllocatable2027,
+                remaining2027Vnd: Math.max(0, gdAllocatable2027 - gdAllocBefore),
+                requestedTotal: batchTotal
+              }
+            }
+          );
+        }
+      }
+    }
     const gdTxId = existingGdId || await allocatePaddedCounterInTx(tx, env, dataEnv, 'GD', { minDigits: 4, defaultStart: 1 });
 
     // Batch-allocate N PT numbers in ONE counter read-write starting at 1001
@@ -3229,7 +3493,7 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
     const carryForwards = [];
     const pushPayloads = [];
     const stamp = Date.now();
-    const willExhaustPtc = Math.max(0, ptcTotal - (ptcAllocatedBefore + batchTotal)) === 0;
+    const willExhaustPtc = Math.max(0, ptcAllocatable2027 - (ptcAllocatedBefore + batchTotal)) === 0;
 
     for (let i = 0; i < loadedEntries.length; i++) {
       const { alloc, order } = loadedEntries[i];
@@ -3432,9 +3696,16 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
 
     // Update existing GDxxxx (or create 1 if PTC was manual with no linkedBankTxId)
     const gdTotalAmt = existingGd ? Math.max(0, Math.round(Number(existingGd.amount) || ptcTotal)) : ptcTotal;
+    const effectiveGd2026Slice = existingGd
+      ? Math.max(
+          getBooking2026SliceVnd(existingGd, gdTotalAmt),
+          gdTotalAmt === ptcTotal ? ptcBooking2026Slice : 0
+        )
+      : ptcBooking2026Slice;
+    const gdAllocatable2027 = Math.max(0, gdTotalAmt - effectiveGd2026Slice);
     const prevGdAllocated = existingGd ? Math.max(0, Math.round(Number(existingGd.allocatedAmount) || 0)) : 0;
-    const nextGdAllocated = Math.min(gdTotalAmt, prevGdAllocated + batchTotal);
-    const nextGdRemaining = Math.max(0, gdTotalAmt - nextGdAllocated);
+    const nextGdAllocated = Math.min(gdAllocatable2027, prevGdAllocated + batchTotal);
+    const nextGdRemaining = Math.max(0, gdAllocatable2027 - nextGdAllocated);
     const prevGdLinkedNos = Array.isArray(existingGd?.linkedVoucherNos) ? existingGd.linkedVoucherNos : [];
     const nextGdLinkedNos = Array.from(new Set([...prevGdLinkedNos, ...ptNos]));
     const prevGdOrders = Array.isArray(existingGd?.allocatedOrderCodes) ? existingGd.allocatedOrderCodes : [];
@@ -3483,7 +3754,7 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
 
     // Keep 1 original PTC tracking allocatedAmount / remainingAmount (no child PTCs!)
     const nextPtcAllocated = ptcAllocatedBefore + batchTotal;
-    const nextPtcRemaining = Math.max(0, ptcTotal - nextPtcAllocated);
+    const nextPtcRemaining = Math.max(0, ptcAllocatable2027 - nextPtcAllocated);
     const nextPtcStatus = nextPtcRemaining === 0 ? 'approved' : 'pending';
     const prevApprovedNos = Array.isArray(ptc.approvedVoucherNos)
       ? ptc.approvedVoucherNos
@@ -8782,6 +9053,42 @@ async function handleSaveDisbursementProposal(env, saToken, actor, config, body,
   const disbursementKind = normalizeDisbursementKind(raw.disbursementKind || raw.kind || raw.type || '', rawOrderCode);
   const isOrderDisb = disbursementKind === DISBURSEMENT_KINDS.ORDER;
   const orderCode = isOrderDisb ? rawOrderCode : '';
+
+  if (
+    (hasBooking2026RequestFlag(raw) || hasBooking2026RequestFlag(body))
+    && (Boolean(rawOrderCode) || hasReserveFundTie(raw) || hasReserveFundTie(body))
+  ) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'BOOKING_2026_NO_2027_VOUCHER_OR_RESERVE',
+        message: 'Không được lập đề nghị chi 2027 gắn mã đơn hàng 2027 hoặc Quỹ dự phòng (QUY_DU_PHONG) cho giao dịch Booking 2026.'
+      },
+      400,
+      corsHeaders
+    );
+  }
+  const dncBankTxId = cleanOpsDocId(raw.bankTxId || raw.linkedBankTxId || body?.bankTxId || body?.linkedBankTxId || '', 96);
+  if (dncBankTxId) {
+    const btSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, dncBankTxId, fetcher).catch(() => null);
+    if (
+      btSnap?.data
+      && (
+        String(btSnap.data.status || '').trim().toLowerCase() === 'classified_booking_2026'
+        || isPureBooking2026Record(btSnap.data)
+      )
+    ) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'BANK_TX_IS_BOOKING_2026',
+          message: `Giao dịch sao kê ${dncBankTxId} đã được phân loại Booking 2026 thuần — không thể lập đề nghị chi 2027.`
+        },
+        409,
+        corsHeaders
+      );
+    }
+  }
 
   if (isOrderDisb && !orderCode) {
     return jsonResponse(
