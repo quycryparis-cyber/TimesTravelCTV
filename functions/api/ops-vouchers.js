@@ -3936,6 +3936,12 @@ async function handleVoidVoucher(env, saToken, actor, config, body, fetcher, cor
     if (String(existing.status || '').toLowerCase() === 'voided') {
       return { alreadyVoided: true, voucher: { ...existing, exportablePdf: false }, orders: [] };
     }
+    if (String(existing.sourceType || '').trim().toLowerCase().startsWith('payroll_') || existing.payrollObligationId || existing.obligationId) {
+      throw Object.assign(
+        new Error('Chứng từ phát sinh từ Bảng lương đã chốt — không được hủy trực tiếp làm mất nghĩa vụ lương/BH/thuế. Vui lòng tạo điều chỉnh chênh lệch ở kỳ sau.'),
+        { status: 409, code: 'PAYROLL_VOUCHER_LOCKED' }
+      );
+    }
 
     const candidateOrderCodes = new Set();
     const primaryOrderCode = cleanOpsDocId(existing.orderCode || '', 48).toUpperCase();
@@ -8534,6 +8540,36 @@ async function handleListDisbursementProposals(env, saToken, actor, config, body
       }
       return s;
     };
+    const dSourceType = String(d.sourceType || '').trim();
+    const isPayrollDnc = dSourceType.toLowerCase().startsWith('payroll_');
+    const payrollFields = {};
+    if (dSourceType) payrollFields.sourceType = dSourceType;
+    if (d.payrollRunId !== undefined && d.payrollRunId !== '') payrollFields.payrollRunId = String(d.payrollRunId);
+    if (d.payrollVersion !== undefined && d.payrollVersion !== null && d.payrollVersion !== '') payrollFields.payrollVersion = Number(d.payrollVersion);
+    const resolvedPayrollObId = (d.payrollObligationId !== undefined && d.payrollObligationId !== '')
+      ? String(d.payrollObligationId)
+      : ((d.obligationId !== undefined && d.obligationId !== '') ? String(d.obligationId) : '');
+    if (resolvedPayrollObId) payrollFields.payrollObligationId = resolvedPayrollObId;
+    if (d.obligationKey !== undefined && d.obligationKey !== '') payrollFields.obligationKey = String(d.obligationKey);
+    if (d.obligationType !== undefined && d.obligationType !== '') payrollFields.obligationType = String(d.obligationType);
+    if (d.costCenterOffice !== undefined && d.costCenterOffice !== '') payrollFields.costCenterOffice = String(d.costCenterOffice);
+    if (d.ym !== undefined && d.ym !== '') payrollFields.ym = String(d.ym);
+    if (d.staffId !== undefined && d.staffId !== '') payrollFields.staffId = String(d.staffId);
+    if (d.staffName !== undefined && d.staffName !== '') payrollFields.staffName = String(d.staffName);
+    if (d.remainingToPayVnd !== undefined && d.remainingToPayVnd !== null && d.remainingToPayVnd !== '') {
+      payrollFields.remainingToPayVnd = Math.max(0, Math.round(Number(d.remainingToPayVnd) || 0));
+    }
+    if (d.actualPaidVnd !== undefined && d.actualPaidVnd !== null && d.actualPaidVnd !== '') {
+      payrollFields.actualPaidVnd = Math.max(0, Math.round(Number(d.actualPaidVnd) || 0));
+    }
+    if (Array.isArray(d.installments)) {
+      payrollFields.installments = d.installments;
+    }
+    if (isPayrollDnc) {
+      payrollFields.isPayrollLocked = true;
+      payrollFields.contentLocked = true;
+    }
+
     const item = {
       ...d,
       id: proposalNo,
@@ -8551,6 +8587,7 @@ async function handleListDisbursementProposals(env, saToken, actor, config, body
       uncSentAt: String(d.uncSentAt || ''),
       uncSentBy: String(d.uncSentBy || ''),
       uncSentByName: String(d.uncSentByName || ''),
+      ...payrollFields,
       isMine
     };
 
@@ -8599,7 +8636,12 @@ async function handleListDisbursementProposals(env, saToken, actor, config, body
         p.supplierName,
         p.content,
         p.note,
-        p.createdByName
+        p.createdByName,
+        p.staffId,
+        p.staffName,
+        p.ym,
+        p.costCenterOffice,
+        p.obligationKey
       ].filter(Boolean).join(' '));
       return hay.includes(qFolded);
     });
@@ -8658,10 +8700,11 @@ function extractDisbursementDueParts(raw = {}, fallbackDate = '', fallbackTime =
 
 async function handleSaveDisbursementProposal(env, saToken, actor, config, body, fetcher, corsHeaders) {
   const raw = (body?.proposal && typeof body.proposal === 'object') ? body.proposal : (body || {});
-  const existingNo = cleanOpsDocId(
+  const rawExistingNo = cleanOpsDocId(
     raw.proposalNo || body?.proposalNo || raw.dncNo || body?.dncNo || raw.proposalId || body?.proposalId || raw.id || body?.id || '',
-    48
-  ).toUpperCase();
+    96
+  );
+  const existingNo = rawExistingNo.toUpperCase();
   const isPriorityOnlyUpdate = Boolean(
     existingNo
     && (raw.isPriority !== undefined || raw.priorityOrder !== undefined)
@@ -8692,8 +8735,14 @@ async function handleSaveDisbursementProposal(env, saToken, actor, config, body,
 
   if (isPriorityOnlyUpdate) {
     const updated = await runFirestoreTransaction(env, saToken, async (tx) => {
-      const docName = fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, existingNo);
-      const snap = (await tx.batchGet([docName])).get(docName);
+      let targetDocId = existingNo;
+      let docName = fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, targetDocId);
+      let snap = (await tx.batchGet([docName])).get(docName);
+      if ((!snap?.exists || !snap.data) && rawExistingNo && rawExistingNo !== existingNo) {
+        targetDocId = rawExistingNo;
+        docName = fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, targetDocId);
+        snap = (await tx.batchGet([docName])).get(docName);
+      }
       if (!snap?.exists || !snap.data) {
         throw Object.assign(new Error(`Không tìm thấy đề nghị chi ${existingNo}.`), { status: 404, code: 'PROPOSAL_NOT_FOUND' });
       }
@@ -8707,22 +8756,23 @@ async function handleSaveDisbursementProposal(env, saToken, actor, config, body,
         priorityOrder: raw.priorityOrder !== undefined ? Math.max(0, Math.floor(Number(raw.priorityOrder) || 0)) : Math.max(0, Math.floor(Number(prev.priorityOrder) || 0)),
         updatedAt: nowIso
       };
-      tx.set(OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, existingNo, nextDoc);
+      tx.set(OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, targetDocId, nextDoc);
       appendOpsAuditInTx(tx, {
         actor,
         action: 'update_disbursement_priority',
         entityType: 'disbursement_proposal',
-        entityId: existingNo,
+        entityId: targetDocId,
         dataEnv: targetEnv,
-        detail: { proposalNo: existingNo, isPriority: nextDoc.isPriority, priorityOrder: nextDoc.priorityOrder }
+        detail: { proposalNo: targetDocId, isPriority: nextDoc.isPriority, priorityOrder: nextDoc.priorityOrder }
       });
       return nextDoc;
     }, { fetcher });
 
+    const outNo = String(updated?.proposalNo || updated?.docId || existingNo);
     return jsonResponse(deepStripForAccountingSubrole({
       ok: true,
-      proposalNo: existingNo,
-      dncNo: existingNo,
+      proposalNo: outNo,
+      dncNo: outNo,
       proposal: updated,
       notificationSent: false
     }, actor), 200, corsHeaders);
@@ -8846,14 +8896,25 @@ async function handleSaveDisbursementProposal(env, saToken, actor, config, body,
     let prev = null;
     let proposalNo = existingNo;
     if (existingNo) {
-      const docName = fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, existingNo);
-      const snap = (await tx.batchGet([docName])).get(docName);
+      let docName = fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, proposalNo);
+      let snap = (await tx.batchGet([docName])).get(docName);
+      if ((!snap?.exists || !snap.data) && rawExistingNo && rawExistingNo !== existingNo) {
+        proposalNo = rawExistingNo;
+        docName = fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, proposalNo);
+        snap = (await tx.batchGet([docName])).get(docName);
+      }
       if (!snap?.exists || !snap.data) {
         throw Object.assign(new Error(`Không tìm thấy đề nghị chi ${existingNo}.`), { status: 404, code: 'PROPOSAL_NOT_FOUND' });
       }
       prev = snap.data;
       if ((prev.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) {
         throw Object.assign(new Error('Đề nghị chi không thuộc môi trường dữ liệu hiện tại.'), { status: 404, code: 'PROPOSAL_NOT_FOUND' });
+      }
+      if (String(prev.sourceType || '').trim().toLowerCase().startsWith('payroll_')) {
+        throw Object.assign(
+          new Error('Đề nghị chi phát sinh tự động từ Bảng lương đã chốt — vui lòng tạo điều chỉnh chênh lệch kỳ sau thay vì sửa trực tiếp.'),
+          { status: 409, code: 'PAYROLL_DNC_LOCKED' }
+        );
       }
       const prevSt = String(prev.status || '').trim().toLowerCase();
       if (prevSt !== DISBURSEMENT_PROPOSAL_STATUSES.DRAFT && prevSt !== DISBURSEMENT_PROPOSAL_STATUSES.RETURNED) {
@@ -8977,17 +9038,21 @@ async function handleSubmitDisbursementProposal(env, saToken, actor, config, bod
   const targetEnv = (raw.dataEnv || body?.dataEnv) === 'live'
     ? 'live'
     : ((raw.dataEnv || body?.dataEnv) === 'pilot' ? 'pilot' : config.activeDataEnv);
-  const existingNo = cleanOpsDocId(
+  const rawExistingNo = cleanOpsDocId(
     raw.proposalNo || body?.proposalNo || raw.dncNo || body?.dncNo || raw.proposalId || body?.proposalId || raw.id || body?.id || '',
-    48
-  ).toUpperCase();
+    96
+  );
+  const existingNo = rawExistingNo.toUpperCase();
   const clientRequestId = sanitizeOpsText(raw.clientRequestId || body?.clientRequestId || '', 120);
   const nowIso = new Date().toISOString();
 
   // If submitting an existing draft/returned proposal, load it first to inspect orderCode for fresh financial calculation
   let preloadedProposal = null;
   if (existingNo) {
-    const preSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, existingNo, fetcher).catch(() => null);
+    let preSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, existingNo, fetcher).catch(() => null);
+    if (!preSnap?.data && rawExistingNo && rawExistingNo !== existingNo) {
+      preSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, rawExistingNo, fetcher).catch(() => null);
+    }
     if (!preSnap?.data) {
       return jsonResponse(
         { ok: false, error: 'PROPOSAL_NOT_FOUND', message: `Không tìm thấy đề nghị chi ${existingNo}.` },
@@ -8996,6 +9061,17 @@ async function handleSubmitDisbursementProposal(env, saToken, actor, config, bod
       );
     }
     preloadedProposal = preSnap.data;
+    if (String(preloadedProposal.sourceType || '').trim().toLowerCase().startsWith('payroll_')) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'PAYROLL_DNC_LOCKED',
+          message: 'Đề nghị chi phát sinh tự động từ Bảng lương đã chốt — vui lòng tạo điều chỉnh chênh lệch kỳ sau thay vì sửa trực tiếp.'
+        },
+        409,
+        corsHeaders
+      );
+    }
   }
 
   const effectiveOrderCode = cleanOpsDocId(
@@ -9351,11 +9427,12 @@ async function handleReturnDisbursementProposal(env, saToken, actor, config, bod
     }
 
     const prevHistory = Array.isArray(prev.returnHistory) ? prev.returnHistory : [];
+    const isPayrollDnc = String(prev.sourceType || '').trim().toLowerCase().startsWith('payroll_');
     const nextDoc = {
       ...prev,
       status: DISBURSEMENT_PROPOSAL_STATUSES.RETURNED,
       statusLabel: DISBURSEMENT_PROPOSAL_STATUS_LABELS.returned,
-      contentLocked: false,
+      contentLocked: isPayrollDnc ? true : false,
       returnReason,
       returnedBy: String(actor.email || ''),
       returnedByName: sanitizeOpsText(actor.name || actor.email || '', 120),
@@ -9548,6 +9625,22 @@ async function executeDoubleLockedIssuePcForDnc({
     const srcCheck = normalizeDebitBankSource(dnc.fundAccountGroup || 'COMPANY_BANK', { strict: false });
     const fundAccountGroup = srcCheck.ok ? srcCheck.fundAccountGroup : 'COMPANY_BANK';
     const isOrderDisb = dnc.disbursementKind === DISBURSEMENT_KINDS.ORDER || Boolean(dnc.orderCode);
+    const dncSourceType = String(dnc.sourceType || '').trim();
+    const isPayrollDnc = dncSourceType.toLowerCase().startsWith('payroll_');
+    const payrollPcFields = isPayrollDnc ? {
+      sourceType: dncSourceType,
+      payrollRunId: String(dnc.payrollRunId || ''),
+      payrollVersion: dnc.payrollVersion !== undefined && dnc.payrollVersion !== null ? Number(dnc.payrollVersion) : 1,
+      payrollObligationId: String(dnc.payrollObligationId || dnc.obligationId || ''),
+      obligationKey: String(dnc.obligationKey || ''),
+      obligationType: String(dnc.obligationType || ''),
+      costCenterOffice: String(dnc.costCenterOffice || ''),
+      ym: String(dnc.ym || ''),
+      staffId: String(dnc.staffId || ''),
+      staffName: String(dnc.staffName || ''),
+      opexGroup: OPEX_GROUPS.SALARY,
+      reconcileCategory30: 'LUONG_BAO_HIEM'
+    } : {};
 
     // Allocate EXACTLY ONE canonical PC code via shared atomic counter (`PC0001..`, padWidth: 4, never resets yearly)
     const [pcNo] = await allocateCanonicalPcBatchInTx(tx, env, targetEnv, cfgPrefixPc, 1);
@@ -9557,7 +9650,10 @@ async function executeDoubleLockedIssuePcForDnc({
       voucherNo: pcNo,
       voucherType: VOUCHER_TYPES.PAYMENT,
       voucherScope: isOrderDisb ? VOUCHER_SCOPES.ORDER_PAYMENT : VOUCHER_SCOPES.OPERATING_EXPENSE,
-      businessCategory: isOrderDisb ? BUSINESS_CATEGORIES.ORDER_SUPPLIER_PAYMENT : BUSINESS_CATEGORIES.OPEX_OTHER,
+      businessCategory: isOrderDisb
+        ? BUSINESS_CATEGORIES.ORDER_SUPPLIER_PAYMENT
+        : (isPayrollDnc ? BUSINESS_CATEGORIES.OPEX_SALARY : BUSINESS_CATEGORIES.OPEX_OTHER),
+      ...payrollPcFields,
       accountGroup: srcCheck.accountGroup || fundAccountGroup,
       fundAccountGroup,
       sourceLabel: srcCheck.label || dnc.sourceLabel || 'TK Công ty',
