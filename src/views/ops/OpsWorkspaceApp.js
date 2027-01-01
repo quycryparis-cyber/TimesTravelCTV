@@ -1253,8 +1253,15 @@ export function canAccessManagementRoute(route, actor, sysConfig = null) {
     const p = String(actor?.pilotPersonaActive || '').trim().toLowerCase();
     if (p === 'ctv') return false;
     if (!actor?.email) return false;
+    const cfg = sysConfig && typeof sysConfig === 'object' ? sysConfig : null;
+    if (cfg && String(cfg.activeDataEnv || '').trim().toLowerCase() === 'live') {
+      if (cfg.payrollEnabledLive !== true || cfg.payrollEnabledEffective === false) {
+        return false;
+      }
+    }
+    const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
     if (String(actor?.payrollRbacSource || '').toLowerCase() === 'sheet_ch_cl') {
-      return actor.canViewPersonalPayslip === true || actor.canViewOwnPayslip === true;
+      return actor.canViewPersonalPayslip === true || actor.canViewOwnPayslip === true || perms.col_CL === true;
     }
     return actor.canViewPersonalPayslip !== false && actor.canViewOwnPayslip !== false;
   }
@@ -4988,7 +4995,11 @@ export async function openOpsWorkspace({
         ? 'Tài khoản của bạn không có quyền truy cập mục Nhân viên nội bộ.'
         : (currentRoute === 'commissions' || currentRoute === 'kpi'
           ? 'Tài khoản của bạn không có quyền truy cập KPI & Hoa hồng.'
-          : 'Tài khoản của bạn không có quyền truy cập phân hệ này.');
+          : (currentRoute === 'my-payslip'
+            && String(bootstrapData?.config?.activeDataEnv || '').trim().toLowerCase() === 'live'
+            && (bootstrapData?.config?.payrollEnabledLive !== true || bootstrapData?.config?.payrollEnabledEffective === false)
+            ? 'Phân hệ Lương & Bảo hiểm đang tạm khóa trên Live chờ bổ sung cột CH:CL trên Sheet PHÂN QUYỀN và xác nhận của Founder.'
+            : 'Tài khoản của bạn không có quyền truy cập phân hệ này.'));
       viewHost.appendChild(deny);
       if (currentRoute === 'staff' || isTaxAccountantShellActor(effectiveActor)) {
         const backDashBtn = doc.createElement('button');
