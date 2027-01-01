@@ -1569,7 +1569,9 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   const rawScreenParam = String(params?.screen || params?.view || '').trim().toLowerCase();
   const rawTabParam = String(params?.tab || params?.commissionTab || '').trim().toLowerCase();
   const rawMainTabParam = String(params?.mainTab || params?.subTab || '').trim().toLowerCase();
+  const rawPayrollTabParam = String(params?.payrollTab || '').trim().toLowerCase();
   const rawStatusParam = String(params?.status || '').trim().toLowerCase();
+  let payrollPanelCleanup = null;
 
   let activeMainTab = 'kpi';
   let commissionSubView = 'board'; // 'board' | 'setup' (Founder only inside Hoa hồng)
@@ -6800,6 +6802,11 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       root.appendChild(renderHelpBox());
     }
 
+    if (typeof payrollPanelCleanup === 'function') {
+      try { payrollPanelCleanup(); } catch (_) {}
+      payrollPanelCleanup = null;
+    }
+
     // Render active main tab content
     if (activeMainTab === 'kpi') {
       if (isSales) {
@@ -6812,7 +6819,13 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       const payrollHost = el(doc, 'div', 'ops-form-stack');
       payrollHost.setAttribute('data-comm-screen', 'payroll_insurance');
       if (typeof ctx.renderPayrollPanel === 'function') {
-        ctx.renderPayrollPanel(payrollHost);
+        const maybePayrollCleanup = ctx.renderPayrollPanel(payrollHost, {
+          payrollTab: rawPayrollTabParam || undefined,
+          ym: filters.month || (params?.ym ? String(params.ym).trim() : undefined)
+        });
+        if (typeof maybePayrollCleanup === 'function') {
+          payrollPanelCleanup = maybePayrollCleanup;
+        }
       } else {
         const payrollCard = el(doc, 'section', 'ops-card');
         payrollCard.setAttribute('data-payroll-insurance-panel', 'true');
@@ -6897,6 +6910,10 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
 
   return () => {
     destroyed = true;
+    if (typeof payrollPanelCleanup === 'function') {
+      try { payrollPanelCleanup(); } catch (_) {}
+      payrollPanelCleanup = null;
+    }
     closeModal();
     doc.removeEventListener('keydown', onKeyDown);
   };

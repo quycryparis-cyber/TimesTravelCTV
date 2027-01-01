@@ -3583,20 +3583,79 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   }
 
   // --------------------------------------------------------------------------
-  // Zone 3 Tab #2: Lương & Bảo hiểm (approved panel WITHOUT Phân bổ chi phí)
+  // Zone 3 Tab #2: Lương & Bảo hiểm (KT37.03B lazy-loaded 3-tab + CL module)
   // --------------------------------------------------------------------------
-  function renderPayrollOnlyPanel(subHost) {
+  function renderPayrollOnlyPanel(subHost, subParams = {}) {
     subHost.innerHTML = '';
-    const wrap = el(doc, 'div', 'ops-form-stack');
-    wrap.setAttribute('data-payroll-insurance-panel', 'true');
+    const loadingBox = el(doc, 'div', 'ops-loading-box', 'Đang tải phân hệ Lương & Bảo hiểm...');
+    subHost.appendChild(loadingBox);
+    let innerCleanup = null;
+    let panelDestroyed = false;
 
-    const payrollCard = el(doc, 'section', 'ops-card');
-    payrollCard.append(
-      el(doc, 'h2', 'ops-section-title', 'Bảng lương & Bảo hiểm nhân sự (Tách riêng Marketing & Hoa hồng)'),
-      el(doc, 'p', 'ops-help', 'Ghi nhận chi phí Lương & bảo hiểm theo đúng Mục 3/30 và phân tách rõ văn phòng (VPPT, VPĐN, VPHN, Trụ sở) để lên Báo cáo 2027 (7 nhóm x 5 cột).')
-    );
-    wrap.appendChild(payrollCard);
-    subHost.appendChild(wrap);
+    const rawTab = String(subParams?.payrollTab || subParams?.initialTab || subParams?.tab || '').trim().toLowerCase();
+    const initialTab = (rawTab === 'bao-hiem' || rawTab === 'insurance')
+      ? 'insurance'
+      : ((rawTab === 'quy-tac' || rawTab === 'rules')
+        ? 'rules'
+        : ((rawTab === 'phieu-luong' || rawTab === 'my_payslip' || rawTab === 'my-payslip')
+          ? 'my_payslip'
+          : 'payroll'));
+    const rawYm = String(subParams?.ym || subParams?.month || '').trim();
+    const initialYm = /^\d{4}-\d{2}$/.test(rawYm) ? rawYm : getVnIsoDate().slice(0, 7);
+    const activeDataEnv = String(
+      ctx.bootstrap?.config?.activeDataEnv
+      || ctx.sysConfig?.activeDataEnv
+      || 'pilot'
+    ).trim().toLowerCase();
+
+    import('./OpsPayrollInsuranceView.js')
+      .then((mod) => {
+        if (panelDestroyed || destroyed) return null;
+        const fn = mod?.mountOpsPayrollInsuranceView || mod?.renderOpsPayrollInsuranceView || mod?.default;
+        if (typeof fn !== 'function') {
+          throw new Error('PAYROLL_VIEW_UNAVAILABLE');
+        }
+        return fn(subHost, {
+          ...ctx,
+          actor: ctx.actor,
+          client: ctx.client,
+          sysConfig: ctx.bootstrap?.config || ctx.sysConfig || null,
+          activeDataEnv,
+          onOpenFinanceSection: (sec, p = {}) => openSection(sec, p)
+        }, {
+          ...subParams,
+          initialYm,
+          initialTab,
+          ym: initialYm
+        });
+      })
+      .then((cleanup) => {
+        if (panelDestroyed || destroyed) {
+          if (typeof cleanup === 'function') {
+            try { cleanup(); } catch (_) {}
+          }
+          return;
+        }
+        if (typeof cleanup === 'function') {
+          innerCleanup = cleanup;
+        }
+      })
+      .catch((err) => {
+        if (panelDestroyed || destroyed) return;
+        subHost.innerHTML = '';
+        const errBox = el(doc, 'div', 'ops-alert ops-alert-amber');
+        errBox.setAttribute('data-payroll-load-error', 'true');
+        errBox.textContent = `Không thể tải phân hệ Lương & Bảo hiểm: ${err?.message || 'Lỗi tải module'}`;
+        subHost.appendChild(errBox);
+      });
+
+    return () => {
+      panelDestroyed = true;
+      if (typeof innerCleanup === 'function') {
+        try { innerCleanup(); } catch (_) {}
+        innerCleanup = null;
+      }
+    };
   }
 
   // --------------------------------------------------------------------------
@@ -7103,7 +7162,10 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         };
         maybeCleanup = await mod.renderOpsCommissionView(subHost, {
           ...childCtx,
-          renderPayrollPanel: (targetHost) => renderPayrollOnlyPanel(targetHost)
+          renderPayrollPanel: (targetHost, pParams = {}) => renderPayrollOnlyPanel(targetHost, {
+            ...subParams,
+            ...(pParams && typeof pParams === 'object' ? pParams : {})
+          })
         }, commChildParams);
       } else if (zoneDef.id === 'reports') {
         if (effectiveSubTab === 'reserve_funds' || effectiveSubTab === 'report_2027_dp') {
