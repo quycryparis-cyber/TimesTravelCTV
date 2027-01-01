@@ -120,7 +120,8 @@ export const OPS_STYLESHEET_URLS = Object.freeze([
   './assets/ops-finance.css',
   './assets/ops-suppliers-commit.css',
   './assets/ops-tax-vat.css',
-  './assets/ops-attendance.css'
+  './assets/ops-attendance.css',
+  './assets/ops-payroll.css'
 ]);
 
 function normHotelMatchKey(raw) {
@@ -2463,6 +2464,91 @@ export class OpsClient {
     return this._request('/api/ops-attendance', {
       method: 'POST',
       body: { action: 'close_company_attendance', ...p }
+    });
+  }
+  // v6.11.92 (Thẻ 37 — Đợt 3/4 KT37.03B): Payroll, Insurance, Rules & Personal Payslip API (/api/ops-payroll)
+  getPayrollBootstrap(params = {}) {
+    const p = params && typeof params === 'object' ? { ...params } : {};
+    return this._request('/api/ops-payroll', {
+      method: 'GET',
+      query: { action: 'bootstrap', ...p }
+    });
+  }
+  getPayrollRules(params = {}) {
+    const p = params && typeof params === 'object' ? { ...params } : {};
+    return this._request('/api/ops-payroll', {
+      method: 'GET',
+      query: { action: 'rules', ...p }
+    });
+  }
+  getPayrollRun(params = {}) {
+    const p = params && typeof params === 'object' ? { ...params } : {};
+    return this._request('/api/ops-payroll', {
+      method: 'GET',
+      query: { action: 'run', ...p }
+    });
+  }
+  getPayrollInsurance(params = {}) {
+    const p = params && typeof params === 'object' ? { ...params } : {};
+    return this._request('/api/ops-payroll', {
+      method: 'GET',
+      query: { action: 'insurance', ...p }
+    });
+  }
+  getMyPayslip(params = {}) {
+    const p = params && typeof params === 'object' ? { ...params } : {};
+    return this._request('/api/ops-payroll', {
+      method: 'GET',
+      query: { action: 'my_payslip', ...p }
+    });
+  }
+  getPayrollObligations(params = {}) {
+    const p = params && typeof params === 'object' ? { ...params } : {};
+    return this._request('/api/ops-payroll', {
+      method: 'GET',
+      query: { action: 'obligations', ...p }
+    });
+  }
+  exportPayrollCsv(params = {}) {
+    const p = params && typeof params === 'object' ? { ...params } : {};
+    return this._request('/api/ops-payroll', {
+      method: 'GET',
+      query: { action: 'export_csv', ...p }
+    });
+  }
+  savePayrollRule(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-payroll', {
+      method: 'POST',
+      body: { action: 'save_rule', ...p }
+    });
+  }
+  savePayrollMonthlyInputs(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-payroll', {
+      method: 'POST',
+      body: { action: 'save_monthly_inputs', ...p }
+    });
+  }
+  closePayrollRun(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-payroll', {
+      method: 'POST',
+      body: { action: 'close_payroll_run', ...p }
+    });
+  }
+  createPayrollAdjustment(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-payroll', {
+      method: 'POST',
+      body: { action: 'create_adjustment', ...p }
+    });
+  }
+  seedPayrollPilotDemo(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-payroll', {
+      method: 'POST',
+      body: { action: 'seed_pilot_demo', ...p }
     });
   }
 }

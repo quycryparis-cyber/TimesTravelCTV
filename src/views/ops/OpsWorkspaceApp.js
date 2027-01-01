@@ -404,6 +404,7 @@ export const MANAGEMENT_MENU_SPECS = Object.freeze([
   { route: 'loyalty', label: 'Điểm & Hạng CTV' },
   { route: 'go-live', label: 'Cài đặt & Go-Live' },
   { route: 'email-signature', label: 'Chữ ký email', group: 'Cài đặt cá nhân' },
+  { route: 'my-payslip', label: 'Phiếu lương của tôi', group: 'Cài đặt cá nhân' },
   { route: 'gmail-connect', label: 'Kết nối Gmail & Hướng dẫn', group: 'Cài đặt cá nhân' }
 ]);
 
@@ -806,6 +807,7 @@ const ALL_OPS_ROUTES = new Set([
   'go-live',
   'loyalty',
   'attendance',
+  'my-payslip',
   'allotment-rooming',
   'email-signature',
   'gmail-connect'
@@ -1246,6 +1248,16 @@ export function canAccessManagementRoute(route, actor, sysConfig = null) {
   if (r === 'attendance') {
     return canAccessAttendanceRouteUi(actor, sysConfig);
   }
+  // v6.11.92 (KT37.03B / Q6): Personal closed payslip shortcut (CL) available to ALL active internal staff incl. CEO NV002 & Tax Accountant NV006.
+  if (r === 'my-payslip') {
+    const p = String(actor?.pilotPersonaActive || '').trim().toLowerCase();
+    if (p === 'ctv') return false;
+    if (!actor?.email) return false;
+    if (String(actor?.payrollRbacSource || '').toLowerCase() === 'sheet_ch_cl') {
+      return actor.canViewPersonalPayslip === true || actor.canViewOwnPayslip === true;
+    }
+    return actor.canViewPersonalPayslip !== false && actor.canViewOwnPayslip !== false;
+  }
   if (r === 'customers') {
     return resolveCrmAccessUi(actor, sysConfig).allowed;
   }
@@ -1360,6 +1372,9 @@ export function canAccessOpsRoute(route, actor, sysConfig = null) {
   const r = String(route || '').toLowerCase();
   if (r === 'attendance') {
     return canAccessManagementRoute('attendance', actor, sysConfig);
+  }
+  if (r === 'my-payslip') {
+    return canAccessManagementRoute('my-payslip', actor, sysConfig);
   }
   if (r === 'customers') {
     return resolveCrmAccessUi(actor, sysConfig).allowed;
@@ -5184,6 +5199,28 @@ export async function openOpsWorkspace({
           fallback.className = 'ops-alert ops-alert-amber';
           fallback.setAttribute('data-allotment-rooming-fallback', 'true');
           fallback.textContent = `Phân hệ Quỹ Ôm & Rooming đang được đồng bộ (${roomingErr?.message || 'module tạm thời chưa sẵn sàng'}).`;
+          viewHost.appendChild(fallback);
+          return;
+        }
+      } else if (currentRoute === 'my-payslip') {
+        // v6.11.92 (Thẻ 37 — Đợt 3/4 KT37.03B / Q6): Personal closed payslip (CL) lazy dynamic import
+        doc.body.classList?.remove?.('auth-locked');
+        try {
+          const mod = await import('./OpsPayrollInsuranceView.js');
+          if (seq !== routeSeq || isClosed) return;
+          const fn = mod?.mountOpsPayrollInsuranceView || mod?.renderOpsPayrollInsuranceView || mod?.default;
+          if (typeof fn === 'function') {
+            maybeCleanup = await fn(viewHost, ctx, { ...routeParams, mode: 'personal_only', initialTab: 'my_payslip' });
+          } else {
+            throw new Error('PAYROLL_VIEW_UNAVAILABLE');
+          }
+        } catch (payErr) {
+          if (seq !== routeSeq || isClosed) return;
+          viewHost.innerHTML = '';
+          const fallback = doc.createElement('div');
+          fallback.className = 'ops-alert ops-alert-amber';
+          fallback.setAttribute('data-my-payslip-fallback', 'true');
+          fallback.textContent = `Phân hệ Phiếu lương của tôi đang được đồng bộ (${payErr?.message || 'module tạm thời chưa sẵn sàng'}).`;
           viewHost.appendChild(fallback);
           return;
         }
