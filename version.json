@@ -1,7 +1,7 @@
 {
-  "version": "6.11.87",
-  "releasedAt": "2027-01-01T01:00:00Z",
-  "build": "v6.11.87-pro-1",
-  "notes": "v6.11.87 (Thẻ 36 Rev3): (1) Cổng CTV Tết Đinh Mùi 2027 (?tet_preview=1, vẫn tắt mặc định trên Live) dùng đúng ảnh banner và hoa mai hai góc/mobile đã duyệt (WebP cục bộ) kèm pháo hoa chùm tia vàng mảnh dài lan ra rồi mờ dần (0 vòng chấm tròn); (2) Tinh chỉnh bố cục Mobile 3 tab Đối soát (Phiếu thu chờ & Phiếu chi gom Đối soát 2027 | Nhập sao kê | Xuất Excel cùng 1 hàng; Phiếu thu giữ đúng 2 dòng không có hàng Xuất Excel riêng).",
-  "updatedAt": "2027-01-01T08:00:00+07:00"
+  "version": "6.11.88",
+  "releasedAt": "2027-01-01T01:05:00Z",
+  "build": "v6.11.88-pro-1",
+  "notes": "v6.11.88 (Thẻ 36 Rev3): Bổ sung ảnh banner Mobile riêng từ đúng IMG_4810.jpg (<picture> responsive) để Cổng CTV Mobile không bị cắt chữ bên trái; giữ nguyên trọn vẹn banner Desktop duyệt mẫu, pháo hoa chùm tia mảnh dài (0 vòng chấm tròn) và tinh chỉnh 3 tab Đối soát Mobile gọn gàng.",
+  "updatedAt": "2027-01-01T08:05:00+07:00"
 }

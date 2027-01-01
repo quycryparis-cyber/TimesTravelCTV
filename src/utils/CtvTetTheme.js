@@ -532,13 +532,19 @@ export function renderCtvTetHeroSlide({ doc } = {}) {
 
   const bgWrap = d.createElement('div');
   bgWrap.className = 'tt-ctv-tet-hero-bg';
+  const pic = d.createElement('picture');
+  pic.className = 'tt-ctv-tet-hero-pic';
+  const mobSrc = d.createElement('source');
+  mobSrc.media = '(max-width: 768px)';
+  mobSrc.srcset = './assets/tet-2027-hero-mobile.webp';
   const heroImg = d.createElement('img');
   heroImg.className = 'tt-ctv-tet-hero-img';
   heroImg.src = './assets/tet-2027-hero-desktop.webp';
   heroImg.alt = `${CTV_TET_COPY.eyebrow} — ${CTV_TET_COPY.headline} · ${CTV_TET_COPY.subheadline}`;
   heroImg.decoding = 'async';
   heroImg.setAttribute('draggable', 'false');
-  bgWrap.appendChild(heroImg);
+  pic.append(mobSrc, heroImg);
+  bgWrap.appendChild(pic);
 
   const copyWrap = d.createElement('div');
   copyWrap.className = 'tt-ctv-tet-hero-copy tt-ctv-tet-sr-only';
