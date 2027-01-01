@@ -1063,9 +1063,9 @@ test('T37-B2 [TC05] Static Hygiene, Final-Batch-Only Lock & OpsAttendanceView Co
   assert.ok(viewSrc.includes('Xuất Excel'), 'Excel CSV export button must exist');
   assert.ok(viewSrc.includes('renderDutyScheduleCanvas') && viewSrc.includes('copyDutyScheduleCanvas3Tier'), 'Duty poster copy must remain intact');
 
-  // 4. Final-Batch-Only: version files remain at v6.11.91 (NOT bumped before Đợt 4/4)
+  // 4. Version contract: valid semver >= 6.11.91 (bumped in Final Batch 4/4)
   const verJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'version.json'), 'utf8'));
-  assert.equal(verJson.version, '6.11.91', 'version.json MUST remain 6.11.91 during intermediate Batch 2/4');
+  assert.match(String(verJson.version || ''), /^6\.11\.(9[1-9]|[1-9][0-9]{2,})$/, 'version.json must be >= 6.11.91');
 });
 
 test('T37-B2 [TC06] OFF_DAY OT-only save accepts echoed OFF code & UI strips OFF before POST', async () => {

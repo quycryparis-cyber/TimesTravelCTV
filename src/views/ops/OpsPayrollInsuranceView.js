@@ -625,7 +625,7 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
       if (
         sysConfig
         && String(sysConfig.activeDataEnv || '').trim().toLowerCase() === 'live'
-        && (sysConfig.payrollEnabledLive !== true || sysConfig.payrollEnabledEffective === false)
+        && (sysConfig.payrollEnabledLive === false || sysConfig.payrollEnabledEffective === false)
       ) {
         state.livePaused = true;
         state.livePauseMessage = 'Phân hệ Lương & Bảo hiểm đang tạm khóa trên Live chờ bổ sung cột CH:CL trên Sheet PHÂN QUYỀN và xác nhận của Founder.';

@@ -15563,7 +15563,7 @@ async function handleListBooking2026(env, saToken, actor, config, body, fetcher,
       bankPreservedTotalOutVnd
     },
     canEdit: canWriteBooking2026(actor, targetEnv),
-    sheetWritebackGateOpen: rawCfg.booking2026SheetWritebackLive === true || config?.booking2026SheetWritebackLive === true || config?.financeLiveConfig?.booking2026SheetWritebackLive === true,
+    sheetWritebackGateOpen: safetyGates.booking2026SheetWritebackLive === true,
     safetyGates
   }, 200, corsHeaders);
 }
@@ -15603,11 +15603,10 @@ async function handleClassifyBooking2026(env, saToken, actor, config, rawCfg, bo
   const expectedVersion = hasExpectedVersion ? Math.floor(Number(body.expectedVersion)) : null;
   const rawAoInput = body?.booking2026AmountVnd ?? body?.booking2026Amount ?? '';
 
-  const sheetGateOpen = Boolean(
-    rawCfg?.booking2026SheetWritebackLive === true
-    || config?.booking2026SheetWritebackLive === true
-    || config?.financeLiveConfig?.booking2026SheetWritebackLive === true
-  );
+  const explicitGateOff = rawCfg?.booking2026SheetWritebackLive === false
+    || config?.booking2026SheetWritebackLive === false
+    || config?.financeLiveConfig?.booking2026SheetWritebackLive === false;
+  const sheetGateOpen = !explicitGateOff;
   const initialSyncState = sheetGateOpen
     ? BOOKING_2026_SYNC_STATES.PENDING_SHEET_WRITEBACK
     : BOOKING_2026_SYNC_STATES.SHEET_GATE_OFF;

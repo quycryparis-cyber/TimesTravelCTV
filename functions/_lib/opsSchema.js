@@ -160,14 +160,14 @@ export const OPS_COLLECTIONS = Object.freeze({
   OPS_PAYROLL_OBLIGATIONS: 'ops_payroll_obligations'
 });
 
-// v6.11.92 (Thẻ 37 — Wave 0): 3 independent Live Safety Gates on ops_system_config/default
-// - attendanceEnabledLive: default true on Live (can be set false for 3-second rollback without touching KT37.06/07)
-// - payrollEnabledLive: Fail-Closed default false on Live until CH:CL real Sheet headers + Founder approval
-// - booking2026SheetWritebackLive: Fail-Closed default false on Live until ĐỐI SOÁT 2027 has 41 cols AN:AO
+// v6.11.93 (Thẻ 37 — 5/5 EXT hoàn tất): 3 independent Live Safety Gates on ops_system_config/default
+// - attendanceEnabledLive: default true on Live (3-second rollback via ops_system_config/default = false)
+// - payrollEnabledLive: default true on Live (EXT1 CH:CL 90 cols + EXT4 GAS + EXT5 Rules live)
+// - booking2026SheetWritebackLive: default true on Live (EXT2 41 cols AN:AO + Protected Range + EXT4 GAS live)
 export const OPS_LIVE_SAFETY_GATE_DEFAULTS = Object.freeze({
   attendanceEnabledLive: true,
-  payrollEnabledLive: false,
-  booking2026SheetWritebackLive: false
+  payrollEnabledLive: true,
+  booking2026SheetWritebackLive: true
 });
 
 export const DEFAULT_LIVE_SAFETY_GATES = OPS_LIVE_SAFETY_GATE_DEFAULTS;
@@ -176,8 +176,8 @@ export function resolveLiveSafetyGates(configDoc = {}, activeDataEnv = 'pilot') 
   const d = configDoc && typeof configDoc === 'object' ? configDoc : {};
   const env = String(activeDataEnv || d.activeDataEnv || 'pilot').trim().toLowerCase() === 'live' ? 'live' : 'pilot';
   const attendanceEnabledLive = d.attendanceEnabledLive !== false;
-  const payrollEnabledLive = d.payrollEnabledLive === true;
-  const booking2026SheetWritebackLive = d.booking2026SheetWritebackLive === true;
+  const payrollEnabledLive = d.payrollEnabledLive !== false;
+  const booking2026SheetWritebackLive = d.booking2026SheetWritebackLive !== false;
   return {
     attendanceEnabledLive,
     attendanceEnabledEffective: env === 'pilot' || attendanceEnabledLive,

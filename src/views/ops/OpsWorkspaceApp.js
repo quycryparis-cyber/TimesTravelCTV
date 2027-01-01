@@ -1255,7 +1255,7 @@ export function canAccessManagementRoute(route, actor, sysConfig = null) {
     if (!actor?.email) return false;
     const cfg = sysConfig && typeof sysConfig === 'object' ? sysConfig : null;
     if (cfg && String(cfg.activeDataEnv || '').trim().toLowerCase() === 'live') {
-      if (cfg.payrollEnabledLive !== true || cfg.payrollEnabledEffective === false) {
+      if (cfg.payrollEnabledLive === false || cfg.payrollEnabledEffective === false) {
         return false;
       }
     }
@@ -4997,7 +4997,7 @@ export async function openOpsWorkspace({
           ? 'Tài khoản của bạn không có quyền truy cập KPI & Hoa hồng.'
           : (currentRoute === 'my-payslip'
             && String(bootstrapData?.config?.activeDataEnv || '').trim().toLowerCase() === 'live'
-            && (bootstrapData?.config?.payrollEnabledLive !== true || bootstrapData?.config?.payrollEnabledEffective === false)
+            && (bootstrapData?.config?.payrollEnabledLive === false || bootstrapData?.config?.payrollEnabledEffective === false)
             ? 'Phân hệ Lương & Bảo hiểm đang tạm khóa trên Live chờ bổ sung cột CH:CL trên Sheet PHÂN QUYỀN và xác nhận của Founder.'
             : 'Tài khoản của bạn không có quyền truy cập phân hệ này.'));
       viewHost.appendChild(deny);
