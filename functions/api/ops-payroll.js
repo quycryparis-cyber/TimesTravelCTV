@@ -1214,6 +1214,7 @@ async function handleRunGet(ctx, url, corsHeaders) {
     filteredSummary,
     blockers: buildCloseBlockersList(built.lines),
     obligations,
+    adjustments: obligations.filter((o) => String(o?.obligationType || '').toLowerCase() === 'adjustment'),
     costUnits: PAYROLL_COST_UNITS,
     costUnitLabels: PAYROLL_COST_UNIT_LABELS
   }, 200, corsHeaders);
@@ -1423,11 +1424,16 @@ async function handleObligationsGet(ctx, url, corsHeaders) {
     }
   }
 
+  const adjustments = enriched.filter((ob) => String(ob.obligationType || '').toLowerCase() === 'adjustment');
+  const dncProposals = enriched.map((ob) => ob.proposal).filter(Boolean);
+
   return payrollJson({
     ok: true,
     dataEnv,
     ym,
     obligations: enriched,
+    dncProposals,
+    adjustments,
     totals
   }, 200, corsHeaders);
 }
@@ -1498,10 +1504,42 @@ async function handleMyPayslipGet(ctx, url, corsHeaders) {
     }, 200, corsHeaders);
   }
 
+  // Load actor's own salary obligation doc to expose verified bank payout status (8A/Q6)
+  const myPayrollVersion = getRunPayrollVersion(runData);
+  const myObId = buildPayrollObligationDocId(dataEnv, ym, myPayrollVersion, myStaffId, PAYROLL_OBLIGATION_TYPES.SALARY);
+  let myObligation = null;
+  try {
+    const obSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.PAYROLL_OBLIGATIONS, myObId, fetcher);
+    if (obSnap?.data && matchesDataEnv(obSnap.data, myObId, dataEnv)) {
+      myObligation = obSnap.data;
+    }
+  } catch (err) {
+    throw toPayrollReadError(err, 'trạng thái chi trả phiếu lương cá nhân');
+  }
+  if (!myObligation) {
+    try {
+      const ymObs = await loadPayrollObligationsForYm(env, saToken, dataEnv, ym, fetcher);
+      myObligation = ymObs.find((o) => (
+        String(o?.staffId || '').trim().toUpperCase() === myStaffId
+        && String(o?.obligationType || '').toLowerCase() === 'salary'
+      )) || null;
+    } catch (_) {}
+  }
+  const myPayments = Array.isArray(myObligation?.payments) ? myObligation.payments : [];
+  const verifiedPaidVnd = getVerifiedPaidFromObligation(myObligation);
+  const netPayAmount = readStrictNullableVnd(myLine.netPayM);
+  const obAmount = readStrictNullableVnd(myObligation?.amountVnd) ?? netPayAmount ?? 0;
+  const remainingToPayVnd = myObligation
+    ? Math.max(0, obAmount - verifiedPaidVnd)
+    : (netPayAmount !== null ? Math.max(0, netPayAmount) : null);
+  const paymentStatus = verifiedPaidVnd <= 0
+    ? 'UNPAID'
+    : (remainingToPayVnd === 0 ? 'PAID' : 'PARTIAL_PAID');
+
   // Strictly own-only projection (ZERO peer info, ZERO company totals)
   const payslip = {
     ym,
-    payrollVersion: getRunPayrollVersion(runData),
+    payrollVersion: myPayrollVersion,
     closedAt: String(runData.closedAt || ''),
     closedByName: sanitizeOpsText(runData.closedByName || '', 120),
     staffId: myLine.staffId,
@@ -1535,6 +1573,11 @@ async function handleMyPayslipGet(ctx, url, corsHeaders) {
     netPayM: myLine.netPayM ?? null,
     segmentBreakdown: Array.isArray(myLine.segmentBreakdown) ? myLine.segmentBreakdown : [],
     notes: myLine.notes || '',
+    verifiedPaidVnd,
+    paidVerifiedVnd: verifiedPaidVnd,
+    remainingToPayVnd,
+    paymentStatus,
+    payments: myPayments,
     isTestSample: Boolean(myLine.isTestSample || runData.isTestSample)
   };
 

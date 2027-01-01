@@ -1259,12 +1259,14 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
 
     const addInp = el(doc, 'input', 'ops-prl-input');
     addInp.type = 'text';
-    addInp.value = nullableVndToInputValue(mi.monthlyAdditions ?? line.monthlyAdditions ?? 0);
+    const rawAddScalar = mi.monthlyAdditionsVnd ?? line.monthlyAdditionsVnd ?? (typeof mi.monthlyAdditions === 'number' ? mi.monthlyAdditions : 0);
+    addInp.value = nullableVndToInputValue(rawAddScalar);
     addInp.disabled = !canEdit;
 
     const dedInp = el(doc, 'input', 'ops-prl-input');
     dedInp.type = 'text';
-    dedInp.value = nullableVndToInputValue(mi.monthlyDeductions ?? line.monthlyDeductions ?? 0);
+    const rawDedScalar = mi.monthlyDeductionsVnd ?? line.monthlyDeductionsVnd ?? (typeof mi.monthlyDeductions === 'number' ? mi.monthlyDeductions : 0);
+    dedInp.value = nullableVndToInputValue(rawDedScalar);
     dedInp.disabled = !canEdit;
 
     const pitInp = el(doc, 'input', 'ops-prl-input');
@@ -1333,7 +1335,7 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
           segBox.appendChild(el(doc, 'h4', 'ops-prl-subbox-title', 'Tách giai đoạn lương trong tháng (11A)'));
           line.segmentBreakdown.forEach((sb) => {
             segBox.appendChild(el(doc, 'div', 'ops-prl-field-hint',
-              `${formatIsoDateVi(sb.effectiveFrom || sb.fromDate)} - ${formatIsoDateVi(sb.effectiveTo || sb.toDate)}: ${formatDaysVi(sb.days)} công x ${formatVnd(sb.baseSalaryVnd)} x ${sb.probationRate ?? 1} = ${formatVnd(sb.amountVnd)}`));
+              `${formatIsoDateVi(sb.effectiveFrom || sb.fromDate)} - ${formatIsoDateVi(sb.effectiveTo || sb.toDate)}: ${formatDaysVi(sb.segmentPaidDays ?? sb.days)} công x ${formatVnd(sb.baseSalaryVnd)} x ${sb.probationRate ?? 1} = ${formatVnd(sb.amountVnd)}`));
           });
           body.appendChild(segBox);
         }
@@ -1398,13 +1400,13 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
           const saveBtn = el(doc, 'button', 'ops-prl-btn ops-prl-btn--primary', 'Lưu điều chỉnh tháng');
           saveBtn.type = 'button';
           saveBtn.addEventListener('click', async () => {
-            const monthlyAdditions = parseNullableVndInput(addInp.value) ?? 0;
-            const monthlyDeductions = parseNullableVndInput(dedInp.value) ?? 0;
+            const monthlyAdditionsVnd = parseNullableVndInput(addInp.value) ?? 0;
+            const monthlyDeductionsVnd = parseNullableVndInput(dedInp.value) ?? 0;
             const pitTaxVnd = parseNullableVndInput(pitInp.value);
             const otherExtraDeductionsVnd = parseNullableVndInput(extraDedInp.value);
             const fixedNetPayOverride = parseNullableVndInput(netOverrideInp.value);
 
-            if ([monthlyAdditions, monthlyDeductions, pitTaxVnd, otherExtraDeductionsVnd, fixedNetPayOverride].some((v) => Number.isNaN(v))) {
+            if ([monthlyAdditionsVnd, monthlyDeductionsVnd, pitTaxVnd, otherExtraDeductionsVnd, fixedNetPayOverride].some((v) => Number.isNaN(v))) {
               errEl.hidden = false;
               errEl.textContent = 'Một hoặc nhiều trường số tiền không hợp lệ.';
               return;
@@ -1427,8 +1429,8 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
                 payload: {
                   ym: state.ym,
                   staffId: line.staffId,
-                  monthlyAdditions,
-                  monthlyDeductions,
+                  monthlyAdditionsVnd,
+                  monthlyDeductionsVnd,
                   pitTaxVnd,
                   otherExtraDeductionsVnd,
                   fixedNetPayOverride,

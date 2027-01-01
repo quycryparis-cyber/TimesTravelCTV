@@ -5165,7 +5165,7 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
           const prevOb = writePayrollObligationState.get(payrollObId);
           const prevPayments = Array.isArray(prevOb.payments) ? prevOb.payments : [];
           const bankTxKey = String(gdCode || r.txId || '').trim().toLowerCase();
-          if (!bankTxKey || !prevPayments.some((p) => String(p?.bankTxId || '').trim().toLowerCase() === bankTxKey)) {
+          if (bankTxKey && !prevPayments.some((p) => String(p?.bankTxId || '').trim().toLowerCase() === bankTxKey)) {
             const totalObAmt = Math.max(0, Math.round(Number(prevOb.amountVnd ?? prevOb.totalPayableVnd) || 0));
             const prevPaidOb = Math.max(
               0,

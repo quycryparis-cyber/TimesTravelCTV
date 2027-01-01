@@ -563,6 +563,35 @@ test('KT37.03B [2/6] /api/ops-payroll: Live fail-closed gate, non-bypassable RBA
       { staffId: 'NV002', name: 'Phạm Quang Huy', costCenterOffice: 'HQ', grossSalaryJ: 20000000, netPayM: 18500000 }
     ]
   });
+  mock.setDoc('ops_payroll_obligations', 'pilot__2027-01__v1__NV006__salary', {
+    docId: 'pilot__2027-01__v1__NV006__salary',
+    dataEnv: 'pilot',
+    ym: '2027-01',
+    payrollVersion: 1,
+    obligationType: 'salary',
+    staffId: 'NV006',
+    amountVnd: 8200000,
+    paidVerifiedVnd: 3200000,
+    verifiedPaidVnd: 3200000,
+    remainingToPayVnd: 5000000,
+    payments: [{ bankTxId: 'FT_NV006_1', statementDate: '2027-02-05', amountVnd: 3200000 }],
+    proposalDocId: 'DNC-PRL-006'
+  });
+  mock.setDoc('ops_payroll_obligations', 'pilot__2027-01__adj__001', {
+    docId: 'pilot__2027-01__adj__001',
+    dataEnv: 'pilot',
+    ym: '2027-01',
+    obligationType: 'adjustment',
+    direction: 'pay_to_staff',
+    staffId: 'NV006',
+    amountVnd: 500000,
+    reason: 'Bo sung chenh lech'
+  });
+  mock.setDoc('ops_disbursement_proposals', 'DNC-PRL-006', {
+    proposalNo: 'DNC-PRL-006',
+    status: 'pending_approval',
+    amountVnd: 8200000
+  });
   const taxOwn = await payrollApi.onRequestGet({
     request: makeReq('https://ctv.timestravel.vn/api/ops-payroll?action=my_payslip&ym=2027-01', taxJwt),
     env: mock.env,
@@ -572,6 +601,20 @@ test('KT37.03B [2/6] /api/ops-payroll: Live fail-closed gate, non-bypassable RBA
   const taxOwnBody = await taxOwn.json();
   assert.equal(taxOwnBody.payslip.staffId, 'NV006');
   assert.equal(taxOwnBody.payslip.netPayM, 8200000);
+  assert.equal(taxOwnBody.payslip.verifiedPaidVnd, 3200000);
+  assert.equal(taxOwnBody.payslip.remainingToPayVnd, 5000000);
+  assert.equal(taxOwnBody.payslip.paymentStatus, 'PARTIAL_PAID');
+
+  const obsRes = await payrollApi.onRequestGet({
+    request: makeReq('https://ctv.timestravel.vn/api/ops-payroll?action=obligations&ym=2027-01', laJwt),
+    env: mock.env,
+    fetcher: mock.fetcher
+  });
+  assert.equal(obsRes.status, 200);
+  const obsBody = await obsRes.json();
+  assert.equal(obsBody.adjustments.length, 1);
+  assert.equal(obsBody.dncProposals.length, 1);
+  assert.equal(obsBody.dncProposals[0].status, 'pending_approval');
 
   const taxForeign = await payrollApi.onRequestGet({
     request: makeReq('https://ctv.timestravel.vn/api/ops-payroll?action=my_payslip&ym=2027-01&staffId=NV002', taxJwt),
@@ -801,6 +844,13 @@ test('KT37.03B [5/6] Routing & UI contracts: my-payslip for NV002/NV006, 0-DOM a
   assert.ok(viewSrc.includes('Chưa nhập'));
   assert.ok(viewSrc.includes('Chờ quy tắc'));
   assert.ok(viewSrc.includes('buildOpsWorkbookXlsx'));
+  assert.ok(viewSrc.includes('monthlyAdditionsVnd'), 'Must send scalar monthlyAdditionsVnd (not array)');
+  assert.ok(viewSrc.includes('monthlyDeductionsVnd'), 'Must send scalar monthlyDeductionsVnd (not array)');
+  assert.ok(viewSrc.includes('segmentPaidDays'), 'Must render segmentPaidDays for 11A splits');
+
+  // Verify ops-reconcile guards empty bankTxKey so empty bankTxId is NEVER mirrored as PAID
+  const recSrc = fs.readFileSync(path.join(ROOT, 'functions', 'api', 'ops-reconcile.js'), 'utf8');
+  assert.ok(recSrc.includes('if (bankTxKey && !prevPayments.some('), 'Must guard empty bankTxKey before mirroring');
 
   const hubSrc = fs.readFileSync(path.join(ROOT, 'src', 'views', 'ops', 'OpsFinanceHubView.js'), 'utf8');
   assert.ok(hubSrc.includes("subHost.setAttribute('data-payroll-insurance-panel', 'true')"));
