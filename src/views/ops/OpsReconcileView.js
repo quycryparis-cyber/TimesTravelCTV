@@ -2067,6 +2067,31 @@ function shiftYmReconcile(ymStr, deltaMonths) {
  * @param {object} params
  * @returns {Promise<Function>} cleanup function
  */
+import { resolveReconcileGuideRoleNotes } from '../../utils/OpsWorkspaceGuideData.js';
+
+function buildReconcileRoleGuideBlock(doc, actor) {
+  const roleGuide = resolveReconcileGuideRoleNotes(actor);
+  const block = el(doc, 'div', 'ops-help');
+  block.setAttribute('data-reconcile-role-guide', 'true');
+  block.setAttribute('data-reconcile-guide-role', roleGuide.roleKey);
+  block.style.marginTop = '8px';
+  block.style.padding = '8px 10px';
+  block.style.borderRadius = '8px';
+  block.style.background = '#F8FAFC';
+  block.style.border = '1px solid #CBD5E1';
+  const heading = el(doc, 'div', '', roleGuide.title);
+  heading.style.fontWeight = '700';
+  heading.style.marginBottom = '4px';
+  const ul = doc.createElement('ul');
+  ul.style.margin = '0';
+  ul.style.paddingLeft = '18px';
+  for (const line of roleGuide.notes) {
+    ul.appendChild(el(doc, 'li', '', line));
+  }
+  block.append(heading, ul);
+  return block;
+}
+
 export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   const doc = ctx.doc || hostEl?.ownerDocument || globalThis.document;
   const toast = typeof ctx.onToast === 'function' ? ctx.onToast : () => {};
@@ -4994,7 +5019,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       colBadgeRow.appendChild(el(doc, 'span', `ops-fin-pill-tag ${b.cls}`, b.text));
     });
 
-    guidePanel.append(pasteNote, sourcesGuide, yellowNote, colBadgeRow);
+    guidePanel.append(pasteNote, sourcesGuide, yellowNote, colBadgeRow, buildReconcileRoleGuideBlock(doc, ctx.actor));
     box.appendChild(guidePanel);
 
     guideToggleBtn.addEventListener('click', () => {
@@ -8370,7 +8395,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     ].forEach((b) => {
       colBadgeRow.appendChild(el(doc, 'span', `ops-fin-pill-tag ${b.cls}`, b.text));
     });
-    guidePanel.append(pasteNote, sourcesGuide, yellowNote, colBadgeRow);
+    guidePanel.append(pasteNote, sourcesGuide, yellowNote, colBadgeRow, buildReconcileRoleGuideBlock(doc, ctx.actor));
     row2Wrap.appendChild(guidePanel);
 
     guideBtn.addEventListener('click', () => {
