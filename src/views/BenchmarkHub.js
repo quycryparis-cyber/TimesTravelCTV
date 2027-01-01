@@ -122,6 +122,8 @@ export {
 const HUB_V694_STYLE_ID = 'tt-hub-v694-styles';
 const HUB_V694_CSS = `
 .tt-hub-contact-strip {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -359,6 +361,26 @@ function bindHubZaloToggleOnce(zaloWrap, toggleBtn, doc) {
       const nextOpen = !zaloWrap.classList.contains('is-open');
       zaloWrap.classList.toggle('is-open', nextOpen);
       toggleBtn.setAttribute('aria-expanded', String(nextOpen));
+      if (nextOpen && doc) {
+        const win = doc.defaultView || globalThis;
+        const closer = win?.__ttCloseHeaderNotiPop || globalThis.__ttCloseHeaderNotiPop;
+        if (typeof closer === 'function') {
+          try { closer(); } catch (_) {}
+        } else {
+          const notiPop = doc.getElementById?.('tt-hdr-noti-pop');
+          if (notiPop && !notiPop.hidden) {
+            notiPop.hidden = true;
+            notiPop.classList.remove('is-portaled');
+            notiPop.removeAttribute('data-noti-portaled');
+            const homeWrap = doc.querySelector?.('.tt-hdr-noti-wrap');
+            if (homeWrap && notiPop.parentElement !== homeWrap) {
+              homeWrap.appendChild(notiPop);
+            }
+          }
+          const notiBtn = doc.getElementById?.('tt-hdr-noti-btn');
+          if (notiBtn) notiBtn.setAttribute('aria-expanded', 'false');
+        }
+      }
     };
   }
   if (doc && typeof doc.addEventListener === 'function' && !doc.__ttZaloOutsideCloseBound) {

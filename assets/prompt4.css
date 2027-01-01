@@ -12179,3 +12179,49 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
     bottom:calc(108px + env(safe-area-inset-bottom, 0px))!important;
   }
 }
+
+/* =====================================================================
+ * KT37.06.2 — CTV Portal Header Stacking & Lazy Body Portal for #tt-hdr-noti-pop
+ * Keeps .mast z-index:20 (< #tt-side-drawer z-index:90), raises .wrap.mast-inner (5)
+ * above #tt-company-strip (2), and portals #tt-hdr-noti-pop.is-portaled out of
+ * .mast backdrop-filter containing block at z-index:1300 without breaking v683/v6833.
+ * ===================================================================== */
+.prompt4 .mast .wrap.mast-inner,
+.tt-mast-ql .wrap.mast-inner{
+  position:relative;
+  z-index:5;
+}
+.tt-company-strip,
+#tt-company-strip[data-tt-strip-layout="v6105"]{
+  position:relative;
+  z-index:2;
+}
+.tt-hdr-noti-pop.is-portaled,
+body.tt-has-pilot-banner .tt-hdr-noti-pop.is-portaled{
+  position:fixed !important;
+  top:var(--tt-noti-portal-top, 64px) !important;
+  z-index:1300 !important;
+  box-sizing:border-box;
+}
+@media (min-width: 769px){
+  .tt-hdr-noti-pop.is-portaled,
+  body.tt-has-pilot-banner .tt-hdr-noti-pop.is-portaled{
+    left:auto !important;
+    right:var(--tt-noti-portal-right, 16px) !important;
+    width:min(340px, calc(100vw - 20px)) !important;
+    max-height:min(76vh, 480px);
+    overflow-y:auto;
+  }
+}
+@media (max-width: 768px){
+  .tt-hdr-noti-pop.is-portaled,
+  body.tt-has-pilot-banner .tt-hdr-noti-pop.is-portaled{
+    left:12px !important;
+    right:12px !important;
+    width:auto !important;
+    max-width:calc(100vw - 24px) !important;
+    max-height:min(70vh, 420px);
+    overflow-x:hidden;
+    overflow-y:auto;
+  }
+}

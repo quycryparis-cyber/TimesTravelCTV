@@ -52,6 +52,18 @@ import {
   PHAN_QUYEN_78_COLUMNS,
   PHAN_QUYEN_78_COL_COUNT,
   PHAN_QUYEN_78_RANGE,
+  PHAN_QUYEN_85_COLUMNS,
+  PHAN_QUYEN_85_COL_COUNT,
+  PHAN_QUYEN_85_RANGE,
+  PHAN_QUYEN_90_COLUMNS,
+  PHAN_QUYEN_90_COL_COUNT,
+  PHAN_QUYEN_90_RANGE,
+  PHAN_QUYEN_ATTENDANCE_COLS_CA_CG,
+  PHAN_QUYEN_PAYROLL_COLS_CH_CL,
+  PHAN_QUYEN_CANONICAL_RBAC_SOURCE,
+  PHAN_QUYEN_SCHEMA_VERSION_85,
+  PHAN_QUYEN_SCHEMA_VERSION_90,
+  NV007_ATTENDANCE_PAYROLL_MIRROR_FIELDS,
   PHAN_QUYEN_ALL_DETAIL_FLAGS,
   PHAN_QUYEN_COL_COUNT,
   PHAN_QUYEN_DETAIL_FLAGS,
@@ -77,11 +89,16 @@ import {
   isCanonicalStaffId,
   isCheckboxRbacSource,
   isTimesCompanyDomainEmail,
+  normalizeAttendanceViewScope,
+  normalizeAttendanceOfficeCode,
+  normalizeAttendanceMarkOfficeCode,
+  normalizeCostCenterOfficeCode,
   normalizeCanonicalStaffId,
   normalizePhanQuyenDataScope,
   resolveEffectivePhanQuyen75Permissions,
   resolveEffectivePhanQuyenPermissions,
   resolveItTechnicalCapability,
+  resolveLiveSafetyGates,
   resolvePhanQuyen66HeaderMap,
   resolvePhanQuyen75HeaderMap,
   sanitizeOpsText
@@ -131,6 +148,11 @@ export const PHAN_QUYEN_WRITABLE_CHECKBOX_COLS = new Set([
   'AM', 'AN', 'AO', 'AP', 'AQ', 'AR', 'AS', 'AT', 'AU', 'AV', 'AW', 'AX', 'AY', 'AZ', 'BA', 'BB', 'BC', 'BD',
   'BM', 'BN', 'BO', 'BP', 'BQ', 'BR', 'BS', 'BT', 'BU', 'BV', 'BW', 'BX', 'BY', 'BZ'
 ]);
+export const PHAN_QUYEN_85_90_WRITABLE_CHECKBOX_COLS = new Set([
+  'CB', 'CD', 'CE', 'CF',
+  'CH', 'CI', 'CJ', 'CK', 'CL'
+]);
+export const PHAN_QUYEN_WRITABLE_DROPDOWN_COLS = new Set(['CA', 'CC', 'CG']);
 
 export const CTV_11_PERM_TO_PHAN_QUYEN_MAP = Object.freeze([
   Object.freeze({ ctvKey: 'design_media', effKey: 'canEditVisualMedia', col: 'AT', groupCol: 'J' }),
@@ -141,7 +163,8 @@ export const CTV_11_PERM_TO_PHAN_QUYEN_MAP = Object.freeze([
   Object.freeze({ ctvKey: 'approve_ctv', effKey: 'canApproveCtvAssignSales', col: 'AY', groupCol: 'M' }),
   Object.freeze({ ctvKey: 'ai_email_connect', effKey: 'canUseBusinessAiGmail', col: 'AZ', groupCol: null }),
   Object.freeze({ ctvKey: 'manage_requests', effKey: 'canReceiveCtvRequestsCskh', col: 'BA', groupCol: 'M' }),
-  Object.freeze({ ctvKey: 'manage_sales_duty', effKey: 'canViewDutySchedule', col: 'BB', groupCol: 'M' }),
+  // v6.11.92 (KT37.03A): BB (Lịch trực) decoupled from groupCol:'M'
+  Object.freeze({ ctvKey: 'manage_sales_duty', effKey: 'canViewDutySchedule', col: 'BB', groupCol: null }),
   Object.freeze({ ctvKey: 'manage_ctv_vouchers', effKey: 'canViewCtvVoucherReport', col: 'BC', groupCol: 'M' }),
   Object.freeze({ ctvKey: 'manage_voucher_catalog', effKey: 'canManageCommitCatalog', col: 'BD', groupCol: 'L' })
 ]);
@@ -487,15 +510,28 @@ export const PHAN_QUYEN_RANGE_A_BN = PHAN_QUYEN_RANGE;
 export const PHAN_QUYEN_RANGE_A_BW = PHAN_QUYEN_75_RANGE;
 export const PHAN_QUYEN_RANGE_A_BX = PHAN_QUYEN_76_RANGE;
 export const PHAN_QUYEN_RANGE_A_BZ = PHAN_QUYEN_78_RANGE;
+export const PHAN_QUYEN_RANGE_A_CG = PHAN_QUYEN_85_RANGE;
+export const PHAN_QUYEN_RANGE_A_CL = PHAN_QUYEN_90_RANGE;
 export const PHAN_QUYEN_MAX_COLS = 64;
 export const PHAN_QUYEN_66_MAX_COLS = PHAN_QUYEN_COL_COUNT;
 export const PHAN_QUYEN_75_MAX_COLS = PHAN_QUYEN_75_COL_COUNT;
 export const PHAN_QUYEN_76_MAX_COLS = PHAN_QUYEN_76_COL_COUNT;
 export const PHAN_QUYEN_78_MAX_COLS = PHAN_QUYEN_78_COL_COUNT;
+export const PHAN_QUYEN_85_MAX_COLS = PHAN_QUYEN_85_COL_COUNT;
+export const PHAN_QUYEN_90_MAX_COLS = PHAN_QUYEN_90_COL_COUNT;
 export {
   PHAN_QUYEN_78_RANGE,
   PHAN_QUYEN_78_COL_COUNT,
   PHAN_QUYEN_78_COLUMNS,
+  PHAN_QUYEN_85_RANGE,
+  PHAN_QUYEN_85_COL_COUNT,
+  PHAN_QUYEN_85_COLUMNS,
+  PHAN_QUYEN_90_RANGE,
+  PHAN_QUYEN_90_COL_COUNT,
+  PHAN_QUYEN_90_COLUMNS,
+  PHAN_QUYEN_ATTENDANCE_COLS_CA_CG,
+  PHAN_QUYEN_PAYROLL_COLS_CH_CL,
+  NV007_ATTENDANCE_PAYROLL_MIRROR_FIELDS,
   detectCrossTabStatusConflictsForStaff,
   evaluateStaffIdentityForM03Kpi,
   normalizeEmploymentStatusBucket,
@@ -1458,17 +1494,34 @@ export function parsePhanQuyen66SheetValues(values = [], opts = {}) {
 export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
   const list = Array.isArray(values) ? values : [];
   const prefer78 = opts?.prefer78 === true;
+  const prefer85 = opts?.prefer85 === true;
+  const prefer90 = opts?.prefer90 === true;
   if (!list.length) {
+    const emptySchema = prefer90
+      ? PHAN_QUYEN_SCHEMA_VERSION_90
+      : (prefer85 ? PHAN_QUYEN_SCHEMA_VERSION_85 : (prefer78 ? 'phan_quyen_78col_a_bz' : 'phan_quyen_75col_a_bw'));
+    const emptyRange = prefer90
+      ? PHAN_QUYEN_90_RANGE
+      : (prefer85 ? PHAN_QUYEN_85_RANGE : (prefer78 ? PHAN_QUYEN_78_RANGE : PHAN_QUYEN_76_RANGE));
+    const emptyCount = prefer90
+      ? PHAN_QUYEN_90_COL_COUNT
+      : (prefer85 ? PHAN_QUYEN_85_COL_COUNT : (prefer78 ? PHAN_QUYEN_78_COL_COUNT : PHAN_QUYEN_76_COL_COUNT));
+    const emptyCols = prefer90
+      ? PHAN_QUYEN_90_COLUMNS
+      : (prefer85 ? PHAN_QUYEN_85_COLUMNS : (prefer78 ? PHAN_QUYEN_78_COLUMNS : PHAN_QUYEN_75_COLUMNS));
     return {
-      schemaVersion: prefer78 ? 'phan_quyen_78col_a_bz' : 'phan_quyen_75col_a_bw',
-      range: prefer78 ? PHAN_QUYEN_78_RANGE : PHAN_QUYEN_76_RANGE,
-      expectedColCount: prefer78 ? PHAN_QUYEN_78_COL_COUNT : PHAN_QUYEN_76_COL_COUNT,
-      maxRange: PHAN_QUYEN_78_RANGE,
-      maxColCount: PHAN_QUYEN_78_COL_COUNT,
+      schemaVersion: emptySchema,
+      range: emptyRange,
+      expectedColCount: emptyCount,
+      maxRange: PHAN_QUYEN_90_RANGE,
+      maxColCount: PHAN_QUYEN_90_COL_COUNT,
+      hasLiveCaCgHeaders: false,
+      hasLiveChClHeaders: false,
+      actualColCount: 0,
       headerRowNumber: 0,
       headerRowIndex: -1,
-      headerMap: { byKey: {}, byCol: {}, headerByCol: {}, columnCount: 0 },
-      columns: prefer78 ? PHAN_QUYEN_78_COLUMNS : PHAN_QUYEN_75_COLUMNS,
+      headerMap: { byKey: {}, byCol: {}, headerByCol: {}, columnCount: 0, actualColCount: 0, hasLiveCaCgHeaders: false, hasLiveChClHeaders: false },
+      columns: emptyCols,
       rows: [],
       rescuedRows: [],
       crossTabStatusConflicts: [],
@@ -1487,7 +1540,7 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
   const byCol = { ...(rawHeaderMap.byCol || {}) };
   const headerByCol = { ...(rawHeaderMap.headerByCol || {}) };
 
-  // Secondary dynamic header discovery for minor Vietnamese header wording variants of BY & BZ (NEVER touches Col R!)
+  // Secondary dynamic header discovery for minor Vietnamese header wording variants of BY/BZ, CA:CG & CH:CL (NEVER touches Col R!)
   for (let i = 0; i < headerRow.length; i += 1) {
     const rawH = String(headerRow[i] ?? '').trim();
     if (!rawH) continue;
@@ -1502,11 +1555,22 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
       headerByCol.BZ = rawH;
     }
   }
+  const hasLiveCaCgHeaders = Boolean(
+    rawHeaderMap.hasLiveCaCgHeaders === true
+    || PHAN_QUYEN_ATTENDANCE_COLS_CA_CG.filter((c) => Boolean(headerByCol[c.col])).length >= 4
+  );
+  const hasLiveChClHeaders = Boolean(
+    rawHeaderMap.hasLiveChClHeaders === true
+    || PHAN_QUYEN_PAYROLL_COLS_CH_CL.filter((c) => Boolean(headerByCol[c.col])).length >= 3
+  );
   const headerMap = {
     byKey,
     byCol,
     headerByCol,
-    columnCount: rawHeaderMap.columnCount || headerRow.length
+    columnCount: rawHeaderMap.columnCount || headerRow.length,
+    actualColCount: rawHeaderMap.actualColCount || headerRow.length,
+    hasLiveCaCgHeaders,
+    hasLiveChClHeaders
   };
   const idxOf = (key, col, fallbackIdx) => (
     byKey[key] !== undefined ? byKey[key] : (byCol[col] !== undefined ? byCol[col] : fallbackIdx)
@@ -1535,6 +1599,8 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
   const idxBY = idxOf('canCreateDisbursementProposal', 'BY', -1);
   const idxBZ = idxOf('canClassifyCashflow', 'BZ', -1);
   let hasExplicit78Values = false;
+  let hasExplicit85Values = false;
+  let hasExplicit90Values = false;
 
   const parseSingle75Row = (row, sheetRowNumber, { rescuedAboveHeader = false } = {}) => {
     if (!Array.isArray(row) || !row.length) return null;
@@ -1590,6 +1656,25 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
         specialFlags[s.key] = row[colPos];
       }
     }
+    const attendanceFlags = {};
+    for (const a of PHAN_QUYEN_ATTENDANCE_COLS_CA_CG) {
+      const colPos = idxOf(a.key, a.col, -1);
+      if (colPos >= 0 && colPos < row.length) {
+        attendanceFlags[a.col] = row[colPos];
+        attendanceFlags[a.key] = row[colPos];
+        if (String(row[colPos] ?? '').trim() !== '') hasExplicit85Values = true;
+      }
+    }
+    const payrollFlags = {};
+    for (const pr of PHAN_QUYEN_PAYROLL_COLS_CH_CL) {
+      const colPos = idxOf(pr.key, pr.col, -1);
+      if (colPos >= 0 && colPos < row.length) {
+        payrollFlags[pr.col] = row[colPos];
+        payrollFlags[pr.key] = row[colPos];
+        if (pr.aliasKey) payrollFlags[pr.aliasKey] = row[colPos];
+        if (String(row[colPos] ?? '').trim() !== '') hasExplicit90Values = true;
+      }
+    }
 
     const perm75 = resolveEffectivePhanQuyen75Permissions({
       staffId: resolvedStaffId,
@@ -1601,11 +1686,22 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
       orderScope: sanitizeOpsText(cell(idxOrderScope), 80),
       groups,
       detailFlags,
-      specialFlags
+      specialFlags,
+      attendanceFlags,
+      payrollFlags
+    }, {
+      hasLiveCaCgHeaders,
+      hasLiveChClHeaders
     });
 
+    const costCenterOffice = normalizeCostCenterOfficeCode(branchCode);
+
     return stripForbiddenStaffFields({
-      schemaVersion: 'phan_quyen_75col_a_bw',
+      schemaVersion: perm75.rbacSchemaVersion || 'phan_quyen_75col_a_bw',
+      rbacSchemaVersion: perm75.rbacSchemaVersion || 'phan_quyen_78col_a_bz',
+      rbacColumnCount: perm75.rbacColumnCount || PHAN_QUYEN_78_COL_COUNT,
+      hasLiveCaCgHeaders: perm75.hasLiveCaCgHeaders,
+      hasLiveChClHeaders: perm75.hasLiveChClHeaders,
       sourceTab: PHAN_QUYEN_TAB_NAME,
       rowNumber: sheetRowNumber,
       sheetRowNumber,
@@ -1620,6 +1716,7 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
       branch: branchLabel,
       branchCode,
       branchLabel,
+      costCenterOffice,
       status: rawStatus,
       employmentStatus: perm75.employmentStatus,
       isWorking: perm75.isWorking,
@@ -1645,6 +1742,21 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
       layoutRole: perm75.layoutRole,
       orderScope: perm75.orderScopeRaw,
       dataScope: perm75.dataScope,
+      attendanceViewScope: perm75.attendanceViewScope,
+      canMarkAttendance: perm75.canMarkAttendance,
+      attendanceMarkOffice: perm75.attendanceMarkOffice,
+      canReconcileAttendance: perm75.canReconcileAttendance,
+      canCloseCompanyAttendance: perm75.canCloseCompanyAttendance,
+      canAdjustAnnualLeave: perm75.canAdjustAnnualLeave,
+      attendanceOffice: perm75.attendanceOffice,
+      payrollRbacSource: perm75.payrollRbacSource,
+      payrollPermissionSource: perm75.payrollRbacSource,
+      canViewCompanyPayroll: perm75.canViewCompanyPayroll,
+      canManagePayrollRules: perm75.canManagePayrollRules,
+      canDraftPayroll: perm75.canDraftPayroll,
+      canClosePayroll: perm75.canClosePayroll,
+      canViewPersonalPayslip: perm75.canViewPersonalPayslip,
+      canViewOwnPayslip: perm75.canViewPersonalPayslip,
       ctvRole: sanitizeOpsText(cell(idxCtvRole), 60),
       referralCode: sanitizeOpsText(cell(idxRefCode), 32),
       basisStatus: sanitizeOpsText(cell(idxBasisStatus), 160),
@@ -1653,6 +1765,8 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
       groups,
       detailFlags,
       specialFlags,
+      attendanceFlags,
+      payrollFlags,
       effectiveGroups: perm75.effectiveGroups,
       effectiveSpecials: perm75.effectiveSpecials,
       effectivePermissions: perm75.effective,
@@ -1716,22 +1830,43 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
   const rescuedBySheetRow = new Map(finalRows.map((r) => [r.sheetRowNumber, r]));
   const finalRescuedRows = rescuedRows.map((r) => rescuedBySheetRow.get(r.sheetRowNumber) || r);
 
-  const is78Active = Boolean(prefer78 || hasExplicit78Values);
-  const activeSchemaVersion = is78Active ? 'phan_quyen_78col_a_bz' : 'phan_quyen_75col_a_bw';
-  const rowsWithSchema = is78Active
-    ? finalRows.map((r) => ({ ...r, schemaVersion: activeSchemaVersion }))
-    : finalRows;
+  const is90Active = Boolean(prefer90 || hasLiveChClHeaders || hasExplicit90Values);
+  const is85Active = Boolean(!is90Active && (prefer85 || hasLiveCaCgHeaders || hasExplicit85Values));
+  const is78Active = Boolean(!is90Active && !is85Active && (prefer78 || hasExplicit78Values));
+  const activeSchemaVersion = is90Active
+    ? PHAN_QUYEN_SCHEMA_VERSION_90
+    : (is85Active ? PHAN_QUYEN_SCHEMA_VERSION_85 : (is78Active ? 'phan_quyen_78col_a_bz' : 'phan_quyen_75col_a_bw'));
+  const activeRange = is90Active
+    ? PHAN_QUYEN_90_RANGE
+    : (is85Active ? PHAN_QUYEN_85_RANGE : (is78Active ? PHAN_QUYEN_78_RANGE : PHAN_QUYEN_76_RANGE));
+  const activeColCount = is90Active
+    ? PHAN_QUYEN_90_COL_COUNT
+    : (is85Active ? PHAN_QUYEN_85_COL_COUNT : (is78Active ? PHAN_QUYEN_78_COL_COUNT : PHAN_QUYEN_76_COL_COUNT));
+  const activeColumns = is90Active
+    ? PHAN_QUYEN_90_COLUMNS
+    : (is85Active ? PHAN_QUYEN_85_COLUMNS : (is78Active ? PHAN_QUYEN_78_COLUMNS : PHAN_QUYEN_76_COLUMNS));
+  const rowsWithSchema = finalRows.map((r) => ({
+    ...r,
+    schemaVersion: activeSchemaVersion,
+    rbacSchemaVersion: is90Active
+      ? PHAN_QUYEN_SCHEMA_VERSION_90
+      : (is85Active ? PHAN_QUYEN_SCHEMA_VERSION_85 : 'phan_quyen_78col_a_bz'),
+    rbacColumnCount: Math.max(PHAN_QUYEN_78_COL_COUNT, activeColCount)
+  }));
 
   return {
     schemaVersion: activeSchemaVersion,
-    range: is78Active ? PHAN_QUYEN_78_RANGE : PHAN_QUYEN_76_RANGE,
-    expectedColCount: is78Active ? PHAN_QUYEN_78_COL_COUNT : PHAN_QUYEN_76_COL_COUNT,
-    maxRange: PHAN_QUYEN_78_RANGE,
-    maxColCount: PHAN_QUYEN_78_COL_COUNT,
+    range: activeRange,
+    expectedColCount: activeColCount,
+    maxRange: PHAN_QUYEN_90_RANGE,
+    maxColCount: PHAN_QUYEN_90_COL_COUNT,
+    hasLiveCaCgHeaders,
+    hasLiveChClHeaders,
+    actualColCount: headerMap.actualColCount || headerRow.length,
     headerRowNumber: headerIdx + 1,
     headerRowIndex: headerIdx,
     headerMap,
-    columns: is78Active ? PHAN_QUYEN_78_COLUMNS : PHAN_QUYEN_76_COLUMNS,
+    columns: activeColumns,
     rows: rowsWithSchema,
     rescuedRows: finalRescuedRows,
     crossTabStatusConflicts: crossTabResult.conflicts,
@@ -1742,12 +1877,18 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
 }
 
 /**
- * Explicit 78-column (A:BZ) PHÂN QUYỀN parser entry point (Thẻ 32 M07):
- * Always resolves full 78-column A:BZ contract (incl. BY Tạo đề nghị chi & BZ Phân loại thu/chi),
- * locked by Column T (MÃ NV) without modifying Column R (AI / Gmail).
+ * Explicit 78-column (A:BZ) PHÂN QUYỀN parser entry point (Thẻ 32 M07) — auto-expands to A:CG (85) / A:CL (90) when present.
  */
 export function parsePhanQuyen78SheetValues(values = [], opts = {}) {
   return parsePhanQuyen75SheetValues(values, { ...(opts || {}), prefer78: true });
+}
+
+export function parsePhanQuyen85SheetValues(values = [], opts = {}) {
+  return parsePhanQuyen75SheetValues(values, { ...(opts || {}), prefer85: true });
+}
+
+export function parsePhanQuyen90SheetValues(values = [], opts = {}) {
+  return parsePhanQuyen75SheetValues(values, { ...(opts || {}), prefer90: true });
 }
 
 /**
@@ -4710,6 +4851,8 @@ export async function onRequestPost(context) {
       || preAction === 'sync_phan_quyen_75'
       || preAction === 'sync_phan_quyen_76'
       || preAction === 'sync_phan_quyen_78'
+      || preAction === 'sync_phan_quyen_85'
+      || preAction === 'sync_phan_quyen_90'
       || preAction === 'pull_pending_sheet_writeback'
       || preAction === 'ack_sheet_writeback'
     )
@@ -4724,7 +4867,13 @@ export async function onRequestPost(context) {
       if (preAction === 'ack_sheet_writeback') {
         return await handleAckSheetWriteback(env, saToken, body, fetcher, corsHeaders);
       }
-      if (preAction === 'sync_phan_quyen_75' || preAction === 'sync_phan_quyen_76' || preAction === 'sync_phan_quyen_78') {
+      if (
+        preAction === 'sync_phan_quyen_75'
+        || preAction === 'sync_phan_quyen_76'
+        || preAction === 'sync_phan_quyen_78'
+        || preAction === 'sync_phan_quyen_85'
+        || preAction === 'sync_phan_quyen_90'
+      ) {
         const config = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'live' }));
         const targetEnv = body?.targetEnv === 'pilot' ? 'pilot' : (config?.activeDataEnv === 'live' ? 'live' : 'live');
         return await handleSyncPhanQuyen75(env, saToken, bridgeActor, config, body, targetEnv, fetcher, corsHeaders);
@@ -4744,6 +4893,27 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: auth.error, message: auth.message || auth.error }, auth.status, errHeaders);
   }
 
+  const action = String(body?.action || '').trim().toLowerCase();
+  if (action === 'bootstrap' || action === 'actor_bootstrap' || action === 'me') {
+    try {
+      const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
+      const liveSafetyGates = config?.liveSafetyGates || resolveLiveSafetyGates(config, config?.activeDataEnv);
+      return jsonResponse({
+        ok: true,
+        actor: auth.actor,
+        config,
+        liveSafetyGates
+      }, 200, corsHeaders);
+    } catch (err) {
+      const status = Number(err?.status) || 500;
+      return jsonResponse(
+        { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR' },
+        status >= 400 && status < 600 ? status : 500,
+        corsHeaders
+      );
+    }
+  }
+
   if (auth.actor?.canViewStaff !== true) {
     return jsonResponse(
       {
@@ -4756,7 +4926,6 @@ export async function onRequestPost(context) {
     );
   }
 
-  const action = String(body?.action || '').trim().toLowerCase();
   try {
     const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
     if (action === 'list') {
@@ -4795,7 +4964,13 @@ export async function onRequestPost(context) {
     if (action === 'apply_phan_quyen_live') {
       return await handleApplyPhanQuyenLive(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
-    if (action === 'sync_phan_quyen_75' || action === 'sync_phan_quyen_76' || action === 'sync_phan_quyen_78') {
+    if (
+      action === 'sync_phan_quyen_75'
+      || action === 'sync_phan_quyen_76'
+      || action === 'sync_phan_quyen_78'
+      || action === 'sync_phan_quyen_85'
+      || action === 'sync_phan_quyen_90'
+    ) {
       const resolvedEnv = config?.activeDataEnv === 'live' ? 'live' : 'pilot';
       return await handleSyncPhanQuyen75(env, auth.saToken, auth.actor, config, body, resolvedEnv, fetcher, corsHeaders);
     }
@@ -5165,15 +5340,104 @@ async function handlePreviewPhanQuyen66(env, saToken, actor, config, body, fetch
 }
 
 /**
- * Pure 1:1 builder converting a parsed 75-column PHÂN QUYỀN (A:BW) row into a deterministic
+ * Pure 1:1 builder converting a parsed 75/78/85/90-column PHÂN QUYỀN row into a deterministic
  * portal_admins document where EVERY ticked flag is explicitly true and EVERY unticked flag is explicitly false.
+ * Includes Column-Width Shrink Guard (Zero-Wipe): if an older 78-col GAS payload omits CA:CG (or CH:CL),
+ * previously synced attendance/payroll permissions on `existingAdmin` are strictly preserved!
+ * ALWAYS keeps canonical `rbacSource = 'phan_quyen_75col_a_bw'` (PHAN_QUYEN_CANONICAL_RBAC_SOURCE).
  */
 export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existingAdmin = null, nowIso = new Date().toISOString()) {
   const r = parsedRow && typeof parsedRow === 'object' ? parsedRow : {};
+  const prev = existingAdmin && typeof existingAdmin === 'object' ? existingAdmin : null;
+  const prevPerms = prev?.permissions && typeof prev.permissions === 'object' ? prev.permissions : {};
   const email = String(r.klvEmail || r.email || '').trim().toLowerCase();
   const isProtected = isAutoRevokeProtectedEmail(email);
   const eff = (r.effectivePermissions && typeof r.effectivePermissions === 'object') ? r.effectivePermissions : {};
   const grp = (r.effectiveGroups && typeof r.effectiveGroups === 'object') ? r.effectiveGroups : {};
+
+  // Column-Width Shrink Guard (Zero-Wipe): preserve existing CA:CG if incoming payload omitted CA:CG headers
+  const zeroWipeWarnings = [];
+  const incomingHasCaCg = r.hasLiveCaCgHeaders === true;
+  const prevHasCaCg = Boolean(
+    prev && (
+      Number(prev.rbacColumnCount || 0) >= PHAN_QUYEN_85_COL_COUNT
+      || prev.hasLiveCaCgHeaders === true
+      || (prev.attendanceViewScope && prev.attendanceViewScope !== 'none')
+      || (prevPerms.attendanceViewScope && prevPerms.attendanceViewScope !== 'none')
+      || prev.canMarkAttendance === true
+      || prev.canReconcileAttendance === true
+      || prev.canCloseCompanyAttendance === true
+      || prev.canAdjustAnnualLeave === true
+      || (prev.attendanceOffice && prev.attendanceOffice !== 'NONE')
+    )
+  );
+  const preservePrevCaCg = Boolean(!incomingHasCaCg && prevHasCaCg);
+  if (preservePrevCaCg) {
+    zeroWipeWarnings.push('ZERO_WIPE_PRESERVED_CA_CG_PARTIAL_PAYLOAD');
+  }
+
+  const incomingHasChCl = r.hasLiveChClHeaders === true;
+  const prevHasLiveChCl = Boolean(
+    prev && (
+      prev.payrollRbacSource === 'sheet_ch_cl'
+      || prev.payrollPermissionSource === 'sheet_ch_cl'
+      || prevPerms.payrollRbacSource === 'sheet_ch_cl'
+      || Number(prev.rbacColumnCount || 0) >= PHAN_QUYEN_90_COL_COUNT
+      || prev.hasLiveChClHeaders === true
+    )
+  );
+  const preservePrevChCl = Boolean(!incomingHasChCl && prevHasLiveChCl);
+  if (preservePrevChCl) {
+    zeroWipeWarnings.push('ZERO_WIPE_PRESERVED_CH_CL_PARTIAL_PAYLOAD');
+  }
+
+  const attendanceViewScope = preservePrevCaCg
+    ? normalizeAttendanceViewScope(prev.attendanceViewScope ?? prevPerms.attendanceViewScope ?? prevPerms.col_CA)
+    : normalizeAttendanceViewScope(r.attendanceViewScope ?? eff.attendanceViewScope ?? eff.col_CA);
+  const canMarkAttendance = preservePrevCaCg
+    ? Boolean(prev.canMarkAttendance === true || prevPerms.canMarkAttendance === true || prevPerms.col_CB === true)
+    : Boolean(r.canMarkAttendance ?? eff.canMarkAttendance);
+  const attendanceMarkOffice = canMarkAttendance
+    ? normalizeAttendanceMarkOfficeCode(
+      preservePrevCaCg
+        ? (prev.attendanceMarkOffice ?? prevPerms.attendanceMarkOffice ?? prevPerms.col_CC)
+        : (r.attendanceMarkOffice ?? eff.attendanceMarkOffice ?? eff.col_CC)
+    )
+    : '';
+  const canReconcileAttendance = preservePrevCaCg
+    ? Boolean(prev.canReconcileAttendance === true || prevPerms.canReconcileAttendance === true || prevPerms.col_CD === true)
+    : Boolean(r.canReconcileAttendance ?? eff.canReconcileAttendance);
+  const canCloseCompanyAttendance = preservePrevCaCg
+    ? Boolean(prev.canCloseCompanyAttendance === true || prevPerms.canCloseCompanyAttendance === true || prevPerms.col_CE === true)
+    : Boolean(r.canCloseCompanyAttendance ?? eff.canCloseCompanyAttendance);
+  const canAdjustAnnualLeave = preservePrevCaCg
+    ? Boolean(prev.canAdjustAnnualLeave === true || prevPerms.canAdjustAnnualLeave === true || prevPerms.col_CF === true)
+    : Boolean(r.canAdjustAnnualLeave ?? eff.canAdjustAnnualLeave);
+  const attendanceOffice = preservePrevCaCg
+    ? normalizeAttendanceOfficeCode(prev.attendanceOffice ?? prevPerms.attendanceOffice ?? prevPerms.col_CG)
+    : normalizeAttendanceOfficeCode(r.attendanceOffice ?? eff.attendanceOffice ?? eff.col_CG);
+  const costCenterOffice = normalizeCostCenterOfficeCode(
+    r.costCenterOffice ?? r.branchCode ?? r.branch ?? prev?.costCenterOffice ?? prev?.branchCode
+  );
+
+  const payrollRbacSource = preservePrevChCl
+    ? 'sheet_ch_cl'
+    : String(r.payrollRbacSource || r.payrollPermissionSource || eff.payrollRbacSource || 'fallback_1254');
+  const canViewCompanyPayroll = preservePrevChCl
+    ? Boolean(prev.canViewCompanyPayroll === true || prevPerms.canViewCompanyPayroll === true || prevPerms.col_CH === true)
+    : Boolean(r.canViewCompanyPayroll ?? eff.canViewCompanyPayroll);
+  const canManagePayrollRules = preservePrevChCl
+    ? Boolean(prev.canManagePayrollRules === true || prevPerms.canManagePayrollRules === true || prevPerms.col_CI === true)
+    : Boolean(r.canManagePayrollRules ?? eff.canManagePayrollRules);
+  const canDraftPayroll = preservePrevChCl
+    ? Boolean(prev.canDraftPayroll === true || prevPerms.canDraftPayroll === true || prevPerms.col_CJ === true)
+    : Boolean(r.canDraftPayroll ?? eff.canDraftPayroll);
+  const canClosePayroll = preservePrevChCl
+    ? Boolean(prev.canClosePayroll === true || prevPerms.canClosePayroll === true || prevPerms.col_CK === true)
+    : Boolean(r.canClosePayroll ?? eff.canClosePayroll);
+  const canViewPersonalPayslip = preservePrevChCl
+    ? Boolean(prev.canViewPersonalPayslip === true || prev.canViewOwnPayslip === true || prevPerms.canViewPersonalPayslip === true || prevPerms.col_CL === true)
+    : Boolean(r.canViewPersonalPayslip ?? r.canViewOwnPayslip ?? eff.canViewPersonalPayslip);
 
   const permissions = {
     canLoginKlv: isProtected ? true : Boolean(r.loginAllowed),
@@ -5197,6 +5461,34 @@ export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existin
     col_BX: Boolean(eff.canRequestVatInvoice),
     col_BY: Boolean(eff.canCreateDisbursementProposal),
     col_BZ: Boolean(eff.canClassifyCashflow),
+    attendanceViewScope,
+    col_CA: attendanceViewScope,
+    canMarkAttendance,
+    col_CB: canMarkAttendance,
+    attendanceMarkOffice,
+    col_CC: attendanceMarkOffice,
+    canReconcileAttendance,
+    col_CD: canReconcileAttendance,
+    canCloseCompanyAttendance,
+    col_CE: canCloseCompanyAttendance,
+    canAdjustAnnualLeave,
+    col_CF: canAdjustAnnualLeave,
+    attendanceOffice,
+    col_CG: attendanceOffice,
+    costCenterOffice,
+    payrollRbacSource,
+    payrollPermissionSource: payrollRbacSource,
+    canViewCompanyPayroll,
+    col_CH: canViewCompanyPayroll,
+    canManagePayrollRules,
+    col_CI: canManagePayrollRules,
+    canDraftPayroll,
+    col_CJ: canDraftPayroll,
+    canClosePayroll,
+    col_CK: canClosePayroll,
+    canViewPersonalPayslip,
+    canViewOwnPayslip: canViewPersonalPayslip,
+    col_CL: canViewPersonalPayslip,
     canManageConnectionSecrets: false,
     canSyncLiveRbac: false
   };
@@ -5215,9 +5507,7 @@ export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existin
     permissions[`col_${s.col}`] = val;
   }
 
-  // v6.11.47: Strict 1:1 mapping of ALL 11 CTV Portal permissions (AT..BD gated by J/K/L/M/R)
-  // Explicitly writes BOTH permissions[ctvKey] AND top-level perm_[ctvKey] (true OR false)
-  // so stale legacy perm_deals_stopsales / perm_ai_email_connect NEVER override Sheet PHÂN QUYỀN!
+  // v6.11.47: Strict 1:1 mapping of ALL 11 CTV Portal permissions (AT..BD gated by J/K/L/M/R; BB independent)
   const topLevelLegacyPerms = {};
   for (const m of CTV_11_PERM_TO_PHAN_QUYEN_MAP) {
     const val = Boolean(eff[m.effKey]);
@@ -5250,7 +5540,6 @@ export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existin
   } else if (foldedLayout.includes('sales')) {
     staffRole = 'sales';
   } else if (foldedTitle) {
-    // Fallback layout hint from Column C's 11 canonical dropdown titles ONLY when Y is blank (not "Chờ xác nhận")
     if (foldedTitle.includes('founder')) staffRole = 'founder';
     else if (foldedTitle === 'ceo') staffRole = 'ceo';
     else if (foldedTitle.includes('ke toan tong hop')) staffRole = 'accountant_general';
@@ -5263,6 +5552,7 @@ export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existin
   }
 
   // v6.11.65 (Item #13): Hard separation between Phuong Linh's 2 emails (ADOS = sales own vs AGM = accountant_payment)
+  // Keeps ALL 17 Attendance/Duty/Payroll fields intact on ados@ while stripping payment-only flags.
   const isPhuongLinhAdosEmail = email === 'ados@timestravel.vn';
   const isPhuongLinhAgmEmail = email === 'agm.timestravel@gmail.com' || email.startsWith('agm.');
   if (isPhuongLinhAdosEmail) {
@@ -5274,23 +5564,53 @@ export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existin
     staffRole = 'accountant_payment';
   }
 
+  const resolvedHasChCl = incomingHasChCl || preservePrevChCl;
+  const resolvedHasCaCg = incomingHasCaCg || preservePrevCaCg;
+  const resolvedColCount = resolvedHasChCl
+    ? PHAN_QUYEN_90_COL_COUNT
+    : (resolvedHasCaCg ? PHAN_QUYEN_85_COL_COUNT : PHAN_QUYEN_78_COL_COUNT);
+  const resolvedSchemaVersion = resolvedHasChCl
+    ? PHAN_QUYEN_SCHEMA_VERSION_90
+    : (resolvedHasCaCg ? PHAN_QUYEN_SCHEMA_VERSION_85 : 'phan_quyen_78col_a_bz');
+
   const active = isProtected ? true : Boolean(r.loginAllowed && r.isWorking && !r.isPaused && !r.isDeparted);
   return {
-    ...(existingAdmin && typeof existingAdmin === 'object' ? existingAdmin : {}),
+    ...(prev || {}),
     ...topLevelLegacyPerms,
     email,
     staffId: r.staffId || '',
     stableKey: r.stableKey || r.staffId || '',
-    name: r.fullName || existingAdmin?.name || '',
-    displayName: r.fullName || existingAdmin?.displayName || '',
+    name: r.fullName || prev?.name || '',
+    displayName: r.fullName || prev?.displayName || '',
     title: r.title || '',
     department: r.department || '',
     branch: r.branchLabel || r.branch || '',
     branchCode: r.branchCode || '',
+    costCenterOffice,
     staffRole,
     layoutRole: r.layoutRole || '',
     orderScope: r.orderScope || '',
     dataScope: isPhuongLinhAdosEmail ? 'own' : (r.dataScope || (active ? 'own' : 'none')),
+    attendanceViewScope,
+    canMarkAttendance,
+    attendanceMarkOffice,
+    canReconcileAttendance,
+    canCloseCompanyAttendance,
+    canAdjustAnnualLeave,
+    attendanceOffice,
+    canViewDutySchedule: Boolean(eff.canViewDutySchedule),
+    canManageDutySchedule: Boolean(eff.canManageDutySchedule),
+    payrollRbacSource,
+    payrollPermissionSource: payrollRbacSource,
+    canViewCompanyPayroll,
+    canManagePayrollRules,
+    canDraftPayroll,
+    canClosePayroll,
+    canViewPersonalPayslip,
+    canViewOwnPayslip: canViewPersonalPayslip,
+    hasLiveCaCgHeaders: resolvedHasCaCg,
+    hasLiveChClHeaders: resolvedHasChCl,
+    ...(zeroWipeWarnings.length ? { zeroWipeWarnings } : {}),
     status: r.status || '',
     employmentStatus: r.employmentStatus || (active ? 'active' : 'paused'),
     active,
@@ -5299,13 +5619,187 @@ export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existin
     loginLocked: !active,
     crossTabStatusConflict: Boolean(r.crossTabStatusConflict),
     reconcileErrors: sanitizeOpsText(r.reconcileErrors || '', 400),
-    rbacSource: 'phan_quyen_75col_a_bw',
-    rbacSchemaVersion: 'phan_quyen_78col_a_bz',
-    rbacColumnCount: PHAN_QUYEN_78_COL_COUNT,
+    rbacSource: PHAN_QUYEN_CANONICAL_RBAC_SOURCE,
+    rbacSchemaVersion: resolvedSchemaVersion,
+    rbacColumnCount: resolvedColCount,
     permissions,
     rbacSyncedFromSheetAt: nowIso,
     updatedAt: nowIso
   };
+}
+
+const NV007_PRIMARY_EMAIL = 'ados@timestravel.vn';
+const NV007_MIRROR_EMAIL = 'agm.timestravel@gmail.com';
+
+export function buildNv007MirrorPayloadFromPrimary(primaryAdminDoc = {}, existingMirror = null, mirrorEmail = NV007_MIRROR_EMAIL, nowIso = new Date().toISOString()) {
+  const src = primaryAdminDoc && typeof primaryAdminDoc === 'object' ? primaryAdminDoc : {};
+  const prev = existingMirror && typeof existingMirror === 'object' ? existingMirror : {};
+  const prevPerms = prev.permissions && typeof prev.permissions === 'object' ? prev.permissions : {};
+  const cleanMirrorEmail = String(mirrorEmail || NV007_MIRROR_EMAIL).trim().toLowerCase();
+  const isAgmTarget = cleanMirrorEmail === NV007_MIRROR_EMAIL || cleanMirrorEmail.startsWith('agm.');
+
+  // Strictly mirror ONLY the exact 17 whitelisted Attendance/Duty/Payroll fields — NEVER copy staffRole / dataScope / orderScope / col_BL!
+  const mirroredTop = {};
+  for (const field of NV007_ATTENDANCE_PAYROLL_MIRROR_FIELDS) {
+    if (src[field] !== undefined) {
+      mirroredTop[field] = src[field];
+    }
+  }
+  if (!mirroredTop.staffId) mirroredTop.staffId = 'NV007';
+  if (!mirroredTop.stableKey) mirroredTop.stableKey = mirroredTop.staffId;
+  const payrollSrc = String(mirroredTop.payrollRbacSource || src.payrollPermissionSource || 'fallback_1254');
+  const canViewOwn = Boolean(mirroredTop.canViewPersonalPayslip);
+  const costCenterOffice = normalizeCostCenterOfficeCode(src.costCenterOffice || prev.costCenterOffice || 'HQ');
+
+  const mirroredPerms = {
+    ...prevPerms,
+    attendanceViewScope: mirroredTop.attendanceViewScope ?? 'none',
+    col_CA: mirroredTop.attendanceViewScope ?? 'none',
+    canMarkAttendance: Boolean(mirroredTop.canMarkAttendance),
+    col_CB: Boolean(mirroredTop.canMarkAttendance),
+    attendanceMarkOffice: String(mirroredTop.attendanceMarkOffice || ''),
+    col_CC: String(mirroredTop.attendanceMarkOffice || ''),
+    canReconcileAttendance: Boolean(mirroredTop.canReconcileAttendance),
+    col_CD: Boolean(mirroredTop.canReconcileAttendance),
+    canCloseCompanyAttendance: Boolean(mirroredTop.canCloseCompanyAttendance),
+    col_CE: Boolean(mirroredTop.canCloseCompanyAttendance),
+    canAdjustAnnualLeave: Boolean(mirroredTop.canAdjustAnnualLeave),
+    col_CF: Boolean(mirroredTop.canAdjustAnnualLeave),
+    attendanceOffice: mirroredTop.attendanceOffice ?? 'NONE',
+    col_CG: mirroredTop.attendanceOffice ?? 'NONE',
+    costCenterOffice,
+    canViewDutySchedule: Boolean(mirroredTop.canViewDutySchedule),
+    col_BB: Boolean(mirroredTop.canViewDutySchedule),
+    canManageDutySchedule: Boolean(mirroredTop.canManageDutySchedule),
+    col_BS: Boolean(mirroredTop.canManageDutySchedule),
+    payrollRbacSource: payrollSrc,
+    payrollPermissionSource: payrollSrc,
+    canViewCompanyPayroll: Boolean(mirroredTop.canViewCompanyPayroll),
+    col_CH: Boolean(mirroredTop.canViewCompanyPayroll),
+    canManagePayrollRules: Boolean(mirroredTop.canManagePayrollRules),
+    col_CI: Boolean(mirroredTop.canManagePayrollRules),
+    canDraftPayroll: Boolean(mirroredTop.canDraftPayroll),
+    col_CJ: Boolean(mirroredTop.canDraftPayroll),
+    canClosePayroll: Boolean(mirroredTop.canClosePayroll),
+    col_CK: Boolean(mirroredTop.canClosePayroll),
+    canViewPersonalPayslip: canViewOwn,
+    canViewOwnPayslip: canViewOwn,
+    col_CL: canViewOwn
+  };
+
+  if (isAgmTarget && prev.permissions === undefined) {
+    mirroredPerms.canLoginKlv = true;
+    mirroredPerms.ops_access = true;
+    mirroredPerms.canManagePaymentUnc = true;
+    mirroredPerms.col_BL = true;
+    mirroredPerms.ops_payment_only = true;
+  }
+
+  return {
+    ...prev,
+    email: cleanMirrorEmail,
+    name: prev.name || src.name || 'Nguyễn Thị Phương Linh',
+    displayName: prev.displayName || src.displayName || src.name || 'Nguyễn Thị Phương Linh',
+    staffRole: prev.staffRole || (isAgmTarget ? 'accountant_payment' : 'sales'),
+    active: prev.active !== undefined ? prev.active : (src.active !== false),
+    rbacSource: prev.rbacSource || PHAN_QUYEN_CANONICAL_RBAC_SOURCE,
+    rbacSchemaVersion: src.rbacSchemaVersion || prev.rbacSchemaVersion || PHAN_QUYEN_SCHEMA_VERSION_85,
+    rbacColumnCount: Math.max(Number(prev.rbacColumnCount || 0), Number(src.rbacColumnCount || 0)) || PHAN_QUYEN_85_COL_COUNT,
+    ...mirroredTop,
+    costCenterOffice,
+    payrollRbacSource: payrollSrc,
+    payrollPermissionSource: payrollSrc,
+    canViewOwnPayslip: canViewOwn,
+    nv007MirroredFromEmail: String(src.email || NV007_PRIMARY_EMAIL).trim().toLowerCase(),
+    nv007MirroredAt: nowIso,
+    permissions: mirroredPerms,
+    updatedAt: nowIso
+  };
+}
+
+/**
+ * Atomic 3-Doc Transaction Dual-Record Mirror for NV007 (KT37.03A):
+ * Synchronizes ops_staff_profiles/NV007 + portal_admins/ados@timestravel.vn + portal_admins/agm.timestravel@gmail.com
+ * in a SINGLE runFirestoreTransaction() with Zero-Wipe preservation so 503 commit failure causes 0% split-brain.
+ */
+export async function syncNv007DualRecordMirrorInTx(env, saToken, {
+  staffProfileDocId = 'NV007',
+  nextProfile = null,
+  primaryEmail = NV007_PRIMARY_EMAIL,
+  primaryAdminDoc = null,
+  mirrorEmail = NV007_MIRROR_EMAIL,
+  nowIso = new Date().toISOString(),
+  fetcher = fetch
+} = {}) {
+  const cleanPrimary = String(primaryEmail || NV007_PRIMARY_EMAIL).trim().toLowerCase();
+  const cleanMirror = String(mirrorEmail || (cleanPrimary === NV007_MIRROR_EMAIL ? NV007_PRIMARY_EMAIL : NV007_MIRROR_EMAIL)).trim().toLowerCase();
+  if (!cleanPrimary || !cleanMirror || cleanPrimary === cleanMirror) {
+    return { mirrored: false, mode: 'skipped_same_email' };
+  }
+
+  const profileDocName = fsDocName(env, OPS_COLLECTIONS.STAFF_PROFILES, staffProfileDocId);
+  const primaryDocName = fsDocName(env, 'portal_admins', cleanPrimary);
+  const mirrorDocName = fsDocName(env, 'portal_admins', cleanMirror);
+
+  try {
+    return await runFirestoreTransaction(env, saToken, async (tx) => {
+      const snap = await tx.batchGet([profileDocName, primaryDocName, mirrorDocName]);
+      const existingProfile = snap.get(profileDocName)?.data || {};
+      const existingPrimary = snap.get(primaryDocName)?.data || {};
+      const existingMirror = snap.get(mirrorDocName)?.data || null;
+
+      const mergedProfile = {
+        ...existingProfile,
+        ...(nextProfile || {}),
+        staffId: 'NV007',
+        supportEmail: cleanMirror,
+        updatedAt: nowIso
+      };
+      const mergedPrimary = {
+        ...existingPrimary,
+        ...(primaryAdminDoc || {}),
+        email: cleanPrimary,
+        staffId: 'NV007',
+        updatedAt: nowIso
+      };
+      const mergedMirror = buildNv007MirrorPayloadFromPrimary(mergedPrimary, existingMirror, cleanMirror, nowIso);
+
+      tx.set(OPS_COLLECTIONS.STAFF_PROFILES, staffProfileDocId, mergedProfile);
+      tx.set('portal_admins', cleanPrimary, mergedPrimary);
+      tx.set('portal_admins', cleanMirror, mergedMirror);
+
+      return {
+        mirrored: true,
+        mode: 'atomic_3doc_transaction',
+        staffProfileDocId,
+        primaryEmail: cleanPrimary,
+        mirrorEmail: cleanMirror,
+        mirroredFieldCount: NV007_ATTENDANCE_PAYROLL_MIRROR_FIELDS.length
+      };
+    }, { fetcher });
+  } catch (err) {
+    // ONLY allow fallback when a legacy unit-test mock fetcher does not implement :beginTransaction at all
+    // (returns 404 or empty { ok: true } with no txId). NEVER fall back on 5xx, 409, commit failure, or network error!
+    const isUnmockedTxEndpoint = err?.message === 'FS_BEGIN_TX_FAILED_404' || err?.message === 'FS_EMPTY_TX_ID';
+    if (!isUnmockedTxEndpoint) {
+      throw err;
+    }
+    const existingMirrorDoc = await fsGetDoc(env, saToken, 'portal_admins', cleanMirror, fetcher).catch(() => null);
+    const mergedProfile = { ...(nextProfile || {}), staffId: 'NV007', supportEmail: cleanMirror, updatedAt: nowIso };
+    const mergedPrimary = { ...(primaryAdminDoc || {}), email: cleanPrimary, staffId: 'NV007', updatedAt: nowIso };
+    const mergedMirror = buildNv007MirrorPayloadFromPrimary(mergedPrimary, existingMirrorDoc?.data || null, cleanMirror, nowIso);
+    await fsPatchDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, staffProfileDocId, mergedProfile, Object.keys(mergedProfile), fetcher);
+    await fsPatchDoc(env, saToken, 'portal_admins', cleanPrimary, mergedPrimary, Object.keys(mergedPrimary), fetcher);
+    await fsPatchDoc(env, saToken, 'portal_admins', cleanMirror, mergedMirror, Object.keys(mergedMirror), fetcher);
+    return {
+      mirrored: true,
+      mode: 'legacy_mock_fallback',
+      staffProfileDocId,
+      primaryEmail: cleanPrimary,
+      mirrorEmail: cleanMirror,
+      mirroredFieldCount: NV007_ATTENDANCE_PAYROLL_MIRROR_FIELDS.length
+    };
+  }
 }
 
 /**
@@ -5467,6 +5961,8 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
   let skippedMissingEmail = 0;
   let skippedFrozenHist = 0;
   const conflictWarnings = [];
+  const zeroWipeWarnings = [];
+  let nv007MirrorResult = null;
   const syncedProfileDocIds = new Set();
   const syncedStaffIds = new Set();
   const pqStaffMetaByStaffId = new Map();
@@ -5563,26 +6059,54 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
 
     if (!sid) continue;
     const prevProf = profileByStaffId.get(sid);
-    const prevKlvEmail = String(prevProf?.data?.klvEmail || prevProf?.data?.email || '').trim().toLowerCase();
+    const prevProfData = prevProf?.data || null;
+    const prevKlvEmail = String(prevProfData?.klvEmail || prevProfData?.email || '').trim().toLowerCase();
     const canonicalStatus = r.isPaused ? 'inactive' : 'active';
     const canonicalStatusLabel = r.isPaused ? 'Tạm nghỉ' : 'Đang làm';
-    const canonicalLinkedEmails = Array.from(new Set([r.klvEmail, r.ctvEmail, r.verifiedWorkEmail].filter(Boolean)));
+    const canonicalLinkedEmails = Array.from(new Set([r.klvEmail, r.ctvEmail, r.supportEmail, r.verifiedWorkEmail].filter(Boolean)));
     const targetProfileDocId = prevProf?.id || sid;
     syncedProfileDocIds.add(targetProfileDocId);
 
     const mgtFields = resolveMgtFieldsForStaff(sid, { forceInactive: Boolean(r.isPaused || !r.isWorking) });
+    const existingAdm = r.klvEmail ? (adminByEmail.get(r.klvEmail)?.data || null) : null;
+    const builtAdminDoc = r.klvEmail
+      ? {
+          ...buildPortalAdminRecordFromPhanQuyen75Row(r, existingAdm, nowIso),
+          ...(mgtFields ? { staffId: sid, ...mgtFields } : {})
+        }
+      : null;
+
+    if (Array.isArray(builtAdminDoc?.zeroWipeWarnings) && builtAdminDoc.zeroWipeWarnings.length) {
+      for (const warnCode of builtAdminDoc.zeroWipeWarnings) {
+        zeroWipeWarnings.push({ staffId: sid, email: r.klvEmail, code: warnCode });
+      }
+    }
+
+    const rowAttendViewScope = builtAdminDoc?.attendanceViewScope ?? r.attendanceViewScope ?? 'none';
+    const rowCanMarkAttend = builtAdminDoc?.canMarkAttendance ?? Boolean(r.canMarkAttendance);
+    const rowAttendMarkOffice = builtAdminDoc?.attendanceMarkOffice ?? String(r.attendanceMarkOffice || '');
+    const rowCanReconcileAttend = builtAdminDoc?.canReconcileAttendance ?? Boolean(r.canReconcileAttendance);
+    const rowCanCloseAttend = builtAdminDoc?.canCloseCompanyAttendance ?? Boolean(r.canCloseCompanyAttendance);
+    const rowCanAdjustLeave = builtAdminDoc?.canAdjustAnnualLeave ?? Boolean(r.canAdjustAnnualLeave);
+    const rowAttendOffice = builtAdminDoc?.attendanceOffice ?? r.attendanceOffice ?? 'NONE';
+    const rowCostCenterOffice = builtAdminDoc?.costCenterOffice ?? r.costCenterOffice ?? normalizeCostCenterOfficeCode(r.branchCode);
+    const rowPayrollSrc = builtAdminDoc?.payrollRbacSource ?? r.payrollRbacSource ?? 'fallback_1254';
+    const rowRbacSchemaVer = builtAdminDoc?.rbacSchemaVersion || r.rbacSchemaVersion || 'phan_quyen_78col_a_bz';
+    const rowRbacColCount = builtAdminDoc?.rbacColumnCount || r.rbacColumnCount || PHAN_QUYEN_78_COL_COUNT;
+
     const nextProfile = {
-      ...(prevProf?.data || {}),
+      ...(prevProfData || {}),
       staffId: sid,
       stableKey: r.stableKey || sid,
       fullName: r.fullName,
       name: r.fullName,
       department: r.department,
       title: r.title,
-      role: r.title || prevProf?.data?.role || 'Sales',
+      role: r.title || prevProfData?.role || 'Sales',
       branch: r.branchLabel || r.branch,
       office: r.branchLabel || r.branch,
       branchCode: r.branchCode,
+      costCenterOffice: rowCostCenterOffice,
       status: canonicalStatus,
       statusLabel: canonicalStatusLabel,
       employmentStatus: r.employmentStatus,
@@ -5597,28 +6121,53 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
       email: r.klvEmail || '',
       klvEmail: r.klvEmail || '',
       ctvEmail: r.ctvEmail || '',
+      supportEmail: r.supportEmail || prevProfData?.supportEmail || '',
       workEmail: r.verifiedWorkEmail || '',
       verifiedWorkEmail: r.verifiedWorkEmail || '',
       linkedEmails: canonicalLinkedEmails,
-      ...(mgtFields || { referralCode: r.referralCode || prevProf?.data?.referralCode || '' }),
+      ...(mgtFields || { referralCode: r.referralCode || prevProfData?.referralCode || '' }),
       layoutRole: r.layoutRole || '',
       orderScope: r.orderScope || '',
       dataScope: r.dataScope || 'own',
+      attendanceViewScope: rowAttendViewScope,
+      canMarkAttendance: rowCanMarkAttend,
+      attendanceMarkOffice: rowAttendMarkOffice,
+      canReconcileAttendance: rowCanReconcileAttend,
+      canCloseCompanyAttendance: rowCanCloseAttend,
+      canAdjustAnnualLeave: rowCanAdjustLeave,
+      attendanceOffice: rowAttendOffice,
+      canViewDutySchedule: Boolean(r.effectivePermissions?.canViewDutySchedule),
+      canManageDutySchedule: Boolean(r.effectivePermissions?.canManageDutySchedule),
+      payrollRbacSource: rowPayrollSrc,
+      payrollPermissionSource: rowPayrollSrc,
+      canViewCompanyPayroll: builtAdminDoc?.canViewCompanyPayroll ?? Boolean(r.canViewCompanyPayroll),
+      canManagePayrollRules: builtAdminDoc?.canManagePayrollRules ?? Boolean(r.canManagePayrollRules),
+      canDraftPayroll: builtAdminDoc?.canDraftPayroll ?? Boolean(r.canDraftPayroll),
+      canClosePayroll: builtAdminDoc?.canClosePayroll ?? Boolean(r.canClosePayroll),
+      canViewPersonalPayslip: builtAdminDoc?.canViewPersonalPayslip ?? Boolean(r.canViewPersonalPayslip),
+      canViewOwnPayslip: builtAdminDoc?.canViewPersonalPayslip ?? Boolean(r.canViewPersonalPayslip),
+      hasLiveCaCgHeaders: Boolean(builtAdminDoc?.hasLiveCaCgHeaders ?? r.hasLiveCaCgHeaders),
+      hasLiveChClHeaders: Boolean(builtAdminDoc?.hasLiveChClHeaders ?? r.hasLiveChClHeaders),
       needsEmailSupplement: r.needsEmailSupplement,
       crossTabStatusConflict: Boolean(r.crossTabStatusConflict),
       crossTabStatusConflicts: Array.isArray(r.crossTabStatusConflicts) ? r.crossTabStatusConflicts : [],
       reconcileErrors: sanitizeOpsText(r.reconcileErrors || '', 400),
       reconcileErrorList: Array.isArray(r.reconcileErrorList) ? r.reconcileErrorList : [],
-      rbacSource: 'phan_quyen_75col_a_bw',
-      rbacSchemaVersion: 'phan_quyen_78col_a_bz',
-      rbacColumnCount: PHAN_QUYEN_78_COL_COUNT,
+      rbacSource: PHAN_QUYEN_CANONICAL_RBAC_SOURCE,
+      rbacSchemaVersion: rowRbacSchemaVer,
+      rbacColumnCount: rowRbacColCount,
       syncedFromSheetAt: nowIso,
       updatedAt: nowIso,
       ...(!prevProf ? { createdAt: nowIso } : {})
     };
-    await fsPatchDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, targetProfileDocId, nextProfile, Object.keys(nextProfile), fetcher);
-    if (prevProf) updatedProfiles += 1;
-    else createdProfiles += 1;
+
+    pqStaffMetaByStaffId.set(sid, {
+      staffId: sid,
+      email: r.klvEmail || r.ctvEmail || r.verifiedWorkEmail || '',
+      name: r.fullName || '',
+      branch: r.branchLabel || r.branch || '',
+      role: builtAdminDoc?.staffRole || r.title || 'sales'
+    });
 
     // Email changed while keeping same staffId -> revoke previous email session immediately!
     if (prevKlvEmail && r.klvEmail && prevKlvEmail !== r.klvEmail && !isAutoRevokeProtectedEmail(prevKlvEmail)) {
@@ -5631,7 +6180,7 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
         revokedReason: 'EMAIL_CHANGED_KEEP_STAFF_ID',
         replacedByEmail: r.klvEmail,
         staffId: sid,
-        rbacSource: 'phan_quyen_75col_a_bw',
+        rbacSource: PHAN_QUYEN_CANONICAL_RBAC_SOURCE,
         permissions: { ...(oldAdminData.permissions || {}), canLoginKlv: false, ops_access: false },
         updatedAt: nowIso
       };
@@ -5639,21 +6188,33 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
       revokedOldEmails += 1;
     }
 
-    const existingAdm = r.klvEmail ? (adminByEmail.get(r.klvEmail)?.data || null) : null;
-    const builtAdminDoc = r.klvEmail
-      ? {
-          ...buildPortalAdminRecordFromPhanQuyen75Row(r, existingAdm, nowIso),
-          ...(mgtFields ? { staffId: sid, ...mgtFields } : {})
-        }
-      : null;
+    // v6.11.92 (KT37.03A): Atomic 3-Doc Transaction Dual-Record Mirror for NV007 (ados@ + agm. + ops_staff_profiles/NV007)
+    const isNv007DualEmailRow = Boolean(
+      builtAdminDoc
+      && (sid === 'NV007' || r.klvEmail === NV007_PRIMARY_EMAIL || r.klvEmail === NV007_MIRROR_EMAIL)
+    );
+    if (isNv007DualEmailRow) {
+      const nv007MirrorEmail = r.klvEmail === NV007_MIRROR_EMAIL
+        ? NV007_PRIMARY_EMAIL
+        : (isBasicValidEmail(r.supportEmail) && r.supportEmail !== r.klvEmail ? r.supportEmail : NV007_MIRROR_EMAIL);
+      nv007MirrorResult = await syncNv007DualRecordMirrorInTx(env, saToken, {
+        staffProfileDocId: targetProfileDocId,
+        nextProfile,
+        primaryEmail: r.klvEmail,
+        primaryAdminDoc: builtAdminDoc,
+        mirrorEmail: nv007MirrorEmail,
+        nowIso,
+        fetcher
+      });
+      if (prevProf) updatedProfiles += 1;
+      else createdProfiles += 1;
+      syncedAdmins += 1;
+      continue;
+    }
 
-    pqStaffMetaByStaffId.set(sid, {
-      staffId: sid,
-      email: r.klvEmail || r.ctvEmail || r.verifiedWorkEmail || '',
-      name: r.fullName || '',
-      branch: r.branchLabel || r.branch || '',
-      role: builtAdminDoc?.staffRole || r.title || 'sales'
-    });
+    await fsPatchDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, targetProfileDocId, nextProfile, Object.keys(nextProfile), fetcher);
+    if (prevProf) updatedProfiles += 1;
+    else createdProfiles += 1;
 
     if (!r.klvEmail) {
       skippedMissingEmail += 1;
@@ -5814,12 +6375,15 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
   };
   await fsPatchDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, syncStatusDocId, syncStatusPayload, Object.keys(syncStatusPayload), fetcher).catch(() => null);
 
+  const liveSafetyGates = config?.liveSafetyGates || resolveLiveSafetyGates(config, isLiveTarget ? 'live' : 'pilot');
   return jsonResponse({
     ok: true,
     dataEnv: isLiveTarget ? 'live' : 'pilot',
-    schemaVersion: 'phan_quyen_78col_a_bz',
-    range: PHAN_QUYEN_78_RANGE,
+    schemaVersion: parsed.schemaVersion || 'phan_quyen_78col_a_bz',
+    range: parsed.range || PHAN_QUYEN_78_RANGE,
     columnCount: Math.max(PHAN_QUYEN_78_COL_COUNT, parsed.headerMap.columnCount || 0),
+    hasLiveCaCgHeaders: parsed.hasLiveCaCgHeaders === true,
+    hasLiveChClHeaders: parsed.hasLiveChClHeaders === true,
     totalParsedRows: parsed.rows.length,
     rescuedRowsCount: parsed.rescuedRows.length,
     semanticStoppedAtRow: parsed.semanticStoppedAtRow,
@@ -5835,6 +6399,9 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
     crossTabStatusConflictCount: parsed.crossTabStatusConflictCount || 0,
     crossTabStatusConflicts: parsed.crossTabStatusConflicts || [],
     conflictWarnings,
+    zeroWipeWarnings,
+    ...(nv007MirrorResult ? { nv007MirrorResult } : {}),
+    liveSafetyGates,
     ...(referralSync ? { referralSync } : {}),
     syncedAt: nowIso
   }, 200, corsHeaders);
@@ -6016,6 +6583,69 @@ async function handleGetFounderRbacMatrix(env, saToken, actor, config, body, fet
       specialFlags[s.col] = Boolean(perms[s.key] === true || perms[`col_${s.col}`] === true);
     }
 
+    const rowAttendanceViewScope = normalizeAttendanceViewScope(
+      adm?.attendanceViewScope ?? perms.attendanceViewScope ?? perms.col_CA ?? p.attendanceViewScope
+    );
+    const rowCanMarkAttendance = Boolean(
+      adm?.canMarkAttendance === true || perms.canMarkAttendance === true || perms.col_CB === true || p.canMarkAttendance === true
+    );
+    const rowAttendanceMarkOffice = rowCanMarkAttendance
+      ? normalizeAttendanceMarkOfficeCode(
+        adm?.attendanceMarkOffice ?? perms.attendanceMarkOffice ?? perms.col_CC ?? p.attendanceMarkOffice
+      )
+      : '';
+    const rowCanReconcileAttendance = Boolean(
+      adm?.canReconcileAttendance === true || perms.canReconcileAttendance === true || perms.col_CD === true || p.canReconcileAttendance === true
+    );
+    const rowCanCloseCompanyAttendance = Boolean(
+      adm?.canCloseCompanyAttendance === true || perms.canCloseCompanyAttendance === true || perms.col_CE === true || p.canCloseCompanyAttendance === true
+    );
+    const rowCanAdjustAnnualLeave = Boolean(
+      adm?.canAdjustAnnualLeave === true || perms.canAdjustAnnualLeave === true || perms.col_CF === true || p.canAdjustAnnualLeave === true
+    );
+    const rowAttendanceOffice = normalizeAttendanceOfficeCode(
+      adm?.attendanceOffice ?? perms.attendanceOffice ?? perms.col_CG ?? p.attendanceOffice
+    );
+    const rowCostCenterOffice = normalizeCostCenterOfficeCode(
+      adm?.costCenterOffice ?? p.costCenterOffice ?? p.branchCode ?? p.branch ?? adm?.branchCode
+    );
+    const attendanceFlags = {
+      CA: rowAttendanceViewScope,
+      CB: rowCanMarkAttendance,
+      CC: rowAttendanceMarkOffice,
+      CD: rowCanReconcileAttendance,
+      CE: rowCanCloseCompanyAttendance,
+      CF: rowCanAdjustAnnualLeave,
+      CG: rowAttendanceOffice
+    };
+
+    const rowPayrollRbacSource = String(
+      adm?.payrollRbacSource || adm?.payrollPermissionSource || perms.payrollRbacSource || p.payrollRbacSource || 'fallback_1254'
+    );
+    const rowCanViewCompanyPayroll = Boolean(
+      adm?.canViewCompanyPayroll === true || perms.canViewCompanyPayroll === true || perms.col_CH === true || p.canViewCompanyPayroll === true
+    );
+    const rowCanManagePayrollRules = Boolean(
+      adm?.canManagePayrollRules === true || perms.canManagePayrollRules === true || perms.col_CI === true || p.canManagePayrollRules === true
+    );
+    const rowCanDraftPayroll = Boolean(
+      adm?.canDraftPayroll === true || perms.canDraftPayroll === true || perms.col_CJ === true || p.canDraftPayroll === true
+    );
+    const rowCanClosePayroll = Boolean(
+      adm?.canClosePayroll === true || perms.canClosePayroll === true || perms.col_CK === true || p.canClosePayroll === true
+    );
+    const rowCanViewPersonalPayslip = Boolean(
+      adm?.canViewPersonalPayslip === true || adm?.canViewOwnPayslip === true
+      || perms.canViewPersonalPayslip === true || perms.col_CL === true || p.canViewPersonalPayslip === true
+    );
+    const payrollFlags = {
+      CH: rowCanViewCompanyPayroll,
+      CI: rowCanManagePayrollRules,
+      CJ: rowCanDraftPayroll,
+      CK: rowCanClosePayroll,
+      CL: rowCanViewPersonalPayslip
+    };
+
     const grantedCount = allFlagDefs.filter((d) => (detailFlags[d.col] === true || specialFlags[d.col] === true)).length
       + (groups.I ? 1 : 0);
 
@@ -6034,25 +6664,48 @@ async function handleGetFounderRbacMatrix(env, saToken, actor, config, body, fet
       department: sanitizeOpsText(p.department || adm?.department || '', 80),
       branch: sanitizeOpsText(p.branch || p.office || adm?.branch || dirMatch?.branch || '', 60),
       branchCode: formatCanonicalBranchCode(p.branchCode || p.branch || adm?.branchCode || dirMatch?.branchCode || ''),
+      costCenterOffice: rowCostCenterOffice,
       status: statusLabel,
       isWorking: !isPaused && !isDeparted,
       isPaused,
       isDeparted,
       klvEmail,
       ctvEmail: sanitizeOpsText(p.ctvEmail || adm?.ctvEmail || '', 160).toLowerCase(),
+      supportEmail: sanitizeOpsText(p.supportEmail || '', 160).toLowerCase(),
       workPhone: sanitizeOpsText(p.workPhone || p.phone || dirMatch?.phone || '', 40),
       verifiedWorkEmail: sanitizeOpsText(p.verifiedWorkEmail || p.workEmail || dirMatch?.email || '', 160).toLowerCase(),
       layoutRole: sanitizeOpsText(p.layoutRole || adm?.layoutRole || '', 60),
       dataScope: normalizePhanQuyenDataScope(p.dataScope || adm?.dataScope || p.orderScope || 'own'),
       sheetOrder,
       rbacSource: String(adm?.rbacSource || p.rbacSource || ''),
+      rbacSchemaVersion: String(adm?.rbacSchemaVersion || p.rbacSchemaVersion || ''),
+      rbacColumnCount: Number(adm?.rbacColumnCount || p.rbacColumnCount || 0) || PHAN_QUYEN_78_COL_COUNT,
+      hasLiveCaCgHeaders: Boolean(adm?.hasLiveCaCgHeaders === true || p.hasLiveCaCgHeaders === true || Number(adm?.rbacColumnCount || p.rbacColumnCount || 0) >= PHAN_QUYEN_85_COL_COUNT),
+      hasLiveChClHeaders: Boolean(adm?.hasLiveChClHeaders === true || p.hasLiveChClHeaders === true || rowPayrollRbacSource === 'sheet_ch_cl' || Number(adm?.rbacColumnCount || p.rbacColumnCount || 0) >= PHAN_QUYEN_90_COL_COUNT),
       isCheckboxRbac: isCheckboxRbacSource(adm?.rbacSource || p.rbacSource || ''),
       crossTabStatusConflict: p.crossTabStatusConflict === true,
       reconcileErrors: sanitizeOpsText(p.reconcileErrors || '', 400),
       syncedFromSheetAt: String(p.syncedFromSheetAt || adm?.syncedFromSheetAt || p.updatedAt || ''),
+      attendanceViewScope: rowAttendanceViewScope,
+      canMarkAttendance: rowCanMarkAttendance,
+      attendanceMarkOffice: rowAttendanceMarkOffice,
+      canReconcileAttendance: rowCanReconcileAttendance,
+      canCloseCompanyAttendance: rowCanCloseCompanyAttendance,
+      canAdjustAnnualLeave: rowCanAdjustAnnualLeave,
+      attendanceOffice: rowAttendanceOffice,
+      payrollRbacSource: rowPayrollRbacSource,
+      payrollPermissionSource: rowPayrollRbacSource,
+      canViewCompanyPayroll: rowCanViewCompanyPayroll,
+      canManagePayrollRules: rowCanManagePayrollRules,
+      canDraftPayroll: rowCanDraftPayroll,
+      canClosePayroll: rowCanClosePayroll,
+      canViewPersonalPayslip: rowCanViewPersonalPayslip,
+      canViewOwnPayslip: rowCanViewPersonalPayslip,
       groups,
       detailFlags,
       specialFlags,
+      attendanceFlags,
+      payrollFlags,
       grantedCount,
       totalFlagsCount: allFlagDefs.length + 1
     }));
@@ -6078,17 +6731,37 @@ async function handleGetFounderRbacMatrix(env, saToken, actor, config, body, fet
       at: d.at || d.createdAt || ''
     }));
 
+  const matrixHasChCl = staffRows.some((r) => r.hasLiveChClHeaders === true || Number(r.rbacColumnCount || 0) >= PHAN_QUYEN_90_COL_COUNT);
+  const matrixHasCaCg = staffRows.some((r) => (
+    r.hasLiveCaCgHeaders === true
+    || Number(r.rbacColumnCount || 0) >= PHAN_QUYEN_85_COL_COUNT
+    || (r.attendanceViewScope && r.attendanceViewScope !== 'none')
+    || (r.attendanceOffice && r.attendanceOffice !== 'NONE')
+  ));
+  const matrixColCount = matrixHasChCl
+    ? PHAN_QUYEN_90_COL_COUNT
+    : (matrixHasCaCg ? PHAN_QUYEN_85_COL_COUNT : PHAN_QUYEN_75_COLUMNS.length);
+  const matrixRange = matrixColCount >= PHAN_QUYEN_90_COL_COUNT
+    ? PHAN_QUYEN_90_RANGE
+    : (matrixColCount >= PHAN_QUYEN_85_COL_COUNT ? PHAN_QUYEN_85_RANGE : (matrixColCount >= 78 ? 'A:BZ' : 'A:BX'));
+  const liveSafetyGates = config?.liveSafetyGates || resolveLiveSafetyGates(config, dataEnv);
+
   return jsonResponse({
     ok: true,
     dataEnv,
     founderOnly: true,
-    columnCount: PHAN_QUYEN_75_COLUMNS.length,
-    range: PHAN_QUYEN_75_COLUMNS.length >= 78 ? 'A:BZ' : 'A:BX',
+    columnCount: matrixColCount,
+    range: matrixRange,
+    hasLiveCaCgHeaders: matrixHasCaCg,
+    hasLiveChClHeaders: matrixHasChCl,
+    liveSafetyGates,
     directoryUpdatedAt: String(pubDirDoc?.data?.updatedAt || privDirDoc?.data?.updatedAt || ''),
     flagCatalog: {
       groups: PHAN_QUYEN_75_GROUP_COLS,
       children: PHAN_QUYEN_75_CHILD_FLAGS,
-      specials: PHAN_QUYEN_75_SPECIAL_FLAGS
+      specials: PHAN_QUYEN_75_SPECIAL_FLAGS,
+      attendance: PHAN_QUYEN_ATTENDANCE_COLS_CA_CG,
+      payroll: PHAN_QUYEN_PAYROLL_COLS_CH_CL
     },
     staff: staffRows,
     auditLogs
@@ -6160,6 +6833,11 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
   const groupsIn = (body?.groups && typeof body.groups === 'object') ? body.groups : {};
   const detailFlagsIn = (body?.detailFlags && typeof body.detailFlags === 'object') ? body.detailFlags : {};
   const specialFlagsIn = (body?.specialFlags && typeof body.specialFlags === 'object') ? body.specialFlags : {};
+  const attendanceFlagsIn = (body?.attendanceFlags && typeof body.attendanceFlags === 'object') ? body.attendanceFlags : {};
+  const payrollFlagsIn = (body?.payrollFlags && typeof body.payrollFlags === 'object') ? body.payrollFlags : {};
+  const hasExplicitAttendanceIn = Object.keys(attendanceFlagsIn).length > 0;
+  const hasExplicitPayrollIn = Object.keys(payrollFlagsIn).length > 0;
+  const supportEmailIn = sanitizeOpsText(body?.supportEmail || prevProf?.supportEmail || '', 160).toLowerCase();
 
   const perm75 = resolveEffectivePhanQuyen75Permissions({
     staffId,
@@ -6171,9 +6849,15 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
     orderScope: dataScope === 'all' ? 'Toàn công ty' : (dataScope === 'branch' ? 'Chi nhánh' : 'Cá nhân'),
     groups: groupsIn,
     detailFlags: detailFlagsIn,
-    specialFlags: specialFlagsIn
+    specialFlags: specialFlagsIn,
+    attendanceFlags: attendanceFlagsIn,
+    payrollFlags: payrollFlagsIn
+  }, {
+    hasLiveCaCgHeaders: hasExplicitAttendanceIn,
+    hasLiveChClHeaders: hasExplicitPayrollIn
   });
 
+  const costCenterOffice = normalizeCostCenterOfficeCode(body?.costCenterOffice || branchCode || prevProf?.costCenterOffice);
   const parsedRowLike = {
     staffId,
     stableKey,
@@ -6184,6 +6868,7 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
     branch: branchLabel,
     branchLabel,
     branchCode,
+    costCenterOffice,
     status: statusNorm,
     employmentStatus: perm75.employmentStatus,
     isWorking: perm75.isWorking,
@@ -6192,9 +6877,27 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
     isFrozenHist: perm75.isFrozenHist,
     klvEmail,
     ctvEmail,
+    supportEmail: supportEmailIn,
     layoutRole,
     orderScope: dataScope,
     dataScope,
+    hasLiveCaCgHeaders: perm75.hasLiveCaCgHeaders,
+    hasLiveChClHeaders: perm75.hasLiveChClHeaders,
+    attendanceViewScope: perm75.attendanceViewScope,
+    canMarkAttendance: perm75.canMarkAttendance,
+    attendanceMarkOffice: perm75.attendanceMarkOffice,
+    canReconcileAttendance: perm75.canReconcileAttendance,
+    canCloseCompanyAttendance: perm75.canCloseCompanyAttendance,
+    canAdjustAnnualLeave: perm75.canAdjustAnnualLeave,
+    attendanceOffice: perm75.attendanceOffice,
+    payrollRbacSource: perm75.payrollRbacSource,
+    payrollPermissionSource: perm75.payrollRbacSource,
+    canViewCompanyPayroll: perm75.canViewCompanyPayroll,
+    canManagePayrollRules: perm75.canManagePayrollRules,
+    canDraftPayroll: perm75.canDraftPayroll,
+    canClosePayroll: perm75.canClosePayroll,
+    canViewPersonalPayslip: perm75.canViewPersonalPayslip,
+    canViewOwnPayslip: perm75.canViewPersonalPayslip,
     loginAllowed: perm75.loginAllowed,
     chotQuyen: perm75.isApprovedS === true,
     isApprovedS: perm75.isApprovedS === true,
@@ -6217,6 +6920,7 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
     branch: branchLabel,
     office: branchLabel,
     branchCode,
+    costCenterOffice,
     status: statusNorm,
     employmentStatus: perm75.employmentStatus,
     active: perm75.isWorking,
@@ -6226,6 +6930,7 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
     email: klvEmail,
     klvEmail,
     ctvEmail,
+    supportEmail: supportEmailIn,
     workPhone,
     phone: workPhone,
     workEmail: verifiedWorkEmail,
@@ -6233,8 +6938,29 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
     layoutRole,
     orderScope: dataScope,
     dataScope,
+    attendanceViewScope: perm75.attendanceViewScope,
+    canMarkAttendance: perm75.canMarkAttendance,
+    attendanceMarkOffice: perm75.attendanceMarkOffice,
+    canReconcileAttendance: perm75.canReconcileAttendance,
+    canCloseCompanyAttendance: perm75.canCloseCompanyAttendance,
+    canAdjustAnnualLeave: perm75.canAdjustAnnualLeave,
+    attendanceOffice: perm75.attendanceOffice,
+    canViewDutySchedule: Boolean(perm75.effective?.canViewDutySchedule),
+    canManageDutySchedule: Boolean(perm75.effective?.canManageDutySchedule),
+    payrollRbacSource: perm75.payrollRbacSource,
+    payrollPermissionSource: perm75.payrollRbacSource,
+    canViewCompanyPayroll: perm75.canViewCompanyPayroll,
+    canManagePayrollRules: perm75.canManagePayrollRules,
+    canDraftPayroll: perm75.canDraftPayroll,
+    canClosePayroll: perm75.canClosePayroll,
+    canViewPersonalPayslip: perm75.canViewPersonalPayslip,
+    canViewOwnPayslip: perm75.canViewPersonalPayslip,
+    hasLiveCaCgHeaders: perm75.hasLiveCaCgHeaders,
+    hasLiveChClHeaders: perm75.hasLiveChClHeaders,
     sheetOrder: nextSheetOrder,
-    rbacSource: 'phan_quyen_75col_a_bw',
+    rbacSource: PHAN_QUYEN_CANONICAL_RBAC_SOURCE,
+    rbacSchemaVersion: perm75.rbacSchemaVersion,
+    rbacColumnCount: perm75.rbacColumnCount,
     syncedFromSheetAt: nowIso,
     updatedAt: nowIso,
     updatedBy: actor.email,
@@ -6242,8 +6968,6 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
   };
 
   const targetProfileDocId = prevProfRow?.id || staffId;
-  await fsPatchDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, targetProfileDocId, nextProfile, Object.keys(nextProfile), fetcher);
-
   const adminByEmail = new Map();
   for (const r of existingAdminsRaw) {
     const em = String(r?.data?.email || r?.id || '').trim().toLowerCase();
@@ -6261,7 +6985,7 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
       revokedReason: 'FOUNDER_CONSOLE_EMAIL_CHANGED',
       replacedByEmail: klvEmail,
       staffId,
-      rbacSource: 'phan_quyen_75col_a_bw',
+      rbacSource: PHAN_QUYEN_CANONICAL_RBAC_SOURCE,
       permissions: { ...(oldAdm.permissions || {}), canLoginKlv: false, ops_access: false },
       updatedAt: nowIso
     };
@@ -6270,6 +6994,7 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
   }
 
   let savedAdminDoc = null;
+  let nv007MirrorResult = null;
   if (klvEmail) {
     const prevAdm = adminByEmail.get(klvEmail) || null;
     savedAdminDoc = buildPortalAdminRecordFromPhanQuyen75Row(parsedRowLike, prevAdm, nowIso);
@@ -6287,7 +7012,30 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
         ...groupPerms
       }
     };
-    await fsPatchDoc(env, saToken, 'portal_admins', klvEmail, savedAdminDoc, Object.keys(savedAdminDoc), fetcher);
+  }
+
+  const isNv007Save = Boolean(
+    savedAdminDoc
+    && (staffId === 'NV007' || klvEmail === NV007_PRIMARY_EMAIL || klvEmail === NV007_MIRROR_EMAIL)
+  );
+  if (isNv007Save) {
+    const nv007MirrorEmail = klvEmail === NV007_MIRROR_EMAIL
+      ? NV007_PRIMARY_EMAIL
+      : (isBasicValidEmail(supportEmailIn) && supportEmailIn !== klvEmail ? supportEmailIn : NV007_MIRROR_EMAIL);
+    nv007MirrorResult = await syncNv007DualRecordMirrorInTx(env, saToken, {
+      staffProfileDocId: targetProfileDocId,
+      nextProfile,
+      primaryEmail: klvEmail,
+      primaryAdminDoc: savedAdminDoc,
+      mirrorEmail: nv007MirrorEmail,
+      nowIso,
+      fetcher
+    });
+  } else {
+    await fsPatchDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, targetProfileDocId, nextProfile, Object.keys(nextProfile), fetcher);
+    if (klvEmail && savedAdminDoc) {
+      await fsPatchDoc(env, saToken, 'portal_admins', klvEmail, savedAdminDoc, Object.keys(savedAdminDoc), fetcher);
+    }
   }
 
   // Immediately rebuild & publish portal_public/directory + portal_private/directory + stamp in exact 1:1 order
@@ -6375,6 +7123,20 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
         cellPatches[s.col] = Boolean(specialFlagsIn[s.col]);
       }
     }
+    for (const a of PHAN_QUYEN_ATTENDANCE_COLS_CA_CG) {
+      if (!(a.col in attendanceFlagsIn)) continue;
+      if (PHAN_QUYEN_WRITABLE_DROPDOWN_COLS.has(a.col)) {
+        cellPatches[a.col] = formatAttendanceDropdownForSheet(a.col, attendanceFlagsIn[a.col]);
+      } else if (PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(a.col) || PHAN_QUYEN_85_90_WRITABLE_CHECKBOX_COLS.has(a.col)) {
+        cellPatches[a.col] = Boolean(attendanceFlagsIn[a.col]);
+      }
+    }
+    for (const pr of PHAN_QUYEN_PAYROLL_COLS_CH_CL) {
+      if (!(pr.col in payrollFlagsIn)) continue;
+      if (PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(pr.col) || PHAN_QUYEN_85_90_WRITABLE_CHECKBOX_COLS.has(pr.col)) {
+        cellPatches[pr.col] = Boolean(payrollFlagsIn[pr.col]);
+      }
+    }
     sheetWriteback = await writePhanQuyenRowBackToSheet(env, saToken, {
       staffId,
       klvEmail,
@@ -6387,6 +7149,7 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
     }, fetcher).catch((wbErr) => ({ ok: false, error: wbErr?.message || 'SHEET_WRITEBACK_ERROR' }));
   }
 
+  const liveSafetyGates = config?.liveSafetyGates || resolveLiveSafetyGates(config, dataEnv);
   return jsonResponse({
     ok: true,
     dataEnv,
@@ -6399,6 +7162,8 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
     groupChildConflicts: perm75.groupChildConflicts || [],
     grantedCount: changedKeys.length,
     directoryCount: nextDirObj.staff.length,
+    ...(nv007MirrorResult ? { nv007MirrorResult } : {}),
+    liveSafetyGates,
     sheetWriteback,
     syncedAt: nowIso
   }, 200, corsHeaders);
@@ -6454,6 +7219,31 @@ function isHistoricalPhanQuyenWritebackRow(row, colMap) {
   return false;
 }
 
+function formatAttendanceDropdownForSheet(col, rawVal) {
+  if (col === 'CA') {
+    const s = normalizeAttendanceViewScope(rawVal);
+    if (s === 'all') return 'Toàn công ty';
+    if (s === 'branch') return 'VP mình';
+    if (s === 'own') return 'Cá nhân';
+    return 'Không';
+  }
+  if (col === 'CC') {
+    const c = normalizeAttendanceMarkOfficeCode(rawVal);
+    if (c === 'VPHN') return 'HÀ NỘI';
+    if (c === 'VPPT') return 'PHÚ THỌ';
+    if (c === 'VPĐN') return 'ĐÀ NẴNG';
+    return '';
+  }
+  if (col === 'CG') {
+    const c = normalizeAttendanceOfficeCode(rawVal);
+    if (c === 'VPHN') return 'HÀ NỘI';
+    if (c === 'VPPT') return 'PHÚ THỌ';
+    if (c === 'VPĐN') return 'ĐÀ NẴNG';
+    return 'Không chấm công';
+  }
+  return sanitizeOpsText(rawVal ?? '', 60);
+}
+
 export function sanitizePhanQuyenWritebackPatches(rawPatches = {}) {
   const safePatches = {};
   const protectedColsSkipped = [];
@@ -6468,11 +7258,15 @@ export function sanitizePhanQuyenWritebackPatches(rawPatches = {}) {
       if (!protectedColsSkipped.includes(col)) protectedColsSkipped.push(col);
       continue;
     }
-    if (PHAN_QUYEN_FORMULA_COLS.has(col) || !PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(col)) {
+    const isDropdown = PHAN_QUYEN_WRITABLE_DROPDOWN_COLS.has(col);
+    const isCheckbox = PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(col) || PHAN_QUYEN_85_90_WRITABLE_CHECKBOX_COLS.has(col);
+    if (PHAN_QUYEN_FORMULA_COLS.has(col) || (!isCheckbox && !isDropdown)) {
       if (!disallowedColsSkipped.includes(col)) disallowedColsSkipped.push(col);
       continue;
     }
-    safePatches[col] = typeof val === 'boolean' ? val : Boolean(val);
+    safePatches[col] = isDropdown
+      ? formatAttendanceDropdownForSheet(col, val)
+      : (typeof val === 'boolean' ? val : Boolean(val));
   }
   return { safePatches, protectedColsSkipped, disallowedColsSkipped };
 }
@@ -6628,7 +7422,7 @@ export async function writePhanQuyenRowBackToSheet(env, saToken, opts = {}, fetc
 
   try {
     const sheetsTok = await getCachedGoogleSaAccessToken(env, SHEETS_WRITE_SCOPE, fetcher);
-    const readRange = `'${PHAN_QUYEN_TAB_NAME}'!A1:BZ120`;
+    const readRange = `'${PHAN_QUYEN_TAB_NAME}'!A1:CL120`;
     const readRes = await fetcher(
       `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(readRange)}?valueRenderOption=FORMULA`,
       { headers: { Authorization: `Bearer ${sheetsTok}` } }
@@ -6687,7 +7481,9 @@ export async function writePhanQuyenRowBackToSheet(env, saToken, opts = {}, fetc
         // Protect 100% of formula cells (any cell starting with '=' on matched row is skipped unconditionally)
         const batchData = [];
         for (const [col, val] of Object.entries(effectivePatches)) {
-          if (!PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(col) || PHAN_QUYEN_PROTECTED_NO_WRITE_COLS.has(col)) continue;
+          const isDropdown = PHAN_QUYEN_WRITABLE_DROPDOWN_COLS.has(col);
+          const isCheckbox = PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(col) || PHAN_QUYEN_85_90_WRITABLE_CHECKBOX_COLS.has(col);
+          if ((!isCheckbox && !isDropdown) || PHAN_QUYEN_PROTECTED_NO_WRITE_COLS.has(col)) continue;
           const cIdx = colLetterToZeroBasedIndex(col);
           if (cIdx >= 0 && isSheetFormulaCell(formulaRow[cIdx])) {
             skippedFormulaCols.push(col);
@@ -6695,7 +7491,7 @@ export async function writePhanQuyenRowBackToSheet(env, saToken, opts = {}, fetc
           }
           batchData.push({
             range: `'${PHAN_QUYEN_TAB_NAME}'!${col}${matchedRowNumber}`,
-            values: [[Boolean(val)]]
+            values: [[isDropdown ? String(val ?? '') : Boolean(val)]]
           });
         }
 
@@ -6760,8 +7556,10 @@ export async function writePhanQuyenRowBackToSheet(env, saToken, opts = {}, fetc
   const queuePatches = {};
   for (const [col, val] of Object.entries(effectivePatches)) {
     if (skippedFormulaCols.includes(col)) continue;
-    if (!PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(col) || PHAN_QUYEN_PROTECTED_NO_WRITE_COLS.has(col)) continue;
-    queuePatches[col] = Boolean(val);
+    const isDropdown = PHAN_QUYEN_WRITABLE_DROPDOWN_COLS.has(col);
+    const isCheckbox = PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(col) || PHAN_QUYEN_85_90_WRITABLE_CHECKBOX_COLS.has(col);
+    if ((!isCheckbox && !isDropdown) || PHAN_QUYEN_PROTECTED_NO_WRITE_COLS.has(col)) continue;
+    queuePatches[col] = isDropdown ? String(val ?? '') : Boolean(val);
   }
   if (saToken && Object.keys(queuePatches).length > 0) {
     const q = await enqueuePhanQuyenWebWriteback(env, saToken, {

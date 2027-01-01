@@ -119,7 +119,8 @@ export const OPS_STYLESHEET_URLS = Object.freeze([
   './assets/ops-list-suppliers.css',
   './assets/ops-finance.css',
   './assets/ops-suppliers-commit.css',
-  './assets/ops-tax-vat.css'
+  './assets/ops-tax-vat.css',
+  './assets/ops-attendance.css'
 ]);
 
 function normHotelMatchKey(raw) {
@@ -2340,6 +2341,60 @@ export class OpsClient {
     return this._request('/api/ops-reports', {
       method: 'GET',
       query: { action: 'unified_summary_report', ...p }
+    });
+  }
+
+  // v6.11.92 (Thẻ 37 — Đợt 1/4 KT37.02): Attendance & Office Duty Schedule API (/api/ops-attendance)
+  getAttendanceBootstrap(params = {}) {
+    const p = params && typeof params === 'object' ? { ...params } : {};
+    return this._request('/api/ops-attendance', {
+      method: 'GET',
+      query: { action: 'bootstrap', ...p }
+    });
+  }
+  getDutySchedule(params = {}) {
+    const p = typeof params === 'string'
+      ? { ym: params }
+      : (params && typeof params === 'object' ? { ...params } : {});
+    return this._request('/api/ops-attendance', {
+      method: 'GET',
+      query: { action: 'duty_schedule', ...p }
+    });
+  }
+  saveDutySchedule(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-attendance', {
+      method: 'POST',
+      body: { action: 'save_duty_schedule', ...p }
+    });
+  }
+  // Batch 2 ready helpers for /api/ops-attendance
+  saveDailyAttendanceBatch(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-attendance', {
+      method: 'POST',
+      body: { action: 'save_daily_batch', ...p }
+    });
+  }
+  saveLeaveAdjustment(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-attendance', {
+      method: 'POST',
+      body: { action: 'save_leave_adjustment', ...p }
+    });
+  }
+  flagAttendanceMismatch(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-attendance', {
+      method: 'POST',
+      body: { action: 'flag_mismatch', ...p }
+    });
+  }
+  closeCompanyAttendance(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-attendance', {
+      method: 'POST',
+      body: { action: 'close_company_attendance', ...p }
     });
   }
 }

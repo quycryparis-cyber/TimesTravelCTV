@@ -59,7 +59,7 @@ body.tt-ctv-tet-2027.tt-quiet-luxury .mast.tt-mast-ql {
 
 body.tt-ctv-tet-2027 .mast.tt-mast-ql .wrap.mast-inner {
   position: relative;
-  z-index: 2;
+  z-index: 5;
 }
 
 body.tt-ctv-tet-2027 .mast.tt-mast-ql .tt-wordmark-light span {
@@ -710,6 +710,11 @@ body.tt-ctv-tet-2027.tt-quiet-luxury .mast.tt-mast-ql .mast-right #tt-hdr-noti-p
   background: #7D142C !important;
   border-color: #7D142C !important;
   color: #FFFFFF !important;
+}
+
+body.tt-ctv-tet-2027 .tt-hdr-noti-pop.is-portaled,
+body.tt-ctv-tet-2027.tt-has-pilot-banner .tt-hdr-noti-pop.is-portaled {
+  z-index: 1300 !important;
 }
 
 @media print {

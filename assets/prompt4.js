@@ -538,6 +538,8 @@ function setBannerCollapsed(collapsed,{save=false}={}){
  if(save){try{localStorage.setItem('tt_banner_collapsed_v42',collapsed?'1':'0');}catch(_){}}
 }
 function openSideDrawer(){
+ closeHeaderNotiPop();
+ closeZaloGroupsPopovers();
  const d=$('tt-side-drawer'), b=$('tt-drawer-backdrop'), trig=$('tt-drawer-open');
  if(!d)return;
  d.classList.add('open');
@@ -948,9 +950,7 @@ function renderCtvHeaderBar(){
       node('small',[n.authorName||n.actorName||'',n.createdAt?viDate(String(n.createdAt).slice(0,10)):''].filter(Boolean).join(' · '))
      );
      const openTarget=()=>{
-      const pop=$('tt-hdr-noti-pop');
-      if(pop)pop.hidden=true;
-      $('tt-hdr-noti-btn')?.setAttribute('aria-expanded','false');
+      closeHeaderNotiPop();
       const nid=String(n.id||n.notificationId||'').trim();
       if(nid&&!isRead)markOpsNotificationsReadFromPortal([nid]);
       if(kind==='disbursement_proposal_submitted'){
@@ -1421,6 +1421,62 @@ if($('tt-drawer-ops-quick-btn'))$('tt-drawer-ops-quick-btn').onclick=()=>openLaz
 if($('tt-drawer-ops-work-btn'))$('tt-drawer-ops-work-btn').onclick=()=>openLazyOpsWorkspace('dashboard');
 if($('tt-drawer-ops-quick-mobile-btn'))$('tt-drawer-ops-quick-mobile-btn').onclick=()=>openLazyOpsWorkspace('quick-order');
 if($('tt-drawer-ops-work-mobile-btn'))$('tt-drawer-ops-work-mobile-btn').onclick=()=>openLazyOpsWorkspace('dashboard');
+let ttNotiPopHomeWrap=null;
+function closeZaloGroupsPopovers(){
+ for(const openWrap of [...document.querySelectorAll('[data-tt-hub-zalo-wrap="1"].is-open, .tt-hub-zalo-wrap.is-open')]){
+  openWrap.classList.remove('is-open');
+  const tBtn=openWrap.querySelector?.('[data-tt-zalo-groups-toggle="1"]');
+  if(tBtn)tBtn.setAttribute('aria-expanded','false');
+ }
+}
+function syncPortaledNotiPopPosition(){
+ const pop=$('tt-hdr-noti-pop');
+ const btn=$('tt-hdr-noti-btn');
+ if(!pop||!btn)return;
+ const rect=btn.getBoundingClientRect();
+ const topPx=Math.max(52,Math.min(window.innerHeight-160,Math.round(rect.bottom+8)));
+ pop.style.setProperty('--tt-noti-portal-top',`${topPx}px`);
+ if(window.innerWidth>768){
+  const rightPx=rect.right>0
+   ?Math.max(12,Math.min(Math.max(12,window.innerWidth-352),Math.round(window.innerWidth-rect.right)))
+   :16;
+  pop.style.setProperty('--tt-noti-portal-right',`${rightPx}px`);
+ }else{
+  pop.style.removeProperty('--tt-noti-portal-right');
+ }
+}
+function portalNotiPopToBody(){
+ const pop=$('tt-hdr-noti-pop');
+ if(!pop||!document.body)return;
+ if(!ttNotiPopHomeWrap){
+  ttNotiPopHomeWrap=pop.closest?.('.tt-hdr-noti-wrap')||pop.parentElement||null;
+ }
+ if(pop.parentElement!==document.body){
+  document.body.appendChild(pop);
+ }
+ pop.classList.add('is-portaled');
+ pop.setAttribute('data-noti-portaled','1');
+ syncPortaledNotiPopPosition();
+}
+function restoreNotiPopHome(){
+ const pop=$('tt-hdr-noti-pop');
+ if(!pop)return;
+ pop.classList.remove('is-portaled');
+ pop.removeAttribute('data-noti-portaled');
+ pop.style.removeProperty('--tt-noti-portal-top');
+ pop.style.removeProperty('--tt-noti-portal-right');
+ const home=ttNotiPopHomeWrap||document.querySelector('.tt-hdr-noti-wrap');
+ if(home&&pop.parentElement!==home){
+  home.appendChild(pop);
+ }
+}
+function closeHeaderNotiPop(){
+ const pop=$('tt-hdr-noti-pop');
+ if(pop)pop.hidden=true;
+ restoreNotiPopHome();
+ $('tt-hdr-noti-btn')?.setAttribute('aria-expanded','false');
+}
+window.__ttCloseHeaderNotiPop=closeHeaderNotiPop;
 function positionMobileNotiPop(){
  const pop=$('tt-hdr-noti-pop');
  const btn=$('tt-hdr-noti-btn');
@@ -1432,25 +1488,43 @@ function positionMobileNotiPop(){
  }else{
   pop.style.removeProperty('--tt-noti-top');
  }
+ if(pop.classList.contains('is-portaled')){
+  syncPortaledNotiPopPosition();
+ }
 }
 if($('tt-hdr-noti-btn')&&$('tt-hdr-noti-pop')){
  $('tt-hdr-noti-btn').onclick=e=>{
   e.stopPropagation();
   const pop=$('tt-hdr-noti-pop');
   const nextOpen=pop.hidden;
-  pop.hidden=!nextOpen;
-  $('tt-hdr-noti-btn').setAttribute('aria-expanded',String(nextOpen));
-  if(nextOpen)positionMobileNotiPop();
+  if(nextOpen){
+   closeZaloGroupsPopovers();
+   pop.hidden=false;
+   portalNotiPopToBody();
+   positionMobileNotiPop();
+   $('tt-hdr-noti-btn').setAttribute('aria-expanded','true');
+  }else{
+   closeHeaderNotiPop();
+  }
  };
  window.addEventListener('resize',()=>{
   const pop=$('tt-hdr-noti-pop');
   if(pop&&!pop.hidden)positionMobileNotiPop();
  });
+ window.addEventListener('scroll',()=>{
+  const pop=$('tt-hdr-noti-pop');
+  if(pop&&!pop.hidden&&pop.classList.contains('is-portaled'))syncPortaledNotiPopPosition();
+ },{passive:true});
  document.addEventListener('click',e=>{
   const pop=$('tt-hdr-noti-pop');
-  if(pop&&!pop.hidden&&!e.target?.closest?.('.tt-hdr-noti-wrap')){
-   pop.hidden=true;
-   $('tt-hdr-noti-btn')?.setAttribute('aria-expanded','false');
+  if(pop&&!pop.hidden&&!e.target?.closest?.('.tt-hdr-noti-wrap')&&!e.target?.closest?.('#tt-hdr-noti-pop')){
+   closeHeaderNotiPop();
+  }
+ });
+ document.addEventListener('keydown',e=>{
+  const pop=$('tt-hdr-noti-pop');
+  if(e?.key==='Escape'&&pop&&!pop.hidden){
+   closeHeaderNotiPop();
   }
  });
 }

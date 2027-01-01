@@ -2697,6 +2697,18 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   root.setAttribute('data-finance-zones-version', '4zones');
   host.appendChild(root);
 
+  function syncFinanceGuideDomAttrs(zoneVal = activeZone, subTabVal = activeSubTab) {
+    const normZone = String(zoneVal || 'hub').trim().toLowerCase() || 'hub';
+    const normSub = normZone === 'hub' ? '' : String(subTabVal || '').trim().toLowerCase();
+    root.setAttribute('data-finance-active-zone', normZone);
+    root.setAttribute('data-finance-active-subtab', normSub);
+    if (host && typeof host.setAttribute === 'function') {
+      host.setAttribute('data-finance-active-zone', normZone);
+      host.setAttribute('data-finance-active-subtab', normSub);
+    }
+  }
+  syncFinanceGuideDomAttrs(activeZone, activeSubTab);
+
   function closeModal() {
     if (activeModalBackdrop && activeModalBackdrop.parentNode) {
       activeModalBackdrop.parentNode.removeChild(activeModalBackdrop);
@@ -2800,6 +2812,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     activeZone = resolved.zone;
     activeSubTab = resolved.subTab;
     activeSubParams = { ...extraParams, section: sectionKey, zone: resolved.zone, subTab: resolved.subTab };
+    syncFinanceGuideDomAttrs(activeZone, activeSubTab);
     if (activeZone === 'hub') {
       runChildCleanup();
       renderHub();
@@ -6829,6 +6842,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
             }
           : (FINANCE_HUB_4_ZONES.find((z) => z.id === zoneKey) || FINANCE_HUB_4_ZONES[0])));
     const effectiveSubTab = subTabKey || zoneDef.subTabs[0].id;
+    syncFinanceGuideDomAttrs(zoneDef.id, effectiveSubTab);
 
     // v6.11.65 Item #12 + v6.11.79 Rev2: Unified 1-Row Top Menu (Desktop >= 1024px) & Mobile Shell (< 1024px)
     ensureReserveFundM02Styles(doc);
@@ -6988,6 +7002,26 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     const childCtx = {
       ...ctx,
       ...(debtsSideTabsSlot ? { debtsSideTabsSlot } : {}),
+      openRoleGuide: typeof ctx.openRoleGuide === 'function'
+        ? (overrideParams = null) => {
+            const ov = overrideParams && typeof overrideParams === 'object' ? overrideParams : null;
+            const liveCommTab = zoneDef.id === 'payroll_commissions'
+              ? String(subHost.querySelector?.('[data-active-main-tab]')?.getAttribute('data-active-main-tab') || '').trim().toLowerCase()
+              : '';
+            const mappedSub = liveCommTab === 'payroll'
+              ? 'payroll'
+              : (liveCommTab === 'kpi'
+                ? 'kpi'
+                : (liveCommTab === 'commission' ? 'commissions' : effectiveSubTab));
+            ctx.openRoleGuide({
+              section: zoneDef.id,
+              zone: zoneDef.id,
+              subTab: mappedSub,
+              financeSubTab: mappedSub,
+              ...(ov || {})
+            });
+          }
+        : ctx.openRoleGuide,
       onBackToFinanceHub: () => openSection('hub', {}),
       onOpenFinanceSection: (sec, p = {}) => openSection(sec, p)
     };
@@ -7160,6 +7194,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
     root.setAttribute('data-finance-overview-role', ovRole);
     root.setAttribute('data-finance-overview-version', 'v61170');
+    syncFinanceGuideDomAttrs('hub', '');
 
     const wrap = el(doc, 'div', 'ops-ov-wrap');
     wrap.setAttribute('data-finance-overview-container', ovRole);
@@ -7223,7 +7258,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       return btn;
     };
 
-    // Helper: Compact circular "?" help trigger calling ctx.openRoleGuide() without losing state
+    // Helper: Compact circular "?" help trigger calling ctx.openRoleGuide(overrideParams) without losing state
     const buildGuideHelpBtn = (extraCls = '') => {
       const btn = el(doc, 'button', `ops-ov-help-btn${extraCls ? ` ${extraCls}` : ''}`, '?');
       btn.type = 'button';
@@ -7233,7 +7268,24 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       btn.setAttribute('title', 'Hướng dẫn màn Tài chính');
       btn.addEventListener('click', (ev) => {
         if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
-        if (typeof ctx.openRoleGuide === 'function') ctx.openRoleGuide();
+        if (typeof ctx.openRoleGuide === 'function') {
+          const currentZone = String(activeZone || 'hub').trim().toLowerCase() || 'hub';
+          const currentSub = currentZone === 'hub' ? '' : String(activeSubTab || '').trim().toLowerCase();
+          const liveCommTab = currentZone === 'payroll_commissions'
+            ? String(root.querySelector?.('[data-active-main-tab]')?.getAttribute('data-active-main-tab') || '').trim().toLowerCase()
+            : '';
+          const resolvedSubTab = liveCommTab === 'payroll'
+            ? 'payroll'
+            : (liveCommTab === 'kpi'
+              ? 'kpi'
+              : (liveCommTab === 'commission' ? 'commissions' : currentSub));
+          ctx.openRoleGuide({
+            section: currentZone,
+            zone: currentZone,
+            subTab: resolvedSubTab,
+            financeSubTab: resolvedSubTab
+          });
+        }
       });
       return btn;
     };
@@ -8420,6 +8472,10 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   return () => {
     destroyed = true;
     runChildCleanup();
+    if (host && typeof host.removeAttribute === 'function') {
+      host.removeAttribute('data-finance-active-zone');
+      host.removeAttribute('data-finance-active-subtab');
+    }
   };
 }
 

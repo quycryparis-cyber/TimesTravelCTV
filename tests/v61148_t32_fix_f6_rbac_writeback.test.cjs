@@ -576,7 +576,7 @@ test('v6.11.48 F6 [TC03]: Anti-privilege-escalation sibling guard (J/K/L/M) + Co
   assert.equal(directMap.AT, true);
   assert.equal(directMap.AW, false, 'Direct writeback must auto-reset latent TRUE sibling AW when J flips FALSE -> TRUE');
 
-  // Scenario C: Group M sibling protection (AY turned ON while M=FALSE & BA/BB/BC=TRUE on Sheet)
+  // Scenario C: Group M sibling protection (AY turned ON while M=FALSE & BA/BC=TRUE on Sheet; BB is independent per KT37.03A)
   const sheetRowsM = buildRealisticSheetRows();
   sheetRowsM[19][colLetterToIndex0('M')] = false;
   sheetRowsM[19][colLetterToIndex0('AY')] = false;
@@ -589,7 +589,7 @@ test('v6.11.48 F6 [TC03]: Anti-privilege-escalation sibling guard (J/K/L/M) + Co
     cellPatches: { M: true, AY: true }
   }, mockM.fetcher);
   assert.equal(resM.ok, true);
-  assert.deepEqual(resM.siblingGuardResetCols.sort(), ['BA', 'BB', 'BC']);
+  assert.deepEqual(resM.siblingGuardResetCols.sort(), ['BA', 'BC'], 'BB (Lich truc) is independent of M per KT37.03A and must NOT be reset');
 });
 
 test('v6.11.48 F6 [TC04]: Row matching finds Row 3 NV023, skips Row 4 header & HIST:NV024:29, stops before Row 35+ (Worker & GAS)', async () => {

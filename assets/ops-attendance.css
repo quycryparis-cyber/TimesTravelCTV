@@ -1,0 +1,924 @@
+/* Times Travel CTV v6.11.92 (Thẻ 37 — Đợt 1/4 KT37.02)
+ * Attendance & Office Duty Schedule Stylesheet (assets/ops-attendance.css)
+ * - Strictly scoped to #tt-ops-root .ops-att-* (Zero CTV leakage)
+ * - 100% Arial typography, Zero Unicode Emoji, Zero external CDN
+ * - Approved Palette (IMG_01..IMG_04):
+ *     Header / Active Tab / Checkbox : #134E3A (Forest Emerald)
+ *     Primary CTA                    : #80132F (Burgundy Wine)
+ *     Page Background                : #FDF7EB (Warm Cream)
+ *     Table Header / Mint Strip      : #E6F0EC / #E8F3EE
+ *     Holiday / Off Highlight        : #FCEFD3 / #9A5B13
+ * - Respects bottom-left #tt-app-version-badge clearance & zero horizontal overflow (1366x768 & 390x844)
+ */
+
+#tt-ops-root .ops-att-page {
+  --att-emerald: #134E3A;
+  --att-emerald-dark: #0D3A2B;
+  --att-emerald-soft: #E6F0EC;
+  --att-emerald-mint: #E8F3EE;
+  --att-emerald-tint: #F4F9F6;
+  --att-burgundy: #80132F;
+  --att-burgundy-dark: #660E25;
+  --att-cream: #FDF7EB;
+  --att-amber-bg: #FCEFD3;
+  --att-amber-ink: #9A5B13;
+  --att-amber-border: #F2D7A0;
+  --att-card: #FFFFFF;
+  --att-border: #DCE6E1;
+  --att-border-strong: #C4D4CD;
+  --att-ink: #122923;
+  --att-muted: #5A6F67;
+  --att-gold-text: #E6D5A7;
+  --att-disabled-bg: #E5E7EB;
+  --att-disabled-ink: #6B7280;
+
+  font-family: Arial, 'Helvetica Neue', Helvetica, sans-serif;
+  color: var(--att-ink);
+  background: var(--att-cream);
+  min-height: calc(100% + 16px);
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 16px 20px 68px 20px;
+  border-radius: 14px;
+  overflow-x: hidden;
+}
+
+#tt-ops-root .ops-att-page *,
+#tt-ops-root .ops-att-page *::before,
+#tt-ops-root .ops-att-page *::after {
+  box-sizing: border-box;
+  font-family: Arial, 'Helvetica Neue', Helvetica, sans-serif;
+}
+
+#tt-ops-root .ops-att-shell {
+  width: 100%;
+  max-width: 1280px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* ==================== PAGE HEADER ==================== */
+#tt-ops-root .ops-att-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+#tt-ops-root .ops-att-header-left {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-att-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--att-ink);
+}
+
+#tt-ops-root .ops-att-subtitle {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: var(--att-muted);
+}
+
+#tt-ops-root .ops-att-role-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  background: var(--att-card);
+  border: 1px solid var(--att-border-strong);
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--att-emerald);
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+/* ==================== SINGLE-ROW ROLE TAB BAR (Chốt 12:33-12:36) ==================== */
+#tt-ops-root .ops-att-tabbar {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  align-items: stretch;
+  gap: 4px;
+  padding: 5px;
+  background: var(--att-card);
+  border: 1px solid var(--att-border);
+  border-radius: 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-att-tab {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--att-ink);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.25;
+  padding: 10px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color 0.15s ease, color 0.15s ease;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-att-tab:hover:not(.is-active) {
+  background: var(--att-emerald-tint);
+  color: var(--att-emerald);
+}
+
+#tt-ops-root .ops-att-tab.is-active {
+  background: var(--att-emerald);
+  color: #FFFFFF;
+}
+
+#tt-ops-root .ops-att-tab:focus-visible {
+  outline: 2px solid var(--att-emerald);
+  outline-offset: 2px;
+}
+
+#tt-ops-root .ops-att-tab-mobile {
+  display: none;
+}
+
+/* ==================== ALERTS & STATUS BANNERS ==================== */
+#tt-ops-root .ops-att-banner {
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.45;
+  border: 1px solid var(--att-border);
+  background: var(--att-card);
+  color: var(--att-ink);
+}
+
+#tt-ops-root .ops-att-banner--amber {
+  background: var(--att-amber-bg);
+  border-color: var(--att-amber-border);
+  color: var(--att-amber-ink);
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-att-banner--error {
+  background: #FDECEF;
+  border-color: #F4BCC6;
+  color: #8E1530;
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-att-banner--info {
+  background: var(--att-emerald-mint);
+  border-color: var(--att-border-strong);
+  color: var(--att-emerald);
+}
+
+/* ==================== DUTY SCHEDULE TOOLBAR ==================== */
+#tt-ops-root .ops-att-duty-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+#tt-ops-root .ops-att-section-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--att-ink);
+}
+
+#tt-ops-root .ops-att-toolbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+#tt-ops-root .ops-att-month-select {
+  min-width: 176px;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid var(--att-border-strong);
+  background: var(--att-card);
+  color: var(--att-ink);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-att-month-select:focus-visible {
+  outline: 2px solid var(--att-emerald);
+  outline-offset: 1px;
+}
+
+#tt-ops-root .ops-att-btn-primary {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 20px;
+  border-radius: 10px;
+  border: 1px solid var(--att-burgundy);
+  background: var(--att-burgundy);
+  color: #FFFFFF;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+
+#tt-ops-root .ops-att-btn-primary:hover:not(:disabled) {
+  background: var(--att-burgundy-dark);
+}
+
+#tt-ops-root .ops-att-btn-primary:disabled {
+  background: var(--att-disabled-bg);
+  border-color: #D1D5DB;
+  color: var(--att-disabled-ink);
+  cursor: not-allowed;
+}
+
+#tt-ops-root .ops-att-btn-copy {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 1px solid var(--att-border-strong);
+  background: var(--att-card);
+  color: var(--att-emerald);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+#tt-ops-root .ops-att-btn-copy:hover:not(:disabled) {
+  background: var(--att-emerald-soft);
+  border-color: var(--att-emerald);
+}
+
+#tt-ops-root .ops-att-btn-copy:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+#tt-ops-root .ops-att-btn-secondary {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 1px solid var(--att-emerald);
+  background: var(--att-emerald-soft);
+  color: var(--att-emerald);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-att-btn-secondary:hover:not(:disabled) {
+  background: var(--att-emerald);
+  color: #FFFFFF;
+}
+
+#tt-ops-root .ops-att-btn-secondary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ==================== DUTY 2-COLUMN GRID (IMG_01 / IMG_02 / IMG_03) ==================== */
+#tt-ops-root .ops-att-duty-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.04fr) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+  width: 100%;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-att-duty-grid.is-readonly {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+#tt-ops-root .ops-att-duty-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* ==================== CARDS ==================== */
+#tt-ops-root .ops-att-card {
+  background: var(--att-card);
+  border: 1px solid var(--att-border);
+  border-radius: 14px;
+  padding: 16px;
+  box-shadow: 0 2px 8px rgba(19, 78, 58, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-att-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+#tt-ops-root .ops-att-card-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--att-ink);
+  line-height: 1.3;
+}
+
+#tt-ops-root .ops-att-card-sub {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--att-muted);
+  line-height: 1.35;
+}
+
+#tt-ops-root .ops-att-card-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--att-muted);
+  line-height: 1.4;
+}
+
+/* ==================== SATURDAY MATRIX TABLE ==================== */
+#tt-ops-root .ops-att-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--att-border);
+  border-radius: 10px;
+}
+
+#tt-ops-root .ops-att-sat-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+#tt-ops-root .ops-att-sat-table th {
+  background: var(--att-emerald-soft);
+  color: var(--att-emerald);
+  font-weight: 700;
+  font-size: 13px;
+  padding: 10px 8px;
+  text-align: center;
+  border-bottom: 1px solid var(--att-border);
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-att-sat-table th:first-child,
+#tt-ops-root .ops-att-sat-table td:first-child {
+  text-align: left;
+  padding-left: 14px;
+}
+
+#tt-ops-root .ops-att-sat-table td {
+  padding: 11px 8px;
+  text-align: center;
+  border-bottom: 1px solid #EDF3F0;
+  vertical-align: middle;
+}
+
+#tt-ops-root .ops-att-sat-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+#tt-ops-root .ops-att-sat-table tbody tr:hover {
+  background: #FAFDFB;
+}
+
+#tt-ops-root .ops-att-sat-date {
+  font-weight: 700;
+  color: var(--att-ink);
+  white-space: nowrap;
+}
+
+/* Custom Emerald Square Checkbox (IMG_01 / IMG_02) */
+#tt-ops-root .ops-att-chk-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  cursor: pointer;
+  position: relative;
+}
+
+#tt-ops-root .ops-att-chk-input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+}
+
+#tt-ops-root .ops-att-chk-box {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1.5px solid #C2D1CA;
+  background: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+#tt-ops-root .ops-att-chk-box svg {
+  width: 14px;
+  height: 14px;
+  opacity: 0;
+  color: #FFFFFF;
+}
+
+#tt-ops-root .ops-att-chk-input:checked + .ops-att-chk-box {
+  background: var(--att-emerald);
+  border-color: var(--att-emerald);
+}
+
+#tt-ops-root .ops-att-chk-input:checked + .ops-att-chk-box svg {
+  opacity: 1;
+}
+
+#tt-ops-root .ops-att-chk-input:focus-visible + .ops-att-chk-box {
+  outline: 2px solid var(--att-emerald);
+  outline-offset: 2px;
+}
+
+#tt-ops-root .ops-att-chk-input:disabled + .ops-att-chk-box {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* ==================== 3 SUMMARY COUNT CARDS (Desktop IMG_01) ==================== */
+#tt-ops-root .ops-att-sat-counts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+#tt-ops-root .ops-att-count-card {
+  background: var(--att-card);
+  border: 1px solid var(--att-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-att-count-office {
+  font-size: 12.5px;
+  color: var(--att-muted);
+  font-weight: 400;
+}
+
+#tt-ops-root .ops-att-count-val {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--att-ink);
+}
+
+#tt-ops-root .ops-att-count-std {
+  font-size: 12px;
+  color: var(--att-emerald);
+  font-weight: 700;
+  margin-top: 2px;
+}
+
+/* ==================== COMPANY EVENTS BLOCK (BS=TRUE ONLY) ==================== */
+#tt-ops-root .ops-att-event-form {
+  display: grid;
+  grid-template-columns: 142px minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+#tt-ops-root .ops-att-input,
+#tt-ops-root .ops-att-select {
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--att-border-strong);
+  background: #FFFFFF;
+  color: var(--att-ink);
+  font-size: 13px;
+  width: 100%;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-att-event-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+#tt-ops-root .ops-att-event-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid #E5EEEA;
+  background: #FAFDFB;
+  font-size: 13px;
+}
+
+#tt-ops-root .ops-att-event-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-att-event-date {
+  font-weight: 700;
+  color: var(--att-ink);
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-att-event-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-att-event-badge--holiday {
+  background: var(--att-amber-bg);
+  color: var(--att-amber-ink);
+}
+
+#tt-ops-root .ops-att-event-badge--makeup {
+  background: var(--att-emerald-soft);
+  color: var(--att-emerald);
+}
+
+#tt-ops-root .ops-att-event-badge--swap {
+  background: #EEF2F1;
+  color: #42554E;
+}
+
+#tt-ops-root .ops-att-event-label {
+  color: var(--att-muted);
+  word-break: break-word;
+}
+
+#tt-ops-root .ops-att-event-del {
+  appearance: none;
+  border: 1px solid #E6CDD2;
+  background: #FFF6F8;
+  color: var(--att-burgundy);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+#tt-ops-root .ops-att-event-del:hover:not(:disabled) {
+  background: var(--att-burgundy);
+  color: #FFFFFF;
+}
+
+#tt-ops-root .ops-att-event-del:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ==================== LIVE POSTER PREVIEW (IMG_04 1:1) ==================== */
+#tt-ops-root .ops-att-poster {
+  border: 1px solid var(--att-border-strong);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #FFFFFF;
+}
+
+#tt-ops-root .ops-att-poster-head {
+  background: var(--att-emerald);
+  padding: 14px 18px;
+  color: #FFFFFF;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+#tt-ops-root .ops-att-poster-brand {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--att-gold-text);
+  text-transform: uppercase;
+}
+
+#tt-ops-root .ops-att-poster-title {
+  font-size: 19px;
+  font-weight: 700;
+  color: #FFFFFF;
+  line-height: 1.25;
+}
+
+#tt-ops-root .ops-att-poster-month {
+  font-size: 13px;
+  font-weight: 400;
+  color: #DCECE5;
+}
+
+#tt-ops-root .ops-att-poster-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+#tt-ops-root .ops-att-poster-table th {
+  background: var(--att-emerald-soft);
+  color: var(--att-emerald);
+  font-weight: 700;
+  text-align: left;
+  padding: 9px 16px;
+  border-bottom: 1px solid var(--att-border);
+}
+
+#tt-ops-root .ops-att-poster-table th:first-child,
+#tt-ops-root .ops-att-poster-table td:first-child {
+  width: 34%;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-att-poster-table td {
+  padding: 11px 16px;
+  border-bottom: 1px solid #E9F0EC;
+  color: var(--att-ink);
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-att-poster-table tbody tr:nth-child(even):not(.is-company-off) {
+  background: var(--att-emerald-tint);
+}
+
+#tt-ops-root .ops-att-poster-table tbody tr.is-company-off {
+  background: var(--att-amber-bg);
+}
+
+#tt-ops-root .ops-att-poster-table tbody tr.is-company-off td {
+  color: var(--att-amber-ink);
+}
+
+#tt-ops-root .ops-att-poster-foot {
+  padding: 10px 16px;
+  font-size: 12px;
+  color: var(--att-muted);
+  background: #FFFFFF;
+}
+
+#tt-ops-root .ops-att-std-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--att-emerald-mint);
+  border: 1px solid var(--att-border);
+  font-size: 12.5px;
+  color: var(--att-emerald);
+}
+
+#tt-ops-root .ops-att-std-strip strong {
+  color: var(--att-ink);
+}
+
+/* ==================== BATCH 2 READY TAB PLACEHOLDER ==================== */
+#tt-ops-root .ops-att-placeholder {
+  background: var(--att-card);
+  border: 1px solid var(--att-border);
+  border-radius: 14px;
+  padding: 24px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+#tt-ops-root .ops-att-placeholder-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--att-emerald-soft);
+  color: var(--att-emerald);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-att-placeholder-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--att-ink);
+}
+
+#tt-ops-root .ops-att-placeholder-desc {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--att-muted);
+  max-width: 680px;
+}
+
+/* ==================== FALLBACK PNG PREVIEW MODAL ==================== */
+#tt-ops-root .ops-att-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10200;
+  background: rgba(15, 29, 24, 0.56);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+#tt-ops-root .ops-att-modal {
+  background: #FFFFFF;
+  border-radius: 14px;
+  border: 1px solid var(--att-border);
+  width: min(680px, 100%);
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+#tt-ops-root .ops-att-modal-img {
+  width: 100%;
+  height: auto;
+  border-radius: 10px;
+  border: 1px solid var(--att-border);
+  display: block;
+}
+
+#tt-ops-root .ops-att-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ==================== RESPONSIVE BREAKPOINTS (Desktop 1366 & Mobile 390) ==================== */
+@media (max-width: 960px) {
+  #tt-ops-root .ops-att-duty-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #tt-ops-root .ops-att-event-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 768px) {
+  #tt-ops-root .ops-att-page {
+    padding: 12px 12px 92px 12px;
+    border-radius: 0;
+  }
+
+  #tt-ops-root .ops-att-title {
+    font-size: 21px;
+  }
+
+  #tt-ops-root .ops-att-role-pill {
+    display: none;
+  }
+
+  #tt-ops-root .ops-att-tabbar {
+    gap: 2px;
+    padding: 4px;
+  }
+
+  #tt-ops-root .ops-att-tab {
+    font-size: 11.5px;
+    padding: 8px 3px;
+    border-radius: 8px;
+  }
+
+  #tt-ops-root .ops-att-tab-desktop {
+    display: none;
+  }
+
+  #tt-ops-root .ops-att-tab-mobile {
+    display: inline;
+  }
+
+  #tt-ops-root .ops-att-section-title {
+    display: none;
+  }
+
+  #tt-ops-root .ops-att-duty-toolbar {
+    width: 100%;
+  }
+
+  #tt-ops-root .ops-att-toolbar-controls {
+    width: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  #tt-ops-root .ops-att-toolbar-controls.is-readonly {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #tt-ops-root .ops-att-month-select,
+  #tt-ops-root .ops-att-btn-primary {
+    width: 100%;
+    min-width: 0;
+    height: 42px;
+    padding: 0 10px;
+  }
+
+  /* Match IMG_02: hide the 3 desktop summary cards on mobile to keep vertical flow compact */
+  #tt-ops-root .ops-att-sat-counts {
+    display: none;
+  }
+
+  #tt-ops-root .ops-att-card {
+    padding: 13px;
+  }
+
+  #tt-ops-root .ops-att-event-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #tt-ops-root .ops-att-poster-title {
+    font-size: 17px;
+  }
+
+  #tt-ops-root .ops-att-poster-table th,
+  #tt-ops-root .ops-att-poster-table td {
+    padding: 9px 12px;
+    font-size: 13px;
+  }
+}
+
+@media print {
+  #tt-ops-root .ops-att-tabbar,
+  #tt-ops-root .ops-att-btn-primary,
+  #tt-ops-root .ops-att-btn-copy,
+  #tt-ops-root .ops-att-event-form,
+  #tt-ops-root .ops-att-event-del {
+    display: none !important;
+  }
+}

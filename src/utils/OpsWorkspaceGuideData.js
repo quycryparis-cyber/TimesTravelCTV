@@ -1054,6 +1054,7 @@ export function resolveScreenGuide(route, routeParams = {}, actor = {}) {
   let itemNum = '01';
   let customTitle = '';
   let customCommissionGuide = null;
+  let isFinanceReconcileScreen = false;
 
   if (r === 'dashboard') {
     itemNum = '02';
@@ -1105,28 +1106,73 @@ export function resolveScreenGuide(route, routeParams = {}, actor = {}) {
   } else if (r === 'loyalty') {
     itemNum = '21';
   } else if (r === 'finance') {
-    if (subTab === 'reconcile' || section === 'reconcile') {
+    const isVatScreen = (
+      subTab === 'invoices' || subTab === 'vat' || subTab === 'vat_invoices'
+      || section === 'vat' || section === 'invoices' || section === 'vat_invoices'
+    );
+    const isReconcileScreen = !isVatScreen && (
+      subTab === 'reconcile' || subTab === 'reconcile_2027' || subTab === 'thuchi'
+      || section === 'reconcile' || section === 'reconcile_2027' || section === 'thuchi'
+    );
+    const isDebtScreen = (
+      section === 'debt' || section === 'debts' || section === 'receivables'
+      || section === 'congno' || section === 'director_debt' || section === 'customer_supplier_debt'
+      || subTab === 'debt' || subTab === 'debts' || subTab === 'director_debt'
+      || subTab === 'customer_supplier_debt' || subTab === 'congno'
+    );
+    const isPaymentScreen = (
+      section === 'payment' || section === 'payout' || section === 'disbursement'
+      || subTab === 'payment' || subTab === 'payout' || subTab === 'disbursement'
+      || subTab === 'pending_transfer' || subTab === 'waiting_statement'
+      || subTab === 'reconciled' || subTab === 'pending_approval'
+    );
+    const isPayrollScreen = (
+      subTab === 'payroll' || subTab === 'payroll_multi_period' || section === 'payroll'
+    );
+    const isKpiScreen = (
+      subTab === 'kpi' || section === 'kpi'
+    );
+    const isCommissionScreen = (
+      subTab === 'commissions' || subTab === 'commission_payouts' || subTab === 'commission'
+      || section === 'commissions' || section === 'commission'
+    );
+    const isPayrollCommZone = section === 'payroll_commissions';
+    const isOverviewOrReportsOrClassify = (
+      section === 'hub' || section === 'overview'
+      || section === 'reports' || section === 'reserve_funds' || section === 'unified_summary' || section === 'report_2027_dp'
+      || subTab === 'reports' || subTab === 'reserve_funds' || subTab === 'unified_summary' || subTab === 'report_2027_dp'
+      || section === 'cashflow_classify' || section === 'classify' || section === 'cost_allocation'
+      || subTab === 'cashflow_classify' || subTab === 'unclassified' || subTab === 'cost_allocation'
+    );
+
+    if (isOverviewOrReportsOrClassify) {
+      itemNum = '17';
+    } else if (isVatScreen) {
+      itemNum = '15';
+    } else if (isReconcileScreen) {
       itemNum = '14';
+      isFinanceReconcileScreen = true;
       customTitle = 'Đối soát 4 nguồn tiền, phiếu thu & Tài chính';
-    } else if (subTab === 'commissions' || subTab === 'commission_payouts' || subTab === 'commission') {
-      itemNum = '20';
-      customCommissionGuide = resolveCommissionTabGuide('commission', actor);
-    } else if (subTab === 'payroll' || subTab === 'payroll_multi_period') {
+    } else if (isDebtScreen) {
+      itemNum = '18';
+    } else if (isPaymentScreen) {
+      itemNum = '19';
+    } else if (isPayrollScreen) {
       itemNum = '20';
       customCommissionGuide = resolveCommissionTabGuide('payroll', actor);
-    } else if (subTab === 'kpi' || section === 'payroll_commissions') {
+    } else if (isKpiScreen) {
       itemNum = '20';
-      customCommissionGuide = resolveCommissionTabGuide(subTab === 'payroll' ? 'payroll' : 'kpi', actor);
-    } else if (subTab === 'vouchers') {
-      itemNum = (section === 'payment' || section === 'payout' || roleKey === 'accountant_payment') ? '19' : '14';
-    } else if (subTab === 'invoices' || subTab === 'vat' || section === 'vat' || section === 'invoices') {
-      itemNum = '15';
-    } else if (section === 'debt' || section === 'debts' || section === 'receivables' || section === 'congno' || section === 'director_debt') {
-      itemNum = '18';
-    } else if (section === 'payment' || section === 'payout') {
-      itemNum = '19';
-    } else if (subTab === 'reports' || !subTab || section === 'overview') {
-      itemNum = '17';
+      customCommissionGuide = resolveCommissionTabGuide('kpi', actor);
+    } else if (isCommissionScreen || isPayrollCommZone) {
+      itemNum = '20';
+      customCommissionGuide = resolveCommissionTabGuide(
+        (subTab === 'commissions' || subTab === 'commission' || subTab === 'commission_payouts' || section === 'commissions' || section === 'commission')
+          ? 'commission'
+          : 'kpi',
+        actor
+      );
+    } else if (subTab === 'vouchers' && (!section || section === 'vouchers')) {
+      itemNum = (roleKey === 'accountant_payment') ? '19' : '14';
     } else {
       itemNum = '17';
     }
@@ -1160,7 +1206,7 @@ export function resolveScreenGuide(route, routeParams = {}, actor = {}) {
     notes = [customCommissionGuide.note];
   }
 
-  if (r === 'finance' && (subTab === 'reconcile' || section === 'reconcile')) {
+  if (isFinanceReconcileScreen) {
     controls.push('Tài chính -> Đối soát: theo dõi đồng bộ 4 nguồn tiền (TK Công ty, TK PL, TK NTS, Nguồn khác) tách riêng Bù trừ Quỹ/Công nợ NCC.');
     actions.push('Bấm nút Hướng dẫn ngay trên thanh Đối soát để xem hướng dẫn vùng dán sao kê A:J / A:U và lưu ý theo vai.');
   }
@@ -1192,7 +1238,7 @@ export function resolveScreenGuide(route, routeParams = {}, actor = {}) {
     notes = ['Đảm bảo đúng tên, chức danh, số điện thoại liên hệ và hộp thư @timestravel.vn của chính bạn.'];
   }
 
-  const displayItemNumber = (r === 'finance' && (subTab === 'reconcile' || section === 'reconcile')) || r === 'reconcile'
+  const displayItemNumber = (isFinanceReconcileScreen || r === 'reconcile')
     ? '14 & 17'
     : base.num;
 

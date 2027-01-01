@@ -32,6 +32,7 @@ import {
   PAYMENT_ACCOUNTANT_STAFF_ID,
   PHAN_QUYEN_LIVE_SYNC_DEFAULT_LOCKED,
   STAFF_IDENTITY_FAST_MAP_DOC_ID,
+  NV007_ATTENDANCE_PAYROLL_MIRROR_FIELDS,
   buildDeterministicNotificationId,
   canReceiveDepositReminder,
   encodeOrderIndexEntry,
@@ -50,8 +51,27 @@ import {
   CTV_LOCKED_MESSAGE_VI,
   isCheckboxRbacSource,
   isTimesCompanyDomainEmail,
+  normalizeAttendanceViewScope,
+  normalizeAttendanceOfficeCode,
+  normalizeAttendanceMarkOfficeCode,
+  normalizeCostCenterOfficeCode,
   normalizeCustomerTypeV6812,
   normalizeNotificationThresholds,
+  resolveLiveSafetyGates,
+  resolvePayrollFallbackPermissions,
+  canAccessAttendanceModuleStrict,
+  canEditDutyScheduleStrict,
+  canMarkOfficeAttendanceStrict,
+  canReconcileAttendanceStrict,
+  canCloseAttendanceStrict,
+  canAdjustAnnualLeaveStrict,
+  canViewCompanyPayrollStrict,
+  canManagePayrollRulesStrict,
+  canDraftPayrollStrict,
+  canClosePayrollStrict,
+  canViewPersonalPayslipStrict,
+  canViewOwnPayslipStrict,
+  resolveAttendanceTabsForActor,
   getVnDateParts,
   hashOrderCode,
   cleanOpsDocId,
@@ -64,6 +84,7 @@ import {
 
 export {
   OPS_COLLECTIONS,
+  NV007_ATTENDANCE_PAYROLL_MIRROR_FIELDS,
   isLanAnhGeneralAccountant,
   canActorActAsFounder,
   canActorCreateOutsideVoucher,
@@ -72,8 +93,328 @@ export {
   canActorLockCtvOrderLoyalty,
   canActorAccessCrm,
   buildCtvAccountLockDocId,
-  CTV_LOCKED_MESSAGE_VI
+  CTV_LOCKED_MESSAGE_VI,
+  canAccessAttendanceModuleStrict,
+  canEditDutyScheduleStrict,
+  canMarkOfficeAttendanceStrict,
+  canReconcileAttendanceStrict,
+  canCloseAttendanceStrict,
+  canAdjustAnnualLeaveStrict,
+  canViewCompanyPayrollStrict,
+  canManagePayrollRulesStrict,
+  canDraftPayrollStrict,
+  canClosePayrollStrict,
+  canViewPersonalPayslipStrict,
+  canViewOwnPayslipStrict,
+  resolveAttendanceTabsForActor
 };
+
+// v6.11.92 (KT37.03A): Strictly non-bypassable Attendance / Duty Schedule / Payroll write permissions.
+// NEVER bypassed by isSuperAdmin / Founder / CEO.
+const NON_BYPASSABLE_STRICT_PERM_KEYS = new Set([
+  'canManageDutySchedule', 'col_BS',
+  'canMarkAttendance', 'col_CB',
+  'canReconcileAttendance', 'col_CD',
+  'canCloseCompanyAttendance', 'col_CE',
+  'canAdjustAnnualLeave', 'col_CF',
+  'canManagePayrollRules', 'col_CI',
+  'canDraftPayroll', 'col_CJ',
+  'canClosePayroll', 'col_CK'
+]);
+
+/**
+ * Hydrate the 17 Attendance / Duty Schedule / Payroll RBAC fields (CA:CG, CH:CL, BB, BS,
+ * attendanceOffice, costCenterOffice, payrollRbacSource/payrollPermissionSource) from portal_admins
+ * without EVER allowing isSuperAdmin / Founder / CEO to bypass BS/CB/CC/CD/CE/CF/CI/CJ/CK.
+ */
+function hydrateAttendanceAndPayrollRbacFields(rec = null, perms = {}, opts = {}) {
+  const p = perms && typeof perms === 'object' ? perms : {};
+  const r = rec && typeof rec === 'object' ? rec : null;
+  const staffId = String(opts.staffId || r?.staffId || '').trim().toUpperCase();
+  const email = String(opts.email || r?.email || '').trim().toLowerCase();
+  const branchCode = String(opts.branchCode || r?.branchCode || r?.branch || '').trim();
+  const active = opts.active !== false;
+  const isPilotFallbackLanAnh = opts.isPilotFallbackLanAnh === true;
+  const isTaxAccountant = opts.isTaxAccountant === true || staffId === TAX_ACCOUNTANT_STAFF_ID;
+
+  const readExplicitBool = (prop, colKey = '', aliasKey = '') => {
+    if (r && typeof r[prop] === 'boolean') return r[prop];
+    if (aliasKey && r && typeof r[aliasKey] === 'boolean') return r[aliasKey];
+    if (typeof p[prop] === 'boolean') return p[prop];
+    if (colKey && typeof p[colKey] === 'boolean') return p[colKey];
+    if (aliasKey && typeof p[aliasKey] === 'boolean') return p[aliasKey];
+    return undefined;
+  };
+  const readExplicitStr = (prop, colKey = '') => {
+    if (r && r[prop] !== undefined && r[prop] !== null && String(r[prop]).trim() !== '') return String(r[prop]);
+    if (p[prop] !== undefined && p[prop] !== null && String(p[prop]).trim() !== '') return String(p[prop]);
+    if (colKey && p[colKey] !== undefined && p[colKey] !== null && String(p[colKey]).trim() !== '') return String(p[colKey]);
+    return undefined;
+  };
+
+  const rawViewScope = readExplicitStr('attendanceViewScope', 'col_CA');
+  const rawOfficeCg = readExplicitStr('attendanceOffice', 'col_CG');
+  const rawMarkOffice = readExplicitStr('attendanceMarkOffice', 'col_CC');
+  const rawBb = readExplicitBool('canViewDutySchedule', 'col_BB');
+  const rawBs = readExplicitBool('canManageDutySchedule', 'col_BS');
+  const rawCb = readExplicitBool('canMarkAttendance', 'col_CB');
+  const rawCd = readExplicitBool('canReconcileAttendance', 'col_CD');
+  const rawCe = readExplicitBool('canCloseCompanyAttendance', 'col_CE');
+  const rawCf = readExplicitBool('canAdjustAnnualLeave', 'col_CF');
+
+  const attendanceViewScope = !active || isTaxAccountant
+    ? 'none'
+    : (rawViewScope !== undefined
+      ? normalizeAttendanceViewScope(rawViewScope)
+      : (isPilotFallbackLanAnh ? 'all' : 'none'));
+
+  // STRICT NON-BYPASSABLE: never grant BS / CB / CC / CD / CE / CF via isSuperAdmin!
+  const canViewDutySchedule = !active || isTaxAccountant
+    ? false
+    : (rawBb !== undefined ? rawBb : (isPilotFallbackLanAnh ? true : false));
+  const canManageDutySchedule = !active || isTaxAccountant ? false : Boolean(rawBs === true);
+  const canMarkAttendance = !active || isTaxAccountant ? false : Boolean(rawCb === true);
+  const attendanceMarkOffice = (active && !isTaxAccountant && canMarkAttendance)
+    ? normalizeAttendanceMarkOfficeCode(rawMarkOffice || '')
+    : '';
+  const canReconcileAttendance = !active || isTaxAccountant
+    ? false
+    : (rawCd !== undefined ? rawCd : (isPilotFallbackLanAnh ? true : false));
+  const canCloseCompanyAttendance = !active || isTaxAccountant
+    ? false
+    : (rawCe !== undefined ? rawCe : (isPilotFallbackLanAnh ? true : false));
+  const canAdjustAnnualLeave = !active || isTaxAccountant
+    ? false
+    : (rawCf !== undefined ? rawCf : (isPilotFallbackLanAnh ? true : false));
+  const attendanceOffice = !active || isTaxAccountant
+    ? 'NONE'
+    : (rawOfficeCg !== undefined ? normalizeAttendanceOfficeCode(rawOfficeCg) : 'NONE');
+  const costCenterOffice = normalizeCostCenterOfficeCode(
+    r?.costCenterOffice ?? p.costCenterOffice ?? branchCode
+  );
+
+  // Payroll CH:CL: prefer stored live Sheet CH:CL flags when present; otherwise safe fallback_1254
+  const storedPayrollSource = String(
+    r?.payrollRbacSource || r?.payrollPermissionSource || p.payrollRbacSource || p.payrollPermissionSource || ''
+  ).trim();
+  const rawCh = readExplicitBool('canViewCompanyPayroll', 'col_CH');
+  const rawCi = readExplicitBool('canManagePayrollRules', 'col_CI');
+  const rawCj = readExplicitBool('canDraftPayroll', 'col_CJ');
+  const rawCk = readExplicitBool('canClosePayroll', 'col_CK');
+  const rawCl = readExplicitBool('canViewPersonalPayslip', 'col_CL', 'canViewOwnPayslip');
+  const hasStoredPayroll = Boolean(
+    storedPayrollSource
+    || rawCh !== undefined
+    || rawCi !== undefined
+    || rawCj !== undefined
+    || rawCk !== undefined
+    || rawCl !== undefined
+  );
+
+  let payrollRbacSource = 'fallback_1254';
+  let canViewCompanyPayroll = false;
+  let canManagePayrollRules = false;
+  let canDraftPayroll = false;
+  let canClosePayroll = false;
+  let canViewPersonalPayslip = false;
+
+  if (hasStoredPayroll) {
+    payrollRbacSource = storedPayrollSource || 'sheet_ch_cl';
+    canViewCompanyPayroll = Boolean(active && rawCh === true);
+    canManagePayrollRules = Boolean(active && rawCi === true);
+    canDraftPayroll = Boolean(active && rawCj === true);
+    canClosePayroll = Boolean(active && rawCk === true);
+    canViewPersonalPayslip = Boolean(active && rawCl === true);
+  } else {
+    const fb = resolvePayrollFallbackPermissions({
+      staffId,
+      klvEmail: email,
+      baseEligible: active
+    });
+    payrollRbacSource = fb.payrollRbacSource;
+    canViewCompanyPayroll = fb.canViewCompanyPayroll;
+    canManagePayrollRules = fb.canManagePayrollRules;
+    canDraftPayroll = fb.canDraftPayroll;
+    canClosePayroll = fb.canClosePayroll;
+    canViewPersonalPayslip = fb.canViewPersonalPayslip;
+  }
+
+  const hydratedFields = {
+    attendanceViewScope,
+    canMarkAttendance,
+    attendanceMarkOffice,
+    canReconcileAttendance,
+    canCloseCompanyAttendance,
+    canAdjustAnnualLeave,
+    attendanceOffice,
+    costCenterOffice,
+    canViewDutySchedule,
+    canManageDutySchedule,
+    payrollRbacSource,
+    payrollPermissionSource: payrollRbacSource,
+    canViewCompanyPayroll,
+    canManagePayrollRules,
+    canDraftPayroll,
+    canClosePayroll,
+    canViewPersonalPayslip,
+    canViewOwnPayslip: canViewPersonalPayslip
+  };
+
+  const hydratedPerms = {
+    ...p,
+    attendanceViewScope,
+    col_CA: attendanceViewScope,
+    canMarkAttendance,
+    col_CB: canMarkAttendance,
+    attendanceMarkOffice,
+    col_CC: attendanceMarkOffice,
+    canReconcileAttendance,
+    col_CD: canReconcileAttendance,
+    canCloseCompanyAttendance,
+    col_CE: canCloseCompanyAttendance,
+    canAdjustAnnualLeave,
+    col_CF: canAdjustAnnualLeave,
+    attendanceOffice,
+    col_CG: attendanceOffice,
+    costCenterOffice,
+    canViewDutySchedule,
+    col_BB: canViewDutySchedule,
+    canManageDutySchedule,
+    col_BS: canManageDutySchedule,
+    payrollRbacSource,
+    payrollPermissionSource: payrollRbacSource,
+    canViewCompanyPayroll,
+    col_CH: canViewCompanyPayroll,
+    canManagePayrollRules,
+    col_CI: canManagePayrollRules,
+    canDraftPayroll,
+    col_CJ: canDraftPayroll,
+    canClosePayroll,
+    col_CK: canClosePayroll,
+    canViewPersonalPayslip,
+    canViewOwnPayslip: canViewPersonalPayslip,
+    col_CL: canViewPersonalPayslip
+  };
+
+  return { hydratedFields, hydratedPerms };
+}
+
+function hydrateStrictPersonaAttendancePayrollFields(personaActor = {}) {
+  const persona = String(personaActor?.pilotPersonaActive || '').trim().toLowerCase();
+  const base = {
+    attendanceViewScope: 'none',
+    canMarkAttendance: false,
+    attendanceMarkOffice: '',
+    canReconcileAttendance: false,
+    canCloseCompanyAttendance: false,
+    canAdjustAnnualLeave: false,
+    attendanceOffice: 'NONE',
+    costCenterOffice: normalizeCostCenterOfficeCode(personaActor?.branchCode || 'HQ'),
+    canViewDutySchedule: false,
+    canManageDutySchedule: false,
+    payrollRbacSource: 'fallback_1254',
+    payrollPermissionSource: 'fallback_1254',
+    canViewCompanyPayroll: false,
+    canManagePayrollRules: false,
+    canDraftPayroll: false,
+    canClosePayroll: false,
+    canViewPersonalPayslip: false,
+    canViewOwnPayslip: false
+  };
+  if (persona === 'accountant' || persona === 'accountant_general') {
+    Object.assign(base, {
+      attendanceViewScope: 'all',
+      canReconcileAttendance: true,
+      canCloseCompanyAttendance: true,
+      canAdjustAnnualLeave: true,
+      attendanceOffice: 'NONE',
+      costCenterOffice: 'HQ',
+      canViewDutySchedule: true,
+      canViewCompanyPayroll: true,
+      canManagePayrollRules: true,
+      canDraftPayroll: true,
+      canClosePayroll: true,
+      canViewPersonalPayslip: true,
+      canViewOwnPayslip: true
+    });
+  } else if (persona === 'accountant_tax') {
+    Object.assign(base, {
+      costCenterOffice: 'HQ',
+      canViewPersonalPayslip: true,
+      canViewOwnPayslip: true
+    });
+  } else if (persona === 'accountant_payment') {
+    Object.assign(base, {
+      attendanceViewScope: 'all',
+      canMarkAttendance: true,
+      attendanceMarkOffice: 'VPPT',
+      attendanceOffice: 'VPPT',
+      costCenterOffice: 'HQ',
+      canViewDutySchedule: true,
+      canManageDutySchedule: true,
+      canViewPersonalPayslip: true,
+      canViewOwnPayslip: true
+    });
+  } else if (persona === 'founder') {
+    Object.assign(base, {
+      attendanceViewScope: 'all',
+      attendanceOffice: 'NONE',
+      costCenterOffice: 'HQ',
+      canViewDutySchedule: true,
+      canManageDutySchedule: false,
+      canViewCompanyPayroll: true,
+      canViewPersonalPayslip: true,
+      canViewOwnPayslip: true
+    });
+  } else if (persona === 'ceo') {
+    Object.assign(base, {
+      attendanceViewScope: 'all',
+      attendanceOffice: 'NONE',
+      costCenterOffice: 'HQ',
+      canViewDutySchedule: true,
+      canViewPersonalPayslip: true,
+      canViewOwnPayslip: true
+    });
+  } else if (persona === 'manager') {
+    Object.assign(base, {
+      attendanceViewScope: 'branch',
+      attendanceOffice: normalizeAttendanceOfficeCode(personaActor?.branchCode || 'VPĐN'),
+      canViewDutySchedule: true,
+      canViewPersonalPayslip: true,
+      canViewOwnPayslip: true
+    });
+  } else if (persona === 'sales' || persona === 'operator' || persona === 'product') {
+    Object.assign(base, {
+      attendanceViewScope: 'own',
+      attendanceOffice: normalizeAttendanceOfficeCode(personaActor?.branchCode || 'VPĐN'),
+      canViewDutySchedule: true,
+      canViewPersonalPayslip: true,
+      canViewOwnPayslip: true
+    });
+  }
+  return {
+    ...personaActor,
+    ...base,
+    permissions: {
+      ...(personaActor.permissions || {}),
+      ...base,
+      col_CA: base.attendanceViewScope,
+      col_CB: base.canMarkAttendance,
+      col_CC: base.attendanceMarkOffice,
+      col_CD: base.canReconcileAttendance,
+      col_CE: base.canCloseCompanyAttendance,
+      col_CF: base.canAdjustAnnualLeave,
+      col_CG: base.attendanceOffice,
+      col_BB: base.canViewDutySchedule,
+      col_BS: base.canManageDutySchedule,
+      col_CH: base.canViewCompanyPayroll,
+      col_CI: base.canManagePayrollRules,
+      col_CJ: base.canDraftPayroll,
+      col_CK: base.canClosePayroll,
+      col_CL: base.canViewPersonalPayslip
+    }
+  };
+}
 
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 export const PILOT_ONLY_ACCOUNTANT_EMAIL = 'dieuhanh.timestravel@gmail.com';
@@ -493,6 +834,7 @@ function buildNormalizedOpsSystemConfig(d = {}, env = {}) {
   const phanQuyenLiveSyncApproved = d.phanQuyenLiveSyncApproved === true && !PHAN_QUYEN_LIVE_SYNC_DEFAULT_LOCKED
     ? true
     : d.phanQuyenLiveSyncApproved === true;
+  const liveSafetyGates = resolveLiveSafetyGates(d, activeDataEnv);
   return {
     activeDataEnv,
     allowLiveQuoteShare: d.allowLiveQuoteShare !== false,
@@ -503,6 +845,8 @@ function buildNormalizedOpsSystemConfig(d = {}, env = {}) {
     mbAutoReceiptLiveEnabled: d.mbAutoReceiptLiveEnabled === true || d.financeLiveConfig?.mbAutoReceiptLiveEnabled === true,
     crmEnabledLive: d.crmEnabledLive === true,
     crmEnabledEffective: activeDataEnv === 'pilot' || d.crmEnabledLive === true,
+    ...liveSafetyGates,
+    liveSafetyGates,
     gmailSendMode,
     counterMode: activeDataEnv === 'live' && d.counterMode === 'live_locked' ? 'live_locked' : 'pilot_seeded',
     liveAccountingStartDate: String(d.liveAccountingStartDate || '2027-01-01').slice(0, 10),
@@ -618,11 +962,25 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
 
   if (pilotScopedAccountant) {
     const laPerms = { ...(rec?.permissions && typeof rec.permissions === 'object' ? rec.permissions : {}) };
-    const laBranchRaw = sanitizeOpsText(rec?.branch || rec?.office || 'Đà Nẵng', 40);
-    const laBranchCode = formatCanonicalBranchCode(rec?.branchCode || laBranchRaw) || 'VPĐN';
+    const laBranchRaw = sanitizeOpsText(rec?.branch || rec?.office || 'Trụ sở', 40);
+    const laBranchCode = formatCanonicalBranchCode(rec?.branchCode || laBranchRaw) || 'HQ';
     const rawLaName = sanitizeOpsText(rec?.name || rec?.displayName || '', 80);
-    const laName = rawLaName && !rawLaName.includes('@') ? rawLaName : 'Lan Anh';
-    const laStaffId = sanitizeOpsText(rec?.staffId || 'NV_PILOT_LA', 16).toUpperCase();
+    const laName = rawLaName && !rawLaName.includes('@') ? rawLaName : 'Nguyễn Thị Lan Anh';
+    const rawLaStaffId = sanitizeOpsText(rec?.staffId || '', 16).toUpperCase();
+    const laStaffId = (rawLaStaffId && rawLaStaffId !== 'NV_PILOT_LA') ? rawLaStaffId : LAN_ANH_STAFF_ID;
+    const laStableKey = sanitizeOpsText(rec?.stableKey || laStaffId, 80);
+    const { hydratedFields: laAttendPayroll, hydratedPerms: laHydratedPerms } = hydrateAttendanceAndPayrollRbacFields(
+      rec,
+      laPerms,
+      {
+        staffId: laStaffId,
+        email,
+        branchCode: laBranchCode,
+        active: true,
+        isPilotFallbackLanAnh: true,
+        isTaxAccountant: false
+      }
+    );
     return {
       ok: true,
       saToken,
@@ -631,6 +989,9 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
         email,
         name: laName,
         staffId: laStaffId,
+        stableKey: laStableKey,
+        rbacSource: String(rec?.rbacSource || ''),
+        rbacSchemaVersion: String(rec?.rbacSchemaVersion || ''),
         staffRole: 'ops_accountant',
         pilotScopedRole: 'ops_accountant',
         branch: laBranchRaw,
@@ -667,8 +1028,9 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
         canCreateEditOrder: true,
         canRequestVat: true,
         canRequestVatInvoice: true,
+        ...laAttendPayroll,
         pilotPersonaActive: '',
-        permissions: { ...laPerms, ops_access: true, ops_orders: true, ops_finance: true, ops_commissions: true }
+        permissions: { ...laHydratedPerms, ops_access: true, ops_orders: true, ops_finance: true, ops_commissions: true }
       }
     };
   }
@@ -725,6 +1087,9 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     }
   } else if (isPhuongLinhAgmEmail) {
     staffRole = 'accountant_payment';
+    if (!staffIdUpper) {
+      staffIdUpper = PAYMENT_ACCOUNTANT_STAFF_ID;
+    }
   }
 
   const isTaxAccountant = !isSuperAdmin && !isPhuongLinhAdosEmail && !isPhuongLinhAgmEmail && (
@@ -867,11 +1232,24 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     ? 'founder'
     : (isCeo ? 'sales' : (isGeneralAccountant ? 'accountant_general' : (isPaymentAccountant ? 'accountant_payment' : (isTaxAccountant ? 'accountant_tax' : 'sales'))));
 
+  const {
+    hydratedFields: baseAttendPayrollFields,
+    hydratedPerms: baseAttendPayrollPerms
+  } = hydrateAttendanceAndPayrollRbacFields(rec, perms, {
+    staffId: staffIdUpper,
+    email,
+    branchCode,
+    active: rec ? rec.active !== false : true,
+    isPilotFallbackLanAnh: false,
+    isTaxAccountant
+  });
+
   let actor = {
     uid: verified.uid,
     email,
     name: sanitizeOpsText(rec?.name || rec?.displayName || email.split('@')[0], 80),
     staffId: staffIdUpper,
+    stableKey: String(rec?.stableKey || staffIdUpper || ''),
     staffRole,
     accountingSubrole,
     dashboardMode,
@@ -961,8 +1339,9 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       isRealAccountantStaff,
       isPersonaPreview: false
     }),
+    ...baseAttendPayrollFields,
     pilotPersonaActive: '',
-    permissions: perms
+    permissions: baseAttendPayrollPerms
   };
 
   // v6.11.21 / v6.11.34: 1:1 Checkbox-driven RBAC hydration when portal_admins record was synced from 75/76-column PHÂN QUYỀN (A:BW / A:BX).
@@ -1021,13 +1400,29 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     const resolvedRole75 = isPhuongLinhAdosEmail
       ? 'sales'
       : (isPhuongLinhAgmEmail ? 'accountant_payment' : actor.staffRole);
+    const resolvedStaffId75 = staffIdUpper
+      || String(rec.staffId || '').toUpperCase()
+      || ((isPhuongLinhAdosEmail || isPhuongLinhAgmEmail) ? PAYMENT_ACCOUNTANT_STAFF_ID : '');
+    const {
+      hydratedFields: attendPayroll75,
+      hydratedPerms: hydratedPerms75
+    } = hydrateAttendanceAndPayrollRbacFields(rec, p75, {
+      staffId: resolvedStaffId75,
+      email,
+      branchCode: formatCanonicalBranchCode(rec.branchCode || rec.branch || branchCode || ''),
+      active: rec.active !== false && rec.loginLocked !== true && p75.canLoginKlv !== false,
+      isPilotFallbackLanAnh: false,
+      isTaxAccountant: isTax75
+    });
 
     actor = {
       ...actor,
       rbacSource: rec.rbacSource,
-      staffId: staffIdUpper || String(rec.staffId || '').toUpperCase(),
+      rbacSchemaVersion: String(rec.rbacSchemaVersion || ''),
+      rbacColumnCount: Number(rec.rbacColumnCount || 0) || undefined,
+      staffId: resolvedStaffId75,
       staffRole: resolvedRole75,
-      stableKey: String(rec.stableKey || staffIdUpper || ''),
+      stableKey: String(rec.stableKey || resolvedStaffId75 || ''),
       title: sanitizeOpsText(rec.title || '', 120),
       department: sanitizeOpsText(rec.department || '', 80),
       layoutRole: sanitizeOpsText(rec.layoutRole || '', 60),
@@ -1133,7 +1528,9 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       canLockUnlockCtvPoints: p75.canLockUnlockCtvPoints === true,
       canLockCtvOrderLoyalty: p75.canLockUnlockCtvPoints === true,
       canManageMasterCrm: Boolean(p75.canManageMasterCrm === true && p75.canReadCompanyCrm === true),
-      canViewStaff: Boolean(isSuperAdmin75 || isProtected || layoutFold75.includes('quản trị tối cao') || layoutFold75.includes('quan tri toi cao'))
+      canViewStaff: Boolean(isSuperAdmin75 || isProtected || layoutFold75.includes('quản trị tối cao') || layoutFold75.includes('quan tri toi cao')),
+      ...attendPayroll75,
+      permissions: hydratedPerms75
     };
   }
 
@@ -1172,10 +1569,10 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     if (rawPersona === 'ctv') {
       return { ok: false, status: 403, error: 'OPS_FORBIDDEN', pilotPersonaActive: 'ctv' };
     }
-    actor = buildStrictPersonaActor(actor, rawPersona, {
+    actor = hydrateStrictPersonaAttendancePayrollFields(buildStrictPersonaActor(actor, rawPersona, {
       activeDataEnv: sysCfg.activeDataEnv,
       pilotTestMode: rawTestMode
-    });
+    }));
   }
 
   return {
@@ -1605,7 +2002,10 @@ export function assertActorPermissionOr403(actor, permKey, corsHeaders = {}, mes
       headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) }
     });
   }
-  const hasPerm = actor.isSuperAdmin === true || actor[permKey] === true || actor.permissions?.[permKey] === true;
+  const isNonBypassable = NON_BYPASSABLE_STRICT_PERM_KEYS.has(String(permKey || ''));
+  const hasPerm = isNonBypassable
+    ? (actor.isPersonaReadOnly !== true && (actor[permKey] === true || actor.permissions?.[permKey] === true))
+    : (actor.isSuperAdmin === true || actor[permKey] === true || actor.permissions?.[permKey] === true);
   if (hasPerm) return null;
   return new Response(
     JSON.stringify({
