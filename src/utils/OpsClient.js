@@ -942,6 +942,14 @@ export class OpsClient {
   syncReconcile2027SheetRow(payload = {}) {
     return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'sync_reconcile_2027_sheet_row', ...payload } });
   }
+  listBooking2026(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'list_booking_2026', ...f } });
+  }
+  classifyBooking2026(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'classify_booking_2026', ...p } });
+  }
   createPeriodAdjustment(payload = {}) {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     const clientRequestId = p.clientRequestId || `padj_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
