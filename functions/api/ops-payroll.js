@@ -1442,6 +1442,14 @@ async function handleMyPayslipGet(ctx, url, corsHeaders) {
     return payrollJson({ ok: false, error: 'INVALID_YM', message: 'Định dạng tháng không hợp lệ (YYYY-MM).' }, 400, corsHeaders);
   }
   const myStaffId = String(actor?.staffId || '').trim().toUpperCase();
+  const requestedStaffId = String(url.searchParams.get('staffId') || '').trim().toUpperCase();
+  if (requestedStaffId && myStaffId && requestedStaffId !== myStaffId) {
+    return payrollJson({
+      ok: false,
+      error: 'FOREIGN_PAYSLIP_FORBIDDEN',
+      message: 'Bạn chỉ được phép xem phiếu lương cá nhân của chính mình.'
+    }, 403, corsHeaders);
+  }
   if (!myStaffId) {
     return payrollJson({
       ok: true,

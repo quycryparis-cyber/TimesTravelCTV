@@ -3587,6 +3587,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   // --------------------------------------------------------------------------
   function renderPayrollOnlyPanel(subHost, subParams = {}) {
     subHost.innerHTML = '';
+    subHost.setAttribute('data-payroll-insurance-panel', 'true');
     const loadingBox = el(doc, 'div', 'ops-loading-box', 'Đang tải phân hệ Lương & Bảo hiểm...');
     subHost.appendChild(loadingBox);
     let innerCleanup = null;

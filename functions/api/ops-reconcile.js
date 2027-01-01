@@ -4204,6 +4204,7 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
         createdPaymentVouchers: [],
         matchedPaymentVouchers: [],
         updatedDisbursementProposals: [],
+        updatedPayrollObligations: [],
         pendingReceipts: [],
         fundLedgerEntries: [],
         reviewQueueItems: [],
@@ -4308,6 +4309,7 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
     const evalPcState = new Map();
     const writePcState = new Map();
     const linkedDncNoSet = new Set();
+    const linkedPayrollObIdSet = new Set();
     const extraPcOrderCodeSet = new Set();
     for (const pcNo of candidatePcNoSet) {
       const snap = initialSnapMap.get(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, pcNo));
@@ -4317,6 +4319,8 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
         writePcState.set(pcNo, { ...clonedPc });
         const dncNo = cleanOpsDocId(String(clonedPc.disbursementProposalNo || clonedPc.proposalNo || clonedPc.dncNo || '').trim().toUpperCase(), 48);
         if (dncNo) linkedDncNoSet.add(dncNo);
+        const pcObId = cleanOpsDocId(String(clonedPc.payrollObligationId || clonedPc.obligationId || '').trim(), 120);
+        if (pcObId) linkedPayrollObIdSet.add(pcObId);
         const pcOrd = cleanOpsDocId(String(clonedPc.orderCode || '').trim().toUpperCase(), 48);
         if (pcOrd && !uniqueOrderCodeSet.has(pcOrd)) extraPcOrderCodeSet.add(pcOrd);
       }
@@ -4345,9 +4349,10 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
       fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, `${targetEnv}_active_${hashOrderCode(c)}`)
     ]);
     const linkedDncDocNames = Array.from(linkedDncNoSet).map((d) => fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, d));
+    const linkedPayrollObDocNames = Array.from(linkedPayrollObIdSet).map((id) => fsDocName(env, OPS_COLLECTIONS.PAYROLL_OBLIGATIONS, id));
     const idxNames = collectOrderIndexDocNames(env, existingOrders);
     const ptcDocNames = Array.from(allCandidatePtcNos).map((no) => fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, no));
-    const secondaryBatch = Array.from(new Set([...idxNames, ...ptcDocNames, ...extraPcOrderDocNames, ...extraPcOrderIdxDocNames, ...linkedDncDocNames]));
+    const secondaryBatch = Array.from(new Set([...idxNames, ...ptcDocNames, ...extraPcOrderDocNames, ...extraPcOrderIdxDocNames, ...linkedDncDocNames, ...linkedPayrollObDocNames]));
     const secondarySnapMap = secondaryBatch.length ? await tx.batchGet(secondaryBatch) : new Map();
 
     // Hydrate extra PC-linked orders & DNC docs (only fetch monthShard if already pinned on order)
@@ -4367,10 +4372,35 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
       await tx.batchGet(Array.from(new Set(extraMonthShards)));
     }
     const writeDncState = new Map();
+    const fallbackPayrollObIds = new Set();
     for (const dncNo of linkedDncNoSet) {
       const snap = secondarySnapMap.get(fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, dncNo));
       if (snap?.exists && snap.data) {
         writeDncState.set(dncNo, { ...snap.data, proposalNo: snap.data.proposalNo || dncNo });
+        const dncObId = cleanOpsDocId(String(snap.data.payrollObligationId || snap.data.obligationId || '').trim(), 120);
+        if (dncObId && !linkedPayrollObIdSet.has(dncObId)) {
+          fallbackPayrollObIds.add(dncObId);
+          linkedPayrollObIdSet.add(dncObId);
+        }
+      }
+    }
+    const writePayrollObligationState = new Map();
+    for (const obId of linkedPayrollObIdSet) {
+      if (fallbackPayrollObIds.has(obId)) continue;
+      const snap = secondarySnapMap.get(fsDocName(env, OPS_COLLECTIONS.PAYROLL_OBLIGATIONS, obId));
+      if (snap?.exists && snap.data) {
+        writePayrollObligationState.set(obId, { ...snap.data, docId: snap.data.docId || obId });
+      }
+    }
+    if (fallbackPayrollObIds.size > 0) {
+      const fbSnapMap = await tx.batchGet(
+        Array.from(fallbackPayrollObIds).map((id) => fsDocName(env, OPS_COLLECTIONS.PAYROLL_OBLIGATIONS, id))
+      );
+      for (const obId of fallbackPayrollObIds) {
+        const snap = fbSnapMap.get(fsDocName(env, OPS_COLLECTIONS.PAYROLL_OBLIGATIONS, obId));
+        if (snap?.exists && snap.data) {
+          writePayrollObligationState.set(obId, { ...snap.data, docId: snap.data.docId || obId });
+        }
       }
     }
 
@@ -4642,6 +4672,7 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
     const createdPaymentVouchers = [];
     const matchedPaymentVouchers = [];
     const updatedDisbursementProposals = [];
+    const updatedPayrollObligations = [];
     const sheetWritebackTargets = [];
     const pendingReceipts = [];
     const fundLedgerEntries = [];
@@ -5122,6 +5153,59 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
           updatedDisbursementProposals.push(updatedDnc);
         }
 
+        const linkedDncObj = dncNo && writeDncState.has(dncNo) ? writeDncState.get(dncNo) : null;
+        const payrollObId = cleanOpsDocId(String(
+          prevPc.payrollObligationId
+          || prevPc.obligationId
+          || linkedDncObj?.payrollObligationId
+          || linkedDncObj?.obligationId
+          || ''
+        ).trim(), 120);
+        if (payrollObId && writePayrollObligationState.has(payrollObId)) {
+          const prevOb = writePayrollObligationState.get(payrollObId);
+          const prevPayments = Array.isArray(prevOb.payments) ? prevOb.payments : [];
+          const bankTxKey = String(gdCode || r.txId || '').trim().toLowerCase();
+          if (!bankTxKey || !prevPayments.some((p) => String(p?.bankTxId || '').trim().toLowerCase() === bankTxKey)) {
+            const totalObAmt = Math.max(0, Math.round(Number(prevOb.amountVnd ?? prevOb.totalPayableVnd) || 0));
+            const prevPaidOb = Math.max(
+              0,
+              Math.round(Number(prevOb.paidVerifiedVnd ?? prevOb.verifiedPaidVnd ?? prevOb.actualPaidVnd) || 0)
+            );
+            const nextPaidOb = Math.min(totalObAmt || (prevPaidOb + matchRes.amount), prevPaidOb + matchRes.amount);
+            const nextRemOb = Math.max(0, totalObAmt - nextPaidOb);
+            const nextObStatus = nextRemOb === 0 ? 'PAID' : 'PARTIAL_PAID';
+            const nextObDoc = {
+              ...prevOb,
+              docId: payrollObId,
+              payments: [
+                ...prevPayments,
+                {
+                  bankTxId: gdCode || r.txId || '',
+                  pcNo,
+                  dncNo: dncNo || '',
+                  statementDate,
+                  amountVnd: matchRes.amount,
+                  note: `Đối soát sao kê tự động (${pcNo})`,
+                  costCenterOffice: prevOb.costCenterOffice || prevPc.costCenterOffice || 'HQ',
+                  recordedByEmail: String(actor.email || '').trim().toLowerCase(),
+                  recordedByName: sanitizeOpsText(actor.name || actor.email || '', 120),
+                  recordedByStaffId: String(actor.staffId || '').trim().toUpperCase(),
+                  recordedAt: nowIso
+                }
+              ],
+              paidVerifiedVnd: nextPaidOb,
+              verifiedPaidVnd: nextPaidOb,
+              remainingToPayVnd: nextRemOb,
+              status: nextObStatus,
+              statusLabel: nextRemOb === 0 ? 'Đã chi' : 'Chi một phần',
+              updatedAt: nowIso
+            };
+            tx.set(OPS_COLLECTIONS.PAYROLL_OBLIGATIONS, payrollObId, nextObDoc);
+            writePayrollObligationState.set(payrollObId, nextObDoc);
+            updatedPayrollObligations.push(nextObDoc);
+          }
+        }
+
         if (r.txDebitUseKey) {
           tx.set(OPS_COLLECTIONS.IDEMPOTENCY, r.txDebitUseKey, {
             ...(prevDebitLock && typeof prevDebitLock === 'object' ? prevDebitLock : {}),
@@ -5485,6 +5569,7 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
       createdPaymentVouchers,
       matchedPaymentVouchers,
       updatedDisbursementProposals,
+      updatedPayrollObligations,
       sheetWritebackTargets,
       pendingReceipts,
       fundLedgerEntries,
@@ -5560,6 +5645,7 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
       createdPaymentVouchers: txResult.createdPaymentVouchers,
       matchedPaymentVouchers: txResult.matchedPaymentVouchers,
       updatedDisbursementProposals: txResult.updatedDisbursementProposals,
+      updatedPayrollObligations: txResult.updatedPayrollObligations,
       pendingReceipts: txResult.pendingReceipts,
       fundLedgerEntries: txResult.fundLedgerEntries,
       reviewQueueItems: txResult.reviewQueueItems,
