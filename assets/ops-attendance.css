@@ -513,6 +513,10 @@
   color: var(--att-ink);
 }
 
+#tt-ops-root .ops-att-guide-box[hidden] {
+  display: none;
+}
+
 #tt-ops-root .ops-att-guide-box ul {
   margin: 6px 0 0;
   padding-left: 18px;
@@ -1452,6 +1456,50 @@
   background: var(--att-rose-bg);
   border: 1px solid var(--att-rose-border);
   color: var(--att-rose-ink);
+}
+
+#tt-ops-root .ops-att-req-chip.is-manual-verify {
+  background: #FDF2F4;
+  border: 1px solid #DFB1BC;
+  color: #80132F;
+}
+
+#tt-ops-root .ops-att-req-detail-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+#tt-ops-root .ops-att-manual-resolve-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+#tt-ops-root .ops-att-manual-note-input {
+  min-width: 170px;
+  max-width: 260px;
+  height: 30px;
+  padding: 4px 8px;
+  font-size: 12.5px;
+}
+
+#tt-ops-root .ops-att-req-readonly-hint {
+  font-size: 12px;
+  color: var(--att-muted);
+}
+
+#tt-ops-root .ops-att-popover-existing-reqs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: #FFFBF0;
+  border: 1px solid var(--att-amber-border);
 }
 
 #tt-ops-root .ops-att-rec-mob-card.is-unmatched-card {

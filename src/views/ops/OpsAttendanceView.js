@@ -211,6 +211,36 @@ function isValidIsoDateUi(iso) {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
 }
 
+function isManualVerifyRequestUi(req) {
+  const code = String(req?.expectedCode || '').trim().toUpperCase();
+  return !code || code === 'VERIFY_ONLY';
+}
+
+function estimateLeaveEntitlementUi(year, leaveStartDate) {
+  const y = Math.floor(Number(year) || 0);
+  const cleanStart = String(leaveStartDate || '').trim();
+  if (!isValidIsoDateUi(cleanStart) || y < 2000 || y > 2100) return null;
+  const [sy, sm, sd] = cleanStart.split('-').map(Number);
+  const yearStart = `${y}-01-01`;
+  const yearEnd = `${y}-12-31`;
+  if (cleanStart > yearEnd) return 0;
+  let baseDays = 0;
+  if (cleanStart <= yearStart) {
+    baseDays = 12;
+  } else {
+    for (let mo = sm; mo <= 12; mo += 1) {
+      const daysInMo = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+      const workedDays = mo === sm ? (daysInMo - sd + 1) : daysInMo;
+      if (workedDays >= 15) baseDays += 1;
+    }
+  }
+  let seniorityYears = 0;
+  if (cleanStart < yearEnd) {
+    seniorityYears = Math.max(0, y - sy);
+  }
+  return baseDays + Math.floor(seniorityYears / 5);
+}
+
 function getCurrentVnDateIsoUi() {
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
@@ -1195,7 +1225,9 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       rows: [],
       canCloseNow: false,
       blockedReasons: [],
-      closeModalOpen: false
+      closeModalOpen: false,
+      manualNotes: new Map(),
+      resolvingReqId: ''
     }
   };
   state.savedSnapshot = serializeDutyDraft(state.saturdays, state.companyEvents);
@@ -1949,31 +1981,58 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
   async function handleSaveLeaveAdjustment() {
     const m = state.leave.modal;
     if (!m || m.readOnly || m.saving) return;
-    const delta = Number(String(m.deltaStr || '').trim());
-    if (!Number.isInteger(delta) || delta === 0) {
+    const sid = String(m.staffRow?.staffId || '').toUpperCase();
+    const origStart = String(m.origStartDate ?? m.staffRow?.leaveStartDate ?? '').trim();
+    const nextStart = String(m.leaveStartDate || '').trim();
+    const startDateChanged = nextStart !== origStart;
+    if (startDateChanged && !isValidIsoDateUi(nextStart)) {
+      m.error = 'Vui lòng chọn Ngày bắt đầu tính phép hợp lệ (YYYY-MM-DD).';
+      render();
+      return;
+    }
+
+    const rawDeltaStr = String(m.deltaStr ?? '').trim();
+    const delta = rawDeltaStr === '' ? 0 : Number(rawDeltaStr);
+    if (!Number.isInteger(delta) || (delta === 0 && !startDateChanged)) {
       m.error = 'Số ngày tăng/giảm phải là số nguyên khác 0 (ví dụ: 1, 2 hoặc -1).';
       render();
       return;
     }
-    if (!isValidIsoDateUi(m.effectiveDate)) {
-      m.error = 'Vui lòng chọn Ngày hiệu lực hợp lệ.';
-      render();
-      return;
+
+    let reason = '';
+    if (delta !== 0) {
+      if (!isValidIsoDateUi(m.effectiveDate)) {
+        m.error = 'Vui lòng chọn Ngày hiệu lực hợp lệ.';
+        render();
+        return;
+      }
+      reason = String(m.reason || '').trim();
+      if (!reason) {
+        m.error = 'Vui lòng nhập lý do điều chỉnh phép.';
+        render();
+        return;
+      }
+      let baseRemaining = Number(m.staffRow?.remainingDays ?? 0);
+      if (startDateChanged) {
+        const estEnt = estimateLeaveEntitlementUi(state.leave.year, nextStart);
+        if (estEnt !== null) {
+          baseRemaining = roundHalfStepUi(estEnt + Number(m.staffRow?.adjustmentTotal ?? 0) - Number(m.staffRow?.usedTotal ?? 0));
+        }
+      }
+      if (baseRemaining + delta < 0) {
+        m.error = `Không thể điều chỉnh: số phép còn lại sau điều chỉnh (${formatNumVi(baseRemaining + delta)}) nhỏ hơn 0.`;
+        render();
+        return;
+      }
+      if (!client || typeof client.saveLeaveAdjustment !== 'function') {
+        m.error = 'Chưa sẵn sàng kết nối API điều chỉnh phép.';
+        render();
+        return;
+      }
     }
-    const reason = String(m.reason || '').trim();
-    if (!reason) {
-      m.error = 'Vui lòng nhập lý do điều chỉnh phép.';
-      render();
-      return;
-    }
-    const currentRemaining = Number(m.staffRow?.remainingDays ?? 0);
-    if (currentRemaining + delta < 0) {
-      m.error = `Không thể điều chỉnh: số phép còn lại sau điều chỉnh (${formatNumVi(currentRemaining + delta)}) nhỏ hơn 0.`;
-      render();
-      return;
-    }
-    if (!client || typeof client.saveLeaveAdjustment !== 'function') {
-      m.error = 'Chưa sẵn sàng kết nối API điều chỉnh phép.';
+
+    if (delta === 0 && startDateChanged && (!client || typeof client.saveLeaveStartDate !== 'function')) {
+      m.error = 'Chưa sẵn sàng kết nối API lưu Ngày tính phép.';
       render();
       return;
     }
@@ -1982,6 +2041,40 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     m.error = '';
     render();
     try {
+      if (startDateChanged && typeof client?.saveLeaveStartDate === 'function') {
+        const startRes = await client.saveLeaveStartDate({
+          year: state.leave.year,
+          staffId: m.staffRow.staffId,
+          leaveStartDate: nextStart
+        });
+        if (isDestroyed) return;
+        state.leave.draftStartDates.delete(sid);
+        m.origStartDate = nextStart;
+        if (startRes?.ledger) {
+          m.staffRow = { ...m.staffRow, ...startRes.ledger };
+          const sIdx = state.leave.rows.findIndex((r) => String(r.staffId || '').toUpperCase() === sid);
+          if (sIdx >= 0) state.leave.rows[sIdx] = { ...state.leave.rows[sIdx], ...startRes.ledger };
+        } else {
+          m.staffRow = { ...m.staffRow, leaveStartDate: nextStart };
+        }
+      }
+
+      if (delta === 0) {
+        if (!startDateChanged) {
+          m.saving = false;
+          render();
+          return;
+        }
+        await loadLeaveLedger(state.leave.year, state.leave.office);
+        if (isDestroyed) return;
+        state.my.loaded = false;
+        state.reconcile.loaded = false;
+        state.leave.modal = null;
+        onToast(`Đã lưu Ngày tính phép cho ${m.staffRow.name || m.staffRow.staffId}.`, 'success');
+        render();
+        return;
+      }
+
       const res = await client.saveLeaveAdjustment({
         year: state.leave.year,
         staffId: m.staffRow.staffId,
@@ -1991,7 +2084,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       });
       if (isDestroyed) return;
       if (res?.ledger) {
-        const idx = state.leave.rows.findIndex((r) => String(r.staffId || '').toUpperCase() === m.staffRow.staffId);
+        const idx = state.leave.rows.findIndex((r) => String(r.staffId || '').toUpperCase() === sid);
         if (idx >= 0) state.leave.rows[idx] = { ...state.leave.rows[idx], ...res.ledger };
       } else {
         await loadLeaveLedger(state.leave.year, state.leave.office);
@@ -1999,12 +2092,60 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       state.my.loaded = false;
       state.reconcile.loaded = false;
       state.leave.modal = null;
-      onToast(`Đã điều chỉnh phép năm cho ${m.staffRow.name || m.staffRow.staffId}.`, 'success');
+      onToast(
+        startDateChanged
+          ? `Đã cập nhật ngày tính phép và điều chỉnh phép năm cho ${m.staffRow.name || m.staffRow.staffId}.`
+          : `Đã điều chỉnh phép năm cho ${m.staffRow.name || m.staffRow.staffId}.`,
+        'success'
+      );
       render();
     } catch (err) {
       if (isDestroyed) return;
       m.saving = false;
       m.error = err?.message || 'Không thể lưu điều chỉnh phép năm.';
+      render();
+    }
+  }
+
+  async function handleResolveMismatchManual(req, noteInputEl) {
+    const canReconcile = Boolean(state.capabilities.canReconcileAttendance && !state.capabilities.isPersonaReadOnly);
+    if (!canReconcile || state.reconcile.monthLocked) return;
+    const reqId = String(req?.reqId || req?.id || '').trim();
+    if (!reqId) {
+      onToast('Không tìm thấy mã yêu cầu cần xác nhận.', 'warning');
+      return;
+    }
+    const rawNote = noteInputEl ? noteInputEl.value : (state.reconcile.manualNotes.get(reqId) || '');
+    const resolutionNote = String(rawNote || '').trim();
+    if (!resolutionNote) {
+      onToast('Vui lòng ghi kết quả xác minh trước khi xác nhận.', 'warning');
+      if (noteInputEl && typeof noteInputEl.focus === 'function') noteInputEl.focus();
+      return;
+    }
+    if (!client || typeof client.resolveAttendanceMismatchManual !== 'function') {
+      onToast('Chưa sẵn sàng kết nối API xác nhận thủ công.', 'error');
+      return;
+    }
+    state.reconcile.resolvingReqId = reqId;
+    render();
+    try {
+      await client.resolveAttendanceMismatchManual({
+        ym: state.reconcile.ym,
+        reqId,
+        resolutionNote
+      });
+      if (isDestroyed) return;
+      state.reconcile.resolvingReqId = '';
+      state.reconcile.manualNotes.delete(reqId);
+      state.activePopover = null;
+      state.daily.loaded = false;
+      state.monthly.loaded = false;
+      onToast('Đã xác nhận hoàn tất yêu cầu.', 'success');
+      await loadReconcile(state.reconcile.ym, state.reconcile.office, state.reconcile.status);
+    } catch (err) {
+      if (isDestroyed) return;
+      state.reconcile.resolvingReqId = '';
+      onToast(err?.message || 'Không thể xác nhận hoàn tất yêu cầu.', 'error');
       render();
     }
   }
@@ -2492,37 +2633,44 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     helpBtn.setAttribute('aria-label', 'Hướng dẫn chấm công ngày');
     helpBtn.setAttribute('data-ops-att-daily-help', '1');
     helpBtn.textContent = '?';
-    helpBtn.addEventListener('click', () => {
-      dState.showGuide = !dState.showGuide;
-      render();
-    });
     toolbar.appendChild(helpBtn);
 
     shell.appendChild(toolbar);
 
-    // Inline guide box (toggles cleanly without wiping unsaved edits!)
-    if (dState.showGuide) {
-      const guide = doc.createElement('div');
-      guide.className = 'ops-att-guide-box';
-      guide.setAttribute('data-ops-att-daily-guide', '1');
-      guide.innerHTML = '';
-      const gt = doc.createElement('strong');
-      gt.textContent = 'Hướng dẫn chấm công nhanh:';
-      guide.appendChild(gt);
-      const gl = doc.createElement('ul');
-      for (const line of [
-        'Tích ô vuông để chuyển nhanh giữa Đủ công (X) và Nửa công (X/2).',
-        'Bấm vào nhãn trạng thái để chọn 1 trong 5 mã: X, X/2, K, P, NL.',
-        'Làm thêm giờ (OT): chọn 0,5 công hoặc 1 công và nhập lý do bắt buộc — không ghi đè mã công chính.',
-        'Dòng nền vàng là nhân sự có yêu cầu chỉnh sửa từ Đối soát cần xử lý đúng ngày và trạng thái đích.'
-      ]) {
-        const li = doc.createElement('li');
-        li.textContent = line;
-        gl.appendChild(li);
-      }
-      guide.appendChild(gl);
-      shell.appendChild(guide);
+    // Inline guide box (toggles in-place without full render, keeping scroll/focus/edits intact)
+    const guide = doc.createElement('div');
+    guide.className = `ops-att-guide-box${dState.showGuide ? ' is-open' : ''}`;
+    guide.setAttribute('data-ops-att-daily-guide', '1');
+    guide.hidden = !dState.showGuide;
+    if (!dState.showGuide) guide.setAttribute('hidden', '');
+    guide.innerHTML = '';
+    const gt = doc.createElement('strong');
+    gt.textContent = 'Hướng dẫn chấm công nhanh:';
+    guide.appendChild(gt);
+    const gl = doc.createElement('ul');
+    for (const line of [
+      'Tích ô vuông để chuyển nhanh giữa Đủ công (X) và Nửa công (X/2).',
+      'Bấm vào nhãn trạng thái để chọn 1 trong 5 mã: X, X/2, K, P, NL.',
+      'Làm thêm giờ (OT): chọn 0,5 công hoặc 1 công và nhập lý do bắt buộc — không ghi đè mã công chính.',
+      'Dòng nền vàng là nhân sự có yêu cầu chỉnh sửa từ Đối soát cần xử lý đúng ngày và trạng thái đích.'
+    ]) {
+      const li = doc.createElement('li');
+      li.textContent = line;
+      gl.appendChild(li);
     }
+    guide.appendChild(gl);
+    shell.appendChild(guide);
+
+    helpBtn.addEventListener('click', () => {
+      dState.showGuide = !dState.showGuide;
+      const open = Boolean(dState.showGuide);
+      helpBtn.className = `ops-att-btn-help${open ? ' is-active' : ''}`;
+      helpBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      guide.className = `ops-att-guide-box${open ? ' is-open' : ''}`;
+      guide.hidden = !open;
+      if (open) guide.removeAttribute('hidden');
+      else guide.setAttribute('hidden', '');
+    });
 
     const summaryStripHost = doc.createElement('div');
     summaryStripHost.className = 'ops-att-summary-strip';
@@ -2658,7 +2806,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
             const reqBox = doc.createElement('div');
             reqBox.className = 'ops-att-req-inline';
             const reqParts = [`Yêu cầu sửa (${formatShortDateVi(req.date || row.date)}): ${req.reason || 'Cần kiểm tra lại'}`];
-            if (req.expectedCode) reqParts.push(`Đích: ${req.expectedCode}`);
+            if (req.expectedCode) reqParts.push(isManualVerifyRequestUi(req) ? 'Chờ xác minh thủ công' : `Đích: ${req.expectedCode}`);
             if (req.expectedOvertime !== undefined && req.expectedOvertime !== null && String(req.expectedOvertime) !== '') {
               reqParts.push(`OT: ${formatNumVi(req.expectedOvertime)}`);
             }
@@ -3347,8 +3495,15 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       const todayInYear = state.todayVnIso.startsWith(`${lState.year}-`)
         ? state.todayVnIso
         : `${lState.year}-01-01`;
+      const sid = String(row?.staffId || '').toUpperCase();
+      const origStart = String(row?.leaveStartDate || '').trim();
+      const draftStart = lState.draftStartDates.has(sid)
+        ? String(lState.draftStartDates.get(sid) || '').trim()
+        : origStart;
       lState.modal = {
         staffRow: row,
+        origStartDate: origStart,
+        leaveStartDate: draftStart,
         deltaStr: '1',
         effectiveDate: todayInYear,
         reason: '',
@@ -3815,16 +3970,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
             chips.appendChild(c);
           }
           for (const rq of openReqs) {
-            const c = doc.createElement('span');
-            c.className = 'ops-att-req-chip is-amber';
-            const rp = [`Cần sửa ${formatShortDateVi(rq.date || '')}`];
-            if (rq.expectedCode) rp.push(`Đích: ${rq.expectedCode}`);
-            if (rq.expectedOvertime !== undefined && rq.expectedOvertime !== null && String(rq.expectedOvertime) !== '') {
-              rp.push(`OT: ${formatNumVi(rq.expectedOvertime)}`);
-            }
-            if (rq.reason) rp.push(rq.reason);
-            c.textContent = rp.join(' · ');
-            chips.appendChild(c);
+            chips.appendChild(createOpenMismatchReqDetailEl(rq, { canReconcile, monthLocked: rState.monthLocked }));
           }
           detailTd.appendChild(chips);
           detailTr.appendChild(detailTd);
@@ -3907,10 +4053,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
             chips.appendChild(c);
           }
           for (const rq of openReqs) {
-            const c = doc.createElement('span');
-            c.className = 'ops-att-req-chip is-amber';
-            c.textContent = `Cần sửa ${formatShortDateVi(rq.date || '')}${rq.expectedCode ? ` (${rq.expectedCode})` : ''}: ${rq.reason || ''}`;
-            chips.appendChild(c);
+            chips.appendChild(createOpenMismatchReqDetailEl(rq, { canReconcile, monthLocked: rState.monthLocked }));
           }
           card.appendChild(chips);
         }
@@ -4599,7 +4742,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       if (pop.openReq) {
         const reqInfo = doc.createElement('div');
         reqInfo.className = 'ops-att-req-inline';
-        reqInfo.textContent = `Yêu cầu sửa: ${pop.openReq.reason || ''}${pop.openReq.expectedCode ? ` · Đích: ${pop.openReq.expectedCode}` : ''}`;
+        reqInfo.textContent = `Yêu cầu sửa: ${pop.openReq.reason || ''}${pop.openReq.expectedCode ? (isManualVerifyRequestUi(pop.openReq) ? ' · Chờ xác minh thủ công' : ` · Đích: ${pop.openReq.expectedCode}`) : ''}`;
         box.appendChild(reqInfo);
       }
 
@@ -4723,6 +4866,22 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
         box.appendChild(targetInfo);
       }
 
+      const existingOpenReqs = (Array.isArray(pop.row.openRequests) ? pop.row.openRequests : [])
+        .filter((rq) => rq && String(rq.status || 'OPEN').trim().toUpperCase() === 'OPEN');
+      if (existingOpenReqs.length > 0) {
+        const exBox = doc.createElement('div');
+        exBox.className = 'ops-att-popover-existing-reqs';
+        const exLbl = doc.createElement('div');
+        exLbl.className = 'ops-att-field-label';
+        exLbl.textContent = `Yêu cầu đang mở (${existingOpenReqs.length})`;
+        exBox.appendChild(exLbl);
+        const canRec = Boolean(state.capabilities.canReconcileAttendance && !state.capabilities.isPersonaReadOnly);
+        for (const rq of existingOpenReqs) {
+          exBox.appendChild(createOpenMismatchReqDetailEl(rq, { canReconcile: canRec, monthLocked: state.reconcile.monthLocked }));
+        }
+        box.appendChild(exBox);
+      }
+
       if (pop.error) {
         const errEl = doc.createElement('div');
         errEl.className = 'ops-att-inline-error';
@@ -4755,6 +4914,11 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       emptyCodeOpt.value = '';
       emptyCodeOpt.textContent = 'Không chỉ định';
       cSel.appendChild(emptyCodeOpt);
+      const verifyOnlyOpt = doc.createElement('option');
+      verifyOnlyOpt.value = 'VERIFY_ONLY';
+      verifyOnlyOpt.textContent = 'Giữ cần xác minh (chưa rõ trạng thái)';
+      if (pop.expectedCode === 'VERIFY_ONLY') verifyOnlyOpt.selected = true;
+      cSel.appendChild(verifyOnlyOpt);
       for (const opt of ATTENDANCE_CODE_OPTIONS_UI) {
         const o = doc.createElement('option');
         o.value = opt.code;
@@ -4875,6 +5039,76 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     }
   }
 
+  function createOpenMismatchReqDetailEl(rq, { canReconcile, monthLocked }) {
+    const item = doc.createElement('div');
+    item.className = 'ops-att-req-detail-item';
+
+    const isOpen = String(rq?.status || 'OPEN').trim().toUpperCase() === 'OPEN';
+    const isManual = isManualVerifyRequestUi(rq);
+    const reqId = String(rq?.reqId || rq?.id || '').trim();
+
+    const chip = doc.createElement('span');
+    chip.className = 'ops-att-req-chip is-amber';
+    const rp = [`Cần sửa ${formatShortDateVi(rq?.date || rq?.targetDate || '')}`];
+    if (!isManual && rq?.expectedCode) rp.push(`Đích: ${String(rq.expectedCode).trim()}`);
+    if (rq?.expectedOvertime !== undefined && rq?.expectedOvertime !== null && String(rq.expectedOvertime) !== '') {
+      rp.push(`OT: ${formatNumVi(rq.expectedOvertime)}`);
+    }
+    if (rq?.reason) rp.push(rq.reason);
+    chip.textContent = rp.join(' · ');
+    item.appendChild(chip);
+
+    if (isOpen && isManual) {
+      const badge = doc.createElement('span');
+      badge.className = 'ops-att-req-chip is-manual-verify';
+      badge.setAttribute('data-rec-manual-badge', reqId || '1');
+      badge.textContent = 'Chờ xác minh thủ công';
+      item.appendChild(badge);
+
+      if (canReconcile && !monthLocked && reqId) {
+        const bar = doc.createElement('div');
+        bar.className = 'ops-att-manual-resolve-bar';
+        bar.addEventListener('click', (ev) => ev.stopPropagation());
+
+        const noteInp = doc.createElement('input');
+        noteInp.type = 'text';
+        noteInp.className = 'ops-att-input ops-att-manual-note-input';
+        noteInp.placeholder = 'Ghi kết quả xác minh...';
+        noteInp.maxLength = 300;
+        noteInp.value = state.reconcile.manualNotes.get(reqId) || '';
+        noteInp.disabled = state.reconcile.resolvingReqId === reqId;
+        noteInp.setAttribute('data-rec-manual-note', reqId);
+        noteInp.setAttribute('aria-label', 'Ghi kết quả xác minh');
+        noteInp.addEventListener('input', () => {
+          state.reconcile.manualNotes.set(reqId, noteInp.value);
+        });
+        noteInp.addEventListener('click', (ev) => ev.stopPropagation());
+
+        const resolveBtn = doc.createElement('button');
+        resolveBtn.type = 'button';
+        resolveBtn.className = 'ops-att-btn-secondary ops-att-btn-xs';
+        resolveBtn.disabled = state.reconcile.resolvingReqId === reqId;
+        resolveBtn.setAttribute('data-rec-manual-resolve', reqId);
+        resolveBtn.textContent = state.reconcile.resolvingReqId === reqId ? 'Đang lưu...' : 'Xác nhận đã rõ';
+        resolveBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          handleResolveMismatchManual(rq, noteInp);
+        });
+
+        bar.appendChild(noteInp);
+        bar.appendChild(resolveBtn);
+        item.appendChild(bar);
+      }
+    } else if (isOpen) {
+      const hintEl = doc.createElement('span');
+      hintEl.className = 'ops-att-req-readonly-hint';
+      hintEl.textContent = `Chờ người phụ trách VP sửa đúng mã ${String(rq.expectedCode).trim()}`;
+      item.appendChild(hintEl);
+    }
+
+    return item;
+  }
+
   /* ==================== MODALS (LEAVE ADJUSTMENT + CLOSE CONFIRM + POSTER PREVIEW) ==================== */
   function renderLeaveModal(pageEl) {
     const m = state.leave.modal;
@@ -4882,12 +5116,23 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     const row = m.staffRow || {};
     const sid = String(row.staffId || '').toUpperCase();
     const ent = Number(row.entitledDays ?? 0);
+    const adjTotal = Number(row.adjustmentTotal ?? 0);
     const used = Number(row.usedTotal ?? 0);
     const rem = Number(row.remainingDays ?? 0);
-    const parsedDelta = Number(String(m.deltaStr || '').trim());
+    const origStart = String(m.origStartDate ?? row.leaveStartDate ?? '').trim();
+    const curStart = String(m.leaveStartDate ?? origStart).trim();
+    const startChangedInit = curStart !== origStart;
+    const validStartInit = !startChangedInit || isValidIsoDateUi(curStart);
+    const estEntInit = startChangedInit && validStartInit
+      ? estimateLeaveEntitlementUi(state.leave.year, curStart)
+      : null;
+    const baseRemInit = estEntInit !== null ? roundHalfStepUi(estEntInit + adjTotal - used) : rem;
+    const rawDeltaInit = String(m.deltaStr ?? '').trim();
+    const parsedDelta = rawDeltaInit === '' ? 0 : Number(rawDeltaInit);
     const validDelta = Number.isInteger(parsedDelta) && parsedDelta !== 0;
-    const previewAfter = validDelta ? roundHalfStepUi(rem + parsedDelta) : rem;
+    const previewAfter = validDelta ? roundHalfStepUi(baseRemInit + parsedDelta) : baseRemInit;
     const invalidAfter = validDelta && previewAfter < 0;
+    const disableSaveInit = !validStartInit || invalidAfter;
 
     const backdrop = doc.createElement('div');
     backdrop.className = 'ops-att-modal-backdrop';
@@ -4922,10 +5167,12 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     // 3 KPI metrics
     const kpiRow = doc.createElement('div');
     kpiRow.className = 'ops-att-modal-kpis';
+    let entValEl = null;
+    let remValEl = null;
     for (const k of [
-      { label: 'Được hưởng', val: formatNumVi(ent) },
-      { label: 'Đã dùng', val: formatNumVi(used) },
-      { label: 'Còn lại', val: formatNumVi(rem) }
+      { key: 'ent', label: 'Được hưởng', val: formatNumVi(estEntInit !== null ? estEntInit : ent) },
+      { key: 'used', label: 'Đã dùng', val: formatNumVi(used) },
+      { key: 'rem', label: 'Còn lại', val: formatNumVi(baseRemInit) }
     ]) {
       const box = doc.createElement('div');
       box.className = 'ops-att-leave-metric';
@@ -4935,6 +5182,8 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       const kv = doc.createElement('div');
       kv.className = 'ops-att-leave-metric-val';
       kv.textContent = k.val;
+      if (k.key === 'ent') entValEl = kv;
+      if (k.key === 'rem') remValEl = kv;
       box.appendChild(kl);
       box.appendChild(kv);
       kpiRow.appendChild(box);
@@ -4948,6 +5197,27 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
         err.textContent = m.error;
         modal.appendChild(err);
       }
+
+      const fStart = doc.createElement('div');
+      const lStart = doc.createElement('label');
+      lStart.className = 'ops-att-field-label';
+      lStart.textContent = 'Ngày bắt đầu tính phép (tùy chọn)';
+      const iStart = doc.createElement('input');
+      iStart.type = 'date';
+      iStart.className = 'ops-att-input';
+      iStart.value = curStart;
+      iStart.setAttribute('data-leave-start-input', '1');
+      iStart.addEventListener('change', () => {
+        m.leaveStartDate = iStart.value;
+        updatePreviewOnly();
+      });
+      iStart.addEventListener('input', () => {
+        m.leaveStartDate = iStart.value;
+        updatePreviewOnly();
+      });
+      fStart.appendChild(lStart);
+      fStart.appendChild(iStart);
+      modal.appendChild(fStart);
 
       const formGrid = doc.createElement('div');
       formGrid.className = 'ops-att-modal-form-grid';
@@ -5002,10 +5272,16 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       modal.appendChild(f3);
 
       const previewBox = doc.createElement('div');
-      previewBox.className = `ops-att-leave-preview${invalidAfter ? ' is-error' : ''}`;
-      previewBox.textContent = validDelta
-        ? `Còn lại sau điều chỉnh: ${formatNumVi(previewAfter)} ngày`
-        : 'Nhập số nguyên khác 0 để xem số phép còn lại sau điều chỉnh.';
+      previewBox.className = `ops-att-leave-preview${(!validStartInit || invalidAfter) ? ' is-error' : ''}`;
+      if (!validStartInit) {
+        previewBox.textContent = 'Vui lòng chọn Ngày bắt đầu tính phép hợp lệ (YYYY-MM-DD).';
+      } else if (validDelta) {
+        previewBox.textContent = `Còn lại sau điều chỉnh: ${formatNumVi(previewAfter)} ngày`;
+      } else if (startChangedInit) {
+        previewBox.textContent = `Còn lại sau cập nhật ngày tính phép: ${formatNumVi(baseRemInit)} ngày`;
+      } else {
+        previewBox.textContent = 'Nhập số nguyên khác 0 để xem số phép còn lại sau điều chỉnh.';
+      }
       modal.appendChild(previewBox);
 
       const noteZeroEdit = doc.createElement('p');
@@ -5017,19 +5293,36 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       saveBtnRef.type = 'button';
       saveBtnRef.className = 'ops-att-btn-primary';
       saveBtnRef.setAttribute('data-leave-save-btn', '1');
-      saveBtnRef.disabled = m.saving || invalidAfter;
+      saveBtnRef.disabled = m.saving || disableSaveInit;
       saveBtnRef.textContent = m.saving ? 'Đang lưu...' : 'Lưu điều chỉnh phép';
       saveBtnRef.addEventListener('click', () => handleSaveLeaveAdjustment());
 
       function updatePreviewOnly() {
-        const d = Number(String(m.deltaStr || '').trim());
-        const ok = Number.isInteger(d) && d !== 0;
-        const after = ok ? roundHalfStepUi(rem + d) : rem;
-        const bad = ok && after < 0;
+        const nextStartVal = String(m.leaveStartDate ?? origStart).trim();
+        const startChanged = nextStartVal !== origStart;
+        const startValid = !startChanged || isValidIsoDateUi(nextStartVal);
+        const estEnt = (startChanged && startValid)
+          ? estimateLeaveEntitlementUi(state.leave.year, nextStartVal)
+          : null;
+        const baseRem = estEnt !== null ? roundHalfStepUi(estEnt + adjTotal - used) : rem;
+        if (entValEl) entValEl.textContent = formatNumVi(estEnt !== null ? estEnt : ent);
+        if (remValEl) remValEl.textContent = formatNumVi(baseRem);
+
+        const rawD = String(m.deltaStr ?? '').trim();
+        const d = rawD === '' ? 0 : Number(rawD);
+        const okDelta = Number.isInteger(d) && d !== 0;
+        const after = okDelta ? roundHalfStepUi(baseRem + d) : baseRem;
+        const bad = !startValid || (okDelta && after < 0);
         previewBox.className = `ops-att-leave-preview${bad ? ' is-error' : ''}`;
-        previewBox.textContent = ok
-          ? `Còn lại sau điều chỉnh: ${formatNumVi(after)} ngày`
-          : 'Nhập số nguyên khác 0 để xem số phép còn lại sau điều chỉnh.';
+        if (!startValid) {
+          previewBox.textContent = 'Vui lòng chọn Ngày bắt đầu tính phép hợp lệ (YYYY-MM-DD).';
+        } else if (okDelta) {
+          previewBox.textContent = `Còn lại sau điều chỉnh: ${formatNumVi(after)} ngày`;
+        } else if (startChanged) {
+          previewBox.textContent = `Còn lại sau cập nhật ngày tính phép: ${formatNumVi(baseRem)} ngày`;
+        } else {
+          previewBox.textContent = 'Nhập số nguyên khác 0 để xem số phép còn lại sau điều chỉnh.';
+        }
         saveBtnRef.disabled = m.saving || bad;
       }
 
