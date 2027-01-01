@@ -107,6 +107,10 @@ import {
   scrubCustomerEmailForbiddenContent
 } from '../_lib/opsEmailTemplates.js';
 import {
+  getTetEmailHeaderInlineImage,
+  wrapPlainEmailWithTetHeaderHtml
+} from '../_lib/opsTetEmailHeader.js';
+import {
   SUPPLIER_EMAIL_INTENTS,
   classifySupplierEmailIntent,
   disambiguateMultiCodeForService,
@@ -2070,11 +2074,14 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
 
   const delegationMode = resolveDelegationMode(cred, actor);
   const refreshed = await getRefreshedMailboxAccessToken(env, saToken, cred, fetcher);
+  const tetBookingHtml = wrapPlainEmailWithTetHeaderHtml(bodyText);
   const composed = await composeEmailWithSalesSignature({
     env,
     saToken,
     actor,
     bodyText,
+    bodyHtml: tetBookingHtml,
+    extraInlineImages: [getTetEmailHeaderInlineImage()],
     fetcher
   });
   const actorReplyTo = String(actor.email || '').trim().toLowerCase().endsWith(COMPANY_DOMAIN)
@@ -2087,7 +2094,7 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
     replyTo: actorReplyTo,
     subject,
     bodyText: composed.bodyText,
-    bodyHtml: composed.signatureApplied ? composed.bodyHtml : '',
+    bodyHtml: composed.bodyHtml,
     inlineImages: composed.inlineImages,
     attachments: validatedAttachments
   });
@@ -3007,11 +3014,14 @@ async function handleReplySupplierThread({ env, saToken, actor, config, body, fe
 
   const delegationMode = resolveDelegationMode(cred, actor);
   const refreshed = await getRefreshedMailboxAccessToken(env, saToken, cred, fetcher);
+  const tetReplyHtml = wrapPlainEmailWithTetHeaderHtml(bodyText);
   const composed = await composeEmailWithSalesSignature({
     env,
     saToken,
     actor,
     bodyText,
+    bodyHtml: tetReplyHtml,
+    extraInlineImages: [getTetEmailHeaderInlineImage()],
     fetcher
   });
   const actorReplyTo = String(actor.email || '').trim().toLowerCase().endsWith(COMPANY_DOMAIN)
@@ -3025,7 +3035,7 @@ async function handleReplySupplierThread({ env, saToken, actor, config, body, fe
     replyTo: actorReplyTo,
     subject,
     bodyText: composed.bodyText,
-    bodyHtml: composed.signatureApplied ? composed.bodyHtml : '',
+    bodyHtml: composed.bodyHtml,
     inlineImages: composed.inlineImages,
     attachments: validatedAttachments,
     inReplyTo,
@@ -6295,7 +6305,25 @@ async function handleSendPendingAttachEmail({ env, saToken, actor, config, body,
     delegationMode = resolveDelegationMode(cred, actor);
     const refreshed = await getRefreshedMailboxAccessToken(env, saToken, cred, fetcher);
     tokenHealthWarning = Boolean(refreshed.tokenHealth?.isTestingModeWarning);
-    const builtMime = buildRfc2822RawEmail({ from: cred.companyEmail, to: toEmail, cc: forcedCc, subject, bodyText });
+    const tetPendingHtml = wrapPlainEmailWithTetHeaderHtml(bodyText);
+    const composedPending = await composeEmailWithSalesSignature({
+      env,
+      saToken,
+      actor,
+      bodyText,
+      bodyHtml: tetPendingHtml,
+      extraInlineImages: [getTetEmailHeaderInlineImage()],
+      fetcher
+    });
+    const builtMime = buildRfc2822RawEmail({
+      from: cred.companyEmail,
+      to: toEmail,
+      cc: forcedCc,
+      subject,
+      bodyText: composedPending.bodyText,
+      bodyHtml: composedPending.bodyHtml,
+      inlineImages: composedPending.inlineImages
+    });
     try {
       const gmailResult = await gmailSendRawMessage(refreshed.accessToken, { raw: builtMime.raw }, fetcher);
       gmailThreadId = gmailResult.threadId;
@@ -7005,7 +7033,7 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
     { accountingNote: order?.accountingNote }
   );
 
-  const extraInlineImages = [];
+  const extraInlineImages = [getTetEmailHeaderInlineImage()];
   if (wantsQr && qrVerified && qrPngBytes) {
     extraInlineImages.push({
       cid: qrCid,
