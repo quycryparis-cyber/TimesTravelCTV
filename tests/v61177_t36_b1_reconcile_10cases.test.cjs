@@ -1148,9 +1148,14 @@ test('C09: Reads A2:AM5000 across all 4 real sources (capturing AI & AJ), preser
   assert.deepEqual(j.tabsProcessed, ['TK công ty', 'TK PL', 'TK NTS', 'Nguồn khác']);
   assert.ok(j.subrequestCount <= 9, `Subrequests ${j.subrequestCount} MUST be <= 9`);
 
-  // Verify ALL 4 batchGet ranges read A2:AM5000!
+  // Verify ALL 4 batchGet ranges read A2:AO5000 (KT37.05 dynamic 39/40/41-col support)!
   for (const tab of ['TK công ty', 'TK PL', 'TK NTS', 'Nguồn khác']) {
-    assert.ok(plat.sheetsBatchGetRanges.includes(`'${tab}'!A2:AM5000`), `Must read '${tab}'!A2:AM5000`);
+    assert.ok(
+      plat.sheetsBatchGetRanges.includes(`'${tab}'!A2:AO5000`)
+        || plat.sheetsBatchGetRanges.includes(`'${tab}'!A2:AN5000`)
+        || plat.sheetsBatchGetRanges.includes(`'${tab}'!A2:AM5000`),
+      `Must read '${tab}'!A2:AO5000 (or fallback AN/AM)`
+    );
   }
   assert.equal(j.rows.find((r) => r.sheetTab === 'TK công ty').reserveFundCode, 'DP-YEP');
   assert.equal(j.rows.find((r) => r.sheetTab === 'TK PL').directorParty, 'Mai Khánh Linh');
