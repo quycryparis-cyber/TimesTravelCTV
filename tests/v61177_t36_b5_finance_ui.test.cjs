@@ -188,7 +188,35 @@ function buildRichUnifiedReport({ mode = 'actual', periodType = 'month', periodK
       { id: 'GROUP_IV_REMAINING_RECEIVABLE', roman: 'IV', order: 4, label: 'IV. Còn phải thu', unit: 'VND', projected: { VPDN: 30000000, TOTAL: 30000000 }, actual: { VPDN: 30000000, TOTAL: 30000000 }, subRows: [] },
       { id: 'GROUP_V_TOTAL_ORDERS', roman: 'V', order: 5, label: 'V. Tổng số đơn trong kỳ', unit: 'COUNT', projected: { VPDN: 20, TOTAL: 20 }, actual: { VPDN: 20, TOTAL: 20 }, subRows: [] },
       { id: 'GROUP_VI_OTHER_COSTS', roman: 'VI', order: 6, label: 'VI. Chi phí khác', unit: 'VND', projected: { HQ: 1000000, TOTAL: 1000000 }, actual: { HQ: 1000000, TOTAL: 1000000 }, subRows: [] },
-      { id: 'GROUP_VII_COMPANY_NET_PL', roman: 'VII', order: 7, label: 'VII. Lỗ / Lãi công ty', unit: 'VND', projected: { TOTAL: 9579334 }, actual: { TOTAL: 6000000 }, subRows: [] }
+      {
+        id: 'GROUP_VII_COMPANY_NET_PL',
+        roman: 'VII',
+        order: 7,
+        label: 'VII. Lỗ / Lãi công ty',
+        unit: 'VND',
+        projected: { TOTAL: 9579334 },
+        actual: { TOTAL: 6000000 },
+        subRows: [
+          {
+            key: 'reserve_fund_accrual',
+            label: 'Trích dự phòng (kế hoạch Dự kiến — không phải dòng tiền)',
+            projected: { TOTAL: 11666666 },
+            actual: { TOTAL: null }
+          },
+          {
+            key: 'reserve_fund_actual_spend',
+            label: 'Thực chi quỹ dự phòng (sao kê đối soát)',
+            projected: { TOTAL: null },
+            actual: { TOTAL: 1000000 }
+          },
+          {
+            key: 'reserve_fund_variance',
+            label: 'Chênh lệch trích vs thực chi quỹ (quyết toán cuối năm)',
+            projected: { TOTAL: null },
+            actual: { TOTAL: 10666666 }
+          }
+        ]
+      }
     ],
     v5OrderCounters: { v3: 20, v4: 2, v5: 3, v6: 18, v7: 15, v8: 18, v9: 11, v10: 7 },
     reserveFund3Layer: {
@@ -487,17 +515,17 @@ test('v6.11.77 [TC03] M16 Reserve Fund UI & Excel: defaults to current VN month 
   }, { section: 'reports', subTab: 'unified_summary', mode: 'compare', periodType: 'month', periodKey: '2027-01' });
   await tick(50);
 
+  // [LẦN 2 v6.11.89] Duplicate 3-layer Reserve Fund block below Unified Summary Report was removed per client request;
+  // reserve lines remain inside the 7-group report table (group VII) & separate [Quỹ dự phòng] tab stays intact.
   const rfBlock = hostRep.querySelector('[data-unified-reserve-3layer="true"]');
-  assert.ok(rfBlock, 'Unified Summary Report must render 3-layer Reserve Fund block');
-  const planRow = rfBlock.querySelector('[data-reserve-report-row="plan_accrual"]');
-  const actualRow = rfBlock.querySelector('[data-reserve-report-row="actual_spend"]');
-  assert.ok(planRow.textContent.includes('Trích dự phòng (kế hoạch)'));
-  assert.ok(planRow.textContent.includes('11,666,666đ'));
-  assert.equal(planRow.querySelectorAll('td')[2].textContent.trim(), '\u2014', 'Trích dự phòng (kế hoạch) must NOT be in Thực tế/Dòng tiền column');
-  assert.ok(actualRow.textContent.includes('Thực chi quỹ (đối soát)'));
-  assert.equal(actualRow.querySelectorAll('td')[1].textContent.trim(), '\u2014', 'Thực chi quỹ must NOT double-count in Dự kiến column');
-  assert.ok(actualRow.textContent.includes('1,000,000đ'));
-  assert.ok(rfBlock.querySelector('[data-reserve-variance-note="true"]').textContent.includes('+10,666,666đ'));
+  assert.equal(rfBlock, null, 'Duplicate Reserve Fund block below Unified Summary Report must be removed');
+  assert.ok(hostRep.querySelector('[data-report-view-tab="reserve_funds"]'), 'Dedicated Quỹ dự phòng tab button must remain');
+  const rfAccrualRow = hostRep.querySelector('[data-unified-subrow="reserve_fund_accrual"]');
+  const rfSpendRow = hostRep.querySelector('[data-unified-subrow="reserve_fund_actual_spend"]');
+  const rfVarRow = hostRep.querySelector('[data-unified-subrow="reserve_fund_variance"]');
+  assert.ok(rfAccrualRow && rfAccrualRow.textContent.includes('11,666,666'), 'Projected monthly reserve accrual must remain in Group VII table');
+  assert.ok(rfSpendRow && rfSpendRow.textContent.includes('1,000,000'), 'Actual reserve spend must remain in Group VII table');
+  assert.ok(rfVarRow && rfVarRow.textContent.includes('10,666,666'), 'Reserve variance must remain in Group VII table');
 
   // Cashflow modal confirms 0% double-counting
   hostRep.querySelector('[data-action="open-unified-cashflow"][data-surface="desktop"]').click();

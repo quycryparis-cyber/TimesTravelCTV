@@ -743,8 +743,15 @@ test('T32 W1 [TC04] M03 True 2-Way Cashflow Row-68 Sync (A68:E2500): blank clear
 
   const { pem, pubJwk, kid } = SHARED_RSA;
   const plat = makeMockPlatform(edgeAuth, pubJwk);
-  const env = makeEnv(pem);
+  const env = makeEnv(pem, { OPS_KPI_SHEET_WRITE_EXT03_ENABLED: 'true' });
   const { founderJwt } = await seedStandardActors(edgeAuth, plat, pem, kid, { dataEnv: 'pilot' });
+  plat.setDoc('ops_system_config/default', {
+    ...(plat.getDoc('ops_system_config/default') || {}),
+    financeLiveConfig: {
+      ...(plat.getDoc('ops_system_config/default')?.financeLiveConfig || {}),
+      kpiSheetWriteExt03Enabled: true
+    }
+  });
 
   plat.gsheetState.sheetsMetaByFile.set(kpiSync.CASHFLOW_2026_2027_SHEET_ID, [
     { properties: { sheetId: Number(kpiSync.CASHFLOW_KPI_TAB_GID), title: 'KPI và hoa hồng' } }

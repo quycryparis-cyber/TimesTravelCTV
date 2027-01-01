@@ -318,7 +318,9 @@ test('v6.9 [1/6] CHOT HTML Templates (16-CHOT & 17-CHOT), Bank Parity, Forbidden
   assert.equal(t1.paymentIncluded, false);
   assert.ok(t1.bodyHtml.includes('max-width:640px'), 'Must center within max-width 640px');
   assert.ok(t1.bodyHtml.includes('@media only screen and (max-width:600px)'), 'Must include mobile responsive wrapping rules');
-  assert.ok(t1.bodyHtml.includes('background:#9B1D3D'), '3px burgundy top bar #9B1D3D');
+  assert.ok(t1.bodyHtml.includes('bgcolor="#85172B"'), 'Approved ruby Tet email header #85172B');
+  assert.ok(t1.bodyHtml.includes('cid:timestravel-tet-mai-2027'), 'Approved golden apricot inline CID');
+  assert.ok(t1.bodyHtml.includes('CHÀO XUÂN ĐINH MÙI · 2027'));
   assert.ok(t1.bodyHtml.includes('TIMES TRAVEL'));
   assert.ok(t1.bodyHtml.includes('timestravel.vn'));
   assert.ok(t1.bodyHtml.includes('Xác nhận đặt phòng'));
@@ -864,7 +866,7 @@ test('v6.9 [5/6] send_customer_email: optional internal CC (0 forced founder whe
   assert.deepEqual(noCcSend.body.cc, [], 'MUST NOT force founder@timestravel.vn when user unchecked all 3 internal CCs');
   assert.equal(noCcSend.body.templateType, '17-CHOT');
   assert.equal(noCcSend.body.attachmentCount, 1);
-  assert.equal(noCcSend.body.inlineImageCount, 1);
+  assert.equal(noCcSend.body.inlineImageCount, 2, '1 VietQR CID + 1 Tet apricot header CID');
   assert.equal(noCcSend.body.itemStatusMutated, false);
 
   // Inspect raw Gmail MIME

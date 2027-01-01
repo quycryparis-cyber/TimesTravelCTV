@@ -3837,7 +3837,7 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
       manualOverride: true,
       editedByFounder: isFounderKpiEditor,
       editedByAccountantGeneral: !isFounderKpiEditor && rbac.role === COMMISSION_RBAC_ROLES.ACCOUNTANT_GENERAL,
-      sheetSyncState: useCashflow2027 ? 'pending_writeback' : 'local_only',
+      sheetSyncState: (useCashflow2027 && body?.skipSheetWriteback !== true && config?.financeLiveConfig?.kpiSheetWriteExt03Enabled === true && String(env?.OPS_KPI_SHEET_WRITE_EXT03_ENABLED || '').trim().toLowerCase() === 'true') ? 'pending_writeback' : 'local_only',
       ...(baselineVal !== undefined ? { lastSyncedSheetTargetVnd: baselineVal } : {}),
       ...(prevRec?.lastSyncedSheetAt ? { lastSyncedSheetAt: prevRec.lastSyncedSheetAt } : {}),
       ...(prevRec?.sourceRowNumber ? { sourceRowNumber: prevRec.sourceRowNumber } : {}),
@@ -3848,9 +3848,15 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
     };
   }
 
-  // STEP 1 (Pre-check live Sheet A68:E2500 BEFORE committing Firestore — All-or-Nothing 409 on conflicts/duplicates/formulas)
+  // Fail-Closed Dual Gate (aligns with handleDryRunKpiSheetSync): NEVER write back to live Google Sheet
+  // unless EXT-03 is explicitly enabled in BOTH Firestore financeLiveConfig AND Cloudflare env.
+  const kpiSheetWritebackEnabled = Boolean(
+    config?.financeLiveConfig?.kpiSheetWriteExt03Enabled === true
+    && String(env?.OPS_KPI_SHEET_WRITE_EXT03_ENABLED || '').trim().toLowerCase() === 'true'
+  );
   const canAttemptSheetWriteback = Boolean(
     useCashflow2027
+    && kpiSheetWritebackEnabled
     && body?.skipSheetWriteback !== true
     && Object.keys(normalizedByCompositeKey).length > 0
     && env?.FB_SA_CLIENT_EMAIL
@@ -4008,7 +4014,7 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
       targets: finalTargets,
       targetsByCompositeKey: finalComp,
       targetCount: Object.keys(finalTargets).length,
-      sheetSyncState: useCashflow2027 ? (hasPending ? 'pending_writeback' : 'synced') : 'local_only',
+      sheetSyncState: (useCashflow2027 && kpiSheetWritebackEnabled && body?.skipSheetWriteback !== true) ? (hasPending ? 'pending_writeback' : 'synced') : 'local_only',
       source: docSource,
       hasFounderManualOverrides: prevDoc.hasFounderManualOverrides === true || isFounderKpiEditor,
       ...(lockWholeMonth ? { manualOverride: true, editedByFounder: isFounderKpiEditor } : {}),

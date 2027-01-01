@@ -1,7 +1,7 @@
 {
-  "version": "6.11.88",
-  "releasedAt": "2027-01-01T01:05:00Z",
-  "build": "v6.11.88-pro-1",
-  "notes": "v6.11.88 (Thẻ 36 Rev3): Bổ sung ảnh banner Mobile riêng từ đúng IMG_4810.jpg (<picture> responsive) để Cổng CTV Mobile không bị cắt chữ bên trái; giữ nguyên trọn vẹn banner Desktop duyệt mẫu, pháo hoa chùm tia mảnh dài (0 vòng chấm tròn) và tinh chỉnh 3 tab Đối soát Mobile gọn gàng.",
-  "updatedAt": "2027-01-01T08:05:00+07:00"
+  "version": "6.11.89",
+  "releasedAt": "2027-01-01T02:45:00Z",
+  "build": "v6.11.89-pro-1",
+  "notes": "v6.11.89 (Thẻ 36 Lần 2): Tổng quan Tài chính mặc định tháng hiện tại (01/2027); bỏ khối Quỹ dự phòng lặp dưới Báo cáo tổng hợp (giữ tab riêng & dòng Nhóm VII, xác minh trích 11.666.666đ = 140tr/12 + 8đ T12 không cộng trừ kép); khóa Fail-Closed EXT-03 mặc định không ghi ngược KPI lên Sheet; Header Email Tết đỏ ruby + nhánh mai vàng đúng mẫu cho 3 loại email; Tết Cổng CTV Desktop dê đính kim cương lóe sáng tại chỗ & Mobile đèn lồng hiện trọn hình không mũi tên che chữ (mặc định TẮT Tết Live).",
+  "updatedAt": "2027-01-01T09:45:00+07:00"
 }
