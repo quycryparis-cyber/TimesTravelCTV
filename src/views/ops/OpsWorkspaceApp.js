@@ -396,6 +396,7 @@ export const OPS_FINANCE_4ZONE_DEEP_LINKS = Object.freeze({
 });
 
 export const MANAGEMENT_MENU_SPECS = Object.freeze([
+  { route: 'attendance', label: 'Chấm công' },
   { route: 'allotment-rooming', label: 'Quỹ ôm' },
   { route: 'kpi', label: 'Thiết lập KPI tháng' },
   { route: 'staff', label: 'Nhân viên' },
@@ -410,7 +411,9 @@ export const CRM_LIVE_LOCKED_MESSAGE_VI = 'Phân hệ Khách hàng (CRM) đang t
 
 export function isCheckboxRbacSourceUi(src) {
   const s = String(src || '').trim().toLowerCase();
-  return s === 'phan_quyen_75col_a_bw' || s === 'phan_quyen_76col_a_bx' || s === 'phan_quyen_78col_a_bz';
+  if (!s) return false;
+  if (s === 'phan_quyen_66col_a_bn' || s.includes('legacy')) return false;
+  return s.startsWith('phan_quyen_');
 }
 
 /**
@@ -802,6 +805,7 @@ const ALL_OPS_ROUTES = new Set([
   'kpi',
   'go-live',
   'loyalty',
+  'attendance',
   'allotment-rooming',
   'email-signature',
   'gmail-connect'
@@ -1190,8 +1194,58 @@ export function canAccessKpiMenuRoute(actor) {
   );
 }
 
+export function canAccessAttendanceRouteUi(actor, sysConfig = null) {
+  const cfg = sysConfig && typeof sysConfig === 'object' ? sysConfig : null;
+  if (cfg) {
+    if (cfg.attendanceEnabledEffective === false) return false;
+    const envTag = String(cfg.activeDataEnv || '').trim().toLowerCase();
+    if (envTag === 'live' && cfg.attendanceEnabledLive === false) return false;
+  }
+  if (!actor || typeof actor !== 'object') return false;
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona === 'ctv') return false;
+  // Strictly hide Chấm công (0-DOM) for NV006 Kế toán thuế
+  if (isTaxAccountantShellActor(actor) || String(actor.staffId || '').trim().toUpperCase() === 'NV006') {
+    return false;
+  }
+  const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+  const rawScope = String(actor.attendanceViewScope ?? perms.attendanceViewScope ?? perms.col_CA ?? '').trim().toLowerCase();
+  const hasScope = Boolean(rawScope && rawScope !== 'none' && rawScope !== 'không' && rawScope !== 'khong');
+  const hasDuty = Boolean(
+    actor.canViewDutySchedule === true
+    || actor.canManageDutySchedule === true
+    || perms.canViewDutySchedule === true
+    || perms.canManageDutySchedule === true
+    || perms.col_BB === true
+    || perms.col_BS === true
+  );
+  const hasAttendAction = Boolean(
+    actor.canMarkAttendance === true
+    || actor.canReconcileAttendance === true
+    || actor.canCloseCompanyAttendance === true
+    || actor.canAdjustAnnualLeave === true
+    || perms.col_CB === true
+    || perms.col_CD === true
+    || perms.col_CE === true
+    || perms.col_CF === true
+  );
+  if (hasDuty || hasScope || hasAttendAction) return true;
+  const hasExplicitFlags = (
+    actor.canViewDutySchedule !== undefined
+    || actor.attendanceViewScope !== undefined
+    || perms.col_BB !== undefined
+    || perms.col_CA !== undefined
+  );
+  if (hasExplicitFlags) return false;
+  if (persona && persona !== 'accountant_tax') return true;
+  return false;
+}
+
 export function canAccessManagementRoute(route, actor, sysConfig = null) {
   const r = String(route || '').toLowerCase();
+  if (r === 'attendance') {
+    return canAccessAttendanceRouteUi(actor, sysConfig);
+  }
   if (r === 'customers') {
     return resolveCrmAccessUi(actor, sysConfig).allowed;
   }
@@ -1304,6 +1358,9 @@ export function canAccessManagementRoute(route, actor, sysConfig = null) {
 
 export function canAccessOpsRoute(route, actor, sysConfig = null) {
   const r = String(route || '').toLowerCase();
+  if (r === 'attendance') {
+    return canAccessManagementRoute('attendance', actor, sysConfig);
+  }
   if (r === 'customers') {
     return resolveCrmAccessUi(actor, sysConfig).allowed;
   }
@@ -1579,7 +1636,11 @@ function createManageIconSvg(doc, kind) {
     svg.appendChild(p);
   };
 
-  if (kind === 'allotment-rooming') {
+  if (kind === 'attendance') {
+    addPath('M4 5.5A1.5 1.5 0 0 1 5.5 4h9A1.5 1.5 0 0 1 16 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 4 14.5z');
+    addPath('M7 2.8v2.4M13 2.8v2.4M4 8h12');
+    addPath('M7.5 12l1.8 1.8 3.4-3.4');
+  } else if (kind === 'allotment-rooming') {
     addPath('M3 5.5A1.5 1.5 0 0 1 4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z');
     addPath('M5.5 8h3v2.5h-3zM11.5 8h3v2.5h-3zM5.5 13h9');
   } else if (kind === 'kpi') {
@@ -1809,6 +1870,9 @@ function normalizeRoute(route) {
   if (r === 'khach-hang' || r === 'khach_hang' || r === 'crm' || r === 'ops-customers') return 'customers';
   if (r === 'settings') return 'go-live';
   if (r === 'golive') return 'go-live';
+  if (r === 'attendance' || r === 'cham-cong' || r === 'cham_cong' || r === 'lich-truc' || r === 'lich_truc' || r === 'duty-schedule') {
+    return 'attendance';
+  }
   if (r === 'quy-om' || r === 'quyom' || r === 'rooming' || r === 'allotment' || r === 'allotments' || r === 'allotment-rooming') {
     return 'allotment-rooming';
   }
@@ -3839,7 +3903,7 @@ export async function openOpsWorkspace({
 
   let activeRoleGuideCleanup = null;
 
-  function openOpsRoleGuideModal() {
+  function openOpsRoleGuideModal(overrideParams = null) {
     if (typeof activeRoleGuideCleanup === 'function') {
       try { activeRoleGuideCleanup({ restoreFocus: false }); } catch {}
       activeRoleGuideCleanup = null;
@@ -3851,15 +3915,37 @@ export async function openOpsWorkspace({
       ? doc.activeElement
       : null;
 
-    const liveCommTab = (currentRoute === 'finance' || currentRoute === 'commissions' || currentRoute === 'kpi' || currentRoute === 'payroll')
-      ? String(viewHost.querySelector?.('[data-active-main-tab]')?.getAttribute('data-active-main-tab') || '').trim().toLowerCase()
-      : '';
-    const guideParams = {
-      ...currentRouteParams,
-      financeSubTab: liveCommTab === 'payroll'
+    const ov = overrideParams && typeof overrideParams === 'object' ? overrideParams : null;
+    const isFinanceArea = currentRoute === 'finance' || currentRoute === 'commissions' || currentRoute === 'kpi' || currentRoute === 'payroll';
+    let guideParams = { ...currentRouteParams, ...(ov || {}) };
+
+    if (isFinanceArea) {
+      // 4-tier live context resolution (KT37.06.1):
+      // 1) overrideParams -> 2) live DOM [data-finance-active-zone/subtab] & [data-active-main-tab]
+      // -> 3) currentRouteParams -> 4) safe overview fallback (Mục 17, NEVER falling back to 'vouchers' / Mục 14 QR!)
+      const ovSection = String(ov?.section || '').trim().toLowerCase();
+      const ovSubTab = String(ov?.subTab || ov?.financeSubTab || '').trim().toLowerCase();
+      const domZone = String(viewHost.querySelector?.('[data-finance-active-zone]')?.getAttribute('data-finance-active-zone') || '').trim().toLowerCase();
+      const domSubTab = String(viewHost.querySelector?.('[data-finance-active-subtab]')?.getAttribute('data-finance-active-subtab') || '').trim().toLowerCase();
+      const liveCommTab = String(viewHost.querySelector?.('[data-active-main-tab]')?.getAttribute('data-active-main-tab') || '').trim().toLowerCase();
+      const mappedCommSubTab = liveCommTab === 'payroll'
         ? 'payroll'
-        : (liveCommTab === 'kpi' ? 'kpi' : (liveCommTab === 'commission' ? 'commissions' : activeFinanceSubTab))
-    };
+        : (liveCommTab === 'kpi' ? 'kpi' : (liveCommTab === 'commission' ? 'commissions' : ''));
+      const routeSection = String(currentRouteParams?.section || '').trim().toLowerCase();
+      const routeSubTab = String(currentRouteParams?.subTab || currentRouteParams?.financeSubTab || '').trim().toLowerCase();
+
+      const resolvedSection = ovSection || domZone || routeSection || (currentRoute === 'finance' ? 'overview' : '');
+      const resolvedSubTab = ovSubTab || mappedCommSubTab || domSubTab || routeSubTab || '';
+
+      guideParams = {
+        ...currentRouteParams,
+        ...(ov || {}),
+        section: resolvedSection,
+        subTab: resolvedSubTab,
+        financeSubTab: resolvedSubTab
+      };
+    }
+
     const key = resolveRoleGuideKey(effectiveActor);
     const guide = resolveScreenGuide(currentRoute, guideParams, effectiveActor);
 
@@ -5057,6 +5143,28 @@ export async function openOpsWorkspace({
         const mod = await import('./OpsLoyaltyView.js');
         if (seq !== routeSeq || isClosed) return;
         maybeCleanup = await mod.renderOpsLoyaltyView(viewHost, ctx, routeParams);
+      } else if (currentRoute === 'attendance') {
+        // v6.11.92 (Thẻ 37 — KT37.02/KT37.01): lazy dynamic import only (0 KB in CTV portal)
+        doc.body.classList?.remove?.('auth-locked');
+        try {
+          const mod = await import('./OpsAttendanceView.js');
+          if (seq !== routeSeq || isClosed) return;
+          const fn = mod?.mountOpsAttendanceView || mod?.renderOpsAttendanceView || mod?.default;
+          if (typeof fn === 'function') {
+            maybeCleanup = await fn(viewHost, ctx, routeParams);
+          } else {
+            throw new Error('ATTENDANCE_VIEW_UNAVAILABLE');
+          }
+        } catch (attErr) {
+          if (seq !== routeSeq || isClosed) return;
+          viewHost.innerHTML = '';
+          const fallback = doc.createElement('div');
+          fallback.className = 'ops-alert ops-alert-amber';
+          fallback.setAttribute('data-ops-attendance-fallback', 'true');
+          fallback.textContent = `Phân hệ Chấm công & Lịch trực đang được đồng bộ (${attErr?.message || 'module tạm thời chưa sẵn sàng'}).`;
+          viewHost.appendChild(fallback);
+          return;
+        }
       } else if (currentRoute === 'allotment-rooming') {
         // v6.8.31: lazy dynamic import only (0 KB static bloat on CTV portal) with graceful fallback if unavailable.
         doc.body.classList?.remove?.('auth-locked');
@@ -5370,7 +5478,7 @@ export async function openOpsWorkspace({
     onOpenDetailedOrder: (prefill = {}) => navigate('create-order', prefill),
     onHandoffToDetailed: (prefill = {}) => navigate('create-order', prefill),
     onOpenQuickOrder: (prefill = {}) => navigate('quick-order', prefill),
-    openRoleGuide: () => openOpsRoleGuideModal(),
+    openRoleGuide: (overrideParams) => openOpsRoleGuideModal(overrideParams),
     onOpenEmailPreview: (emailParams = {}) => navigate('email-preview', emailParams),
     onOpenFinanceDrawer: (orderSummary) => openFinanceDrawer(orderSummary),
     onExitToPortal: () => closeWorkspace(),

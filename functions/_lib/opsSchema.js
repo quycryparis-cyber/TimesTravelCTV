@@ -10,13 +10,65 @@ import {
   sanitizeEmailSignatureHtml,
   buildTwoColSignatureTemplate
 } from '../../src/utils/EmailSignatureSanitizer.js';
+import {
+  ATTENDANCE_OFFICES,
+  ATTENDANCE_OFFICE_LABELS,
+  ATTENDANCE_OFFICE_CODE_MAP,
+  ATTENDANCE_VIEW_SCOPES,
+  ATTENDANCE_CODES,
+  ATTENDANCE_OVERTIME_VALUES,
+  COMPANY_EVENT_TYPES,
+  ATTENDANCE_ERROR_CODES,
+  normalizeAttendanceViewScope,
+  normalizeAttendanceOfficeCode,
+  normalizeAttendanceMarkOfficeCode,
+  normalizeCostCenterOfficeCode,
+  canAccessAttendanceModuleStrict,
+  canEditDutyScheduleStrict,
+  canMarkOfficeAttendanceStrict,
+  canReconcileAttendanceStrict,
+  canCloseAttendanceStrict,
+  canAdjustAnnualLeaveStrict,
+  canViewCompanyPayrollStrict,
+  canManagePayrollRulesStrict,
+  canDraftPayrollStrict,
+  canClosePayrollStrict,
+  canViewPersonalPayslipStrict,
+  canViewOwnPayslipStrict,
+  resolveAttendanceTabsForActor
+} from './opsAttendanceCore.js';
 
 export {
   MAX_RAW_SIGNATURE_HTML_CHARS,
   MAX_CLEAN_SIGNATURE_HTML_CHARS,
   sanitizeEmailSignatureHtmlWithMeta,
   sanitizeEmailSignatureHtml,
-  buildTwoColSignatureTemplate
+  buildTwoColSignatureTemplate,
+  ATTENDANCE_OFFICES,
+  ATTENDANCE_OFFICE_LABELS,
+  ATTENDANCE_OFFICE_CODE_MAP,
+  ATTENDANCE_VIEW_SCOPES,
+  ATTENDANCE_CODES,
+  ATTENDANCE_OVERTIME_VALUES,
+  COMPANY_EVENT_TYPES,
+  ATTENDANCE_ERROR_CODES,
+  normalizeAttendanceViewScope,
+  normalizeAttendanceOfficeCode,
+  normalizeAttendanceMarkOfficeCode,
+  normalizeCostCenterOfficeCode,
+  canAccessAttendanceModuleStrict,
+  canEditDutyScheduleStrict,
+  canMarkOfficeAttendanceStrict,
+  canReconcileAttendanceStrict,
+  canCloseAttendanceStrict,
+  canAdjustAnnualLeaveStrict,
+  canViewCompanyPayrollStrict,
+  canManagePayrollRulesStrict,
+  canDraftPayrollStrict,
+  canClosePayrollStrict,
+  canViewPersonalPayslipStrict,
+  canViewOwnPayslipStrict,
+  resolveAttendanceTabsForActor
 };
 
 export const OPS_CONSTANTS = Object.freeze({
@@ -88,8 +140,53 @@ export const OPS_COLLECTIONS = Object.freeze({
   PILOT_CTV_REQUESTS: 'ops_pilot_ctv_requests',
   PUSH_DEVICES: 'ops_push_devices',
   PUSH_DELIVERIES: 'ops_push_deliveries',
-  AGKK_LEDGER: 'ops_agkk_fund_ledger'
+  AGKK_LEDGER: 'ops_agkk_fund_ledger',
+  // v6.11.92 (Thẻ 37 — Wave 0): 8 new collections for Duty Schedule, Attendance, Leave & Payroll/Insurance
+  DUTY_SCHEDULES: 'ops_duty_schedules',
+  ATTENDANCE_MONTHS: 'ops_attendance_months',
+  ATTENDANCE_REQUESTS: 'ops_attendance_requests',
+  ATTENDANCE_CLOSURES: 'ops_attendance_closures',
+  LEAVE_LEDGERS: 'ops_leave_ledgers',
+  PAYROLL_RULES: 'ops_payroll_rules',
+  PAYROLL_RUNS: 'ops_payroll_runs',
+  PAYROLL_OBLIGATIONS: 'ops_payroll_obligations',
+  OPS_DUTY_SCHEDULES: 'ops_duty_schedules',
+  OPS_ATTENDANCE_MONTHS: 'ops_attendance_months',
+  OPS_ATTENDANCE_REQUESTS: 'ops_attendance_requests',
+  OPS_ATTENDANCE_CLOSURES: 'ops_attendance_closures',
+  OPS_LEAVE_LEDGERS: 'ops_leave_ledgers',
+  OPS_PAYROLL_RULES: 'ops_payroll_rules',
+  OPS_PAYROLL_RUNS: 'ops_payroll_runs',
+  OPS_PAYROLL_OBLIGATIONS: 'ops_payroll_obligations'
 });
+
+// v6.11.92 (Thẻ 37 — Wave 0): 3 independent Live Safety Gates on ops_system_config/default
+// - attendanceEnabledLive: default true on Live (can be set false for 3-second rollback without touching KT37.06/07)
+// - payrollEnabledLive: Fail-Closed default false on Live until CH:CL real Sheet headers + Founder approval
+// - booking2026SheetWritebackLive: Fail-Closed default false on Live until ĐỐI SOÁT 2027 has 41 cols AN:AO
+export const OPS_LIVE_SAFETY_GATE_DEFAULTS = Object.freeze({
+  attendanceEnabledLive: true,
+  payrollEnabledLive: false,
+  booking2026SheetWritebackLive: false
+});
+
+export const DEFAULT_LIVE_SAFETY_GATES = OPS_LIVE_SAFETY_GATE_DEFAULTS;
+
+export function resolveLiveSafetyGates(configDoc = {}, activeDataEnv = 'pilot') {
+  const d = configDoc && typeof configDoc === 'object' ? configDoc : {};
+  const env = String(activeDataEnv || d.activeDataEnv || 'pilot').trim().toLowerCase() === 'live' ? 'live' : 'pilot';
+  const attendanceEnabledLive = d.attendanceEnabledLive !== false;
+  const payrollEnabledLive = d.payrollEnabledLive === true;
+  const booking2026SheetWritebackLive = d.booking2026SheetWritebackLive === true;
+  return {
+    attendanceEnabledLive,
+    attendanceEnabledEffective: env === 'pilot' || attendanceEnabledLive,
+    payrollEnabledLive,
+    payrollEnabledEffective: env === 'pilot' || payrollEnabledLive,
+    booking2026SheetWritebackLive,
+    booking2026SheetWritebackEffective: env === 'pilot' || booking2026SheetWritebackLive
+  };
+}
 
 export const FORBIDDEN_PRICE_SHEET_SHA256 = '7d4eb14915a5a1eb9c1d5cb932ca838c5b98a93ab17d8f73ac3c3cf560c7921a';
 
@@ -2434,17 +2531,69 @@ export const PHAN_QUYEN_EXTRA_FLAGS_BK_BN = Object.freeze([
 ]);
 
 // v6.11.34 / v6.11.46 (Thẻ 31 & Thẻ 32 — M07): 78-column PHÂN QUYỀN (A:BZ) including BX (#76), BY (#77), BZ (#78).
-// Keeps PHAN_QUYEN_75_* and PHAN_QUYEN_76_* export names for 100% backward compatibility + explicit PHAN_QUYEN_78_* constants.
+// v6.11.92 (Thẻ 37 — KT37.03A): Extended dynamically to 85-column (A:CG) and forward-compatible 90-column (A:CL).
+// Keeps PHAN_QUYEN_75_*, PHAN_QUYEN_76_*, PHAN_QUYEN_78_* and canonical rbacSource='phan_quyen_75col_a_bw' 100% immutable!
 export const PHAN_QUYEN_75_RANGE = 'A:BZ';
 export const PHAN_QUYEN_75_COL_COUNT = 78;
 export const PHAN_QUYEN_76_RANGE = 'A:BX';
 export const PHAN_QUYEN_76_COL_COUNT = 76;
 export const PHAN_QUYEN_78_RANGE = 'A:BZ';
 export const PHAN_QUYEN_78_COL_COUNT = 78;
+export const PHAN_QUYEN_85_RANGE = 'A:CG';
+export const PHAN_QUYEN_85_COL_COUNT = 85;
+export const PHAN_QUYEN_90_RANGE = 'A:CL';
+export const PHAN_QUYEN_90_COL_COUNT = 90;
+export const PHAN_QUYEN_CANONICAL_RBAC_SOURCE = 'phan_quyen_75col_a_bw';
+export const PHAN_QUYEN_SCHEMA_VERSION_85 = 'phan_quyen_85col_a_cg';
+export const PHAN_QUYEN_SCHEMA_VERSION_90 = 'phan_quyen_90col_a_cl';
+export const PHAN_QUYEN_SCHEMA_VERSION_85_90 = 'phan_quyen_85_90col_v1';
 export const PHAN_QUYEN_CHECKBOX_RBAC_SOURCES = Object.freeze([
   'phan_quyen_75col_a_bw',
   'phan_quyen_76col_a_bx',
-  'phan_quyen_78col_a_bz'
+  'phan_quyen_78col_a_bz',
+  'phan_quyen_85col_a_cg',
+  'phan_quyen_90col_a_cl',
+  'phan_quyen_85_90col_v1'
+]);
+
+export const PHAN_QUYEN_ATTENDANCE_COLS_CA_CG = Object.freeze([
+  Object.freeze({ index: 78, col: 'CA', key: 'attendanceViewScope', label: 'Phạm vi xem công', kind: 'dropdown', independent: true }),
+  Object.freeze({ index: 79, col: 'CB', key: 'canMarkAttendance', label: 'Chấm công', kind: 'boolean', independent: true }),
+  Object.freeze({ index: 80, col: 'CC', key: 'attendanceMarkOffice', label: 'VP được chấm', kind: 'dropdown', independent: true }),
+  Object.freeze({ index: 81, col: 'CD', key: 'canReconcileAttendance', label: 'Đối soát công', kind: 'boolean', independent: true }),
+  Object.freeze({ index: 82, col: 'CE', key: 'canCloseCompanyAttendance', label: 'Chốt công toàn công ty', kind: 'boolean', independent: true }),
+  Object.freeze({ index: 83, col: 'CF', key: 'canAdjustAnnualLeave', label: 'Điều chỉnh phép năm', kind: 'boolean', independent: true }),
+  Object.freeze({ index: 84, col: 'CG', key: 'attendanceOffice', label: 'VP tính công', kind: 'dropdown', independent: true })
+]);
+
+export const PHAN_QUYEN_PAYROLL_COLS_CH_CL = Object.freeze([
+  Object.freeze({ index: 85, col: 'CH', key: 'canViewCompanyPayroll', label: 'Xem lương/BH toàn công ty', kind: 'boolean', independent: true }),
+  Object.freeze({ index: 86, col: 'CI', key: 'canManagePayrollRules', label: 'Thiết lập quy tắc lương/BH', kind: 'boolean', independent: true }),
+  Object.freeze({ index: 87, col: 'CJ', key: 'canDraftPayroll', label: 'Lập bảng lương dự kiến', kind: 'boolean', independent: true }),
+  Object.freeze({ index: 88, col: 'CK', key: 'canClosePayroll', label: 'Chốt bảng lương', kind: 'boolean', independent: true }),
+  Object.freeze({ index: 89, col: 'CL', key: 'canViewPersonalPayslip', aliasKey: 'canViewOwnPayslip', label: 'Xem phiếu lương cá nhân', kind: 'boolean', independent: true })
+]);
+
+// Whitelist of EXACTLY 17 fields allowed to mirror from NV007 (ados@) to agm.timestravel@gmail.com
+// in 1 atomic 3-doc transaction — NEVER copies staffRole / dataScope / orderScope / col_BL!
+export const NV007_ATTENDANCE_PAYROLL_MIRROR_FIELDS = Object.freeze([
+  'staffId',
+  'stableKey',
+  'attendanceViewScope',
+  'canMarkAttendance',
+  'attendanceMarkOffice',
+  'canReconcileAttendance',
+  'canCloseCompanyAttendance',
+  'canAdjustAnnualLeave',
+  'attendanceOffice',
+  'canViewDutySchedule',
+  'canManageDutySchedule',
+  'payrollRbacSource',
+  'canViewCompanyPayroll',
+  'canManagePayrollRules',
+  'canDraftPayroll',
+  'canClosePayroll',
+  'canViewPersonalPayslip'
 ]);
 
 export function isCheckboxRbacSource(src) {
@@ -2506,7 +2655,8 @@ export const PHAN_QUYEN_75_CHILD_FLAGS = Object.freeze([
   Object.freeze({ col: 'AY', key: 'canApproveCtvAssignSales', label: 'Duyệt CTV / phân Sales', groupCol: 'M' }),
   Object.freeze({ col: 'AZ', key: 'canUseBusinessAiGmail', label: 'AI & Gmail', groupCol: 'R', neverGrantsSecrets: true }),
   Object.freeze({ col: 'BA', key: 'canReceiveCtvRequestsCskh', label: 'Nhận đơn / CSKH', groupCol: 'M' }),
-  Object.freeze({ col: 'BB', key: 'canViewDutySchedule', label: 'Lịch trực', groupCol: 'M' }),
+  // v6.11.92 (KT37.03A): BB (Lịch trực) decoupled from groupCol:'M' so NV002/NV007/NV011 (M=FALSE, BB=TRUE) can view Duty Schedule
+  Object.freeze({ col: 'BB', key: 'canViewDutySchedule', label: 'Lịch trực', groupCol: null, independent: true }),
   Object.freeze({ col: 'BC', key: 'canViewCtvVoucherReport', label: 'CTV / Voucher / Báo cáo', groupCol: 'M' }),
   Object.freeze({ col: 'BD', key: 'canManageCommitCatalog', label: 'Danh mục Commit / Voucher', groupCol: 'L' })
 ]);
@@ -2584,6 +2734,30 @@ export const PHAN_QUYEN_75_COLUMNS = Object.freeze([
   Object.freeze({ index: 60, col: 'BI', key: 'legacyUncSupplierBI', header: 'UNC NCC CŨ', layer: 'legacy_readonly' }),
   Object.freeze({ index: 61, col: 'BJ', key: 'legacyEmailV6BJ', header: 'EMAIL V6 CŨ', layer: 'legacy_readonly' }),
   ...PHAN_QUYEN_75_SPECIAL_FLAGS.map((d, i) => Object.freeze({ index: 62 + i, col: d.col, key: d.key, header: d.label, layer: 'independent_special' }))
+]);
+
+export const PHAN_QUYEN_85_COLUMNS = Object.freeze([
+  ...PHAN_QUYEN_75_COLUMNS,
+  ...PHAN_QUYEN_ATTENDANCE_COLS_CA_CG.map((d) => Object.freeze({
+    index: d.index,
+    col: d.col,
+    key: d.key,
+    header: d.label,
+    layer: 'attendance_rbac',
+    kind: d.kind
+  }))
+]);
+
+export const PHAN_QUYEN_90_COLUMNS = Object.freeze([
+  ...PHAN_QUYEN_85_COLUMNS,
+  ...PHAN_QUYEN_PAYROLL_COLS_CH_CL.map((d) => Object.freeze({
+    index: d.index,
+    col: d.col,
+    key: d.key,
+    header: d.label,
+    layer: 'payroll_rbac',
+    kind: d.kind
+  }))
 ]);
 
 function foldPhanQuyenHeaderToken(raw) {
@@ -2777,8 +2951,44 @@ export function resolvePhanQuyen75HeaderMap(headerRow = []) {
     ['crm toan cong ty quan ly ho so goc', { key: 'canManageMasterCrm', col: 'BW' }],
     ['yeu cau xuat vat', { key: 'canRequestVatInvoice', col: 'BX' }],
     ['tao de nghi chi', { key: 'canCreateDisbursementProposal', col: 'BY' }],
-    ['phan loai thu chi', { key: 'canClassifyCashflow', col: 'BZ' }]
+    ['phan loai thu chi', { key: 'canClassifyCashflow', col: 'BZ' }],
+    // v6.11.92 (KT37.03A): 7 attendance columns CA..CG
+    ['pham vi xem cong', { key: 'attendanceViewScope', col: 'CA' }],
+    ['cham cong', { key: 'canMarkAttendance', col: 'CB' }],
+    ['vp duoc cham', { key: 'attendanceMarkOffice', col: 'CC' }],
+    ['van phong duoc cham', { key: 'attendanceMarkOffice', col: 'CC' }],
+    ['doi soat cong', { key: 'canReconcileAttendance', col: 'CD' }],
+    ['chot cong toan cong ty', { key: 'canCloseCompanyAttendance', col: 'CE' }],
+    ['chot cong', { key: 'canCloseCompanyAttendance', col: 'CE' }],
+    ['dieu chinh phep nam', { key: 'canAdjustAnnualLeave', col: 'CF' }],
+    ['dieu chinh phep', { key: 'canAdjustAnnualLeave', col: 'CF' }],
+    ['vp tinh cong', { key: 'attendanceOffice', col: 'CG' }],
+    ['van phong tinh cong', { key: 'attendanceOffice', col: 'CG' }],
+    // v6.11.92 (KT37.03B): 5 payroll/insurance columns CH..CL (forward-compatible dynamic headers)
+    ['xem luong bh toan cong ty', { key: 'canViewCompanyPayroll', col: 'CH' }],
+    ['xem luong toan cong ty', { key: 'canViewCompanyPayroll', col: 'CH' }],
+    ['xem bang luong toan cong ty', { key: 'canViewCompanyPayroll', col: 'CH' }],
+    ['thiet lap quy tac luong bh', { key: 'canManagePayrollRules', col: 'CI' }],
+    ['quy tac luong bh', { key: 'canManagePayrollRules', col: 'CI' }],
+    ['quan ly quy tac luong', { key: 'canManagePayrollRules', col: 'CI' }],
+    ['lap va dieu chinh ban luong du kien', { key: 'canDraftPayroll', col: 'CJ' }],
+    ['lap bang luong du kien', { key: 'canDraftPayroll', col: 'CJ' }],
+    ['du thao bang luong', { key: 'canDraftPayroll', col: 'CJ' }],
+    ['chot bang luong', { key: 'canClosePayroll', col: 'CK' }],
+    ['chot luong', { key: 'canClosePayroll', col: 'CK' }],
+    ['xem phieu luong ca nhan', { key: 'canViewPersonalPayslip', col: 'CL' }],
+    ['phieu luong ca nhan', { key: 'canViewPersonalPayslip', col: 'CL' }]
   ]);
+
+  const dynamicPrefixMatchers = [
+    ['xem luong bh toan cong ty', { key: 'canViewCompanyPayroll', col: 'CH' }],
+    ['xem luong toan cong ty', { key: 'canViewCompanyPayroll', col: 'CH' }],
+    ['thiet lap quy tac luong', { key: 'canManagePayrollRules', col: 'CI' }],
+    ['lap va dieu chinh ban luong', { key: 'canDraftPayroll', col: 'CJ' }],
+    ['lap bang luong du kien', { key: 'canDraftPayroll', col: 'CJ' }],
+    ['chot bang luong', { key: 'canClosePayroll', col: 'CK' }],
+    ['xem phieu luong ca nhan', { key: 'canViewPersonalPayslip', col: 'CL' }]
+  ];
 
   // Disambiguate duplicated headers between Group (P/Q/R) and Child (AQ/AR/AZ):
   // First occurrence in left section (< 30) maps to group, second occurrence (>= 30) maps to detail child.
@@ -2807,18 +3017,99 @@ export function resolvePhanQuyen75HeaderMap(headerRow = []) {
       headerByCol[meta.col] = rawCell;
       continue;
     }
-    const matched = headerToMeta.get(folded);
+    let matched = headerToMeta.get(folded);
+    if (!matched) {
+      for (const [pfx, meta] of dynamicPrefixMatchers) {
+        if (folded.startsWith(pfx)) {
+          matched = meta;
+          break;
+        }
+      }
+    }
     if (matched) {
       if (byKey[matched.key] === undefined) byKey[matched.key] = i;
       if (byCol[matched.col] === undefined) byCol[matched.col] = i;
       headerByCol[matched.col] = rawCell;
-    } else if (PHAN_QUYEN_75_COLUMNS[i]) {
-      const c = PHAN_QUYEN_75_COLUMNS[i];
+    } else if (PHAN_QUYEN_90_COLUMNS[i]) {
+      const c = PHAN_QUYEN_90_COLUMNS[i];
       if (byCol[c.col] === undefined) byCol[c.col] = i;
+      if (i >= 78 && byKey[c.key] === undefined) byKey[c.key] = i;
       headerByCol[c.col] = rawCell;
     }
   }
-  return { byKey, byCol, headerByCol, columnCount: row.length };
+
+  const caCgDetectedCount = PHAN_QUYEN_ATTENDANCE_COLS_CA_CG.filter((c) => Boolean(headerByCol[c.col])).length;
+  const chClDetectedCount = PHAN_QUYEN_PAYROLL_COLS_CH_CL.filter((c) => Boolean(headerByCol[c.col])).length;
+  const hasLiveCaCgHeaders = caCgDetectedCount >= 4;
+  const hasLiveChClHeaders = chClDetectedCount >= 3;
+
+  return {
+    byKey,
+    byCol,
+    headerByCol,
+    columnCount: row.length,
+    actualColCount: row.length,
+    hasLiveCaCgHeaders,
+    hasLiveChClHeaders
+  };
+}
+
+/**
+ * Fallback matrix (chốt 12:54) used ONLY when live Sheet PHÂN QUYỀN does not yet contain CH:CL headers.
+ * - CH (canViewCompanyPayroll): Founder (NV001) & Lan Anh (NV005)
+ * - CI / CJ / CK (rules / draft / close payroll): ONLY Lan Anh (NV005)
+ * - CL (canViewPersonalPayslip): ALL active baseEligible staff (23 NV)
+ * When `hasLiveChClHeaders === true`, this fallback is NEVER applied!
+ */
+export function resolvePayrollFallbackPermissions(row = {}) {
+  const src = row && typeof row === 'object' ? row : {};
+  const staffId = normalizeCanonicalStaffId(src.staffId || src.T || '') || String(src.staffId || src.T || '').trim().toUpperCase();
+  const klvEmail = String(src.klvEmail || src.W || src.email || '').trim().toLowerCase();
+  const stableKey = sanitizeOpsText(src.stableKey || src.AK || staffId, 80);
+
+  let baseEligible;
+  if (src.baseEligible !== undefined) {
+    baseEligible = Boolean(src.baseEligible);
+  } else {
+    const foldedStatus = foldPhanQuyenHeaderToken(src.status || src.E || '');
+    const isPaused = foldedStatus.includes('tam nghi') || foldedStatus === 'paused';
+    const isFrozenHist = /^HIST:/i.test(stableKey);
+    const isDeparted = isFrozenHist || foldedStatus.includes('da nghi') || foldedStatus === 'departed';
+    const isWorking = !isPaused && !isDeparted && (foldedStatus.includes('dang lam') || foldedStatus === 'active');
+    const hasValidKlvEmail = Boolean(klvEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(klvEmail));
+    const groups = (src.groups && typeof src.groups === 'object') ? src.groups : {};
+    const isLoginF = parseSheetBoolStrict(groups.F ?? src.F);
+    const isApprovedS = parseSheetBoolStrict(groups.S ?? src.S ?? src.chotQuyen);
+    baseEligible = Boolean(isWorking && hasValidKlvEmail && isLoginF && isApprovedS && !isFrozenHist);
+  }
+
+  if (!baseEligible) {
+    return {
+      payrollRbacSource: 'fallback_1254',
+      canViewCompanyPayroll: false,
+      canManagePayrollRules: false,
+      canDraftPayroll: false,
+      canClosePayroll: false,
+      canViewPersonalPayslip: false,
+      canViewOwnPayslip: false
+    };
+  }
+
+  const isFounder = staffId === 'NV001'
+    || klvEmail === 'founder@timestravel.vn'
+    || klvEmail === FOUNDER_SUPER_ADMIN_EMAIL;
+  const isLanAnh = staffId === LAN_ANH_STAFF_ID
+    || klvEmail === LAN_ANH_INTERNAL_ACCOUNTANT_EMAIL;
+
+  return {
+    payrollRbacSource: 'fallback_1254',
+    canViewCompanyPayroll: Boolean(isFounder || isLanAnh),
+    canManagePayrollRules: Boolean(isLanAnh),
+    canDraftPayroll: Boolean(isLanAnh),
+    canClosePayroll: Boolean(isLanAnh),
+    canViewPersonalPayslip: true,
+    canViewOwnPayslip: true
+  };
 }
 
 /**
@@ -2852,8 +3143,9 @@ export function resolveItTechnicalCapability(actor = {}) {
  * - ĐÃ NGHỈ (AK = HIST:...): permanently frozen, non-reusable staffId.
  * - Empty KLV email (W): blocked from login regardless of F/S checkboxes (e.g. NV023 until official email filled).
  */
-export function resolveEffectivePhanQuyen75Permissions(row = {}) {
+export function resolveEffectivePhanQuyen75Permissions(row = {}, opts = {}) {
   const src = row && typeof row === 'object' ? row : {};
+  const options = opts && typeof opts === 'object' ? opts : {};
   const klvEmail = String(src.klvEmail || src.W || '').trim().toLowerCase();
   const ctvEmail = String(src.ctvEmail || src.X || '').trim().toLowerCase();
   const staffId = normalizeCanonicalStaffId(src.staffId || src.T || '') || String(src.staffId || src.T || '').trim().toUpperCase();
@@ -2869,6 +3161,8 @@ export function resolveEffectivePhanQuyen75Permissions(row = {}) {
   const groups = (src.groups && typeof src.groups === 'object') ? src.groups : {};
   const details = (src.detailFlags && typeof src.detailFlags === 'object') ? src.detailFlags : {};
   const specials = (src.specialFlags && typeof src.specialFlags === 'object') ? src.specialFlags : {};
+  const attendanceMap = (src.attendanceFlags && typeof src.attendanceFlags === 'object') ? src.attendanceFlags : {};
+  const payrollMap = (src.payrollFlags && typeof src.payrollFlags === 'object') ? src.payrollFlags : {};
 
   const isLoginF = parseSheetBoolStrict(groups.F ?? src.F);
   const isApprovedS = parseSheetBoolStrict(groups.S ?? src.S ?? src.chotQuyen);
@@ -2895,9 +3189,10 @@ export function resolveEffectivePhanQuyen75Permissions(row = {}) {
   const groupChildConflicts = [];
 
   for (const def of PHAN_QUYEN_75_CHILD_FLAGS) {
-    const parentOn = parseSheetBoolStrict(groups[def.groupCol] ?? src[def.groupCol]);
+    const isIndependent = def.independent === true || !def.groupCol;
+    const parentOn = isIndependent ? true : parseSheetBoolStrict(groups[def.groupCol] ?? src[def.groupCol]);
     const childOn = parseSheetBoolStrict(details[def.col] ?? details[def.key] ?? src[def.col] ?? src[def.key]);
-    if (!parentOn && childOn) {
+    if (!isIndependent && !parentOn && childOn) {
       groupChildConflicts.push(`${def.groupCol}=FALSE_BLOCKS_${def.col}`);
     }
     const domainOk = def.requireCompanyDomain ? isTimesCompanyDomainEmail(klvEmail) : true;
@@ -2919,6 +3214,92 @@ export function resolveEffectivePhanQuyen75Permissions(row = {}) {
     effective[`col_${def.col}`] = val;
   }
 
+  // v6.11.92 (KT37.03A): 7 Attendance columns CA..CG (independent of group M; gated by baseEligible)
+  const readAttendRaw = (col, key) => (
+    attendanceMap[col] ?? attendanceMap[key] ?? specials[col] ?? specials[key] ?? details[col] ?? details[key] ?? src[col] ?? src[key]
+  );
+  const detectedCaCg = PHAN_QUYEN_ATTENDANCE_COLS_CA_CG.some((d) => readAttendRaw(d.col, d.key) !== undefined);
+  const hasLiveCaCgHeaders = options.hasLiveCaCgHeaders !== undefined ? Boolean(options.hasLiveCaCgHeaders) : detectedCaCg;
+
+  const attendanceViewScope = baseEligible ? normalizeAttendanceViewScope(readAttendRaw('CA', 'attendanceViewScope')) : 'none';
+  const canMarkAttendance = Boolean(baseEligible && parseSheetBoolStrict(readAttendRaw('CB', 'canMarkAttendance')));
+  const attendanceMarkOffice = (baseEligible && canMarkAttendance)
+    ? normalizeAttendanceMarkOfficeCode(readAttendRaw('CC', 'attendanceMarkOffice'))
+    : '';
+  const canReconcileAttendance = Boolean(baseEligible && parseSheetBoolStrict(readAttendRaw('CD', 'canReconcileAttendance')));
+  const canCloseCompanyAttendance = Boolean(baseEligible && parseSheetBoolStrict(readAttendRaw('CE', 'canCloseCompanyAttendance')));
+  const canAdjustAnnualLeave = Boolean(baseEligible && parseSheetBoolStrict(readAttendRaw('CF', 'canAdjustAnnualLeave')));
+  const attendanceOffice = baseEligible ? normalizeAttendanceOfficeCode(readAttendRaw('CG', 'attendanceOffice')) : 'NONE';
+
+  effective.attendanceViewScope = attendanceViewScope;
+  effective.col_CA = attendanceViewScope;
+  effective.canMarkAttendance = canMarkAttendance;
+  effective.col_CB = canMarkAttendance;
+  effective.attendanceMarkOffice = attendanceMarkOffice;
+  effective.col_CC = attendanceMarkOffice;
+  effective.canReconcileAttendance = canReconcileAttendance;
+  effective.col_CD = canReconcileAttendance;
+  effective.canCloseCompanyAttendance = canCloseCompanyAttendance;
+  effective.col_CE = canCloseCompanyAttendance;
+  effective.canAdjustAnnualLeave = canAdjustAnnualLeave;
+  effective.col_CF = canAdjustAnnualLeave;
+  effective.attendanceOffice = attendanceOffice;
+  effective.col_CG = attendanceOffice;
+
+  // v6.11.92 (KT37.03B): 5 Payroll/Insurance columns CH..CL (dynamic headers + safe fallback_1254 ONLY when CH:CL headers absent)
+  const readPayrollRaw = (col, key, aliasKey = '') => (
+    payrollMap[col]
+    ?? payrollMap[key]
+    ?? (aliasKey ? payrollMap[aliasKey] : undefined)
+    ?? specials[col]
+    ?? specials[key]
+    ?? (aliasKey ? specials[aliasKey] : undefined)
+    ?? details[col]
+    ?? details[key]
+    ?? src[col]
+    ?? src[key]
+    ?? (aliasKey ? src[aliasKey] : undefined)
+  );
+  const detectedChCl = PHAN_QUYEN_PAYROLL_COLS_CH_CL.some((d) => readPayrollRaw(d.col, d.key, d.aliasKey) !== undefined);
+  const hasLiveChClHeaders = options.hasLiveChClHeaders !== undefined ? Boolean(options.hasLiveChClHeaders) : detectedChCl;
+
+  let payrollRbacSource = 'fallback_1254';
+  let canViewCompanyPayroll = false;
+  let canManagePayrollRules = false;
+  let canDraftPayroll = false;
+  let canClosePayroll = false;
+  let canViewPersonalPayslip = false;
+
+  if (hasLiveChClHeaders) {
+    payrollRbacSource = 'sheet_ch_cl';
+    canViewCompanyPayroll = Boolean(baseEligible && parseSheetBoolStrict(readPayrollRaw('CH', 'canViewCompanyPayroll')));
+    canManagePayrollRules = Boolean(baseEligible && parseSheetBoolStrict(readPayrollRaw('CI', 'canManagePayrollRules')));
+    canDraftPayroll = Boolean(baseEligible && parseSheetBoolStrict(readPayrollRaw('CJ', 'canDraftPayroll')));
+    canClosePayroll = Boolean(baseEligible && parseSheetBoolStrict(readPayrollRaw('CK', 'canClosePayroll')));
+    canViewPersonalPayslip = Boolean(baseEligible && parseSheetBoolStrict(readPayrollRaw('CL', 'canViewPersonalPayslip', 'canViewOwnPayslip')));
+  } else {
+    const fb = resolvePayrollFallbackPermissions({ ...src, staffId, klvEmail, stableKey, baseEligible });
+    payrollRbacSource = fb.payrollRbacSource;
+    canViewCompanyPayroll = fb.canViewCompanyPayroll;
+    canManagePayrollRules = fb.canManagePayrollRules;
+    canDraftPayroll = fb.canDraftPayroll;
+    canClosePayroll = fb.canClosePayroll;
+    canViewPersonalPayslip = fb.canViewPersonalPayslip;
+  }
+
+  effective.payrollRbacSource = payrollRbacSource;
+  effective.canViewCompanyPayroll = canViewCompanyPayroll;
+  effective.col_CH = canViewCompanyPayroll;
+  effective.canManagePayrollRules = canManagePayrollRules;
+  effective.col_CI = canManagePayrollRules;
+  effective.canDraftPayroll = canDraftPayroll;
+  effective.col_CJ = canDraftPayroll;
+  effective.canClosePayroll = canClosePayroll;
+  effective.col_CK = canClosePayroll;
+  effective.canViewPersonalPayslip = canViewPersonalPayslip;
+  effective.canViewOwnPayslip = canViewPersonalPayslip;
+  effective.col_CL = canViewPersonalPayslip;
+
   // Founder-locked safety invariants:
   // - AI/Gmail (R + AZ) NEVER grants connection secrets or Live RBAC sync
   // - BW (Master CRM management) requires BP + BW (or explicit BW with active session)
@@ -2926,8 +3307,20 @@ export function resolveEffectivePhanQuyen75Permissions(row = {}) {
   effective.canSyncLiveRbac = false;
   effective.canManageMasterCrm = Boolean(effective.canManageMasterCrm && effective.canReadCompanyCrm);
 
+  const rbacSchemaVersion = hasLiveChClHeaders
+    ? PHAN_QUYEN_SCHEMA_VERSION_90
+    : (hasLiveCaCgHeaders ? PHAN_QUYEN_SCHEMA_VERSION_85 : 'phan_quyen_78col_a_bz');
+  const rbacColumnCount = hasLiveChClHeaders
+    ? PHAN_QUYEN_90_COL_COUNT
+    : (hasLiveCaCgHeaders ? PHAN_QUYEN_85_COL_COUNT : PHAN_QUYEN_78_COL_COUNT);
+
   return {
-    schemaVersion: 'phan_quyen_75col_a_bw',
+    schemaVersion: PHAN_QUYEN_CANONICAL_RBAC_SOURCE,
+    rbacSource: PHAN_QUYEN_CANONICAL_RBAC_SOURCE,
+    rbacSchemaVersion,
+    rbacColumnCount,
+    hasLiveCaCgHeaders,
+    hasLiveChClHeaders,
     staffId,
     stableKey,
     klvEmail,
@@ -2948,6 +3341,20 @@ export function resolveEffectivePhanQuyen75Permissions(row = {}) {
     layoutRole,
     orderScopeRaw,
     dataScope: dataScope || (baseEligible ? 'own' : 'none'),
+    attendanceViewScope,
+    canMarkAttendance,
+    attendanceMarkOffice,
+    canReconcileAttendance,
+    canCloseCompanyAttendance,
+    canAdjustAnnualLeave,
+    attendanceOffice,
+    payrollRbacSource,
+    canViewCompanyPayroll,
+    canManagePayrollRules,
+    canDraftPayroll,
+    canClosePayroll,
+    canViewPersonalPayslip,
+    canViewOwnPayslip: canViewPersonalPayslip,
     effectiveGroups,
     effectiveSpecials,
     effective,

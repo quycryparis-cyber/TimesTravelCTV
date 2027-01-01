@@ -26,8 +26,8 @@ import { sanitizeEmailSignatureHtml } from '../../utils/EmailSignatureSanitizer.
 const TET_EMAIL_HEADER_PREVIEW_IMG_SRC = './assets/tet-mai-vang-header.png';
 
 /**
- * Festive Tet header preview HTML matching Header-Tet-Times-Travel.html verbatim,
- * rendered with local ./assets/tet-mai-vang-header.png for all 3 email preview screens
+ * Festive Tet header preview HTML matching opsTetEmailHeader.js & Header-Tet-2027-Mau-CHI-DUYET.png 1:1,
+ * rendered with local ./assets/tet-mai-vang-header.png (360x200) for all 3 email preview screens
  * (01 Gui booking NCC, 02 Phan hoi NCC, 03 Gui khach / Xac nhan dat phong).
  */
 export function buildTetEmailHeaderPreviewHtml({ imageSrc = TET_EMAIL_HEADER_PREVIEW_IMG_SRC } = {}) {
@@ -36,7 +36,7 @@ export function buildTetEmailHeaderPreviewHtml({ imageSrc = TET_EMAIL_HEADER_PRE
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
-  return `<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" bgcolor="#85172B" style="width:100%;max-width:640px;border-collapse:separate;border-spacing:0;background-color:#85172B;background-image:linear-gradient(115deg,#761426,#9a1f35);border:1px solid #D6AB61;border-top:3px solid #D6AB61;border-radius:8px 8px 0 0;font-family:Arial,Helvetica,sans-serif;"><tr><td valign="middle" style="padding:16px 12px 16px 22px;color:#FFF8E9;"><b style="font-size:22px;line-height:1.1;letter-spacing:.3px;color:#FFF8E9;">TIMES TRAVEL</b><br><span style="font-size:11px;line-height:1.7;color:#F6D992;font-weight:bold;letter-spacing:.7px;">CHÀO XUÂN ĐINH MÙI · 2027</span><br><a href="https://timestravel.vn" style="font-size:11px;color:#FFF3D7;text-decoration:none;">timestravel.vn</a></td><td width="100" align="right" valign="middle" style="width:100px;padding:0 5px 0 0;"><img src="${safeSrc}" width="100" height="53" alt="" style="display:block;width:100px;height:53px;border:0;"/></td></tr></table>`;
+  return `<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" bgcolor="#7B1326" style="width:100%;max-width:640px;border-collapse:separate;border-spacing:0;background-color:#7B1326;background-image:linear-gradient(90deg,#82162A 0%,#7B1326 52%,#650112 100%);border:1px solid #D6AB61;border-top:3px solid #D6AB61;border-radius:8px 8px 0 0;font-family:Arial,Helvetica,sans-serif;"><tr><td valign="middle" style="padding:14px 8px 14px 20px;color:#FFF8E9;"><b style="font-size:21px;line-height:1.1;letter-spacing:.3px;white-space:nowrap;color:#FFF8E9;">TIMES TRAVEL</b><br><span style="font-size:10.5px;line-height:1.65;color:#F6D992;font-weight:bold;letter-spacing:.5px;">CHÀO XUÂN ĐINH MÙI · 2027</span><br><a href="https://timestravel.vn" style="font-size:11px;color:#FFF3D7;text-decoration:none;">timestravel.vn</a></td><td width="180" align="right" valign="bottom" style="width:180px;max-width:46%;padding:0;line-height:0;font-size:0;"><img src="${safeSrc}" width="180" height="100" alt="" style="display:block;width:180px;max-width:100%;height:auto;border:0;border-radius:0 7px 0 0;"/></td></tr></table>`;
 }
 
 function createTetEmailHeaderPreviewBanner(doc, flowKey) {

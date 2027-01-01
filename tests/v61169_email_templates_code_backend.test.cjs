@@ -318,7 +318,7 @@ test('v6.9 [1/6] CHOT HTML Templates (16-CHOT & 17-CHOT), Bank Parity, Forbidden
   assert.equal(t1.paymentIncluded, false);
   assert.ok(t1.bodyHtml.includes('max-width:640px'), 'Must center within max-width 640px');
   assert.ok(t1.bodyHtml.includes('@media only screen and (max-width:600px)'), 'Must include mobile responsive wrapping rules');
-  assert.ok(t1.bodyHtml.includes('bgcolor="#85172B"'), 'Approved ruby Tet email header #85172B');
+  assert.ok(t1.bodyHtml.includes('bgcolor="#7B1326"'), 'Approved ruby Tet email header #7B1326 (CHOT 14:23)');
   assert.ok(t1.bodyHtml.includes('cid:timestravel-tet-mai-2027'), 'Approved golden apricot inline CID');
   assert.ok(t1.bodyHtml.includes('CHÀO XUÂN ĐINH MÙI · 2027'));
   assert.ok(t1.bodyHtml.includes('TIMES TRAVEL'));
