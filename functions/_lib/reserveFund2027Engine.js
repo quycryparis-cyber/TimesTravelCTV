@@ -574,13 +574,14 @@ export function computeReserveFund2027Report({
     if (rawTx.isDeleted === true || st === 'voided' || st === 'cancelled' || st === 'deleted' || st === 'pending') {
       continue;
     }
-    // KT37.05: Strictly isolate Booking 2026 from Reserve Fund 2027 (pure rows skipped; mixed rows only count non-2026 amount)
-    const txBooking2026Amt = Math.max(0, Math.round(Number(rawTx.booking2026AmountVnd ?? rawTx.booking2026Amount ?? 0) || 0));
-    const isPureB26 = rawTx.booking2026Classification === 'PURE_2026'
+    if (
+      rawTx.isBooking2026 === true
       || rawTx.isPureBooking2026 === true
+      || Number(rawTx.booking2026AmountVnd || 0) > 0
       || Number(rawTx.bookingYear) === 2026
-      || (rawTx.isBooking2026 === true && rawTx.isMixedBooking2026 !== true && rawTx.booking2026Classification !== 'MIXED_2026_2027');
-    if (isPureB26) continue;
+    ) {
+      continue;
+    }
     const parsedDate = parseIsoYearMonth(
       rawTx.txDate || rawTx.voucherDate || rawTx.entryDate || rawTx.ym || rawTx.month || rawTx.date || ''
     );
@@ -588,20 +589,14 @@ export function computeReserveFund2027Report({
       continue;
     }
     const dir = normalizeTxDirection(rawTx.direction || rawTx.voucherType || 'OUT');
-    const rawTxTotalAmt = Math.max(0, Math.round(Number(rawTx.amountVnd ?? rawTx.amount ?? 0) || 0));
-    const hasCustomSplits = Array.isArray(rawTx.splits) && rawTx.splits.length > 0;
-    const non2026Cap = (!hasCustomSplits && txBooking2026Amt > 0 && rawTxTotalAmt > 0)
-      ? Math.max(0, rawTxTotalAmt - txBooking2026Amt)
-      : null;
-    const splits = hasCustomSplits
+    const splits = Array.isArray(rawTx.splits) && rawTx.splits.length > 0
       ? rawTx.splits
       : [{
           code: rawTx.reserveFundCode || rawTx.fundCode || rawTx.dpCode || rawTx.code || '',
-          amount: non2026Cap !== null ? non2026Cap : (rawTx.amountVnd ?? rawTx.amount ?? 0)
+          amount: rawTx.amountVnd ?? rawTx.amount ?? 0
         }];
 
     for (const sp of splits) {
-      if (sp?.isBooking2026 === true || sp?.isPureBooking2026 === true || Number(sp?.bookingYear) === 2026) continue;
       const code = normalizeReserveFundCode(sp?.code || sp?.reserveFundCode || sp?.fundCode || '', { allowDynamic: true });
       if (!code || !byCode[code]) continue;
       const amt = Math.max(0, Math.round(Number(sp?.amountVnd ?? sp?.amount) || 0));
