@@ -1,13 +1,15 @@
-/* Times Travel CTV v6.11.92 (Thẻ 37 — Đợt 1/4 KT37.02)
- * Attendance & Office Duty Schedule Stylesheet (assets/ops-attendance.css)
+/* Times Travel CTV v6.11.92 (Thẻ 37 — Đợt 2/4 KT37.01, KT37.02 & KT37.03)
+ * Attendance, Leave Ledger, Reconciliation & Office Duty Schedule Stylesheet (assets/ops-attendance.css)
  * - Strictly scoped to #tt-ops-root .ops-att-* (Zero CTV leakage)
  * - 100% Arial typography, Zero Unicode Emoji, Zero external CDN
- * - Approved Palette (IMG_01..IMG_04):
+ * - Approved Palette (IMG_01..IMG_39):
  *     Header / Active Tab / Checkbox : #134E3A (Forest Emerald)
  *     Primary CTA                    : #80132F (Burgundy Wine)
  *     Page Background                : #FDF7EB (Warm Cream)
  *     Table Header / Mint Strip      : #E6F0EC / #E8F3EE
- *     Holiday / Off Highlight        : #FCEFD3 / #9A5B13
+ *     Holiday / Half / Leave Amber   : #FCEFD3 / #9A5B13
+ *     Unpaid (K) Rose                : #FCDCE2 / #9E1C36
+ *     Scheduled Off Gray             : #F2F4F3 / #64746E
  * - Respects bottom-left #tt-app-version-badge clearance & zero horizontal overflow (1366x768 & 390x844)
  */
 
@@ -23,6 +25,11 @@
   --att-amber-bg: #FCEFD3;
   --att-amber-ink: #9A5B13;
   --att-amber-border: #F2D7A0;
+  --att-rose-bg: #FCDCE2;
+  --att-rose-ink: #9E1C36;
+  --att-rose-border: #F0B6C2;
+  --att-off-bg: #F2F4F3;
+  --att-off-ink: #64746E;
   --att-card: #FFFFFF;
   --att-border: #DCE6E1;
   --att-border-strong: #C4D4CD;
@@ -39,7 +46,7 @@
   width: 100%;
   max-width: 100%;
   box-sizing: border-box;
-  padding: 16px 20px 68px 20px;
+  padding: 16px 20px 80px 20px;
   border-radius: 14px;
   overflow-x: hidden;
 }
@@ -53,7 +60,7 @@
 
 #tt-ops-root .ops-att-shell {
   width: 100%;
-  max-width: 1280px;
+  max-width: 1320px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -107,7 +114,7 @@
   max-width: 100%;
 }
 
-/* ==================== SINGLE-ROW ROLE TAB BAR (Chốt 12:33-12:36) ==================== */
+/* ==================== SINGLE-ROW ROLE TAB BAR ==================== */
 #tt-ops-root .ops-att-tabbar {
   display: grid;
   grid-auto-flow: column;
@@ -160,7 +167,7 @@
   display: none;
 }
 
-/* ==================== ALERTS & STATUS BANNERS ==================== */
+/* ==================== ALERTS, BANNERS & UNSAVED GUARD ==================== */
 #tt-ops-root .ops-att-banner {
   padding: 10px 14px;
   border-radius: 10px;
@@ -189,15 +196,60 @@
   background: var(--att-emerald-mint);
   border-color: var(--att-border-strong);
   color: var(--att-emerald);
+  font-weight: 700;
 }
 
-/* ==================== DUTY SCHEDULE TOOLBAR ==================== */
+#tt-ops-root .ops-att-banner--emerald-lock {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--att-emerald-mint);
+  border-color: #9CC2B2;
+  color: var(--att-emerald-dark);
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-att-unsaved-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--att-amber-bg);
+  border: 1.5px solid #E5B965;
+  color: var(--att-amber-ink);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-att-unsaved-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ==================== TOOLBARS & CONTROLS ==================== */
 #tt-ops-root .ops-att-duty-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+}
+
+#tt-ops-root .ops-att-filter-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  width: 100%;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-att-my-toolbar {
+  width: 100%;
 }
 
 #tt-ops-root .ops-att-section-title {
@@ -217,7 +269,7 @@
 #tt-ops-root .ops-att-month-select {
   min-width: 176px;
   height: 40px;
-  padding: 0 14px;
+  padding: 0 12px;
   border-radius: 10px;
   border: 1px solid var(--att-border-strong);
   background: var(--att-card);
@@ -227,11 +279,81 @@
   cursor: pointer;
 }
 
-#tt-ops-root .ops-att-month-select:focus-visible {
+#tt-ops-root .ops-att-month-select.is-full-width {
+  width: 100%;
+}
+
+#tt-ops-root .ops-att-year-select {
+  min-width: 130px;
+}
+
+#tt-ops-root .ops-att-month-select:focus-visible,
+#tt-ops-root .ops-att-input:focus-visible,
+#tt-ops-root .ops-att-select:focus-visible,
+#tt-ops-root .ops-att-textarea:focus-visible {
   outline: 2px solid var(--att-emerald);
   outline-offset: 1px;
 }
 
+#tt-ops-root .ops-att-input,
+#tt-ops-root .ops-att-select {
+  height: 38px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--att-border-strong);
+  background: #FFFFFF;
+  color: var(--att-ink);
+  font-size: 13.5px;
+  width: 100%;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-att-textarea {
+  width: 100%;
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--att-border-strong);
+  background: #FFFFFF;
+  color: var(--att-ink);
+  font-size: 13.5px;
+  line-height: 1.4;
+  resize: vertical;
+  min-height: 64px;
+}
+
+#tt-ops-root .ops-att-date-input {
+  width: 168px;
+  height: 40px;
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-att-office-select {
+  width: 185px;
+  height: 40px;
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-att-search-input {
+  flex: 1 1 210px;
+  min-width: 160px;
+  height: 40px;
+}
+
+#tt-ops-root .ops-att-office-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--att-border-strong);
+  background: var(--att-emerald-soft);
+  color: var(--att-emerald);
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* ==================== BUTTONS ==================== */
 #tt-ops-root .ops-att-btn-primary {
   appearance: none;
   display: inline-flex;
@@ -268,7 +390,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 36px;
+  height: 38px;
   padding: 0 14px;
   border-radius: 9px;
   border: 1px solid var(--att-border-strong);
@@ -281,7 +403,8 @@
   transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
-#tt-ops-root .ops-att-btn-copy:hover:not(:disabled) {
+#tt-ops-root .ops-att-btn-copy:hover:not(:disabled),
+#tt-ops-root .ops-att-btn-copy.is-active-filter {
   background: var(--att-emerald-soft);
   border-color: var(--att-emerald);
 }
@@ -297,7 +420,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 36px;
+  height: 38px;
   padding: 0 14px;
   border-radius: 9px;
   border: 1px solid var(--att-emerald);
@@ -319,27 +442,110 @@
   cursor: not-allowed;
 }
 
-/* ==================== DUTY 2-COLUMN GRID (IMG_01 / IMG_02 / IMG_03) ==================== */
-#tt-ops-root .ops-att-duty-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.04fr) minmax(0, 1fr);
-  gap: 18px;
-  align-items: start;
+#tt-ops-root .ops-att-btn-ghost {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--att-border-strong);
+  background: #FFFFFF;
+  color: var(--att-ink);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-att-btn-ghost:hover:not(:disabled) {
+  background: var(--att-off-bg);
+}
+
+#tt-ops-root .ops-att-btn-sm {
+  height: 36px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+
+#tt-ops-root .ops-att-btn-xs {
+  height: 31px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  border-radius: 8px;
+}
+
+#tt-ops-root .ops-att-btn-block {
   width: 100%;
-  min-width: 0;
 }
 
-#tt-ops-root .ops-att-duty-grid.is-readonly {
-  grid-template-columns: minmax(0, 1fr);
-  max-width: 760px;
-  margin: 0 auto;
+#tt-ops-root .ops-att-btn-help {
+  appearance: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid var(--att-border-strong);
+  background: #FFFFFF;
+  color: var(--att-emerald);
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
 }
 
-#tt-ops-root .ops-att-duty-col {
+#tt-ops-root .ops-att-btn-help.is-active,
+#tt-ops-root .ops-att-btn-help:hover {
+  background: var(--att-emerald);
+  border-color: var(--att-emerald);
+  color: #FFFFFF;
+}
+
+/* ==================== GUIDE BOX & SUMMARY STRIP ==================== */
+#tt-ops-root .ops-att-guide-box {
+  background: #FFFFFF;
+  border: 1px solid var(--att-border-strong);
+  border-left: 4px solid var(--att-emerald);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--att-ink);
+}
+
+#tt-ops-root .ops-att-guide-box ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+#tt-ops-root .ops-att-summary-strip {
   display: flex;
-  flex-direction: column;
-  gap: 14px;
-  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  border-radius: 10px;
+  background: var(--att-emerald-mint);
+  border: 1px solid var(--att-border);
+  font-size: 13px;
+  color: var(--att-ink);
+}
+
+#tt-ops-root .ops-att-summary-counts {
+  font-weight: 700;
+  color: var(--att-emerald-dark);
+}
+
+#tt-ops-root .ops-att-summary-hint {
+  font-size: 12.5px;
+  color: var(--att-muted);
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-att-legend {
+  font-size: 12px;
+  color: var(--att-muted);
 }
 
 /* ==================== CARDS ==================== */
@@ -353,6 +559,13 @@
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+}
+
+#tt-ops-root .ops-att-empty {
+  text-align: center;
+  color: var(--att-muted);
+  padding: 28px 16px;
+  font-size: 14px;
 }
 
 #tt-ops-root .ops-att-card-head {
@@ -385,59 +598,63 @@
   line-height: 1.4;
 }
 
-/* ==================== SATURDAY MATRIX TABLE ==================== */
+/* ==================== SHARED TABLE STYLES ==================== */
 #tt-ops-root .ops-att-table-wrap {
   width: 100%;
   overflow-x: auto;
   border: 1px solid var(--att-border);
-  border-radius: 10px;
+  border-radius: 12px;
+  background: #FFFFFF;
 }
 
-#tt-ops-root .ops-att-sat-table {
-  width: 100%;
-  border-collapse: collapse;
+#tt-ops-root .ops-att-staff-name {
   font-size: 14px;
-}
-
-#tt-ops-root .ops-att-sat-table th {
-  background: var(--att-emerald-soft);
-  color: var(--att-emerald);
-  font-weight: 700;
-  font-size: 13px;
-  padding: 10px 8px;
-  text-align: center;
-  border-bottom: 1px solid var(--att-border);
-  white-space: nowrap;
-}
-
-#tt-ops-root .ops-att-sat-table th:first-child,
-#tt-ops-root .ops-att-sat-table td:first-child {
-  text-align: left;
-  padding-left: 14px;
-}
-
-#tt-ops-root .ops-att-sat-table td {
-  padding: 11px 8px;
-  text-align: center;
-  border-bottom: 1px solid #EDF3F0;
-  vertical-align: middle;
-}
-
-#tt-ops-root .ops-att-sat-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-
-#tt-ops-root .ops-att-sat-table tbody tr:hover {
-  background: #FAFDFB;
-}
-
-#tt-ops-root .ops-att-sat-date {
   font-weight: 700;
   color: var(--att-ink);
+  line-height: 1.25;
+}
+
+#tt-ops-root .ops-att-staff-meta {
+  font-size: 12px;
+  color: var(--att-muted);
+  line-height: 1.3;
+  margin-top: 2px;
+}
+
+#tt-ops-root .is-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-/* Custom Emerald Square Checkbox (IMG_01 / IMG_02) */
+#tt-ops-root .is-center {
+  text-align: center;
+}
+
+#tt-ops-root .is-bold {
+  font-weight: 700;
+}
+
+#tt-ops-root .is-emerald-ink {
+  color: var(--att-emerald);
+  font-weight: 700;
+}
+
+#tt-ops-root .is-amber-ink {
+  color: var(--att-amber-ink);
+  font-weight: 700;
+}
+
+#tt-ops-root .is-unpaid-ink {
+  color: var(--att-rose-ink);
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-att-muted-dash {
+  color: var(--att-muted);
+}
+
+/* ==================== CUSTOM EMERALD CHECKBOX ==================== */
 #tt-ops-root .ops-att-chk-label {
   display: inline-flex;
   align-items: center;
@@ -446,6 +663,12 @@
   height: 34px;
   cursor: pointer;
   position: relative;
+  flex-shrink: 0;
+}
+
+#tt-ops-root .ops-att-chk-label.is-compact {
+  width: 28px;
+  height: 28px;
 }
 
 #tt-ops-root .ops-att-chk-input {
@@ -494,7 +717,828 @@
   cursor: not-allowed;
 }
 
-/* ==================== 3 SUMMARY COUNT CARDS (Desktop IMG_01) ==================== */
+/* ==================== STATUS PILLS & OT CHIPS ==================== */
+#tt-ops-root .ops-att-status-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  min-width: 164px;
+  padding: 6px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--att-border);
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-att-status-pill.is-editable {
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-att-status-pill.is-readonly {
+  justify-content: center;
+  min-width: 120px;
+}
+
+#tt-ops-root .ops-att-status-pill.is-compact-pill {
+  min-width: 96px;
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12.5px;
+  justify-content: center;
+  border-radius: 999px;
+}
+
+#tt-ops-root .ops-att-status-pill.is-tone-work {
+  background: var(--att-emerald-mint);
+  border-color: #9CC2B2;
+  color: var(--att-emerald);
+}
+
+#tt-ops-root .ops-att-status-pill.is-tone-half,
+#tt-ops-root .ops-att-status-pill.is-tone-leave,
+#tt-ops-root .ops-att-status-pill.is-tone-holiday {
+  background: var(--att-amber-bg);
+  border-color: var(--att-amber-border);
+  color: var(--att-amber-ink);
+}
+
+#tt-ops-root .ops-att-status-pill.is-tone-unpaid {
+  background: var(--att-rose-bg);
+  border-color: var(--att-rose-border);
+  color: var(--att-rose-ink);
+}
+
+#tt-ops-root .ops-att-status-pill.is-tone-off,
+#tt-ops-root .ops-att-status-pill.is-tone-future {
+  background: var(--att-off-bg);
+  border-color: #DCE2DF;
+  color: var(--att-off-ink);
+}
+
+#tt-ops-root .ops-att-ot-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--att-border-strong);
+  background: #FFFFFF;
+  color: var(--att-muted);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-att-ot-btn:hover {
+  border-color: var(--att-emerald);
+  color: var(--att-emerald);
+  background: var(--att-emerald-tint);
+}
+
+#tt-ops-root .ops-att-ot-btn.is-active,
+#tt-ops-root .ops-att-ot-pill.is-active {
+  display: inline-flex;
+  align-items: center;
+  border-style: solid;
+  border-color: var(--att-emerald);
+  background: var(--att-emerald);
+  color: #FFFFFF;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-att-mob-ot {
+  display: none;
+}
+
+/* ==================== TAB 1: CÔNG CỦA TÔI ==================== */
+#tt-ops-root .ops-att-my-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+#tt-ops-root .ops-att-kpi-card {
+  background: #FFFFFF;
+  border: 1px solid var(--att-border);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+#tt-ops-root .ops-att-kpi-card--amber {
+  background: var(--att-amber-bg);
+  border-color: var(--att-amber-border);
+}
+
+#tt-ops-root .ops-att-kpi-card--emerald {
+  background: var(--att-emerald-mint);
+  border-color: #9CC2B2;
+}
+
+#tt-ops-root .ops-att-kpi-label {
+  font-size: 12.5px;
+  color: var(--att-muted);
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-att-kpi-value {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--att-ink);
+  line-height: 1.15;
+}
+
+#tt-ops-root .ops-att-kpi-card--amber .ops-att-kpi-value {
+  color: var(--att-amber-ink);
+}
+
+#tt-ops-root .ops-att-kpi-card--emerald .ops-att-kpi-value {
+  color: var(--att-emerald);
+}
+
+#tt-ops-root .ops-att-my-ot-strip {
+  display: flex;
+  justify-content: flex-start;
+}
+
+#tt-ops-root .ops-att-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+
+#tt-ops-root .ops-att-cal-dow {
+  text-align: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--att-emerald);
+  background: var(--att-emerald-soft);
+  padding: 6px 2px;
+  border-radius: 7px;
+}
+
+#tt-ops-root .ops-att-cal-cell {
+  min-height: 62px;
+  border-radius: 9px;
+  border: 1px solid var(--att-border);
+  padding: 5px 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 3px;
+  text-align: center;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-att-cal-cell.is-empty {
+  background: transparent;
+  border-color: transparent;
+}
+
+#tt-ops-root .ops-att-cal-cell.is-today {
+  box-shadow: inset 0 0 0 2px var(--att-emerald);
+}
+
+#tt-ops-root .ops-att-cal-cell.is-work {
+  background: var(--att-emerald-mint);
+  border-color: #B4D3C5;
+  color: var(--att-emerald);
+}
+
+#tt-ops-root .ops-att-cal-cell.is-half,
+#tt-ops-root .ops-att-cal-cell.is-leave,
+#tt-ops-root .ops-att-cal-cell.is-holiday {
+  background: var(--att-amber-bg);
+  border-color: var(--att-amber-border);
+  color: var(--att-amber-ink);
+}
+
+#tt-ops-root .ops-att-cal-cell.is-unpaid {
+  background: var(--att-rose-bg);
+  border-color: var(--att-rose-border);
+  color: var(--att-rose-ink);
+}
+
+#tt-ops-root .ops-att-cal-cell.is-off {
+  background: var(--att-off-bg);
+  border-color: #E2E6E4;
+  color: var(--att-off-ink);
+}
+
+#tt-ops-root .ops-att-cal-cell.is-future {
+  background: #FAFBF9;
+  border-color: #E8ECEA;
+  color: #9AA7A2;
+}
+
+#tt-ops-root .ops-att-cal-day {
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+#tt-ops-root .ops-att-cal-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.15;
+  word-break: break-word;
+}
+
+#tt-ops-root .ops-att-cal-ot {
+  background: var(--att-emerald);
+  color: #FFFFFF;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 999px;
+}
+
+#tt-ops-root .ops-att-my-std-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: #FFFFFF;
+  border: 1px solid var(--att-border);
+  font-size: 13.5px;
+  color: var(--att-muted);
+}
+
+#tt-ops-root .ops-att-my-std-card strong {
+  color: var(--att-ink);
+  font-size: 15px;
+}
+
+#tt-ops-root .ops-att-my-leave-card {
+  background: var(--att-emerald-mint);
+  border: 1px solid #9CC2B2;
+  border-radius: 14px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+#tt-ops-root .ops-att-my-leave-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+#tt-ops-root .ops-att-leave-metric {
+  background: #FFFFFF;
+  border: 1px solid var(--att-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  text-align: center;
+}
+
+#tt-ops-root .ops-att-leave-metric-lbl {
+  font-size: 12px;
+  color: var(--att-muted);
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-att-leave-metric-val {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--att-emerald);
+  margin-top: 2px;
+}
+
+/* ==================== TAB 2: CHẤM CÔNG NGÀY ==================== */
+#tt-ops-root .ops-att-daily-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+#tt-ops-root .ops-att-daily-table th {
+  background: var(--att-emerald-soft);
+  color: var(--att-emerald);
+  font-weight: 700;
+  font-size: 13px;
+  padding: 10px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--att-border);
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-att-daily-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #EDF3F0;
+  vertical-align: middle;
+}
+
+#tt-ops-root .ops-att-daily-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+#tt-ops-root .ops-att-daily-table tbody tr.is-has-request {
+  background: #FFF9EB;
+}
+
+#tt-ops-root .ops-att-daily-table tbody tr.is-dirty-row {
+  box-shadow: inset 3px 0 0 var(--att-burgundy);
+}
+
+#tt-ops-root .ops-att-daily-table .col-stt {
+  width: 54px;
+  text-align: center;
+}
+
+#tt-ops-root .ops-att-daily-table .col-status {
+  width: 220px;
+}
+
+#tt-ops-root .ops-att-daily-table .col-ot {
+  width: 130px;
+}
+
+#tt-ops-root .ops-att-daily-table .col-note {
+  min-width: 180px;
+}
+
+#tt-ops-root .ops-att-status-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+#tt-ops-root .ops-att-note-input {
+  height: 34px;
+  font-size: 13px;
+}
+
+#tt-ops-root .ops-att-req-inline {
+  margin-top: 5px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--att-amber-bg);
+  border: 1px solid var(--att-amber-border);
+  color: var(--att-amber-ink);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+/* ==================== TAB 3: BẢNG CÔNG THÁNG ==================== */
+#tt-ops-root .ops-att-month-grid-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: auto;
+  max-height: 68vh;
+  border: 1px solid var(--att-border);
+  border-radius: 12px;
+  background: #FFFFFF;
+}
+
+#tt-ops-root .ops-att-month-table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12.5px;
+}
+
+#tt-ops-root .ops-att-month-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--att-emerald-soft);
+  color: var(--att-emerald);
+  font-weight: 700;
+  border-bottom: 1px solid var(--att-border-strong);
+  border-right: 1px solid #E5EEEA;
+  padding: 7px 4px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-att-month-table th.is-sticky-left,
+#tt-ops-root .ops-att-month-table td.is-sticky-left {
+  position: sticky;
+  left: 0;
+  min-width: 175px;
+  max-width: 210px;
+  text-align: left;
+  padding: 8px 12px;
+  border-right: 2px solid var(--att-border-strong);
+  box-shadow: 3px 0 6px rgba(19, 78, 58, 0.06);
+}
+
+#tt-ops-root .ops-att-month-table th.is-sticky-left {
+  z-index: 5;
+  background: var(--att-emerald-soft);
+}
+
+#tt-ops-root .ops-att-month-table td.is-sticky-left {
+  z-index: 2;
+  background: #FFFFFF;
+}
+
+#tt-ops-root .ops-att-month-table tr.is-has-request td.is-sticky-left {
+  background: #FFF9EB;
+}
+
+#tt-ops-root .ops-att-month-table th.is-weekend {
+  background: #F3EFE4;
+  color: #6B5D44;
+}
+
+#tt-ops-root .ops-att-month-table th.is-today {
+  box-shadow: inset 0 3px 0 var(--att-emerald);
+}
+
+#tt-ops-root .ops-att-month-table th.is-sum-col {
+  padding: 7px 9px;
+  background: #DCEAE4;
+  color: var(--att-emerald-dark);
+}
+
+#tt-ops-root .ops-att-th-day {
+  font-size: 12px;
+  line-height: 1.1;
+}
+
+#tt-ops-root .ops-att-th-dow {
+  font-size: 10px;
+  font-weight: 400;
+  opacity: 0.85;
+}
+
+#tt-ops-root .ops-att-month-table td {
+  border-bottom: 1px solid #EDF3F0;
+  border-right: 1px solid #F0F4F2;
+  padding: 3px;
+  text-align: center;
+  vertical-align: middle;
+}
+
+#tt-ops-root .ops-att-month-table td.is-day-cell {
+  min-width: 38px;
+}
+
+#tt-ops-root .ops-att-month-table td.is-dirty-cell {
+  box-shadow: inset 0 0 0 2px var(--att-burgundy);
+}
+
+#tt-ops-root .ops-att-month-table td.is-req-cell {
+  box-shadow: inset 0 0 0 2px #D98A1A;
+}
+
+#tt-ops-root .ops-att-month-table td.is-sum-cell {
+  padding: 6px 8px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  background: #FAFDFB;
+}
+
+#tt-ops-root .ops-att-month-table td.is-paid-col {
+  background: var(--att-emerald-mint);
+  color: var(--att-emerald);
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-att-cell-btn,
+#tt-ops-root .ops-att-cell-static {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 30px;
+  border-radius: 6px;
+  border: 0;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 0;
+}
+
+#tt-ops-root .ops-att-cell-btn {
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-att-cell-btn:hover {
+  outline: 2px solid var(--att-emerald);
+}
+
+#tt-ops-root .ops-att-cell-btn.is-tone-work,
+#tt-ops-root .ops-att-cell-static.is-tone-work {
+  background: var(--att-emerald-mint);
+  color: var(--att-emerald);
+}
+
+#tt-ops-root .ops-att-cell-btn.is-tone-half,
+#tt-ops-root .ops-att-cell-static.is-tone-half,
+#tt-ops-root .ops-att-cell-btn.is-tone-leave,
+#tt-ops-root .ops-att-cell-static.is-tone-leave,
+#tt-ops-root .ops-att-cell-btn.is-tone-holiday,
+#tt-ops-root .ops-att-cell-static.is-tone-holiday {
+  background: var(--att-amber-bg);
+  color: var(--att-amber-ink);
+}
+
+#tt-ops-root .ops-att-cell-btn.is-tone-unpaid,
+#tt-ops-root .ops-att-cell-static.is-tone-unpaid {
+  background: var(--att-rose-bg);
+  color: var(--att-rose-ink);
+}
+
+#tt-ops-root .ops-att-cell-static.is-tone-off {
+  background: var(--att-off-bg);
+  color: var(--att-off-ink);
+}
+
+#tt-ops-root .ops-att-cell-static.is-tone-future {
+  background: transparent;
+  color: #B4C0BC;
+}
+
+#tt-ops-root .ops-att-cell-ot-dot {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  background: var(--att-emerald);
+  color: #FFFFFF;
+  font-size: 8.5px;
+  font-weight: 700;
+  padding: 0 3px;
+  border-radius: 999px;
+  line-height: 1.3;
+}
+
+#tt-ops-root .ops-att-req-tag {
+  display: inline-flex;
+  margin-top: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--att-amber-bg);
+  color: var(--att-amber-ink);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-att-cta-row {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
+}
+
+/* ==================== TAB 4: PHÉP NĂM ==================== */
+#tt-ops-root .ops-att-leave-table,
+#tt-ops-root .ops-att-rec-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+#tt-ops-root .ops-att-leave-table th,
+#tt-ops-root .ops-att-rec-table th {
+  background: var(--att-emerald-soft);
+  color: var(--att-emerald);
+  font-weight: 700;
+  font-size: 12.5px;
+  padding: 10px 11px;
+  text-align: left;
+  border-bottom: 1px solid var(--att-border);
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-att-leave-table td,
+#tt-ops-root .ops-att-rec-table td {
+  padding: 10px 11px;
+  border-bottom: 1px solid #EDF3F0;
+  vertical-align: middle;
+}
+
+#tt-ops-root .ops-att-inline-date-edit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+#tt-ops-root .ops-att-start-date-input {
+  width: 146px;
+  height: 31px;
+  font-size: 12.5px;
+  padding: 0 7px;
+}
+
+/* ==================== TAB 5: ĐỐI SOÁT & CHỐT CÔNG ==================== */
+#tt-ops-root .ops-att-rec-pills-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+#tt-ops-root .ops-att-pill-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+#tt-ops-root .ops-att-filter-pill {
+  appearance: none;
+  border: 1px solid var(--att-border-strong);
+  background: #FFFFFF;
+  color: var(--att-ink);
+  font-size: 13px;
+  font-weight: 700;
+  padding: 7px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-att-filter-pill.is-active {
+  background: var(--att-emerald);
+  border-color: var(--att-emerald);
+  color: #FFFFFF;
+}
+
+#tt-ops-root .ops-att-filter-pill.is-warn:not(.is-active) {
+  background: var(--att-amber-bg);
+  border-color: var(--att-amber-border);
+  color: var(--att-amber-ink);
+}
+
+#tt-ops-root .ops-att-rec-hint {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-att-rec-hint.is-emerald {
+  color: var(--att-emerald);
+}
+
+#tt-ops-root .ops-att-rec-hint.is-amber {
+  color: var(--att-amber-ink);
+}
+
+#tt-ops-root .ops-att-rec-table tr.is-unmatched-row {
+  background: #FFF9EB;
+}
+
+#tt-ops-root .ops-att-rec-table tr.is-rec-detail-row td {
+  background: #FFFBF0;
+  padding-top: 4px;
+  padding-bottom: 10px;
+}
+
+#tt-ops-root .ops-att-rec-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#tt-ops-root .ops-att-req-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+#tt-ops-root .ops-att-req-chip.is-amber {
+  background: var(--att-amber-bg);
+  border: 1px solid var(--att-amber-border);
+  color: var(--att-amber-ink);
+}
+
+#tt-ops-root .ops-att-req-chip.is-error {
+  background: var(--att-rose-bg);
+  border: 1px solid var(--att-rose-border);
+  color: var(--att-rose-ink);
+}
+
+#tt-ops-root .ops-att-rec-mob-card.is-unmatched-card {
+  border-color: #E5B965;
+  background: #FFFBF0;
+}
+
+/* ==================== STICKY BOTTOM SAVE / LOCK BAR ==================== */
+#tt-ops-root .ops-att-sticky-bar {
+  position: sticky;
+  bottom: 10px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: #FFFFFF;
+  border: 1.5px solid var(--att-border-strong);
+  box-shadow: 0 6px 20px rgba(18, 41, 35, 0.12);
+}
+
+#tt-ops-root .ops-att-sticky-bar-info {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--att-ink);
+}
+
+#tt-ops-root .ops-att-sticky-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ==================== DUTY 2-COLUMN GRID (ĐỢT 1/4) ==================== */
+#tt-ops-root .ops-att-duty-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.04fr) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+  width: 100%;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-att-duty-grid.is-readonly {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+#tt-ops-root .ops-att-duty-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-att-sat-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+#tt-ops-root .ops-att-sat-table th {
+  background: var(--att-emerald-soft);
+  color: var(--att-emerald);
+  font-weight: 700;
+  font-size: 13px;
+  padding: 10px 8px;
+  text-align: center;
+  border-bottom: 1px solid var(--att-border);
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-att-sat-table th:first-child,
+#tt-ops-root .ops-att-sat-table td:first-child {
+  text-align: left;
+  padding-left: 14px;
+}
+
+#tt-ops-root .ops-att-sat-table td {
+  padding: 11px 8px;
+  text-align: center;
+  border-bottom: 1px solid #EDF3F0;
+  vertical-align: middle;
+}
+
+#tt-ops-root .ops-att-sat-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+#tt-ops-root .ops-att-sat-table tbody tr:hover {
+  background: #FAFDFB;
+}
+
+#tt-ops-root .ops-att-sat-date {
+  font-weight: 700;
+  color: var(--att-ink);
+  white-space: nowrap;
+}
+
 #tt-ops-root .ops-att-sat-counts {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -515,7 +1559,6 @@
 #tt-ops-root .ops-att-count-office {
   font-size: 12.5px;
   color: var(--att-muted);
-  font-weight: 400;
 }
 
 #tt-ops-root .ops-att-count-val {
@@ -531,25 +1574,11 @@
   margin-top: 2px;
 }
 
-/* ==================== COMPANY EVENTS BLOCK (BS=TRUE ONLY) ==================== */
 #tt-ops-root .ops-att-event-form {
   display: grid;
   grid-template-columns: 142px minmax(0, 1fr) minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
-}
-
-#tt-ops-root .ops-att-input,
-#tt-ops-root .ops-att-select {
-  height: 36px;
-  padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid var(--att-border-strong);
-  background: #FFFFFF;
-  color: var(--att-ink);
-  font-size: 13px;
-  width: 100%;
-  min-width: 0;
 }
 
 #tt-ops-root .ops-att-event-list {
@@ -638,7 +1667,7 @@
   cursor: not-allowed;
 }
 
-/* ==================== LIVE POSTER PREVIEW (IMG_04 1:1) ==================== */
+/* ==================== LIVE POSTER PREVIEW ==================== */
 #tt-ops-root .ops-att-poster {
   border: 1px solid var(--att-border-strong);
   border-radius: 12px;
@@ -672,7 +1701,6 @@
 
 #tt-ops-root .ops-att-poster-month {
   font-size: 13px;
-  font-weight: 400;
   color: #DCECE5;
 }
 
@@ -739,45 +1767,166 @@
   color: var(--att-ink);
 }
 
-/* ==================== BATCH 2 READY TAB PLACEHOLDER ==================== */
-#tt-ops-root .ops-att-placeholder {
-  background: var(--att-card);
-  border: 1px solid var(--att-border);
-  border-radius: 14px;
-  padding: 24px 20px;
+/* ==================== FLOATING POPOVERS & MENUS ==================== */
+#tt-ops-root .ops-att-popover-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10140;
+  background: rgba(15, 29, 24, 0.14);
+}
+
+#tt-ops-root .ops-att-popover {
+  position: fixed;
+  z-index: 10150;
+  background: #FFFFFF;
+  border: 1px solid var(--att-border-strong);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(18, 41, 35, 0.22);
+  padding: 14px;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
+  gap: 9px;
+  max-height: 80vh;
+  overflow-y: auto;
+  width: 280px;
 }
 
-#tt-ops-root .ops-att-placeholder-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: var(--att-emerald-soft);
-  color: var(--att-emerald);
-  font-size: 12px;
-  font-weight: 700;
+#tt-ops-root .ops-att-popover.is-sheet {
+  left: 12px;
+  right: 12px;
+  bottom: 14px;
+  top: auto;
+  width: auto;
+  max-width: 440px;
+  margin: 0 auto;
 }
 
-#tt-ops-root .ops-att-placeholder-title {
-  margin: 0;
-  font-size: 18px;
+#tt-ops-root .ops-att-popover-title {
+  font-size: 14px;
   font-weight: 700;
   color: var(--att-ink);
+  border-bottom: 1px solid #EDF3F0;
+  padding-bottom: 6px;
 }
 
-#tt-ops-root .ops-att-placeholder-desc {
-  margin: 0;
-  font-size: 13.5px;
-  line-height: 1.5;
+#tt-ops-root .ops-att-menu-item {
+  appearance: none;
+  width: 100%;
+  text-align: left;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--att-border);
+  background: #FFFFFF;
+  color: var(--att-ink);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-att-menu-item:hover {
+  border-color: var(--att-emerald);
+}
+
+#tt-ops-root .ops-att-menu-item.is-selected {
+  box-shadow: inset 0 0 0 2px var(--att-emerald);
+}
+
+#tt-ops-root .ops-att-menu-item.is-tone-work {
+  background: var(--att-emerald-mint);
+  color: var(--att-emerald);
+}
+
+#tt-ops-root .ops-att-menu-item.is-tone-half,
+#tt-ops-root .ops-att-menu-item.is-tone-leave,
+#tt-ops-root .ops-att-menu-item.is-tone-holiday {
+  background: var(--att-amber-bg);
+  color: var(--att-amber-ink);
+}
+
+#tt-ops-root .ops-att-menu-item.is-tone-unpaid {
+  background: var(--att-rose-bg);
+  color: var(--att-rose-ink);
+}
+
+#tt-ops-root .ops-att-field-label {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 700;
   color: var(--att-muted);
-  max-width: 680px;
+  margin-top: 2px;
 }
 
-/* ==================== FALLBACK PNG PREVIEW MODAL ==================== */
+#tt-ops-root .ops-att-ot-choices,
+#tt-ops-root .ops-att-code-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#tt-ops-root .ops-att-choice-btn {
+  appearance: none;
+  flex: 1 1 0;
+  min-width: 44px;
+  height: 34px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--att-border-strong);
+  background: #FFFFFF;
+  color: var(--att-ink);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-att-choice-btn.is-selected {
+  background: var(--att-emerald);
+  border-color: var(--att-emerald);
+  color: #FFFFFF;
+}
+
+#tt-ops-root .ops-att-popover-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+#tt-ops-root .ops-att-inline-error {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--att-rose-ink);
+  background: var(--att-rose-bg);
+  border: 1px solid var(--att-rose-border);
+  border-radius: 7px;
+  padding: 6px 9px;
+}
+
+#tt-ops-root .ops-att-inline-error:empty {
+  display: none;
+}
+
+#tt-ops-root .ops-att-filter-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--att-ink);
+  cursor: pointer;
+  padding: 4px 2px;
+}
+
+#tt-ops-root .ops-att-target-marker {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--att-emerald);
+  background: var(--att-emerald-mint);
+  border: 1px solid var(--att-border);
+  border-radius: 7px;
+  padding: 6px 9px;
+}
+
+/* ==================== MODALS ==================== */
 #tt-ops-root .ops-att-modal-backdrop {
   position: fixed;
   inset: 0;
@@ -793,13 +1942,95 @@
   background: #FFFFFF;
   border-radius: 14px;
   border: 1px solid var(--att-border);
-  width: min(680px, 100%);
+  width: min(640px, 100%);
   max-height: 90vh;
   overflow-y: auto;
-  padding: 16px;
+  padding: 18px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+#tt-ops-root .ops-att-modal-emp {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--att-emerald-tint);
+  border: 1px solid var(--att-border);
+}
+
+#tt-ops-root .ops-att-modal-emp span {
+  font-size: 12.5px;
+  color: var(--att-muted);
+}
+
+#tt-ops-root .ops-att-modal-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+#tt-ops-root .ops-att-modal-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+#tt-ops-root .ops-att-leave-preview {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--att-emerald-mint);
+  border: 1px solid #9CC2B2;
+  color: var(--att-emerald-dark);
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-att-leave-preview.is-error {
+  background: var(--att-rose-bg);
+  border-color: var(--att-rose-border);
+  color: var(--att-rose-ink);
+}
+
+#tt-ops-root .ops-att-leave-history {
+  border-top: 1px solid var(--att-border);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-att-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+#tt-ops-root .ops-att-history-item {
+  border: 1px solid var(--att-border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  background: #FAFDFB;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+#tt-ops-root .ops-att-history-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#tt-ops-root .ops-att-history-reason {
+  font-size: 13px;
+  color: var(--att-ink);
 }
 
 #tt-ops-root .ops-att-modal-img {
@@ -818,7 +2049,55 @@
   flex-wrap: wrap;
 }
 
-/* ==================== RESPONSIVE BREAKPOINTS (Desktop 1366 & Mobile 390) ==================== */
+/* ==================== VISIBILITY HELPERS ==================== */
+#tt-ops-root .ops-att-mobile-only {
+  display: none;
+}
+
+#tt-ops-root .ops-att-leave-cards,
+#tt-ops-root .ops-att-rec-cards {
+  flex-direction: column;
+  gap: 10px;
+}
+
+#tt-ops-root .ops-att-mob-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-att-mob-leave-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+#tt-ops-root .ops-att-mob-leave-grid.is-cols-4 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#tt-ops-root .ops-att-mob-metric {
+  background: var(--att-emerald-tint);
+  border: 1px solid var(--att-border);
+  border-radius: 8px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+#tt-ops-root .ops-att-mob-metric span {
+  font-size: 11px;
+  color: var(--att-muted);
+}
+
+#tt-ops-root .ops-att-mob-metric strong {
+  font-size: 13.5px;
+  color: var(--att-ink);
+}
+
+/* ==================== RESPONSIVE BREAKPOINTS (1366 & 390) ==================== */
 @media (max-width: 960px) {
   #tt-ops-root .ops-att-duty-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -831,7 +2110,7 @@
 
 @media (max-width: 768px) {
   #tt-ops-root .ops-att-page {
-    padding: 12px 12px 92px 12px;
+    padding: 12px 12px 94px 12px;
     border-radius: 0;
   }
 
@@ -889,7 +2168,6 @@
     padding: 0 10px;
   }
 
-  /* Match IMG_02: hide the 3 desktop summary cards on mobile to keep vertical flow compact */
   #tt-ops-root .ops-att-sat-counts {
     display: none;
   }
@@ -911,6 +2189,116 @@
     padding: 9px 12px;
     font-size: 13px;
   }
+
+  #tt-ops-root .ops-att-desktop-only {
+    display: none;
+  }
+
+  #tt-ops-root .ops-att-mobile-only {
+    display: flex;
+  }
+
+  #tt-ops-root .ops-att-modal-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #tt-ops-root .ops-att-sticky-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  #tt-ops-root .ops-att-sticky-bar-actions {
+    width: 100%;
+  }
+
+  #tt-ops-root .ops-att-sticky-bar-actions .ops-att-btn-primary {
+    flex: 1 1 auto;
+  }
+}
+
+@media (max-width: 640px) {
+  #tt-ops-root .ops-att-filter-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  #tt-ops-root .ops-att-date-input,
+  #tt-ops-root .ops-att-office-select,
+  #tt-ops-root .ops-att-year-select,
+  #tt-ops-root .ops-att-filter-toolbar .ops-att-month-select {
+    width: 100%;
+    min-width: 0;
+  }
+
+  #tt-ops-root .ops-att-search-input {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-width: 0;
+  }
+
+  /* Hide STT, Ghi chú, and ? cleanly on mobile Daily (brief requirement) */
+  #tt-ops-root .ops-att-btn-help,
+  #tt-ops-root .ops-att-daily-table .col-stt,
+  #tt-ops-root .ops-att-daily-table .col-ot,
+  #tt-ops-root .ops-att-daily-table .col-note {
+    display: none;
+  }
+
+  #tt-ops-root .ops-att-daily-table .col-status {
+    width: auto;
+  }
+
+  #tt-ops-root .ops-att-status-cell {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  #tt-ops-root .ops-att-status-pill {
+    min-width: 118px;
+    padding: 5px 9px;
+    font-size: 12px;
+  }
+
+  #tt-ops-root .ops-att-mob-ot {
+    display: inline-flex;
+  }
+
+  #tt-ops-root .ops-att-my-kpis {
+    gap: 7px;
+  }
+
+  #tt-ops-root .ops-att-kpi-card {
+    padding: 10px 8px;
+  }
+
+  #tt-ops-root .ops-att-kpi-label {
+    font-size: 11px;
+  }
+
+  #tt-ops-root .ops-att-kpi-value {
+    font-size: 20px;
+  }
+
+  #tt-ops-root .ops-att-cal-grid {
+    gap: 4px;
+  }
+
+  #tt-ops-root .ops-att-cal-cell {
+    min-height: 52px;
+    padding: 4px 2px;
+  }
+
+  #tt-ops-root .ops-att-cal-tag {
+    font-size: 9.5px;
+  }
+
+  #tt-ops-root .ops-att-month-table th.is-sticky-left,
+  #tt-ops-root .ops-att-month-table td.is-sticky-left {
+    min-width: 132px;
+    max-width: 145px;
+    padding: 6px 8px;
+  }
 }
 
 @media print {
@@ -918,7 +2306,9 @@
   #tt-ops-root .ops-att-btn-primary,
   #tt-ops-root .ops-att-btn-copy,
   #tt-ops-root .ops-att-event-form,
-  #tt-ops-root .ops-att-event-del {
+  #tt-ops-root .ops-att-event-del,
+  #tt-ops-root .ops-att-sticky-bar,
+  #tt-ops-root .ops-att-cta-row {
     display: none !important;
   }
 }
