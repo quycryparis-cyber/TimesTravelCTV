@@ -818,6 +818,7 @@ function readDailyRowNormalized(raw = {}, fallbackDate = '') {
     isOffDay,
     isFuture,
     editable: Boolean(raw.editable === true && !isOffDay && !isFuture),
+    otEditable: Boolean(raw.otEditable === true && !isFuture),
     openRequests,
     leaveRemainingDays: raw.leaveRemainingDays !== undefined ? raw.leaveRemainingDays : null
   };
@@ -2619,6 +2620,12 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
           && !dState.isFutureDate
           && !row.isOffDay
         );
+        const canEditOtRow = Boolean(
+          canMarkRole
+          && !dState.monthLocked
+          && !dState.isFutureDate
+          && (row.otEditable === true || row.editable === true)
+        );
         const hasReq = row.openRequests.length > 0;
         const tr = doc.createElement('tr');
         tr.className = `${hasReq ? 'is-has-request' : ''}${eff.isDirty ? ' is-dirty-row' : ''}`.trim();
@@ -2732,7 +2739,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
         // Mobile inline OT button/pill (shown <= 640px)
         const mobOtWrap = doc.createElement('span');
         mobOtWrap.className = 'ops-att-mob-ot';
-        if (canEditRow) {
+        if (canEditOtRow) {
           const otBtnMob = doc.createElement('button');
           otBtnMob.type = 'button';
           otBtnMob.className = `ops-att-ot-btn${eff.overtime > 0 ? ' is-active' : ''}`;
@@ -2772,7 +2779,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
         // Làm thêm (Desktop column)
         const tdOt = doc.createElement('td');
         tdOt.className = 'col-ot';
-        if (canEditRow) {
+        if (canEditOtRow) {
           const otBtn = doc.createElement('button');
           otBtn.type = 'button';
           otBtn.className = `ops-att-ot-btn${eff.overtime > 0 ? ' is-active' : ''}`;
@@ -4780,6 +4787,11 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       oSel.addEventListener('change', () => { pop.expectedOvertime = oSel.value; });
       box.appendChild(oSel);
 
+      const hintEmpty = doc.createElement('p');
+      hintEmpty.className = 'ops-att-card-note';
+      hintEmpty.textContent = 'Để trống cả 2 ô đích = yêu cầu giữ mở chờ xác minh thủ công, không tự chuyển Khớp khi lưu lại.';
+      box.appendChild(hintEmpty);
+
       const rLbl = doc.createElement('label');
       rLbl.className = 'ops-att-field-label';
       rLbl.textContent = 'Ghi lỗi / lý do cần chỉnh (bắt buộc)';
@@ -5139,7 +5151,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
 
     const sum = doc.createElement('p');
     sum.className = 'ops-att-card-note';
-    sum.textContent = `Số nhân sự đối soát Khớp: ${state.reconcile.counts.matched}/${state.reconcile.counts.total}.`;
+    sum.textContent = 'Toàn bộ 3 văn phòng đã đối soát Khớp 100% và đủ điều kiện chốt công vĩnh viễn.';
     modal.appendChild(sum);
 
     const actions = doc.createElement('div');

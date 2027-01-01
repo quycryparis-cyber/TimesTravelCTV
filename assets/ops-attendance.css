@@ -962,10 +962,14 @@
 #tt-ops-root .ops-att-cal-ot {
   background: var(--att-emerald);
   color: #FFFFFF;
-  font-size: 9.5px;
+  font-size: 9px;
   font-weight: 700;
-  padding: 1px 5px;
+  padding: 1px 4px;
   border-radius: 999px;
+  white-space: nowrap;
+  line-height: 1.25;
+  display: inline-block;
+  align-self: center;
 }
 
 #tt-ops-root .ops-att-my-std-card {
@@ -1277,10 +1281,14 @@
 
 #tt-ops-root .ops-att-cell-ot-dot {
   position: absolute;
-  top: -3px;
-  right: -4px;
+  top: -6px;
+  right: -6px;
   background: var(--att-emerald);
   color: #FFFFFF;
+  white-space: nowrap;
+  font-size: 9px;
+  padding: 1px 4px;
+  line-height: 1.2;
   font-size: 8.5px;
   font-weight: 700;
   padding: 0 3px;
@@ -1336,14 +1344,22 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  width: 100%;
 }
 
 #tt-ops-root .ops-att-start-date-input {
-  width: 146px;
+  flex: 1 1 auto;
+  min-width: 120px;
+  width: auto;
   height: 31px;
   font-size: 12.5px;
   padding: 0 7px;
+}
+
+#tt-ops-root .ops-att-inline-date-edit > button {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 /* ==================== TAB 5: ĐỐI SOÁT & CHỐT CÔNG ==================== */
@@ -2128,8 +2144,8 @@
   }
 
   #tt-ops-root .ops-att-tab {
-    font-size: 11.5px;
-    padding: 8px 3px;
+    font-size: 11px;
+    padding: 7px 2px;
     border-radius: 8px;
   }
 

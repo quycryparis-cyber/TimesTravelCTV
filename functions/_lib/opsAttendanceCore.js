@@ -1138,17 +1138,25 @@ export function doesCellSaveResolveMismatchRequest(req, { staffId, date, code, o
   const savedDate = String(date || '').trim();
   if (!reqStaff || !reqDate || reqStaff !== savedStaff || reqDate !== savedDate) return false;
 
-  const normSavedCode = normalizeAttendanceCode(code);
-  const normSavedOt = normalizeAttendanceOvertime(overtime);
-  if (!normSavedCode || !ATTENDANCE_OVERTIME_VALUES.includes(normSavedOt)) return false;
-
   const hasExpectedCode = req.expectedCode !== undefined && req.expectedCode !== null && String(req.expectedCode).trim() !== '';
+  const hasExpectedOt = req.expectedOvertime !== undefined && req.expectedOvertime !== null && String(req.expectedOvertime).trim() !== '';
+
+  // P1-1 fix (KT37.03 / KT37.04 #10): unspecified target requests NEVER auto-resolve silently on unrelated/re-saved cells.
+  if (!hasExpectedCode && !hasExpectedOt) return false;
+
+  const normSavedOt = normalizeAttendanceOvertime(overtime);
+  if (!ATTENDANCE_OVERTIME_VALUES.includes(normSavedOt)) return false;
+
+  // P1-2 fix: allow empty `code` for OFF_DAY OT-only saves when only `expectedOvertime` is targeted.
+  const hasSavedCode = code !== undefined && code !== null && String(code).trim() !== '';
+  const normSavedCode = hasSavedCode ? normalizeAttendanceCode(code) : '';
   if (hasExpectedCode) {
     const expCode = normalizeAttendanceCode(req.expectedCode);
-    if (!expCode || normSavedCode !== expCode) return false;
+    if (!expCode || !normSavedCode || normSavedCode !== expCode) return false;
+  } else if (hasSavedCode && !normSavedCode) {
+    return false;
   }
 
-  const hasExpectedOt = req.expectedOvertime !== undefined && req.expectedOvertime !== null && String(req.expectedOvertime).trim() !== '';
   if (hasExpectedOt) {
     const expOt = normalizeAttendanceOvertime(req.expectedOvertime);
     if (!ATTENDANCE_OVERTIME_VALUES.includes(expOt) || normSavedOt !== expOt) return false;
