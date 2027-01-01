@@ -68,14 +68,17 @@ import {
   buildCanonicalTxFingerprints,
   buildCanonicalTxLockId,
   computeFundLedgerDelta,
+  computeMixedBooking2026Remaining,
   isOfficeIncomeCategory,
   mergeKpiRowsPreservingValid,
   normalizeKpiTargetRow,
   normalizeReconcile2027Category,
   normalizeReconcileTxRef,
   normalizeReserveFundCode,
+  parseBooking2026Cell,
   parseMultiOrderAllocationCell,
   parseReconcile2027AllocationCell,
+  validateBooking2026ReserveConflict,
   validateReconcile2027CategoryDirection,
   validateReconcile2027Row
 } from '../_lib/opsFinanceSchema.js';
@@ -1713,6 +1716,36 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
   const directorPartyAI = sanitizeOpsText(r.AI ?? r.colAI ?? r.directorParty ?? '', 120);
   const rawReserveAJ = sanitizeOpsText(r.AJ ?? r.colAJ ?? r.reserveFundCode ?? '', 64);
   const reserveFundCodeAJ = normalizeReserveFundCode(rawReserveAJ, { allowDynamic: true });
+  const rawBooking2026AN = r.AN ?? r.colAN ?? r.booking2026Flag ?? r.isPureBooking2026 ?? '';
+  const rawBooking2026AO = r.AO ?? r.colAO ?? r.booking2026AmountVnd ?? r.booking2026Amount ?? '';
+  const booking2026Parsed = parseBooking2026Cell(rawBooking2026AN, rawBooking2026AO, amount);
+  const booking2026ReserveCheck = booking2026Parsed.ok
+    ? validateBooking2026ReserveConflict({
+        isBooking2026: booking2026Parsed.isBooking2026,
+        booking2026AmountVnd: booking2026Parsed.booking2026AmountVnd,
+        reserveFundCode: reserveFundCodeAJ,
+        category30: rawCategory30
+      })
+    : { ok: true, errorCode: '' };
+  const booking2026Valid = booking2026Parsed.ok && booking2026ReserveCheck.ok;
+  const booking2026ErrorCode = !booking2026Parsed.ok
+    ? booking2026Parsed.errorCode
+    : (!booking2026ReserveCheck.ok ? booking2026ReserveCheck.errorCode : '');
+  const isPureBooking2026 = booking2026Valid && booking2026Parsed.isPureBooking2026 === true;
+  const isMixedBooking2026 = booking2026Valid && booking2026Parsed.isMixedBooking2026 === true;
+  const isBooking2026 = isPureBooking2026 || isMixedBooking2026;
+  const booking2026Classification = isPureBooking2026
+    ? 'PURE_2026'
+    : (isMixedBooking2026 ? 'MIXED_2026_2027' : 'NONE_2027');
+  const booking2026AmountVnd = isPureBooking2026
+    ? amount
+    : (isMixedBooking2026 ? booking2026Parsed.booking2026AmountVnd : 0);
+  const allocatable2027Vnd = isPureBooking2026
+    ? 0
+    : (isMixedBooking2026 ? Math.max(0, amount - booking2026AmountVnd) : amount);
+  const booking2026OrderRef = sanitizeOpsText(r.booking2026OrderRef ?? r.orderRef ?? '', 120);
+  const booking2026Note = sanitizeOpsText(r.booking2026Note ?? '', 500);
+  const booking2026Reason = sanitizeOpsText(r.booking2026Reason ?? '', 300);
   const sheetRowIndex = Math.max(0, Math.floor(Number(r.sheetRowIndex ?? r.rowIndex ?? 0) || 0));
   const bankTxRef = sanitizeOpsText(r.bankTxRef || r.txRef || '', 120);
   const txRefNormalized = normalizeReconcileTxRef(bankTxRef);
@@ -1760,9 +1793,9 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
   const matchedPcCode = pcExtract.pcNo || '';
 
   let allocParse = null;
-  if (confirmedCodeCell && !matchedPcCode) {
+  if (confirmedCodeCell && !matchedPcCode && !isPureBooking2026) {
     allocParse = parseReconcile2027AllocationCell(confirmedCodeCell, {
-      expectedAmount: amount,
+      expectedAmount: isMixedBooking2026 ? allocatable2027Vnd : amount,
       allowPartialSurplus: true,
       allowSingleCodeImplicit: true,
       ...(r.orderRemainingVnd !== undefined ? { orderRemainingVnd: r.orderRemainingVnd } : {})
@@ -1770,14 +1803,18 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
   }
 
   let rowColorState = 'white';
-  if (wrongYearNot2027 || (categoryValidation && !categoryValidation.ok) || (allocParse && !allocParse.ok)) {
+  if (wrongYearNot2027 || !booking2026Valid || (categoryValidation && !categoryValidation.ok) || (allocParse && !allocParse.ok)) {
     rowColorState = 'red';
+  } else if (isPureBooking2026) {
+    rowColorState = 'booking_2026';
   } else if (allocParse?.isPartialSurplus) {
     rowColorState = 'green_partial_surplus';
   }
-  const rowColorHex = rowColorState === 'red' || rowColorState === 'green_partial_surplus'
-    ? RECONCILE_2027_ROW_COLORS.RED
-    : (rowColorState === 'green' ? RECONCILE_2027_ROW_COLORS.GREEN : RECONCILE_2027_ROW_COLORS.WHITE);
+  const rowColorHex = rowColorState === 'booking_2026'
+    ? '#E8F0FE'
+    : (rowColorState === 'red' || rowColorState === 'green_partial_surplus'
+      ? RECONCILE_2027_ROW_COLORS.RED
+      : (rowColorState === 'green' ? RECONCILE_2027_ROW_COLORS.GREEN : RECONCILE_2027_ROW_COLORS.WHITE));
 
   const suggestionOnlyNoConfirm = Boolean(suggestedCodeReadOnly && !confirmedCodeCell);
 
@@ -1838,6 +1875,20 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
     allocationControlAG,
     directorParty: directorPartyAI,
     reserveFundCode: reserveFundCodeAJ,
+    booking2026Valid,
+    booking2026ErrorCode,
+    booking2026RawAn: rawBooking2026AN === '' || rawBooking2026AN === null || rawBooking2026AN === undefined ? '' : String(rawBooking2026AN).trim(),
+    booking2026RawAo: rawBooking2026AO === '' || rawBooking2026AO === null || rawBooking2026AO === undefined ? '' : String(rawBooking2026AO).trim(),
+    booking2026Classification,
+    isBooking2026,
+    isPureBooking2026,
+    isMixedBooking2026,
+    booking2026Flag: isPureBooking2026,
+    booking2026AmountVnd,
+    allocatable2027Vnd,
+    booking2026OrderRef,
+    booking2026Note,
+    booking2026Reason,
     singleCodeImplicit: Boolean(allocParse?.singleCodeImplicit),
     allocErrorCode: allocParse && !allocParse.ok ? (allocParse.errorCode || '') : '',
     parsedOrderCodes: allocParse?.ok ? allocParse.allocations.map((a) => a.orderCode) : [],
@@ -1912,6 +1963,8 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       bankPayerName,
       description: sanitizeOpsText(rObj.description || rObj.memo || '', 500),
       confirmedCodeCell: sanitizeOpsText(rObj.confirmedCode || rObj.L || rObj.W || '', 200),
+      booking2026Flag: rObj.AN ?? rObj.colAN ?? rObj.booking2026Flag ?? '',
+      booking2026AmountVnd: rObj.AO ?? rObj.colAO ?? rObj.booking2026AmountVnd ?? '',
       errorCode,
       reason: errorCode,
       rowColorState: errorCode === 'MISSING_TX_REF' || errorCode === 'MISSING_TX_DATE' ? 'white' : 'red',
@@ -1936,6 +1989,17 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
     if (parsed.wrongYearNot2027 && body?.allowNon2027 !== true) {
       rejectedRows.push({ index: idx, error: 'WRONG_YEAR_NOT_2027' });
       pushBridgeReviewItem(rawRow, idx, 'WRONG_YEAR_NOT_2027', {
+        txDate: parsed.txDate,
+        direction: parsed.direction,
+        amount: parsed.amount
+      });
+      return;
+    }
+
+    // KT37.05: Invalid Booking 2026 AN:AO combination or Reserve Fund conflict -> route to review queue (0 silent drop!)
+    if (!parsed.booking2026Valid) {
+      rejectedRows.push({ index: idx, error: parsed.booking2026ErrorCode || 'INVALID_BOOKING2026' });
+      pushBridgeReviewItem(rawRow, idx, parsed.booking2026ErrorCode || 'INVALID_BOOKING2026', {
         txDate: parsed.txDate,
         direction: parsed.direction,
         amount: parsed.amount
@@ -2041,12 +2105,29 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       allocationControlAG: parsed.allocationControlAG,
       directorParty: parsed.directorParty,
       reserveFundCode: parsed.reserveFundCode,
+      booking2026Classification: parsed.booking2026Classification,
+      isBooking2026: parsed.isBooking2026,
+      isPureBooking2026: parsed.isPureBooking2026,
+      isMixedBooking2026: parsed.isMixedBooking2026,
+      booking2026AmountVnd: parsed.booking2026AmountVnd,
+      allocatable2027Vnd: parsed.allocatable2027Vnd,
+      ...(parsed.isPureBooking2026 ? { bookingYear: 2026 } : {}),
+      booking2026OrderRef: parsed.booking2026OrderRef,
+      booking2026Note: parsed.booking2026Note,
+      booking2026Reason: parsed.booking2026Reason,
+      booking2026Version: 0,
+      booking2026UpdatedBy: 'gas_bridge',
+      booking2026UpdatedAt: nowIso,
+      booking2026History: [],
+      booking2026SyncState: 'SYNCED',
+      booking2026RawAn: parsed.booking2026RawAn,
+      booking2026RawAo: parsed.booking2026RawAo,
       rowColorState: parsed.rowColorState,
       fingerprints: fps,
       allocatedAmount: 0,
-      remainingAmount: parsed.amount,
-      unallocatedAmount: parsed.amount,
-      status: 'unallocated',
+      remainingAmount: parsed.isPureBooking2026 ? 0 : parsed.allocatable2027Vnd,
+      unallocatedAmount: parsed.isPureBooking2026 ? 0 : parsed.allocatable2027Vnd,
+      status: parsed.isPureBooking2026 ? 'classified_booking_2026' : 'unallocated',
       autoReceiptIssued: false,
       createdAt: nowIso,
       updatedAt: nowIso
@@ -2080,6 +2161,127 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       continue;
     }
     txsToWrite.push(txItem);
+  }
+
+  // KT37.05: Protect existing Web Booking 2026 classifications against silent Sheet overwrites!
+  // If existing tx has booking2026Version > 0 and Sheet AN:AO disagrees -> keep Web state,
+  // set booking2026SyncState='CONFLICT_PENDING_VERIFY' and push conflict item to review queue.
+  let booking2026ConflictCount = 0;
+  let booking2026PureCount = 0;
+  let booking2026MixedCount = 0;
+  if (txsToWrite.length > 0) {
+    const existingTxDocNames = txsToWrite.map((t) => fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, t.txId));
+    const existingTxSnaps = await fsBatchGetDocs(env, saToken, existingTxDocNames, null, fetcher).catch(() => new Map());
+    for (let i = 0; i < txsToWrite.length; i += 1) {
+      const incoming = txsToWrite[i];
+      const snap = existingTxSnaps.get(existingTxDocNames[i]);
+      const existing = snap?.exists && snap.data ? snap.data : null;
+      if (existing) {
+        const existingVersion = Math.max(0, Math.floor(Number(existing.booking2026Version) || 0));
+        const existingClass = existing.booking2026Classification
+          || (existing.isPureBooking2026 === true
+            ? 'PURE_2026'
+            : (existing.isMixedBooking2026 === true ? 'MIXED_2026_2027' : 'NONE_2027'));
+        const existingB26Amt = existingClass === 'PURE_2026'
+          ? Math.max(0, Math.round(Number(existing.amount ?? incoming.amount) || 0))
+          : (existingClass === 'MIXED_2026_2027' ? Math.max(0, Math.round(Number(existing.booking2026AmountVnd) || 0)) : 0);
+        const existingAlloc = Math.max(0, Math.round(Number(existing.allocatedAmount) || 0));
+
+        if (existingVersion > 0) {
+          const disagrees = existingClass !== incoming.booking2026Classification
+            || (existingClass === 'MIXED_2026_2027' && existingB26Amt !== incoming.booking2026AmountVnd);
+          const preservedAllocatable = existingClass === 'PURE_2026'
+            ? 0
+            : (existingClass === 'MIXED_2026_2027' ? Math.max(0, incoming.amount - existingB26Amt) : incoming.amount);
+          const mixedRem = computeMixedBooking2026Remaining({
+            txAmountVnd: incoming.amount,
+            allocated2027Vnd: existingAlloc,
+            booking2026AmountVnd: existingB26Amt
+          });
+          if (disagrees) {
+            booking2026ConflictCount += 1;
+            const conflictQueueId = cleanOpsDocId(
+              `rec27_b26_conflict_${dataEnv}_${incoming.bankTabSourceGroup}_r${incoming.sheetRowIndex}_${incoming.txId}`,
+              96
+            );
+            reviewQueueItems.push({
+              itemId: conflictQueueId,
+              dataEnv,
+              status: 'pending',
+              sourceType: 'reconcile_2027_v23_bridge',
+              sourceWorkbookId: workbookId,
+              sheetTab: incoming.sheetTab,
+              sourceGroup: incoming.bankTabSourceGroup,
+              sheetRowIndex: incoming.sheetRowIndex,
+              txId: incoming.txId,
+              txDate: incoming.txDate,
+              txRef: incoming.bankTxRef,
+              bankTxRef: incoming.bankTxRef,
+              direction: incoming.direction,
+              amount: incoming.amount,
+              errorCode: 'BOOKING_2026_CONFLICT',
+              reason: 'BOOKING_2026_CONFLICT',
+              webBooking2026Classification: existingClass,
+              webBooking2026AmountVnd: existingB26Amt,
+              webBooking2026Version: existingVersion,
+              sheetBooking2026Classification: incoming.booking2026Classification,
+              sheetBooking2026AmountVnd: incoming.booking2026AmountVnd,
+              rowColorState: 'red',
+              createdAt: nowIso,
+              updatedAt: nowIso
+            });
+          }
+          txsToWrite[i] = {
+            ...incoming,
+            allocatedAmount: existingAlloc,
+            remainingAmount: existingClass === 'PURE_2026' ? 0 : mixedRem.remainingAmount,
+            unallocatedAmount: existingClass === 'PURE_2026' ? 0 : mixedRem.remainingAmount,
+            status: existingClass === 'PURE_2026'
+              ? 'classified_booking_2026'
+              : (mixedRem.remainingAmount === 0 && existingAlloc > 0 ? 'allocated' : (existingAlloc > 0 ? 'partial' : (existing.status || 'unallocated'))),
+            rowColorState: existingClass === 'PURE_2026' ? 'booking_2026' : incoming.rowColorState,
+            booking2026Classification: existingClass,
+            isBooking2026: existingClass === 'PURE_2026' || existingClass === 'MIXED_2026_2027',
+            isPureBooking2026: existingClass === 'PURE_2026',
+            isMixedBooking2026: existingClass === 'MIXED_2026_2027',
+            booking2026AmountVnd: existingB26Amt,
+            allocatable2027Vnd: preservedAllocatable,
+            bookingYear: existingClass === 'PURE_2026' ? 2026 : null,
+            booking2026OrderRef: existing.booking2026OrderRef || incoming.booking2026OrderRef || '',
+            booking2026Note: existing.booking2026Note || incoming.booking2026Note || '',
+            booking2026Reason: existing.booking2026Reason || incoming.booking2026Reason || '',
+            booking2026Version: existingVersion,
+            booking2026UpdatedBy: existing.booking2026UpdatedBy || incoming.booking2026UpdatedBy,
+            booking2026UpdatedAt: existing.booking2026UpdatedAt || nowIso,
+            booking2026History: Array.isArray(existing.booking2026History) ? existing.booking2026History : [],
+            booking2026SyncState: disagrees ? 'CONFLICT_PENDING_VERIFY' : 'SYNCED',
+            ...(disagrees ? {
+              booking2026SheetSnapshot: {
+                classification: incoming.booking2026Classification,
+                amountVnd: incoming.booking2026AmountVnd,
+                rawAn: incoming.booking2026RawAn,
+                rawAo: incoming.booking2026RawAo,
+                detectedAt: nowIso
+              }
+            } : {})
+          };
+        } else if (existingAlloc > 0) {
+          const mixedRem = computeMixedBooking2026Remaining({
+            txAmountVnd: incoming.amount,
+            allocated2027Vnd: existingAlloc,
+            booking2026AmountVnd: incoming.booking2026AmountVnd
+          });
+          txsToWrite[i] = {
+            ...incoming,
+            allocatedAmount: existingAlloc,
+            remainingAmount: incoming.isPureBooking2026 ? 0 : mixedRem.remainingAmount,
+            unallocatedAmount: incoming.isPureBooking2026 ? 0 : mixedRem.remainingAmount
+          };
+        }
+      }
+      if (txsToWrite[i].isPureBooking2026) booking2026PureCount += 1;
+      else if (txsToWrite[i].isMixedBooking2026) booking2026MixedCount += 1;
+    }
   }
 
   const wipeCheck = await checkZeroWipeGuard({
@@ -2126,6 +2328,9 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       officeIncomeCount,
       normalizedLegacyDirectorCategoryCount,
       suggestionOnlySkippedAutoIssueCount,
+      booking2026PureCount,
+      booking2026MixedCount,
+      booking2026ConflictCount,
       autoIssuedVouchersCount: 0
     },
     dataEnv,
@@ -2149,6 +2354,9 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       officeIncomeCount,
       normalizedLegacyDirectorCategoryCount,
       suggestionOnlySkippedAutoIssueCount,
+      booking2026PureCount,
+      booking2026MixedCount,
+      booking2026ConflictCount,
       autoIssuedVouchersCount: 0,
       direct4TabsOnly: true,
       dependsOnLegacySummaryTabs: false,

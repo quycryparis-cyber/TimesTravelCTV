@@ -1,7 +1,7 @@
 /**
  * ============================================================================
  * @project   TimesTravelCTV
- * @version   v6.11.77
+ * @version   v6.11.92
  * @file      scripts/gas_reconcile_2027_autosync.gs
  * @scope     File Doi Soat 2027 (1XWUPvPu7YiTIdauOi6KqKW3E-bXrzj49rBT2JWl_5Vc)
  *            4 Real Sources: TK cong ty | TK PL | TK NTS | Nguon khac
@@ -11,10 +11,12 @@
  *  1. Lock Isolation: CacheService lease mutex acquired via micro DocumentLock (< 10ms)
  *     + tryLock(25000) execution lock + automatic 60s retry trigger (`onReconcile2027RetryPending_`).
  *  2. 15s Debounce for rapid onEdit bursts (`forceSync: true` bypasses debounce).
- *  3. Fast Pre-Filter: skips blank rows and already-finalized green PT/PC rows in RAM,
+ *  3. Fast Pre-Filter: skips blank rows and already-finalized green PT/PC rows in RAM
+ *     (NEVER skips rows where Booking 2026 cols AN/AO are populated or changed),
  *     while ALWAYS forwarding incomplete/error/wrong-year rows in `errorRows[]` (0 silent drop!).
- *  4. Full A2:AM5000 width (39 cols): extracts `bankPayerName` strictly from col H (3 standard tabs)
- *     / col O (TK PL), col D `postingDate` (standard), col AI `directorParty`, col AJ `reserveFundCode`.
+ *  4. Full A2:AO5000 width (41 cols, backward-compatible with 39/40-col tabs): extracts `bankPayerName`
+ *     strictly from col H (3 standard tabs) / col O (TK PL), col D `postingDate` (standard),
+ *     col AI `directorParty`, col AJ `reserveFundCode`, col AN `booking2026Flag`, col AO `booking2026AmountVnd`.
  *  5. Protects `TK PL!U:W` 100% read-only (Web vouchers use AC:AD on TK PL, U:W on standard tabs).
  *  6. CAS Row-Guard (`writeBackReconcileRowCas_`) inside DocumentLock prevents Row-Drift overwrites.
  *  7. Sends `forceUpsert: true` so incremental edits never trip Zero-Wipe false positives.
@@ -22,7 +24,7 @@
  *  9. ZERO Service Account private keys on Sheets; signs 5-part canonical HMAC-SHA256.
  */
 
-var TT_R27_SCRIPT_VERSION_ = 'v6.11.77';
+var TT_R27_SCRIPT_VERSION_ = 'v6.11.92';
 var TT_R27_SHEET_ID_ = '1XWUPvPu7YiTIdauOi6KqKW3E-bXrzj49rBT2JWl_5Vc';
 var TT_R27_DOMAIN_ = 'reconcile_2027_v23';
 var TT_R27_TARGET_YEAR_ = 2027;
@@ -32,7 +34,7 @@ var TT_R27_LOCK_WAIT_MS_ = 25000;
 var TT_R27_MICRO_LOCK_MS_ = 10;
 var TT_R27_RETRY_AFTER_MS_ = 60000;
 var TT_R27_MAX_ROWS_ = 5000;
-var TT_R27_MAX_COLS_ = 39; // Col A..AM
+var TT_R27_MAX_COLS_ = 41; // Col A..AO
 var TT_R27_MAX_BODY_BYTES_ = 512000;
 var TT_R27_FORBIDDEN_PRICE_SHEET_ID_ = '1pTQ6C0h9Mu8ArtsCKVUXrcj1RSpCAEAiS4uOLeoHUHY';
 var TT_R27_FORBIDDEN_PRICE_SHA256_ = '7d4eb14915a5a1eb9c1d5cb932ca838c5b98a93ab17d8f73ac3c3cf560c7921a';
@@ -142,15 +144,30 @@ function ttR27ParseStrictDateIso_(rawVal) {
   return '';
 }
 
-function ttR27IsTerminalGreenRow_(webCode, webStatus, occCount) {
+function ttR27HasBooking2026Cell_(rawAn, rawAo) {
+  var anStr = String(rawAn === null || rawAn === undefined ? '' : rawAn).trim();
+  var aoStr = String(rawAo === null || rawAo === undefined ? '' : rawAo).trim();
+  if (aoStr && aoStr !== '-' && aoStr !== '—' && aoStr !== '0') return true;
+  if (!anStr) return false;
+  var folded = ttR27FoldVi_(anStr);
+  if (folded === 'false' || folded === '0' || folded === 'no' || folded === 'khong' || anStr === '-' || anStr === '—') {
+    return false;
+  }
+  return true;
+}
+
+function ttR27IsTerminalGreenRow_(webCode, webStatus, occCount, rawBooking2026AN, rawBooking2026AmountAO) {
   if (occCount !== 1) return false;
+  // KT37.05: NEVER skip a row if Booking 2026 cols AN/AO are populated or status references Booking 2026
+  if (ttR27HasBooking2026Cell_(rawBooking2026AN, rawBooking2026AmountAO)) return false;
   var code = String(webCode || '').trim().toUpperCase();
   if (!code || code.indexOf('PTC') === 0) return false;
   if (!/^(?:PT|PC)\d{3,}/.test(code)) return false;
   var st = ttR27FoldVi_(webStatus);
   if (!st) return false;
   if (
-    st.indexOf('cho') !== -1
+    st.indexOf('booking 2026') !== -1
+    || st.indexOf('cho') !== -1
     || st.indexOf('loi') !== -1
     || st.indexOf('mot phan') !== -1
     || st.indexOf('partial') !== -1
@@ -373,8 +390,8 @@ function writeBackReconcileRowCas_(sheetTab, rowIndex, expectedTxRef, expectedAm
  * Main Reconcile 2027 4-Tab AutoSync entry point:
  *  - 15s debounce (bypassed when `forceSync: true`)
  *  - Isolated CacheService lease (< 10ms DocumentLock) + ScriptLock `tryLock(25000)` + 60s retry
- *  - Fast Pre-Filter skips blank & terminal green rows, forwards ALL error/wrong-year rows in `errorRows[]`
- *  - Reads full width A2:AM5000 including col H/O `bankPayerName`, col D `postingDate`, col AI, col AJ
+ *  - Fast Pre-Filter skips blank & terminal green rows (NEVER skips Booking 2026 AN/AO rows), forwards ALL error/wrong-year rows in `errorRows[]`
+ *  - Reads full width A2:AO5000 (supports 39/40/41-col tabs) including col H/O `bankPayerName`, col D `postingDate`, col AI, col AJ, col AN, col AO
  *  - Preserves `TK PL!U:W` 100% read-only
  */
 function syncReconcile2027AutoSync(tabNameOrNull, options) {
@@ -472,6 +489,11 @@ function syncReconcile2027AutoSync(tabNameOrNull, options) {
         var rawPartnerBankU = isPl ? (r[20] || '') : '';
         var rawDirectorAI = r[34] || '';
         var rawReserveAJ = r[35] || '';
+        var rawBooking2026AN = r.length > 39 ? (r[39] === undefined || r[39] === null ? '' : r[39]) : '';
+        var rawBooking2026AmountAO = r.length > 40 ? (r[40] === undefined || r[40] === null ? '' : r[40]) : '';
+        var booking2026FlagStr = String(rawBooking2026AN).trim();
+        var booking2026AmountStr = String(rawBooking2026AmountAO).trim();
+        var hasBooking2026Cells = ttR27HasBooking2026Cell_(rawBooking2026AN, rawBooking2026AmountAO);
 
         var debit = ttR27ParseVnd_(rawDebit);
         var credit = ttR27ParseVnd_(rawCredit);
@@ -482,14 +504,14 @@ function syncReconcile2027AutoSync(tabNameOrNull, options) {
         var catStr = String(rawCat || '').trim();
 
         // Skip completely blank row
-        if (!String(rawDate || '').trim() && !debit && !credit && !txRef && !confirmStr && !descStr && !catStr) {
+        if (!String(rawDate || '').trim() && !debit && !credit && !txRef && !confirmStr && !descStr && !catStr && !hasBooking2026Cells) {
           continue;
         }
 
         var occCount = txRefUp ? (txRefCountMap[txRefUp] || 1) : 1;
 
-        // Fast Pre-Filter: skip already-finalized green PT/PC rows with unique txRef
-        if (ttR27IsTerminalGreenRow_(rawWebCode, rawWebStatus, occCount)) {
+        // Fast Pre-Filter: skip already-finalized green PT/PC rows with unique txRef (never skip Booking 2026 AN/AO rows)
+        if (ttR27IsTerminalGreenRow_(rawWebCode, rawWebStatus, occCount, rawBooking2026AN, rawBooking2026AmountAO)) {
           skippedTerminalGreenCount += 1;
           continue;
         }
@@ -529,6 +551,10 @@ function syncReconcile2027AutoSync(tabNameOrNull, options) {
             description: descStr,
             confirmedCode: confirmStr,
             category30: catStr,
+            AN: booking2026FlagStr,
+            AO: booking2026AmountStr,
+            booking2026Flag: booking2026FlagStr,
+            booking2026AmountVnd: booking2026AmountStr,
             errorCode: errCode
           });
           continue;
@@ -553,7 +579,11 @@ function syncReconcile2027AutoSync(tabNameOrNull, options) {
           webSyncStatus: String(rawWebStatus || '').trim(),
           webVoucherAmount: isPl ? '' : String(rawWebAmt || '').trim(),
           directorParty: String(rawDirectorAI || '').trim(),
-          reserveFundCode: String(rawReserveAJ || '').trim()
+          reserveFundCode: String(rawReserveAJ || '').trim(),
+          AN: booking2026FlagStr,
+          AO: booking2026AmountStr,
+          booking2026Flag: booking2026FlagStr,
+          booking2026AmountVnd: booking2026AmountStr
         };
         if (isPl) {
           rowObj.O = bankPayerName;

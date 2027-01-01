@@ -36,7 +36,10 @@ import {
   mergeActivePendingPtcNos,
   getVnDateParts,
   isOrderExcludedFromReporting,
-  isCheckboxRbacSource
+  isCheckboxRbacSource,
+  OPS_LIVE_SAFETY_GATE_DEFAULTS,
+  resolveLiveSafetyGates,
+  isLanAnhGeneralAccountant
 } from '../_lib/opsSchema.js';
 import { appendCrmCashEvent } from '../_lib/crmSyncHelper.js';
 import {
@@ -88,7 +91,12 @@ import {
   RECONCILE_2027_DYNAMIC_HEADER_SPECS,
   resolveReconcile2027DynamicHeaders,
   guardReconcile2027FormulaCells,
-  evaluateMultiOrderReimportSafety
+  evaluateMultiOrderReimportSafety,
+  parseBooking2026Cell,
+  computeMixedBooking2026Remaining,
+  isBooking2026ExcludedFrom2027Pnl,
+  get2027OnlyAmountVnd,
+  validateBooking2026ReserveConflict
 } from '../_lib/opsFinanceSchema.js';
 import {
   assertAccountingSubroleAllowed,
@@ -202,10 +210,25 @@ export const RECONCILE_2027_SPEC = Object.freeze({
   tourkitEnabled: false
 });
 
-export const RECONCILE_2027_EDITABLE_SHEET_COLS = Object.freeze(['L', 'N', 'O', 'U', 'V', 'W', 'Y', 'Z', 'AC', 'AD', 'AI', 'AJ']);
+export const RECONCILE_2027_EDITABLE_SHEET_COLS = Object.freeze(['L', 'N', 'O', 'U', 'V', 'W', 'Y', 'Z', 'AC', 'AD', 'AI', 'AJ', 'AN', 'AO']);
 export const RECONCILE_2027_FORMULA_PROTECTED_COLS = Object.freeze([
   'M', 'P', 'Q', 'R', 'S', 'X', 'AE', 'AF', 'AG', 'AH', 'AK', 'AL', 'AM'
 ]);
+
+export const BOOKING_2026_CLASSIFICATIONS = Object.freeze({
+  NONE_2027: 'NONE_2027',
+  PURE_2026: 'PURE_2026',
+  MIXED_2026_2027: 'MIXED_2026_2027'
+});
+export const BOOKING_2026_SYNC_STATES = Object.freeze({
+  SYNCED: 'SYNCED',
+  PENDING_SHEET_WRITEBACK: 'PENDING_SHEET_WRITEBACK',
+  CONFLICT_PENDING_VERIFY: 'CONFLICT_PENDING_VERIFY',
+  SHEET_GATE_OFF: 'SHEET_GATE_OFF'
+});
+export const BOOKING_2026_SHEET_COLOR_HEX = '#E8F0FE';
+const BOOKING_2026_VIEW_ACTIONS = new Set(['list_booking_2026']);
+const BOOKING_2026_WRITE_ACTIONS = new Set(['classify_booking_2026']);
 
 /**
  * Thẻ 32 M07/M08: Direct 4-tab statement sources (ZERO dependency on legacy 2 summary tabs).
@@ -488,7 +511,9 @@ export const RECONCILE_2027_4TAB_SCHEMA = Object.freeze({
       suggestCol: 'M',
       categoryCol: 'N',
       rowIdCol: 'AC',
-      allocatedCol: 'AE'
+      allocatedCol: 'AE',
+      booking2026Col: 'AN',
+      booking2026AmountCol: 'AO'
     }),
     NTS_ACCOUNT: Object.freeze({
       sourceId: 'NTS_ACCOUNT',
@@ -506,7 +531,9 @@ export const RECONCILE_2027_4TAB_SCHEMA = Object.freeze({
       suggestCol: 'M',
       categoryCol: 'N',
       rowIdCol: 'AC',
-      allocatedCol: 'AE'
+      allocatedCol: 'AE',
+      booking2026Col: 'AN',
+      booking2026AmountCol: 'AO'
     }),
     OTHER_SOURCE: Object.freeze({
       sourceId: 'OTHER_SOURCE',
@@ -524,7 +551,9 @@ export const RECONCILE_2027_4TAB_SCHEMA = Object.freeze({
       suggestCol: 'M',
       categoryCol: 'N',
       rowIdCol: 'AC',
-      allocatedCol: 'AE'
+      allocatedCol: 'AE',
+      booking2026Col: 'AN',
+      booking2026AmountCol: 'AO'
     }),
     PL_ACCOUNT: Object.freeze({
       sourceId: 'PL_ACCOUNT',
@@ -541,7 +570,9 @@ export const RECONCILE_2027_4TAB_SCHEMA = Object.freeze({
       confirmCol: 'W',
       suggestCol: 'X',
       categoryCol: 'Y',
-      allocatedCol: 'AE'
+      allocatedCol: 'AE',
+      booking2026Col: 'AN',
+      booking2026AmountCol: 'AO'
     })
   })
 });
@@ -679,6 +710,10 @@ export function hexColorToSheetsRgb(hex = '#FFFFFF') {
  */
 export function resolveReconcile2027SheetRowColorSpec(rowColorState = 'white') {
   const key = String(rowColorState || 'white').trim().toLowerCase();
+  if (key === 'booking_2026' || key === 'pure_booking_2026' || key === 'classified_booking_2026') {
+    const hex = BOOKING_2026_SHEET_COLOR_HEX;
+    return { state: 'booking_2026', hex, rgb: hexColorToSheetsRgb(hex), label: 'Booking 2026 (ngoài sổ 2027)' };
+  }
   if (key === 'green' || key === 'matched' || key === 'issued' || key === 'ok') {
     const hex = RECONCILE_2027_ROW_COLORS.GREEN;
     return { state: 'green', hex, rgb: hexColorToSheetsRgb(hex), label: 'Đã khớp & lập phiếu' };
@@ -700,12 +735,12 @@ export function resolveReconcile2027SheetRowColorSpec(rowColorState = 'white') {
 }
 
 /**
- * Build Google Sheets `spreadsheets:batchUpdate` payload to color entire rows (A:AM = cols 0..39)
+ * Build Google Sheets `spreadsheets:batchUpdate` payload to color entire rows (A:AO = cols 0..41)
  * in a SINGLE HTTP request so total subrequests stay strictly <= 12/turn.
  */
-export function buildReconcile2027RowColorBatchRequests(entries = [], { endColumnIndex = 39 } = {}) {
+export function buildReconcile2027RowColorBatchRequests(entries = [], { endColumnIndex = 41 } = {}) {
   const requests = [];
-  const endCol = Math.max(1, Math.min(52, Math.floor(Number(endColumnIndex) || 39)));
+  const endCol = Math.max(1, Math.min(52, Math.floor(Number(endColumnIndex) || 41)));
   for (const item of (Array.isArray(entries) ? entries : [])) {
     if (!item || typeof item !== 'object') continue;
     const sheetIdNum = Number(item.sheetId ?? item.gid ?? item.sourceTabGid);
@@ -1259,6 +1294,313 @@ export async function onRequestOptions(context) {
 
 function canReconcile(actor) {
   return Boolean(actor?.isSuperAdmin || actor?.isAccountant || actor?.isFounderViewer);
+}
+
+/**
+ * KT37.05: Booking 2026 tab visibility — strictly Founder & Lan Anh (NV005 / general accountant).
+ * Hard-blocks NV006 (Tax), NV007 (Payment), Sales, Manager, CEO, CTV & read-only Persona preview.
+ */
+function canViewBooking2026(actor, dataEnv = 'pilot') {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.isPersonaPreview === true || (actor.pilotPersonaActive && actor.isPersonaReadOnly !== false)) {
+    return false;
+  }
+  const subrole = resolveAccountingSubrole(actor);
+  if (subrole === ACCOUNTING_SUBROLES.TAX || subrole === ACCOUNTING_SUBROLES.PAYMENT) return false;
+  if (actor.isTaxAccountant === true || actor.isPaymentAccountant === true || actor.isCeo === true) return false;
+  if (isLanAnhGeneralAccountant(actor, { dataEnv })) return true;
+  if (canActorActAsFounder(actor)) return true;
+  return false;
+}
+
+/**
+ * KT37.05: Booking 2026 classification write — strictly Lan Anh (NV005 / general accountant, non-readonly).
+ * Blocks Founder, SuperAdmin, NV006 (Tax), NV007 (Payment), Sales, Manager, CEO, CTV & Persona preview!
+ */
+function canWriteBooking2026(actor, dataEnv = 'pilot') {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.isPersonaReadOnly === true || actor.isPersonaPreview === true) return false;
+  if (canActorActAsFounder(actor)) return false;
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true || actor.isCeo === true) return false;
+  const subrole = resolveAccountingSubrole(actor);
+  if (subrole === ACCOUNTING_SUBROLES.TAX || subrole === ACCOUNTING_SUBROLES.PAYMENT) return false;
+  if (actor.isTaxAccountant === true || actor.isPaymentAccountant === true) return false;
+  return isLanAnhGeneralAccountant(actor, { dataEnv });
+}
+
+function deriveBooking2026TxFields(txObj = {}) {
+  const t = txObj && typeof txObj === 'object' ? txObj : {};
+  const amount = Math.max(0, Math.round(Number(t.amount ?? t.amountVnd) || 0));
+  const rawClass = String(t.booking2026Classification || '').trim().toUpperCase();
+  const isPure = rawClass === BOOKING_2026_CLASSIFICATIONS.PURE_2026
+    || t.isPureBooking2026 === true
+    || t.status === 'classified_booking_2026'
+    || Number(t.bookingYear) === 2026
+    || (t.isBooking2026 === true && t.isMixedBooking2026 !== true && rawClass !== BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027 && Number(t.allocatable2027Vnd ?? 0) <= 0);
+  const rawB26Amt = Math.max(0, Math.round(Number(t.booking2026AmountVnd ?? t.booking2026Amount) || 0));
+  const isMixed = !isPure && (
+    rawClass === BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027
+    || t.isMixedBooking2026 === true
+    || (rawB26Amt > 0 && (amount === 0 || rawB26Amt < amount))
+  );
+  const booking2026Classification = isPure
+    ? BOOKING_2026_CLASSIFICATIONS.PURE_2026
+    : (isMixed ? BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027 : BOOKING_2026_CLASSIFICATIONS.NONE_2027);
+  const booking2026AmountVnd = isPure
+    ? amount
+    : (isMixed ? Math.min(amount || rawB26Amt, rawB26Amt) : 0);
+  const allocatable2027Vnd = isPure
+    ? 0
+    : (isMixed ? Math.max(0, amount - booking2026AmountVnd) : amount);
+  const rawSyncState = String(t.booking2026SyncState || '').trim().toUpperCase();
+  const booking2026SyncState = Object.prototype.hasOwnProperty.call(BOOKING_2026_SYNC_STATES, rawSyncState)
+    ? rawSyncState
+    : BOOKING_2026_SYNC_STATES.SYNCED;
+  return {
+    booking2026Classification,
+    isBooking2026: isPure || isMixed,
+    isPureBooking2026: isPure,
+    isMixedBooking2026: isMixed,
+    booking2026AmountVnd,
+    allocatable2027Vnd,
+    booking2026OrderRef: sanitizeOpsText(t.booking2026OrderRef || '', 120),
+    booking2026Note: sanitizeOpsText(t.booking2026Note || '', 500),
+    booking2026Reason: sanitizeOpsText(t.booking2026Reason || '', 300),
+    booking2026Version: Math.max(0, Math.floor(Number(t.booking2026Version) || 0)),
+    booking2026UpdatedBy: sanitizeOpsText(t.booking2026UpdatedBy || '', 160),
+    booking2026UpdatedAt: sanitizeOpsText(t.booking2026UpdatedAt || '', 40),
+    booking2026History: Array.isArray(t.booking2026History) ? t.booking2026History : [],
+    booking2026SyncState
+  };
+}
+
+/**
+ * Pure Booking 2026 row validator wrapping Wave 0 helpers (`parseBooking2026Cell`,
+ * `validateBooking2026ReserveConflict`, `computeMixedBooking2026Remaining`).
+ */
+export function evaluateBooking2026RowClassification({
+  rawAn = '',
+  rawAo = '',
+  txAmountVnd = 0,
+  existingAllocated2027Vnd = 0,
+  existingVoucherCount = 0,
+  reserveFundCode = '',
+  category30 = '',
+  mode = ''
+} = {}) {
+  const txAmount = Math.max(0, Math.round(Number(txAmountVnd) || 0));
+  const alloc2027 = Math.max(0, Math.round(Number(existingAllocated2027Vnd) || 0));
+  const voucherCount = Math.max(0, Math.floor(Number(existingVoucherCount) || 0));
+  const modeNorm = String(mode || '').trim().toUpperCase();
+
+  let effAn = rawAn;
+  let effAo = rawAo;
+  if (modeNorm === BOOKING_2026_CLASSIFICATIONS.NONE_2027) {
+    effAn = false;
+    effAo = '';
+  } else if (modeNorm === BOOKING_2026_CLASSIFICATIONS.PURE_2026) {
+    if (alloc2027 > 0 || voucherCount > 0) {
+      return {
+        ok: false,
+        status: 409,
+        booking2026Classification: BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+        isBooking2026: false,
+        isPureBooking2026: false,
+        isMixedBooking2026: false,
+        booking2026Flag: false,
+        booking2026AmountVnd: 0,
+        allocatable2027Vnd: txAmount,
+        errorCode: 'BOOKING_2026_HAS_2027_VOUCHER',
+        message: 'Giao dịch đã có phiếu thu/chi hoặc phân bổ đơn 2027 — không thể đánh dấu thuần Booking 2026.'
+      };
+    }
+    effAn = true;
+    effAo = '';
+  } else if (modeNorm === BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027) {
+    const aoNum = Math.round(Number(rawAo) || 0);
+    if (!Number.isFinite(Number(rawAo)) || aoNum <= 0) {
+      return {
+        ok: false,
+        status: 400,
+        booking2026Classification: BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+        isBooking2026: false,
+        isPureBooking2026: false,
+        isMixedBooking2026: false,
+        booking2026Flag: false,
+        booking2026AmountVnd: 0,
+        allocatable2027Vnd: txAmount,
+        errorCode: 'INVALID_BOOKING2026_AMOUNT',
+        message: 'Giao dịch hỗn hợp 2026+2027 bắt buộc nhập số tiền Booking 2026 > 0.'
+      };
+    }
+    if (txAmount > 0 && aoNum >= txAmount) {
+      return {
+        ok: false,
+        status: 400,
+        booking2026Classification: BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+        isBooking2026: false,
+        isPureBooking2026: false,
+        isMixedBooking2026: false,
+        booking2026Flag: false,
+        booking2026AmountVnd: 0,
+        allocatable2027Vnd: txAmount,
+        errorCode: 'BOOKING2026_MIXED_MUST_BE_LESS_THAN_TX',
+        message: 'Số tiền Booking 2026 hỗn hợp phải nhỏ hơn tổng tiền giao dịch sao kê.'
+      };
+    }
+    effAn = false;
+    effAo = aoNum;
+  }
+
+  const parsed = parseBooking2026Cell(effAn, effAo, txAmount);
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      status: 400,
+      booking2026Classification: BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+      isBooking2026: false,
+      isPureBooking2026: false,
+      isMixedBooking2026: false,
+      booking2026Flag: false,
+      booking2026AmountVnd: 0,
+      allocatable2027Vnd: txAmount,
+      errorCode: parsed.errorCode || 'INVALID_BOOKING2026_AMOUNT',
+      message: parsed.message || 'Cột Booking 2026 (AN:AO) không hợp lệ.'
+    };
+  }
+
+  if (parsed.isPureBooking2026 && (alloc2027 > 0 || voucherCount > 0)) {
+    return {
+      ok: false,
+      status: 409,
+      booking2026Classification: BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+      isBooking2026: false,
+      isPureBooking2026: false,
+      isMixedBooking2026: false,
+      booking2026Flag: false,
+      booking2026AmountVnd: 0,
+      allocatable2027Vnd: txAmount,
+      errorCode: 'BOOKING_2026_HAS_2027_VOUCHER',
+      message: 'Giao dịch đã có phiếu thu/chi hoặc phân bổ đơn 2027 — không thể đánh dấu thuần Booking 2026.'
+    };
+  }
+
+  if (parsed.isMixedBooking2026 && txAmount > 0 && (parsed.booking2026AmountVnd + alloc2027 > txAmount)) {
+    return {
+      ok: false,
+      status: 409,
+      booking2026Classification: BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+      isBooking2026: false,
+      isPureBooking2026: false,
+      isMixedBooking2026: false,
+      booking2026Flag: false,
+      booking2026AmountVnd: 0,
+      allocatable2027Vnd: txAmount,
+      errorCode: 'BOOKING2026_EXCEEDS_REMAINING_AFTER_2027_ALLOC',
+      message: 'Tổng phần Booking 2026 và số tiền đã phân bổ 2027 vượt quá tổng tiền giao dịch sao kê.'
+    };
+  }
+
+  const reserveCheck = validateBooking2026ReserveConflict({
+    isBooking2026: parsed.isBooking2026,
+    booking2026AmountVnd: parsed.booking2026AmountVnd,
+    reserveFundCode,
+    category30
+  });
+  if (!reserveCheck.ok) {
+    return {
+      ok: false,
+      status: 409,
+      booking2026Classification: BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+      isBooking2026: false,
+      isPureBooking2026: false,
+      isMixedBooking2026: false,
+      booking2026Flag: false,
+      booking2026AmountVnd: 0,
+      allocatable2027Vnd: txAmount,
+      errorCode: reserveCheck.errorCode,
+      message: reserveCheck.message
+    };
+  }
+
+  const booking2026Classification = parsed.isPureBooking2026
+    ? BOOKING_2026_CLASSIFICATIONS.PURE_2026
+    : (parsed.isMixedBooking2026 ? BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027 : BOOKING_2026_CLASSIFICATIONS.NONE_2027);
+  return {
+    ok: true,
+    status: 200,
+    booking2026Classification,
+    isBooking2026: parsed.isBooking2026,
+    isPureBooking2026: parsed.isPureBooking2026,
+    isMixedBooking2026: parsed.isMixedBooking2026,
+    booking2026Flag: parsed.booking2026Flag,
+    booking2026AmountVnd: parsed.booking2026AmountVnd,
+    allocatable2027Vnd: parsed.allocatable2027Vnd,
+    sourceFormat: parsed.sourceFormat,
+    errorCode: '',
+    message: ''
+  };
+}
+
+function isSheetsGridLimitError(status, bodyText = '') {
+  if (status !== 400) return false;
+  const low = String(bodyText || '').toLowerCase();
+  return low.includes('exceeds grid limits')
+    || low.includes('unable to parse range')
+    || low.includes('max column')
+    || low.includes('invalid range')
+    || low.includes('column index')
+    || low.includes('ao')
+    || low.includes('an');
+}
+
+async function fetchReconcile2027TabsBatchGetWithFallback(env, sheetId, requestedTabs, sheetsToken, fetcher, { rowRange = 'A2', endRow = 5000, valueRenderOption = 'FORMATTED_VALUE' } = {}) {
+  const widths = [
+    { col: 'AO', endColumnIndex: 41 },
+    { col: 'AN', endColumnIndex: 40 },
+    { col: 'AM', endColumnIndex: 39 }
+  ];
+  let lastRes = null;
+  let lastDetail = '';
+  let attempts = 0;
+  for (let i = 0; i < widths.length; i += 1) {
+    const w = widths[i];
+    attempts += 1;
+    const rangeParams = requestedTabs
+      .map((t) => `ranges=${encodeURIComponent(`'${t.sheetTab}'!${rowRange}:${w.col}${endRow}`)}`)
+      .join('&');
+    const getUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?${rangeParams}&valueRenderOption=${valueRenderOption}`;
+    const res = await fetcher(getUrl, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${sheetsToken}` }
+    });
+    if (res && res.ok) {
+      const json = await res.json().catch(() => ({}));
+      return {
+        ok: true,
+        res,
+        json,
+        colWidthUsed: w.col,
+        endColumnIndex: w.endColumnIndex,
+        fallbackUsed: i > 0,
+        attempts
+      };
+    }
+    lastRes = res;
+    lastDetail = res && typeof res.text === 'function' ? await res.text().catch(() => '') : '';
+    if (i < widths.length - 1 && res && isSheetsGridLimitError(res.status, lastDetail)) {
+      continue;
+    }
+    break;
+  }
+  return {
+    ok: false,
+    res: lastRes,
+    status: lastRes?.status >= 400 && lastRes?.status < 500 ? lastRes.status : 502,
+    error: `SHEETS_BATCH_GET_HTTP_${lastRes?.status || 0}`,
+    detail: lastDetail.slice(0, 300),
+    attempts
+  };
 }
 
 function canActorProbeReconcile2027Headers(actor, dataEnv = 'pilot') {
@@ -1945,20 +2287,32 @@ async function fetchReconcile2027SheetHeaderAndFormulaSamples(env, sheetId, tabN
     };
   }
   const sheetsToken = await getGoogleSheetsDriveSaToken(env, fetcher);
-  const r1 = encodeURIComponent(`'${tabName}'!A1:AM2`);
-  const r2 = encodeURIComponent(`'${tabName}'!A3:AM7`);
-  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?ranges=${r1}&ranges=${r2}&valueRenderOption=FORMULA`;
-  const res = await fetcher(url, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${sheetsToken}` }
-  });
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
+  const widths = ['AO', 'AN', 'AM'];
+  let res = null;
+  let detail = '';
+  let colWidthUsed = 'AO';
+  for (let i = 0; i < widths.length; i += 1) {
+    colWidthUsed = widths[i];
+    const r1 = encodeURIComponent(`'${tabName}'!A1:${colWidthUsed}2`);
+    const r2 = encodeURIComponent(`'${tabName}'!A3:${colWidthUsed}7`);
+    const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?ranges=${r1}&ranges=${r2}&valueRenderOption=FORMULA`;
+    res = await fetcher(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${sheetsToken}` }
+    });
+    if (res && res.ok) break;
+    detail = res && typeof res.text === 'function' ? await res.text().catch(() => '') : '';
+    if (i < widths.length - 1 && res && isSheetsGridLimitError(res.status, detail)) {
+      continue;
+    }
+    break;
+  }
+  if (!res || !res.ok) {
     return {
       ok: false,
       status: 409,
       error: 'SHEET_HEADER_DRIFT_BLOCKED',
-      upstreamStatus: res.status,
+      upstreamStatus: res?.status || 0,
       detail: detail.slice(0, 300),
       message: `Khong doc duoc tieu de tab "${tabName}" tu Google Sheets — chan ghi Fail-Closed.`
     };
@@ -1970,7 +2324,7 @@ async function fetchReconcile2027SheetHeaderAndFormulaSamples(env, sheetId, tabN
   const formulaSampleRows = hasFormulaRange
     ? (Array.isArray(valueRanges[1].values) ? valueRanges[1].values : [])
     : null;
-  return { ok: true, headerRows, formulaSampleRows };
+  return { ok: true, headerRows, formulaSampleRows, colWidthUsed };
 }
 
 /**
@@ -2304,19 +2658,24 @@ function matchesTxAccountGroupFilter(txObj, rawFilter) {
 
 function deriveReconcileRowColorState(txObj = {}) {
   const explicit = String(txObj?.rowColorState || '').trim().toLowerCase();
-  if (explicit === 'green' || explicit === 'green_partial_surplus' || explicit === 'red' || explicit === 'white') {
+  if (explicit === 'booking_2026' || explicit === 'green' || explicit === 'green_partial_surplus' || explicit === 'red' || explicit === 'white') {
     return explicit;
+  }
+  const b26 = deriveBooking2026TxFields(txObj);
+  if (b26.isPureBooking2026) {
+    return 'booking_2026';
   }
   if (txObj?.hasValidationError === true || txObj?.categoryDirectionValid === false || txObj?.status === 'error' || Boolean(txObj?.pendingReason)) {
     return 'red';
   }
   const amount = Math.max(0, Math.round(Number(txObj?.amount) || 0));
+  const target2027 = b26.isMixedBooking2026 ? b26.allocatable2027Vnd : amount;
   const allocated = Math.max(0, Math.round(Number(txObj?.allocatedAmount) || 0));
   const surplus = Math.max(0, Math.round(Number(txObj?.surplusPendingAmount) || 0));
-  if (allocated > 0 && (surplus > 0 || (amount > 0 && allocated < amount))) {
+  if (allocated > 0 && (surplus > 0 || (target2027 > 0 && allocated < target2027))) {
     return 'green_partial_surplus';
   }
-  if (txObj?.status === 'allocated' || (amount > 0 && allocated >= amount)) {
+  if (txObj?.status === 'allocated' || (target2027 > 0 && allocated >= target2027)) {
     return 'green';
   }
   return 'white';
@@ -3326,6 +3685,12 @@ async function handleListTransactions(env, saToken, actor, config, body, nowMs, 
     fsBatchGetDocs(env, saToken, activeBucketNames, null, fetcher).catch(() => new Map())
   ]);
 
+  const canSeeBooking2026 = canViewBooking2026(actor, targetEnv);
+  const includeBooking2026 = body?.includeBooking2026 === true && canSeeBooking2026;
+  let booking2026Count = 0;
+  let pureBooking2026Count = 0;
+  let mixedBooking2026Count = 0;
+
   const transactions = [];
   for (const row of (txListRes?.docs || [])) {
     const t = { ...(row.data || {}), txId: String(row.data?.txId || row.id || '') };
@@ -3333,7 +3698,17 @@ async function handleListTransactions(env, saToken, actor, config, body, nowMs, 
     if (tEnv !== targetEnv) continue;
     const amount = Math.max(0, Math.round(Number(t.amount) || 0));
     const allocatedAmount = Math.max(0, Math.round(Number(t.allocatedAmount) || 0));
-    const remainingAmount = Math.max(0, amount - allocatedAmount);
+    const b26 = deriveBooking2026TxFields({ ...t, amount });
+    if (b26.isBooking2026) {
+      booking2026Count += 1;
+      if (b26.isPureBooking2026) pureBooking2026Count += 1;
+      if (b26.isMixedBooking2026) mixedBooking2026Count += 1;
+    }
+    if (b26.isPureBooking2026 && !includeBooking2026) continue;
+    const remainingAmount = b26.isPureBooking2026
+      ? 0
+      : Math.max(0, b26.allocatable2027Vnd - allocatedAmount);
+    Object.assign(t, b26);
     t.amount = amount;
     t.allocatedAmount = allocatedAmount;
     t.remainingAmount = remainingAmount;
@@ -3424,6 +3799,13 @@ async function handleListTransactions(env, saToken, actor, config, body, nowMs, 
     ok: true,
     dataEnv: targetEnv,
     canMutateVouchers: canActorMutateVouchers(actor),
+    ...(canSeeBooking2026 ? {
+      booking2026Count,
+      pureBooking2026Count,
+      mixedBooking2026Count,
+      canViewBooking2026: true,
+      canEditBooking2026: canWriteBooking2026(actor, targetEnv)
+    } : {}),
     transactions,
     allocations,
     graceOrders,
@@ -6330,6 +6712,13 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
         throw Object.assign(new Error(`Khong tim thay phieu chi ${explicitOutsideVoucherNo}.`), { status: 404, code: 'VOUCHER_NOT_FOUND' });
       }
       const bankTx = { ...txSnap.data, txId: txSnap.data.txId || txId };
+      const b26Match = deriveBooking2026TxFields(bankTx);
+      if (b26Match.isPureBooking2026) {
+        throw Object.assign(
+          new Error('Giao dịch đã phân loại thuần Booking 2026 — không thể khớp phiếu chi 2027.'),
+          { status: 409, code: 'BOOKING_2026_TX_LOCKED' }
+        );
+      }
       const pcDoc = { ...pcSnap.data, voucherNo: pcSnap.data.voucherNo || explicitOutsideVoucherNo };
       const txEnv = bankTx.dataEnv === 'live' ? 'live' : 'pilot';
       const pcEnv = pcDoc.dataEnv === 'live' ? 'live' : 'pilot';
@@ -6355,7 +6744,14 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
         );
       }
       const pcAmount = Math.max(0, Math.round(Number(pcDoc.amount) || 0));
-      const txRemaining = Math.max(0, Math.round(Number(bankTx.remainingAmount ?? bankTx.amount) || 0));
+      const txAllocatedCur = Math.max(0, Math.round(Number(bankTx.allocatedAmount) || 0));
+      const txRemaining = b26Match.isMixedBooking2026
+        ? computeMixedBooking2026Remaining({
+            txAmountVnd: bankTx.amount,
+            allocated2027Vnd: txAllocatedCur,
+            booking2026AmountVnd: b26Match.booking2026AmountVnd
+          }).remainingAmount
+        : Math.max(0, Math.round(Number(bankTx.remainingAmount ?? bankTx.amount) || 0));
       if (pcAmount > txRemaining) {
         throw Object.assign(
           new Error(`So tien phieu chi (${pcAmount}) vuot qua so du chua phan bo cua sao ke (${txRemaining}).`),
@@ -6364,8 +6760,8 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
       }
 
       const updatedPc = buildMatchedPaidOutsidePcUpdate(pcDoc, bankTx, actor, nowIso);
-      const nextAllocated = Math.max(0, Math.round(Number(bankTx.allocatedAmount) || 0)) + pcAmount;
-      const nextRemaining = Math.max(0, Math.round(Number(bankTx.amount) || 0) - nextAllocated);
+      const nextAllocated = txAllocatedCur + pcAmount;
+      const nextRemaining = Math.max(0, b26Match.allocatable2027Vnd - nextAllocated);
       const updatedTx = {
         ...bankTx,
         allocatedAmount: nextAllocated,
@@ -6498,6 +6894,13 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
       throw Object.assign(new Error('BANK_TX_NOT_FOUND'), { status: 404, code: 'BANK_TX_NOT_FOUND' });
     }
     const bankTx = { ...txSnap.data, txId: txSnap.data.txId || txId };
+    const b26Tx = deriveBooking2026TxFields(bankTx);
+    if (b26Tx.isPureBooking2026) {
+      throw Object.assign(
+        new Error('Giao dịch đã phân loại thuần Booking 2026 — không thể phân bổ vào đơn hàng 2027.'),
+        { status: 409, code: 'BOOKING_2026_TX_LOCKED' }
+      );
+    }
     const txEnv = bankTx.dataEnv === 'live' ? 'live' : 'pilot';
     const direction = normalizeDirection(bankTx.direction);
 
@@ -6612,7 +7015,8 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
       }
     }
 
-    const remainingAmount = Math.max(0, txAmount - prevAllocated);
+    const allocatableCeiling = b26Tx.isMixedBooking2026 ? b26Tx.allocatable2027Vnd : txAmount;
+    const remainingAmount = Math.max(0, allocatableCeiling - prevAllocated);
     const batchTotal = mergedAllocations.reduce((s, a) => s + a.amount, 0);
 
     if (batchTotal > remainingAmount) {
@@ -6774,7 +7178,7 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
     }
 
     const nextAllocated = prevAllocated + batchTotal;
-    const nextRemaining = Math.max(0, txAmount - nextAllocated);
+    const nextRemaining = Math.max(0, allocatableCeiling - nextAllocated);
 
     // Partial surplus holding voucher (never silently drops surplus when allowPartialSurplus === true)
     let surplusPendingVoucher = null;
@@ -9064,6 +9468,12 @@ async function handleListTransactionsPaginated(env, saToken, actor, config, body
   let offsetCount = 0;
   let offsetTotalAmount = 0;
 
+  const canSeeBooking2026 = canViewBooking2026(actor, targetEnv);
+  const includeBooking2026 = body?.includeBooking2026 === true && canSeeBooking2026;
+  let booking2026Count = 0;
+  let pureBooking2026Count = 0;
+  let mixedBooking2026Count = 0;
+
   const filtered = [];
   for (const row of (Array.isArray(allDocs) ? allDocs : [])) {
     const t = { ...(row.data || {}), txId: String(row.data?.txId || row.id || '') };
@@ -9072,7 +9482,16 @@ async function handleListTransactionsPaginated(env, saToken, actor, config, body
 
     const amount = Math.max(0, Math.round(Number(t.amount) || 0));
     const allocatedAmount = Math.max(0, Math.round(Number(t.allocatedAmount) || 0));
-    const remainingAmount = Math.max(0, amount - allocatedAmount);
+    const b26 = deriveBooking2026TxFields({ ...t, amount });
+    if (b26.isBooking2026) {
+      booking2026Count += 1;
+      if (b26.isPureBooking2026) pureBooking2026Count += 1;
+      if (b26.isMixedBooking2026) mixedBooking2026Count += 1;
+    }
+    if (b26.isPureBooking2026 && !includeBooking2026) continue;
+    const remainingAmount = b26.isPureBooking2026
+      ? 0
+      : Math.max(0, b26.allocatable2027Vnd - allocatedAmount);
     const catObj = normalizeReconcile2027Category(t.category30Id || t.category30Label || t.category30 || t.statusColumnLabel || '');
     const isOffset = t.isSupplierFundOffset === true
       || Boolean(catObj?.isOffset)
@@ -9081,6 +9500,7 @@ async function handleListTransactionsPaginated(env, saToken, actor, config, body
     const effectiveSourceGroup = isOffset ? 'SUPPLIER_FUND_OFFSET' : baseFundGroup;
     const rowColorState = deriveReconcileRowColorState({
       ...t,
+      ...b26,
       amount,
       allocatedAmount,
       remainingAmount
@@ -9097,6 +9517,7 @@ async function handleListTransactionsPaginated(env, saToken, actor, config, body
 
     const enriched = {
       ...t,
+      ...b26,
       amount,
       allocatedAmount,
       remainingAmount,
@@ -9188,6 +9609,13 @@ async function handleListTransactionsPaginated(env, saToken, actor, config, body
     ok: true,
     dataEnv: targetEnv,
     canMutateVouchers: canActorMutateVouchers(actor),
+    ...(canSeeBooking2026 ? {
+      booking2026Count,
+      pureBooking2026Count,
+      mixedBooking2026Count,
+      canViewBooking2026: true,
+      canEditBooking2026: canWriteBooking2026(actor, targetEnv)
+    } : {}),
     page: clampedPage,
     pageSize,
     totalItems,
@@ -9739,9 +10167,34 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
     }
     dynamicWritableCols.add('AI');
     dynamicWritableCols.add('AJ');
+    if (canWriteBooking2026(actor, targetEnv)) {
+      dynamicWritableCols.add('AN');
+      dynamicWritableCols.add('AO');
+    }
     for (const k of ['suggestCol', 'descriptionCol', 'journalCol']) {
       if (dynamicColumns[k]) dynamicReadonlyCols.add(dynamicColumns[k]);
     }
+  }
+
+  // KT37.05: Strictly restrict any writes targeting Booking 2026 cols AN / AO to Lan Anh (NV005)!
+  const bodyTargetsBooking2026Cols = Boolean(
+    body?.booking2026Flag !== undefined
+    || body?.booking2026AmountVnd !== undefined
+    || (body?.cells && typeof body.cells === 'object' && !Array.isArray(body.cells) && Object.keys(body.cells).some((k) => {
+      const up = String(k || '').trim().toUpperCase();
+      return up === 'AN' || up === 'AO';
+    }))
+  );
+  if (bodyTargetsBooking2026Cols && !canWriteBooking2026(actor, targetEnv)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'BOOKING_2026_LAN_ANH_ONLY',
+        message: 'Chỉ Lan Anh (Kế toán tổng hợp - NV005) mới được phép ghi cột Booking 2026 (AN/AO).'
+      },
+      403,
+      corsHeaders
+    );
   }
 
   const isPlTab = tabMeta.columnLayout === 'PL';
@@ -9791,7 +10244,18 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
           continue;
         }
       }
-      cellsToWrite.set(col, val === null || val === undefined ? '' : String(val));
+      if (col === 'AN') {
+        const bVal = typeof val === 'boolean'
+          ? val
+          : ['true', 'x', 'yes', 'co', '1'].includes(foldReconcileStatusToken(val));
+        cellsToWrite.set(col, bVal);
+      } else if (col === 'AO') {
+        const aoStr = val === null || val === undefined ? '' : String(val).trim();
+        const aoNum = aoStr ? Math.max(0, Math.round(Number(aoStr.replace(/[.,\sđvnd]/gi, '')) || 0)) : 0;
+        cellsToWrite.set(col, aoNum > 0 ? aoNum : '');
+      } else {
+        cellsToWrite.set(col, val === null || val === undefined ? '' : String(val));
+      }
     }
     if (blockedPlBankCols.length > 0) {
       return jsonResponse(
@@ -9912,6 +10376,17 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
       }
       cellsToWrite.set('AJ', normDp);
     }
+  }
+  if (body?.booking2026Flag !== undefined) {
+    const bVal = typeof body.booking2026Flag === 'boolean'
+      ? body.booking2026Flag
+      : ['true', 'x', 'yes', 'co', '1'].includes(foldReconcileStatusToken(body.booking2026Flag));
+    cellsToWrite.set('AN', bVal);
+  }
+  if (body?.booking2026AmountVnd !== undefined) {
+    const rawAo = body.booking2026AmountVnd;
+    const aoNum = rawAo === '' || rawAo === null ? 0 : Math.max(0, Math.round(Number(rawAo) || 0));
+    cellsToWrite.set('AO', aoNum > 0 ? aoNum : '');
   }
 
   if (cellsToWrite.size === 0) {
@@ -10166,13 +10641,25 @@ function foldReconcileStatusToken(raw) {
 
 function isReconcile2027TerminalGreenRow(v, totalOccurrencesInTab = 1) {
   if (!v || totalOccurrencesInTab !== 1) return false;
+  // KT37.05: NEVER skip rows where Booking 2026 cols AN/AO are populated or status mentions Booking 2026
+  if (v.isBooking2026 === true || v.isClassifiedBooking2026 === true) return false;
+  const anRaw = String(v.rawBooking2026AN ?? '').trim();
+  const aoRaw = String(v.rawBooking2026AmountAO ?? '').trim();
+  if (aoRaw && aoRaw !== '-' && aoRaw !== '—' && aoRaw !== '0') return false;
+  if (anRaw) {
+    const anFold = foldReconcileStatusToken(anRaw);
+    if (anFold !== 'false' && anFold !== '0' && anFold !== 'no' && anFold !== 'khong' && anRaw !== '-' && anRaw !== '—') {
+      return false;
+    }
+  }
   const code = String(v.existingVoucherCode || '').trim().toUpperCase();
   if (!code || code.startsWith('PTC')) return false;
   if (!/^(?:PT|PC)\d{3,}/i.test(code)) return false;
   const st = foldReconcileStatusToken(v.existingVoucherStatus);
   if (!st) return false;
   if (
-    st.includes('cho')
+    st.includes('booking 2026')
+    || st.includes('cho')
     || st.includes('loi')
     || st.includes('mot phan')
     || st.includes('partial')
@@ -10244,9 +10731,15 @@ export function validateReconcile2027StatementRow(tabMetaOrId, rawValues = [], r
   const allocatedColAE = getCol('AE');
   const directorParty = sanitizeOpsText(getCol('AI'), 120);
   const reserveFundCode = normalizeReserveFundCode(getCol('AJ'), { allowDynamic: true });
+  const rawBooking2026AN = getCol('AN');
+  const rawBooking2026AmountAO = getCol('AO');
+  const hasBooking2026Token = Boolean(
+    (rawBooking2026AmountAO && rawBooking2026AmountAO !== '0' && rawBooking2026AmountAO !== '-')
+    || (rawBooking2026AN && !['false', '0', 'no', 'khong', '-', '—'].includes(foldReconcileStatusToken(rawBooking2026AN)))
+  );
 
   // Completely blank row -> skip silently
-  if (!rawDate && !debitVnd && !creditVnd && !txRef && !confirmedCodeCell && !description && !category30) {
+  if (!rawDate && !debitVnd && !creditVnd && !txRef && !confirmedCodeCell && !description && !category30 && !hasBooking2026Token) {
     return { ok: false, isBlankRow: true, skipRow: true, errorCode: 'EMPTY_ROW', rowColorState: 'white', rowIndex, tabMeta, schema };
   }
 
@@ -10284,6 +10777,8 @@ export function validateReconcile2027StatementRow(tabMetaOrId, rawValues = [], r
     note: noteCol,
     directorParty,
     reserveFundCode,
+    rawBooking2026AN,
+    rawBooking2026AmountAO,
     existingVoucherCode,
     existingVoucherStatus,
     allocatedColAE
@@ -10300,6 +10795,51 @@ export function validateReconcile2027StatementRow(tabMetaOrId, rawValues = [], r
   }
   if (!direction || amountVnd <= 0) {
     return { ...base, ok: false, errorCode: 'INVALID_AMOUNT', rowColorState: 'white', statusLabel: 'Thiếu hoặc lỗi số tiền' };
+  }
+
+  // KT37.05: Evaluate Booking 2026 cols AN & AO BEFORE any PTC / PC / order matching logic!
+  const b26Check = evaluateBooking2026RowClassification({
+    rawAn: rawBooking2026AN,
+    rawAo: rawBooking2026AmountAO,
+    txAmountVnd: amountVnd,
+    reserveFundCode,
+    category30
+  });
+  if (!b26Check.ok) {
+    return {
+      ...base,
+      booking2026Classification: BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+      isBooking2026: false,
+      isPureBooking2026: false,
+      isMixedBooking2026: false,
+      booking2026AmountVnd: 0,
+      allocatable2027Vnd: amountVnd,
+      ok: false,
+      errorCode: b26Check.errorCode,
+      rowColorState: 'red',
+      statusLabel: b26Check.message || 'Lỗi Booking 2026 (AN:AO)'
+    };
+  }
+  Object.assign(base, {
+    booking2026Classification: b26Check.booking2026Classification,
+    isBooking2026: b26Check.isBooking2026,
+    isPureBooking2026: b26Check.isPureBooking2026,
+    isMixedBooking2026: b26Check.isMixedBooking2026,
+    booking2026AmountVnd: b26Check.booking2026AmountVnd,
+    allocatable2027Vnd: b26Check.allocatable2027Vnd
+  });
+  // PURE Booking 2026 (AN=TRUE): NEVER becomes auto-PTC or creates PT/PC 2027; kept intact in bank statement!
+  if (b26Check.isPureBooking2026) {
+    return {
+      ...base,
+      ok: true,
+      isAutoPtcCandidate: false,
+      isClassifiedBooking2026: true,
+      outcome: 'CLASSIFIED_BOOKING_2026',
+      errorCode: '',
+      rowColorState: 'booking_2026',
+      statusLabel: 'Booking 2026 (ngoài sổ 2027)'
+    };
   }
 
   // Match-First PCxxxx detection on outflow rows (col L/W or bank memo) — M06 / C07
@@ -10474,6 +11014,8 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
 
   let subrequestCount = 0;
   let sheetsToken = '';
+  let batchEndColIndex = 41;
+  let batchColWidthUsed = 'AO';
   const tabValuesByName = new Map();
 
   if (body?.tabValues && typeof body.tabValues === 'object') {
@@ -10490,25 +11032,23 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
       );
     }
     sheetsToken = await getGoogleSheetsDriveSaToken(env, fetcher);
-    // Read full width A2:AM5000 on ALL 4 real sources (captures col AI Director Party & col AJ Reserve Fund Code)
-    const rangeParams = requestedTabs
-      .map((t) => `ranges=${encodeURIComponent(`'${t.sheetTab}'!A2:AM5000`)}`)
-      .join('&');
-    const getUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?${rangeParams}&valueRenderOption=FORMATTED_VALUE`;
-    subrequestCount += 1;
-    const batchGetRes = await fetcher(getUrl, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${sheetsToken}` }
+    // Read full width A2:AO5000 with dynamic fallback A2:AN5000 -> A2:AM5000 if live Sheet is 39/40 cols!
+    const bgRes = await fetchReconcile2027TabsBatchGetWithFallback(env, sheetId, requestedTabs, sheetsToken, fetcher, {
+      rowRange: 'A2',
+      endRow: 5000,
+      valueRenderOption: 'FORMATTED_VALUE'
     });
-    if (!batchGetRes || !batchGetRes.ok) {
+    subrequestCount += bgRes.attempts || 1;
+    if (!bgRes.ok) {
       return jsonResponse(
-        { ok: false, error: `SHEETS_BATCH_GET_HTTP_${batchGetRes?.status || 0}`, message: 'Không đọc được 4 tab Đối soát 2027 từ Google Sheets.' },
-        batchGetRes?.status >= 400 && batchGetRes?.status < 500 ? batchGetRes.status : 502,
+        { ok: false, error: bgRes.error, detail: bgRes.detail || '', message: 'Không đọc được 4 tab Đối soát 2027 từ Google Sheets.' },
+        bgRes.status || 502,
         corsHeaders
       );
     }
-    const getJson = await batchGetRes.json().catch(() => ({}));
-    const vRanges = Array.isArray(getJson?.valueRanges) ? getJson.valueRanges : [];
+    batchEndColIndex = bgRes.endColumnIndex || 39;
+    batchColWidthUsed = bgRes.colWidthUsed || 'AM';
+    const vRanges = Array.isArray(bgRes.json?.valueRanges) ? bgRes.json.valueRanges : [];
     for (let i = 0; i < requestedTabs.length; i += 1) {
       tabValuesByName.set(requestedTabs[i].sheetTab, Array.isArray(vRanges[i]?.values) ? vRanges[i].values : []);
     }
@@ -10685,12 +11225,12 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
     const canonicalTxLockId = buildCanonicalTxLockId(v.sourceGroup, v.txRefNormalized, targetEnv);
     const qrLockKey = buildQrBankEventLockKey(v.sourceGroup, v.txRefNormalized);
 
-    if (v.isOfficeIncomeNonOrder === true || v.isInternalExpenseNonOrder === true || v.isAutoPtcCandidate === true) {
+    if (v.isClassifiedBooking2026 === true || v.isOfficeIncomeNonOrder === true || v.isInternalExpenseNonOrder === true || v.isAutoPtcCandidate === true) {
       lockCheckSpecs.push({ rowPos: scannedRows.length, idemKey, recLockDocId, canonicalTxLockId, qrLockKey });
       scannedRows.push({
         ...v,
         ok: true,
-        outcome: 'CANDIDATE',
+        outcome: v.isClassifiedBooking2026 === true ? 'CLASSIFIED_BOOKING_2026' : 'CANDIDATE',
         allocParse: { ok: true, allocations: [], singleCodeImplicit: false },
         idemKey,
         recLockDocId,
@@ -10720,7 +11260,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
     }
 
     const allocParse = parseMultiTypeOrderAllocationCell(v.confirmedCodeCell, {
-      expectedAmount: v.amountVnd,
+      expectedAmount: v.isMixedBooking2026 ? v.allocatable2027Vnd : v.amountVnd,
       allowPartialSurplus: true,
       allowSingleCodeImplicit: true
     });
@@ -10804,6 +11344,47 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
   const recoveredLocksToMarkSynced = [];
 
   for (const row of scannedRows) {
+    if (row.outcome === 'CLASSIFIED_BOOKING_2026') {
+      const canonicalLockSnap = row.canonicalTxLockId
+        ? fsSnapMap.get(fsDocName(env, RECONCILE_2027_LOCK_COLLECTION, row.canonicalTxLockId))
+        : null;
+      const recLockSnap = fsSnapMap.get(fsDocName(env, RECONCILE_2027_LOCK_COLLECTION, row.recLockDocId));
+      const dupLock = (canonicalLockSnap?.exists && canonicalLockSnap.data)
+        || (recLockSnap?.exists && recLockSnap.data)
+        || null;
+      if (dupLock) {
+        const existingVoucher = String(dupLock.voucherNo || (Array.isArray(dupLock.voucherNos) && dupLock.voucherNos[0]) || '').trim();
+        const isReal2027Voucher = dupLock.voucherType !== EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT
+          && dupLock.voucherType !== 'BOOKING_2026'
+          && Boolean(existingVoucher)
+          && !existingVoucher.startsWith('PTC');
+        if (isReal2027Voucher) {
+          row.ok = false;
+          row.outcome = 'ERROR';
+          row.errorCode = 'BOOKING_2026_HAS_2027_VOUCHER';
+          row.rowColorState = 'red';
+          row.statusLabel = `Xung đột: đã có phiếu 2027 (${existingVoucher})`;
+          row.queueForReview = true;
+          continue;
+        }
+        if (dupLock.voucherType === 'BOOKING_2026') {
+          row.rowColorState = 'booking_2026';
+          row.statusLabel = 'Booking 2026 (ngoài sổ 2027)';
+          continue;
+        }
+        if (dupLock.voucherType === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT || existingVoucher.startsWith('PTC')) {
+          row.reopenPtcLock = { ...dupLock, ptcVoucherNo: existingVoucher };
+        }
+      }
+      row.resolvedAllocs = [];
+      row.totalAllocated = 0;
+      row.surplusAmount = 0;
+      row.isPartialSurplus = false;
+      row.rowColorState = 'booking_2026';
+      row.statusLabel = 'Booking 2026 (ngoài sổ 2027)';
+      readyToCommit.push(row);
+      continue;
+    }
     if (row.outcome !== 'CANDIDATE') continue;
 
     // Unified 4-layer lock lookup (CanonicalTxLockId + recLockDocId + rec_l1_* + legacy qr_*)
@@ -11092,7 +11673,8 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
     }
 
     const totalAllocated = resolvedAllocs.reduce((s, a) => s + a.amountVnd, 0);
-    const surplusAmount = Math.max(0, row.amountVnd - totalAllocated);
+    const effective2027Ceiling = row.isMixedBooking2026 ? row.allocatable2027Vnd : row.amountVnd;
+    const surplusAmount = Math.max(0, effective2027Ceiling - totalAllocated);
     row.resolvedAllocs = resolvedAllocs;
     row.totalAllocated = totalAllocated;
     row.surplusAmount = surplusAmount;
@@ -11179,16 +11761,17 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
       if (idxNames.length) await tx.batchGet(idxNames);
 
       const ptNeeded = readyToCommit.reduce((s, r) => {
-        if (r.isAutoPtcCandidate === true || r.outcome === 'MATCHED_EXISTING_PC' || r.isInternalExpenseNonOrder === true) return s;
+        if (r.outcome === 'CLASSIFIED_BOOKING_2026' || r.isAutoPtcCandidate === true || r.outcome === 'MATCHED_EXISTING_PC' || r.isInternalExpenseNonOrder === true) return s;
         if (r.isOfficeIncomeNonOrder === true) return s + 1;
         return s + (r.direction === BANK_TX_DIRECTIONS.IN ? r.resolvedAllocs.length : 0);
       }, 0);
       const pcNeeded = readyToCommit.reduce((s, r) => {
-        if (r.outcome === 'MATCHED_EXISTING_PC') return s;
+        if (r.outcome === 'CLASSIFIED_BOOKING_2026' || r.outcome === 'MATCHED_EXISTING_PC') return s;
         if (r.isInternalExpenseNonOrder === true) return s + 1;
         return s + (r.direction === BANK_TX_DIRECTIONS.OUT ? r.resolvedAllocs.length : 0);
       }, 0);
       const ptcNeeded = readyToCommit.reduce((s, r) => {
+        if (r.outcome === 'CLASSIFIED_BOOKING_2026') return s;
         if (r.isAutoPtcCandidate === true) return s + 1;
         return s + (r.surplusAmount > 0 ? 1 : 0);
       }, 0);
@@ -11308,9 +11891,116 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
         const rowAllocIds = [];
         const isOut = row.direction === BANK_TX_DIRECTIONS.OUT;
 
+        // Branch 0 (KT37.05): Pure Booking 2026 — keep bank tx intact, create ZERO PT/PC/PTC 2027!
+        if (row.outcome === 'CLASSIFIED_BOOKING_2026') {
+          if (row.reopenPtcLock?.ptcVoucherNo) {
+            const oldPtcNo = row.reopenPtcLock.ptcVoucherNo;
+            const oldPtcSnap = txSnapMap.get(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, oldPtcNo));
+            if (oldPtcSnap?.exists && oldPtcSnap.data) {
+              tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, oldPtcNo, {
+                ...oldPtcSnap.data,
+                status: 'classified_booking_2026',
+                booking2026Classification: BOOKING_2026_CLASSIFICATIONS.PURE_2026,
+                isBooking2026: true,
+                isPureBooking2026: true,
+                isMixedBooking2026: false,
+                booking2026AmountVnd: row.amountVnd,
+                allocatable2027Vnd: 0,
+                bookingYear: 2026,
+                remainingAmount: 0,
+                updatedAt: nowIso
+              });
+            }
+          }
+          const b26LockObj = {
+            lockId: row.canonicalTxLockId || row.recLockDocId,
+            canonicalTxLockId: row.canonicalTxLockId,
+            reconcileIdemKey: row.idemKey,
+            dataEnv: targetEnv,
+            sourceGroup: row.sourceGroup,
+            sheetTab: row.sheetTab,
+            sheetRowIndex: row.rowIndex,
+            txRefNormalized: row.txRefNormalized,
+            txDateIso: row.txDateIso,
+            direction: row.direction,
+            amountVnd: row.amountVnd,
+            txId: gdCode,
+            voucherNo: '',
+            voucherNos: [],
+            voucherType: 'BOOKING_2026',
+            statusLabel: 'Booking 2026 (ngoài sổ 2027)',
+            writebackState: 'PENDING_SHEET_WRITEBACK',
+            createdBy: actor.email,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          };
+          tx.set(RECONCILE_2027_LOCK_COLLECTION, row.recLockDocId, b26LockObj);
+          if (row.canonicalTxLockId && row.canonicalTxLockId !== row.recLockDocId) {
+            tx.set(RECONCILE_2027_LOCK_COLLECTION, row.canonicalTxLockId, b26LockObj);
+          }
+          tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, gdCode, {
+            txId: gdCode,
+            canonicalTxCode: gdCode,
+            canonicalTxLockId: row.canonicalTxLockId,
+            dataEnv: targetEnv,
+            sourceType: 'reconcile_2027_sheet_sync',
+            sheetTab: row.sheetTab,
+            sourceTabGid: row.gid,
+            sheetRowIndex: row.rowIndex,
+            accountGroup,
+            fundAccountGroup,
+            direction: row.direction,
+            amount: row.amountVnd,
+            allocatedAmount: 0,
+            remainingAmount: 0,
+            txDate: row.txDateIso,
+            txRef: row.txRefNormalized,
+            description: row.description,
+            bankPayerName: realBankPayer,
+            payerName: realBankPayer,
+            booking2026Classification: BOOKING_2026_CLASSIFICATIONS.PURE_2026,
+            isBooking2026: true,
+            isPureBooking2026: true,
+            isMixedBooking2026: false,
+            booking2026AmountVnd: row.amountVnd,
+            allocatable2027Vnd: 0,
+            bookingYear: 2026,
+            booking2026OrderRef: '',
+            booking2026Note: row.note || '',
+            booking2026Reason: 'Đồng bộ từ cột AN trên Sheet Đối soát 2027',
+            booking2026Version: 1,
+            booking2026UpdatedBy: actor.email,
+            booking2026UpdatedAt: nowIso,
+            booking2026History: [{
+              version: 1,
+              from: BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+              to: BOOKING_2026_CLASSIFICATIONS.PURE_2026,
+              fromAmountVnd: 0,
+              toAmountVnd: row.amountVnd,
+              note: row.note || '',
+              reason: 'Sheet AN=TRUE',
+              updatedBy: actor.email,
+              updatedAt: nowIso
+            }],
+            booking2026SyncState: BOOKING_2026_SYNC_STATES.SYNCED,
+            rowColorState: 'booking_2026',
+            status: 'classified_booking_2026',
+            createdBy: actor.email,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+          row.txId = gdCode;
+          row.voucherNo = '';
+          row.voucherNos = [];
+          row.statusLabel = 'Booking 2026 (ngoài sổ 2027)';
+          committedLocksPendingWriteback.push({ canonicalTxLockId: row.canonicalTxLockId, recLockDocId: row.recLockDocId });
+          continue;
+        }
+
         // Branch A: Auto-PTC for valid 2027 uncoded inflows (M04 / C04)
         if (row.isAutoPtcCandidate === true) {
           const ptcNo = ptcCodes[ptcCursor++];
+          const ptcAmountVnd = row.isMixedBooking2026 ? row.allocatable2027Vnd : row.amountVnd;
           rowVoucherNos.push(ptcNo);
           tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, ptcNo, {
             voucherNo: ptcNo,
@@ -11327,10 +12017,18 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             canonicalTxLockId: row.canonicalTxLockId,
             reconcileIdemKey: row.idemKey,
             pendingReason: 'MISSING_CONFIRMED_CODE_2027',
-            amount: row.amountVnd,
+            amount: ptcAmountVnd,
             allocatedAmount: 0,
-            remainingAmount: row.amountVnd,
-            signedAmount: row.amountVnd,
+            remainingAmount: ptcAmountVnd,
+            signedAmount: ptcAmountVnd,
+            ...(row.isMixedBooking2026 ? {
+              booking2026Classification: BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027,
+              isBooking2026: true,
+              isPureBooking2026: false,
+              isMixedBooking2026: true,
+              booking2026AmountVnd: row.booking2026AmountVnd,
+              allocatable2027Vnd: row.allocatable2027Vnd
+            } : {}),
             partyName: realBankPayer,
             bankPayerName: realBankPayer,
             payerName: realBankPayer,
@@ -11391,7 +12089,14 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             direction: row.direction,
             amount: row.amountVnd,
             allocatedAmount: 0,
-            remainingAmount: row.amountVnd,
+            remainingAmount: row.isMixedBooking2026 ? row.allocatable2027Vnd : row.amountVnd,
+            booking2026Classification: row.booking2026Classification || BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+            isBooking2026: Boolean(row.isBooking2026),
+            isPureBooking2026: Boolean(row.isPureBooking2026),
+            isMixedBooking2026: Boolean(row.isMixedBooking2026),
+            booking2026AmountVnd: row.booking2026AmountVnd || 0,
+            allocatable2027Vnd: row.isMixedBooking2026 ? row.allocatable2027Vnd : row.amountVnd,
+            booking2026SyncState: BOOKING_2026_SYNC_STATES.SYNCED,
             txDate: row.txDateIso,
             txRef: row.txRefNormalized,
             description: row.description,
@@ -12096,6 +12801,13 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
           confirmedCodeCell: row.confirmedCodeCell,
           directorParty: row.directorParty || '',
           reserveFundCode: row.reserveFundCode || '',
+          booking2026Classification: row.booking2026Classification || BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+          isBooking2026: Boolean(row.isBooking2026),
+          isPureBooking2026: Boolean(row.isPureBooking2026),
+          isMixedBooking2026: Boolean(row.isMixedBooking2026),
+          booking2026AmountVnd: row.booking2026AmountVnd || 0,
+          allocatable2027Vnd: row.isMixedBooking2026 ? row.allocatable2027Vnd : row.amountVnd,
+          booking2026SyncState: BOOKING_2026_SYNC_STATES.SYNCED,
           linkedVoucherNo: rowVoucherNos[0] || '',
           linkedVoucherNos: rowVoucherNos,
           rowColorState: row.rowColorState,
@@ -12143,7 +12855,21 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
     });
 
     const voucherText = String(row.voucherNo || '').trim();
-    if (voucherText || row.statusLabel) {
+    if (row.outcome === 'CLASSIFIED_BOOKING_2026') {
+      if (row.isPl) {
+        valueWriteData.push({
+          range: `'${row.sheetTab}'!AD${row.rowIndex}`,
+          majorDimension: 'ROWS',
+          values: [[sanitizeOpsText(row.statusLabel || 'Booking 2026 (ngoài sổ 2027)', 100)]]
+        });
+      } else {
+        valueWriteData.push({
+          range: `'${row.sheetTab}'!V${row.rowIndex}`,
+          majorDimension: 'ROWS',
+          values: [[sanitizeOpsText(row.statusLabel || 'Booking 2026 (ngoài sổ 2027)', 100)]]
+        });
+      }
+    } else if (voucherText || row.statusLabel) {
       if (row.isPl) {
         // STRICT INVARIANT: On TK PL, ONLY write AC (voucher code) & AD (status); NEVER touch U/V/W!
         valueWriteData.push({
@@ -12165,7 +12891,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
   const valueWritePayload = valueWriteData.length > 0
     ? { valueInputOption: 'RAW', data: valueWriteData }
     : null;
-  const colorBatchUpdatePayload = buildReconcile2027RowColorBatchRequests(colorEntries);
+  const colorBatchUpdatePayload = buildReconcile2027RowColorBatchRequests(colorEntries, { endColumnIndex: batchEndColIndex });
 
   let valuesPushed = false;
   let colorsPushed = false;
@@ -12239,6 +12965,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
 
   const issuedCount = scannedRows.filter((r) => r.outcome === 'ISSUED' || r.outcome === 'ISSUED_WITH_SURPLUS').length;
   const issuedPtcCount = scannedRows.filter((r) => r.outcome === 'ISSUED_PTC').length;
+  const classifiedBooking2026Count = scannedRows.filter((r) => r.outcome === 'CLASSIFIED_BOOKING_2026').length;
   const matchedExistingPcCount = scannedRows.filter((r) => r.outcome === 'MATCHED_EXISTING_PC').length;
   const statementVerifiedCount = scannedRows.filter((r) => r.outcome === 'STATEMENT_VERIFIED_EXISTING_PT').length;
   const recoveredWritebackCount = scannedRows.filter((r) => r.outcome === 'RECOVERED_SHEET_WRITEBACK').length;
@@ -12263,7 +12990,9 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
     remainingPendingRows: remainingAfterTurn,
     issuedCount,
     issuedPtcCount,
+    classifiedBooking2026Count,
     matchedExistingPcCount,
+    sheetColWidthUsed: batchColWidthUsed,
     statementVerifiedCount,
     recoveredWritebackCount,
     queuedReviewCount: reviewQueueRows.length,
@@ -12288,6 +13017,12 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
       bankPayerName: r.bankPayerName || '',
       directorParty: r.directorParty || '',
       reserveFundCode: r.reserveFundCode || '',
+      booking2026Classification: r.booking2026Classification || BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+      isBooking2026: Boolean(r.isBooking2026),
+      isPureBooking2026: Boolean(r.isPureBooking2026),
+      isMixedBooking2026: Boolean(r.isMixedBooking2026),
+      booking2026AmountVnd: r.booking2026AmountVnd || 0,
+      allocatable2027Vnd: r.isPureBooking2026 ? 0 : (r.isMixedBooking2026 ? r.allocatable2027Vnd : (r.amountVnd || 0)),
       confirmedCodeCell: r.confirmedCodeCell || '',
       category30Id: r.category30Id || r.officeIncomeCategory?.id || r.internalExpenseCategory?.id || '',
       category30Label: r.category30Label || r.officeIncomeCategory?.label || r.internalExpenseCategory?.label || '',
@@ -13604,9 +14339,19 @@ async function handleGetPeriodPreCloseChecklist(env, saToken, actor, config, bod
     const status = String(d.status || '').trim().toLowerCase();
     const amount = Math.max(0, Math.round(Number(d.amount) || 0));
     const allocated = Math.max(0, Math.round(Number(d.allocatedAmount) || 0));
-    const remaining = d.remainingAmount !== undefined
-      ? Math.max(0, Math.round(Number(d.remainingAmount) || 0))
-      : Math.max(0, amount - allocated);
+    const b26 = deriveBooking2026TxFields({ ...d, amount });
+    if (b26.isPureBooking2026 || status === 'classified_booking_2026') {
+      continue;
+    }
+    const remaining = b26.isMixedBooking2026
+      ? computeMixedBooking2026Remaining({
+          txAmountVnd: amount,
+          allocated2027Vnd: allocated,
+          booking2026AmountVnd: b26.booking2026AmountVnd
+        }).remainingAmount
+      : (d.remainingAmount !== undefined
+        ? Math.max(0, Math.round(Number(d.remainingAmount) || 0))
+        : Math.max(0, amount - allocated));
     const isUnmatched = Boolean(
       remaining > 0
       || status === 'unallocated'
@@ -14673,6 +15418,589 @@ async function handleReconcileAgKkSheet(env, saToken, actor, config, body, nowIs
   }, 200, corsHeaders);
 }
 
+// ============================================================================
+// KT37.05 (Batch 4/4): Dedicated Booking 2026 Endpoints (list & classify)
+// ============================================================================
+
+async function handleListBooking2026(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const filterMonth = String(body?.month || '').trim().slice(0, 7);
+  const filterSourceRaw = String(body?.sourceGroup || body?.accountGroup || body?.fundAccountGroup || '').trim().toUpperCase();
+  const filterDirRaw = String(body?.direction || '').trim().toUpperCase();
+  const filterDir = filterDirRaw === 'IN' || filterDirRaw === 'THU' || filterDirRaw === 'CREDIT'
+    ? BANK_TX_DIRECTIONS.IN
+    : (filterDirRaw === 'OUT' || filterDirRaw === 'CHI' || filterDirRaw === 'DEBIT' ? BANK_TX_DIRECTIONS.OUT : '');
+  const filterModeRaw = String(body?.mode || 'ALL').trim().toUpperCase();
+  const filterMode = filterModeRaw === BOOKING_2026_CLASSIFICATIONS.PURE_2026 || filterModeRaw === BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027
+    ? filterModeRaw
+    : 'ALL';
+  const search = sanitizeOpsText(body?.search || body?.q || '', 160).toLowerCase();
+
+  const allDocs = await fsDrainCollection(
+    env,
+    saToken,
+    OPS_COLLECTIONS.BANK_TRANSACTIONS,
+    { pageSize: 500, maxDocs: RECONCILE_2027_V23_1_SPEC.summaryMaxRows, maxPages: 25 },
+    fetcher
+  ).catch(() => []);
+
+  let bankPreservedTotalInVnd = 0;
+  let bankPreservedTotalOutVnd = 0;
+  let totalCount = 0;
+  let pureCount = 0;
+  let mixedCount = 0;
+  let totalInVnd = 0;
+  let totalOutVnd = 0;
+  const items = [];
+
+  for (const row of (Array.isArray(allDocs) ? allDocs : [])) {
+    const raw = row?.data && typeof row.data === 'object' ? row.data : {};
+    const tEnv = raw.dataEnv === 'live' ? 'live' : 'pilot';
+    if (tEnv !== targetEnv) continue;
+    if (raw.isDeleted === true || String(raw.status || '').toLowerCase() === 'voided') continue;
+
+    const amount = Math.max(0, Math.round(Number(raw.amount) || 0));
+    const allocatedAmount = Math.max(0, Math.round(Number(raw.allocatedAmount) || 0));
+    const txDir = normalizeDirection(raw.direction);
+    const txDateStr = String(raw.txDate || raw.createdAt || '').slice(0, 10);
+    const effGroup = resolveCanonicalFundAccountGroup(raw.fundAccountGroup || raw.accountGroup || '');
+    const b26 = deriveBooking2026TxFields({ ...raw, amount });
+    const txEnriched = {
+      ...raw,
+      txId: String(raw.txId || row.id || ''),
+      amount,
+      allocatedAmount,
+      remainingAmount: b26.isPureBooking2026 ? 0 : Math.max(0, b26.allocatable2027Vnd - allocatedAmount),
+      direction: txDir,
+      fundAccountGroup: effGroup,
+      effectiveSourceGroup: effGroup,
+      ...b26
+    };
+
+    if (filterMonth && !txDateStr.startsWith(filterMonth)) continue;
+    if (filterSourceRaw && !matchesTxAccountGroupFilter(txEnriched, filterSourceRaw)) continue;
+
+    // 100% bank continuity totals (includes 2026 + 2027 + other real bank movements)
+    if (txDir === BANK_TX_DIRECTIONS.IN) bankPreservedTotalInVnd += amount;
+    else bankPreservedTotalOutVnd += amount;
+
+    if (!b26.isBooking2026) continue;
+    if (filterDir && txDir !== filterDir) continue;
+    if (filterMode !== 'ALL' && b26.booking2026Classification !== filterMode) continue;
+    if (search) {
+      const hay = [
+        txEnriched.txId,
+        txEnriched.canonicalTxCode,
+        txEnriched.txRef,
+        txEnriched.bankTxRef,
+        txEnriched.bankAccount,
+        txEnriched.bankPayerName,
+        txEnriched.description,
+        txEnriched.booking2026OrderRef,
+        txEnriched.booking2026Note,
+        txEnriched.booking2026Reason,
+        txEnriched.note
+      ].join(' ').toLowerCase();
+      if (!hay.includes(search)) continue;
+    }
+
+    totalCount += 1;
+    if (b26.isPureBooking2026) pureCount += 1;
+    else if (b26.isMixedBooking2026) mixedCount += 1;
+    if (txDir === BANK_TX_DIRECTIONS.IN) totalInVnd += b26.booking2026AmountVnd;
+    else totalOutVnd += b26.booking2026AmountVnd;
+    items.push(txEnriched);
+  }
+
+  items.sort((a, b) => String(b.txDate || b.createdAt || '').localeCompare(String(a.txDate || a.createdAt || '')));
+  const rawCfgDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+  const rawCfg = rawCfgDoc?.data && typeof rawCfgDoc.data === 'object' ? rawCfgDoc.data : {};
+  const safetyGates = resolveLiveSafetyGates({ ...(config?.financeLiveConfig || {}), ...rawCfg }, targetEnv);
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: targetEnv,
+    items,
+    summary: {
+      totalCount,
+      pureCount,
+      mixedCount,
+      totalInVnd,
+      totalOutVnd,
+      netVnd: totalInVnd - totalOutVnd,
+      bankPreservedTotalInVnd,
+      bankPreservedTotalOutVnd
+    },
+    canEdit: canWriteBooking2026(actor, targetEnv),
+    sheetWritebackGateOpen: rawCfg.booking2026SheetWritebackLive === true || config?.booking2026SheetWritebackLive === true || config?.financeLiveConfig?.booking2026SheetWritebackLive === true,
+    safetyGates
+  }, 200, corsHeaders);
+}
+
+async function handleClassifyBooking2026(env, saToken, actor, config, rawCfg, body, nowIso, fetcher, corsHeaders) {
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const txId = cleanOpsDocId(body?.txId || '', 96);
+  if (!txId) {
+    return jsonResponse({ ok: false, error: 'MISSING_TX_ID', message: 'Thiếu mã giao dịch sao kê (txId).' }, 400, corsHeaders);
+  }
+  const modeRaw = String(body?.mode || body?.classification || '').trim().toUpperCase();
+  const validModes = [
+    BOOKING_2026_CLASSIFICATIONS.PURE_2026,
+    BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027,
+    BOOKING_2026_CLASSIFICATIONS.NONE_2027
+  ];
+  if (!validModes.includes(modeRaw)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'INVALID_BOOKING_2026_MODE',
+        message: 'Chế độ phân loại Booking 2026 phải là PURE_2026, MIXED_2026_2027 hoặc NONE_2027.'
+      },
+      400,
+      corsHeaders
+    );
+  }
+  const orderRef = sanitizeOpsText(body?.orderRef ?? body?.booking2026OrderRef ?? '', 120);
+  const note = sanitizeOpsText(body?.note ?? body?.booking2026Note ?? '', 500);
+  const reason = sanitizeOpsText(body?.reason ?? body?.booking2026Reason ?? '', 300);
+  const resolution = sanitizeOpsText(body?.resolution || '', 64);
+  const dryRun = body?.dryRun === true;
+  const syncToSheet = body?.syncToSheet !== false;
+  const hasExpectedVersion = body?.expectedVersion !== undefined && body?.expectedVersion !== null && body?.expectedVersion !== '';
+  const expectedVersion = hasExpectedVersion ? Math.floor(Number(body.expectedVersion)) : null;
+  const rawAoInput = body?.booking2026AmountVnd ?? body?.booking2026Amount ?? '';
+
+  const sheetGateOpen = Boolean(
+    rawCfg?.booking2026SheetWritebackLive === true
+    || config?.booking2026SheetWritebackLive === true
+    || config?.financeLiveConfig?.booking2026SheetWritebackLive === true
+  );
+  const initialSyncState = sheetGateOpen
+    ? BOOKING_2026_SYNC_STATES.PENDING_SHEET_WRITEBACK
+    : BOOKING_2026_SYNC_STATES.SHEET_GATE_OFF;
+
+  const allocListRes = await fsListCollection(env, saToken, OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, { pageSize: 500 }, fetcher).catch(() => ({ docs: [] }));
+  const candidateAllocIds = (allocListRes?.docs || [])
+    .filter((r) => r?.data && r.data.txId === txId && r.data.status !== ALLOCATION_STATUSES.REVERSED && r.data.isDeleted !== true)
+    .map((r) => cleanOpsDocId(r.data.allocationId || r.id || '', 120))
+    .filter(Boolean);
+
+  if (dryRun) {
+    const txSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, txId, fetcher).catch(() => null);
+    if (!txSnap?.exists || !txSnap.data) {
+      return jsonResponse({ ok: false, error: 'BANK_TX_NOT_FOUND', message: 'Không tìm thấy giao dịch sao kê.' }, 404, corsHeaders);
+    }
+    const bankTx = { ...txSnap.data, txId: txSnap.data.txId || txId };
+    if ((bankTx.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) {
+      return jsonResponse({ ok: false, error: 'DATA_ENV_MISMATCH' }, 409, corsHeaders);
+    }
+    const txAmount = Math.max(0, Math.round(Number(bankTx.amount) || 0));
+    const prev = deriveBooking2026TxFields({ ...bankTx, amount: txAmount });
+    if (hasExpectedVersion && expectedVersion !== prev.booking2026Version) {
+      return jsonResponse({
+        ok: false,
+        error: 'BOOKING_2026_CONFLICT',
+        currentVersion: prev.booking2026Version,
+        currentClassification: prev.booking2026Classification,
+        currentBooking2026AmountVnd: prev.booking2026AmountVnd,
+        message: 'Giao dịch đã được thay đổi bởi thao tác khác. Vui lòng tải lại để xác minh.'
+      }, 409, corsHeaders);
+    }
+    const existingAllocated2027Vnd = Math.max(0, Math.round(Number(bankTx.allocatedAmount) || 0));
+    const nonPtcVouchers = [
+      ...(Array.isArray(bankTx.linkedVoucherNos) ? bankTx.linkedVoucherNos : []),
+      bankTx.linkedVoucherNo || ''
+    ].map((v) => String(v || '').trim().toUpperCase()).filter((v) => v && !v.startsWith('PTC'));
+    const existingVoucherCount = candidateAllocIds.length + new Set(nonPtcVouchers).size;
+    const evalRes = evaluateBooking2026RowClassification({
+      rawAo: rawAoInput,
+      txAmountVnd: txAmount,
+      existingAllocated2027Vnd,
+      existingVoucherCount,
+      reserveFundCode: bankTx.reserveFundCode || '',
+      category30: bankTx.category30Label || bankTx.category30Id || bankTx.category30 || '',
+      mode: modeRaw
+    });
+    if (!evalRes.ok) {
+      return jsonResponse({ ok: false, error: evalRes.errorCode, message: evalRes.message }, evalRes.status || 400, corsHeaders);
+    }
+    const isDowngradeOrUnmark = (prev.booking2026Classification !== BOOKING_2026_CLASSIFICATIONS.NONE_2027 && modeRaw === BOOKING_2026_CLASSIFICATIONS.NONE_2027)
+      || (prev.booking2026Classification === BOOKING_2026_CLASSIFICATIONS.PURE_2026 && modeRaw === BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027)
+      || (prev.booking2026Classification === BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027 && modeRaw === BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027 && evalRes.booking2026AmountVnd < prev.booking2026AmountVnd);
+    if (isDowngradeOrUnmark && !reason) {
+      return jsonResponse({
+        ok: false,
+        error: 'BOOKING_2026_REASON_REQUIRED',
+        message: 'Bắt buộc nhập lý do khi bỏ đánh dấu hoặc giảm số tiền Booking 2026.'
+      }, 400, corsHeaders);
+    }
+    return jsonResponse({
+      ok: true,
+      dryRun: true,
+      dataEnv: targetEnv,
+      wouldWriteSheet: Boolean(sheetGateOpen && syncToSheet),
+      booking2026SyncState: initialSyncState,
+      classification: evalRes
+    }, 200, corsHeaders);
+  }
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (rawTx) => {
+    const tx = createCoalescingTxProxy(rawTx, env);
+    const txDocName = fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, txId);
+    const allocDocNames = candidateAllocIds.map((id) => fsDocName(env, OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, id));
+    const snapMap = await tx.batchGet([txDocName, ...allocDocNames]);
+    const txSnap = snapMap.get(txDocName);
+    if (!txSnap?.exists || !txSnap.data) {
+      throw Object.assign(new Error('Không tìm thấy giao dịch sao kê.'), { status: 404, code: 'BANK_TX_NOT_FOUND' });
+    }
+    const bankTx = { ...txSnap.data, txId: txSnap.data.txId || txId };
+    const txEnv = bankTx.dataEnv === 'live' ? 'live' : 'pilot';
+    if (txEnv !== targetEnv) {
+      throw Object.assign(new Error('DATA_ENV_MISMATCH'), { status: 409, code: 'DATA_ENV_MISMATCH' });
+    }
+    const txAmount = Math.max(0, Math.round(Number(bankTx.amount) || 0));
+    const prev = deriveBooking2026TxFields({ ...bankTx, amount: txAmount });
+
+    if (hasExpectedVersion && expectedVersion !== prev.booking2026Version) {
+      throw Object.assign(
+        new Error('Giao dịch đã được cập nhật phiên bản mới hơn. Vui lòng tải lại để kiểm tra xung đột.'),
+        {
+          status: 409,
+          code: 'BOOKING_2026_CONFLICT',
+          payload: {
+            currentVersion: prev.booking2026Version,
+            currentClassification: prev.booking2026Classification,
+            currentBooking2026AmountVnd: prev.booking2026AmountVnd
+          }
+        }
+      );
+    }
+
+    let activeAllocSum = 0;
+    let activeAllocCount = 0;
+    for (const aId of candidateAllocIds) {
+      const aSnap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, aId));
+      if (aSnap?.exists && aSnap.data && aSnap.data.status !== ALLOCATION_STATUSES.REVERSED && aSnap.data.isDeleted !== true) {
+        activeAllocCount += 1;
+        activeAllocSum += Math.max(0, Math.round(Number(aSnap.data.amount) || 0));
+      }
+    }
+    const existingAllocated2027Vnd = Math.max(
+      Math.max(0, Math.round(Number(bankTx.allocatedAmount) || 0)),
+      activeAllocSum
+    );
+    const nonPtcVouchers = new Set([
+      ...(Array.isArray(bankTx.linkedVoucherNos) ? bankTx.linkedVoucherNos : []),
+      bankTx.linkedVoucherNo || ''
+    ].map((v) => String(v || '').trim().toUpperCase()).filter((v) => v && !v.startsWith('PTC')));
+    const existingVoucherCount = activeAllocCount + nonPtcVouchers.size;
+
+    const evalRes = evaluateBooking2026RowClassification({
+      rawAo: rawAoInput,
+      txAmountVnd: txAmount,
+      existingAllocated2027Vnd,
+      existingVoucherCount,
+      reserveFundCode: bankTx.reserveFundCode || '',
+      category30: bankTx.category30Label || bankTx.category30Id || bankTx.category30 || '',
+      mode: modeRaw
+    });
+    if (!evalRes.ok) {
+      throw Object.assign(new Error(evalRes.message), { status: evalRes.status || 400, code: evalRes.errorCode });
+    }
+
+    const isDowngradeOrUnmark = (prev.booking2026Classification !== BOOKING_2026_CLASSIFICATIONS.NONE_2027 && modeRaw === BOOKING_2026_CLASSIFICATIONS.NONE_2027)
+      || (prev.booking2026Classification === BOOKING_2026_CLASSIFICATIONS.PURE_2026 && modeRaw === BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027)
+      || (prev.booking2026Classification === BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027 && modeRaw === BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027 && evalRes.booking2026AmountVnd < prev.booking2026AmountVnd);
+    if (isDowngradeOrUnmark && !reason) {
+      throw Object.assign(
+        new Error('Bắt buộc nhập lý do khi bỏ đánh dấu hoặc giảm số tiền Booking 2026.'),
+        { status: 400, code: 'BOOKING_2026_REASON_REQUIRED' }
+      );
+    }
+
+    // Load linked open PTC documents (never creates PT/PC/commission 2027!)
+    const candidatePtcNos = Array.from(new Set([
+      bankTx.linkedPtcVoucherNo || '',
+      bankTx.surplusPendingVoucherNo || '',
+      String(bankTx.linkedVoucherNo || '').toUpperCase().startsWith('PTC') ? bankTx.linkedVoucherNo : '',
+      ...(Array.isArray(bankTx.linkedVoucherNos) ? bankTx.linkedVoucherNos.filter((v) => String(v || '').toUpperCase().startsWith('PTC')) : [])
+    ].map((v) => cleanOpsDocId(String(v || '').toUpperCase(), 64)).filter(Boolean)));
+
+    const updatedPtcNos = [];
+    if (candidatePtcNos.length > 0) {
+      const ptcNames = candidatePtcNos.map((p) => fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, p));
+      const ptcSnaps = await tx.batchGet(ptcNames);
+      for (const pNo of candidatePtcNos) {
+        const pSnap = ptcSnaps.get(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, pNo));
+        if (!pSnap?.exists || !pSnap.data) continue;
+        const pDoc = pSnap.data;
+        const pStatus = String(pDoc.status || '').toLowerCase();
+        if (pStatus !== 'pending' && pStatus !== 'classified_booking_2026') continue;
+        if (evalRes.isPureBooking2026) {
+          tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, pNo, {
+            ...pDoc,
+            status: 'classified_booking_2026',
+            booking2026Classification: BOOKING_2026_CLASSIFICATIONS.PURE_2026,
+            isBooking2026: true,
+            isPureBooking2026: true,
+            isMixedBooking2026: false,
+            booking2026AmountVnd: txAmount,
+            allocatable2027Vnd: 0,
+            bookingYear: 2026,
+            remainingAmount: 0,
+            booking2026OrderRef: orderRef || pDoc.booking2026OrderRef || '',
+            booking2026Note: note || pDoc.booking2026Note || '',
+            booking2026Reason: reason || pDoc.booking2026Reason || '',
+            booking2026UpdatedBy: actor.email,
+            booking2026UpdatedAt: nowIso,
+            updatedAt: nowIso
+          });
+          updatedPtcNos.push(pNo);
+        } else if (evalRes.isMixedBooking2026) {
+          const nextPtcAmt = Math.max(0, evalRes.allocatable2027Vnd - existingAllocated2027Vnd);
+          tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, pNo, {
+            ...pDoc,
+            status: 'pending',
+            booking2026Classification: BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027,
+            isBooking2026: true,
+            isPureBooking2026: false,
+            isMixedBooking2026: true,
+            booking2026AmountVnd: evalRes.booking2026AmountVnd,
+            allocatable2027Vnd: evalRes.allocatable2027Vnd,
+            bookingYear: null,
+            amount: nextPtcAmt,
+            remainingAmount: nextPtcAmt,
+            signedAmount: normalizeDirection(bankTx.direction) === BANK_TX_DIRECTIONS.OUT ? -nextPtcAmt : nextPtcAmt,
+            booking2026OrderRef: orderRef || pDoc.booking2026OrderRef || '',
+            booking2026Note: note || pDoc.booking2026Note || '',
+            booking2026Reason: reason || pDoc.booking2026Reason || '',
+            booking2026UpdatedBy: actor.email,
+            booking2026UpdatedAt: nowIso,
+            updatedAt: nowIso
+          });
+          updatedPtcNos.push(pNo);
+        } else {
+          const restoredAmt = Math.max(0, txAmount - existingAllocated2027Vnd);
+          tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, pNo, {
+            ...pDoc,
+            status: 'pending',
+            booking2026Classification: BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+            isBooking2026: false,
+            isPureBooking2026: false,
+            isMixedBooking2026: false,
+            booking2026AmountVnd: 0,
+            allocatable2027Vnd: txAmount,
+            bookingYear: null,
+            amount: restoredAmt,
+            remainingAmount: restoredAmt,
+            signedAmount: normalizeDirection(bankTx.direction) === BANK_TX_DIRECTIONS.OUT ? -restoredAmt : restoredAmt,
+            booking2026OrderRef: '',
+            booking2026Note: note || pDoc.booking2026Note || '',
+            booking2026Reason: reason,
+            booking2026UpdatedBy: actor.email,
+            booking2026UpdatedAt: nowIso,
+            updatedAt: nowIso
+          });
+          updatedPtcNos.push(pNo);
+        }
+      }
+    }
+
+    const nextVersion = prev.booking2026Version + 1;
+    const nextRemaining = evalRes.isPureBooking2026
+      ? 0
+      : Math.max(0, evalRes.allocatable2027Vnd - existingAllocated2027Vnd);
+    const nextStatus = evalRes.isPureBooking2026
+      ? 'classified_booking_2026'
+      : (existingAllocated2027Vnd > 0 && nextRemaining === 0
+        ? 'allocated'
+        : (existingAllocated2027Vnd > 0 ? 'partial' : (updatedPtcNos.length > 0 ? 'pending_ptc' : 'unallocated')));
+    const nextRowColorState = evalRes.isPureBooking2026
+      ? 'booking_2026'
+      : deriveReconcileRowColorState({
+          ...bankTx,
+          status: nextStatus,
+          allocatedAmount: existingAllocated2027Vnd,
+          amount: txAmount,
+          booking2026Classification: evalRes.booking2026Classification,
+          isBooking2026: evalRes.isBooking2026,
+          isPureBooking2026: evalRes.isPureBooking2026,
+          isMixedBooking2026: evalRes.isMixedBooking2026,
+          booking2026AmountVnd: evalRes.booking2026AmountVnd,
+          allocatable2027Vnd: evalRes.allocatable2027Vnd
+        });
+
+    const historyEntry = {
+      version: nextVersion,
+      from: prev.booking2026Classification,
+      to: evalRes.booking2026Classification,
+      fromAmountVnd: prev.booking2026AmountVnd,
+      toAmountVnd: evalRes.booking2026AmountVnd,
+      orderRef: evalRes.isBooking2026 ? (orderRef || prev.booking2026OrderRef) : '',
+      note,
+      reason,
+      resolution,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+    const nextHistory = [...prev.booking2026History, historyEntry];
+
+    const updatedTx = {
+      ...bankTx,
+      booking2026Classification: evalRes.booking2026Classification,
+      isBooking2026: evalRes.isBooking2026,
+      isPureBooking2026: evalRes.isPureBooking2026,
+      isMixedBooking2026: evalRes.isMixedBooking2026,
+      booking2026AmountVnd: evalRes.booking2026AmountVnd,
+      allocatable2027Vnd: evalRes.allocatable2027Vnd,
+      bookingYear: evalRes.isPureBooking2026 ? 2026 : null,
+      booking2026OrderRef: evalRes.isBooking2026 ? (orderRef || prev.booking2026OrderRef) : '',
+      booking2026Note: note,
+      booking2026Reason: reason,
+      booking2026Version: nextVersion,
+      booking2026UpdatedBy: actor.email,
+      booking2026UpdatedAt: nowIso,
+      booking2026History: nextHistory,
+      booking2026SyncState: initialSyncState,
+      remainingAmount: nextRemaining,
+      unallocatedAmount: nextRemaining,
+      status: nextStatus,
+      rowColorState: nextRowColorState,
+      updatedAt: nowIso
+    };
+    tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, txId, updatedTx);
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'classify_booking_2026',
+      entityType: 'bank_tx',
+      entityId: txId,
+      dataEnv: txEnv,
+      detail: {
+        from: prev.booking2026Classification,
+        to: evalRes.booking2026Classification,
+        booking2026AmountVnd: evalRes.booking2026AmountVnd,
+        allocatable2027Vnd: evalRes.allocatable2027Vnd,
+        version: nextVersion,
+        reason,
+        resolution,
+        updatedPtcNos,
+        booking2026SyncState: initialSyncState
+      }
+    });
+    tx.flush();
+    return { updatedTx, evalRes, updatedPtcNos };
+  }, { fetcher });
+
+  let finalTx = txResult.updatedTx;
+  let sheetWriteback = {
+    attempted: false,
+    pushed: false,
+    gateOpen: sheetGateOpen,
+    syncState: initialSyncState,
+    reason: sheetGateOpen ? 'SKIPPED_BY_CALLER' : 'SHEET_GATE_OFF'
+  };
+
+  const hasSaCreds = Boolean(String(env?.FB_SA_CLIENT_EMAIL || '').trim() && String(env?.FB_SA_PRIVATE_KEY || '').trim());
+  if (sheetGateOpen && syncToSheet) {
+    if (!hasSaCreds) {
+      sheetWriteback = { attempted: false, pushed: false, gateOpen: true, syncState: BOOKING_2026_SYNC_STATES.PENDING_SHEET_WRITEBACK, reason: 'MISSING_SA_CREDENTIALS' };
+    } else {
+      try {
+        const writable = resolveReconcile2027WritableSheetId(env, config, body?.sheetId || '');
+        const tabMeta = resolveReconcile2027TabMeta(finalTx.sheetTab || finalTx.bankTabSourceGroup || finalTx.fundAccountGroup || finalTx.accountGroup || '');
+        const txRefNorm = normalizeReconcileTxRef(finalTx.txRef || finalTx.bankTxRef || '');
+        if (!writable.ok || !tabMeta || !txRefNorm) {
+          sheetWriteback = { attempted: false, pushed: false, gateOpen: true, syncState: BOOKING_2026_SYNC_STATES.PENDING_SHEET_WRITEBACK, reason: !writable.ok ? writable.errorCode : (!tabMeta ? 'UNKNOWN_SHEET_TAB' : 'MISSING_TX_REF') };
+        } else {
+          const schema = RECONCILE_2027_4TAB_SCHEMA.tabs[tabMeta.id];
+          const sheetsToken = await getGoogleSheetsDriveSaToken(env, fetcher);
+          const bgRes = await fetchReconcile2027TabsBatchGetWithFallback(env, writable.sheetId, [tabMeta], sheetsToken, fetcher, {
+            rowRange: 'A2',
+            endRow: 5000,
+            valueRenderOption: 'FORMATTED_VALUE'
+          });
+          if (!bgRes.ok) {
+            sheetWriteback = { attempted: true, pushed: false, gateOpen: true, syncState: BOOKING_2026_SYNC_STATES.PENDING_SHEET_WRITEBACK, reason: bgRes.error };
+          } else {
+            const rows = Array.isArray(bgRes.json?.valueRanges?.[0]?.values) ? bgRes.json.valueRanges[0].values : [];
+            const refColIdx = colLetterToIndex0(schema.txRefCol);
+            const matchedRowNums = [];
+            for (let i = 0; i < rows.length; i += 1) {
+              const r = Array.isArray(rows[i]) ? rows[i] : [];
+              if (normalizeReconcileTxRef(r[refColIdx] || '') === txRefNorm) {
+                matchedRowNums.push(i + 2);
+              }
+            }
+            if (matchedRowNums.length !== 1) {
+              sheetWriteback = {
+                attempted: true,
+                pushed: false,
+                gateOpen: true,
+                syncState: matchedRowNums.length > 1 ? BOOKING_2026_SYNC_STATES.CONFLICT_PENDING_VERIFY : BOOKING_2026_SYNC_STATES.PENDING_SHEET_WRITEBACK,
+                reason: matchedRowNums.length > 1 ? 'DUPLICATE_LIVE_SHEET_ROW' : 'LIVE_SHEET_ROW_NOT_FOUND'
+              };
+            } else {
+              const liveRow = matchedRowNums[0];
+              const hdrCheck = await fetchReconcile2027SheetHeaderAndFormulaSamples(env, writable.sheetId, tabMeta.sheetTab, fetcher);
+              if (!hdrCheck.ok || !Array.isArray(hdrCheck.formulaSampleRows)) {
+                sheetWriteback = { attempted: true, pushed: false, gateOpen: true, syncState: BOOKING_2026_SYNC_STATES.PENDING_SHEET_WRITEBACK, reason: hdrCheck.error || 'SHEET_FORMULA_SAMPLE_UNAVAILABLE' };
+              } else {
+                const fGuard = guardReconcile2027FormulaCells(hdrCheck.formulaSampleRows, ['AN', 'AO'], { tabName: tabMeta.sheetTab });
+                if (!fGuard.ok) {
+                  sheetWriteback = { attempted: true, pushed: false, gateOpen: true, syncState: BOOKING_2026_SYNC_STATES.PENDING_SHEET_WRITEBACK, reason: fGuard.errorCode || 'SHEET_FORMULA_CELL_PROTECTED' };
+                } else {
+                  // STRICT INVARIANT: Writes ONLY AN (boolean) & AO (number/empty) — NEVER touches TK PL!U:W!
+                  const anVal = txResult.evalRes.isPureBooking2026 === true;
+                  const aoVal = txResult.evalRes.isMixedBooking2026 ? txResult.evalRes.booking2026AmountVnd : '';
+                  const wPayload = {
+                    valueInputOption: 'RAW',
+                    data: [
+                      { range: `'${tabMeta.sheetTab}'!AN${liveRow}`, majorDimension: 'ROWS', values: [[anVal]] },
+                      { range: `'${tabMeta.sheetTab}'!AO${liveRow}`, majorDimension: 'ROWS', values: [[aoVal]] }
+                    ]
+                  };
+                  const wRes = await fetcher(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(writable.sheetId)}/values:batchUpdate`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${sheetsToken}`, 'Content-Type': 'application/json' },
+                    body: JSON.stringify(wPayload)
+                  }).catch(() => null);
+                  if (wRes && wRes.ok) {
+                    sheetWriteback = { attempted: true, pushed: true, gateOpen: true, syncState: BOOKING_2026_SYNC_STATES.SYNCED, tabName: tabMeta.sheetTab, rowIndex: liveRow, anVal, aoVal };
+                  } else {
+                    sheetWriteback = { attempted: true, pushed: false, gateOpen: true, syncState: BOOKING_2026_SYNC_STATES.PENDING_SHEET_WRITEBACK, reason: `SHEETS_WRITE_HTTP_${wRes?.status || 0}` };
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch (wErr) {
+        sheetWriteback = { attempted: true, pushed: false, gateOpen: true, syncState: BOOKING_2026_SYNC_STATES.PENDING_SHEET_WRITEBACK, reason: wErr?.code || wErr?.message || 'SHEET_WRITE_ERROR' };
+      }
+
+      finalTx = { ...finalTx, booking2026SyncState: sheetWriteback.syncState, updatedAt: nowIso };
+      await fsPatchDoc(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, txId, {
+        booking2026SyncState: sheetWriteback.syncState,
+        updatedAt: nowIso
+      }, ['booking2026SyncState', 'updatedAt'], fetcher).catch(() => {});
+    }
+  }
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: targetEnv,
+    transaction: finalTx,
+    updatedPtcNos: txResult.updatedPtcNos,
+    sheetWriteback,
+    booking2026SyncState: finalTx.booking2026SyncState
+  }, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -14695,6 +16023,133 @@ export async function onRequestPost(context) {
   }
 
   const action = String(body?.action || '').trim().toLowerCase();
+
+  // KT37.05 (Batch 4/4): Dedicated Booking 2026 RBAC BEFORE assertAccountingSubroleAllowed & MUTATION_ACTIONS
+  if (BOOKING_2026_VIEW_ACTIONS.has(action)) {
+    const b26EnvHint = body?.dataEnv === 'live' ? 'live' : 'pilot';
+    if (!canViewBooking2026(auth.actor, b26EnvHint)) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'BOOKING_2026_FORBIDDEN',
+          message: 'Chỉ Founder và Lan Anh (Kế toán tổng hợp - NV005) được xem tab Đối soát 2026.'
+        },
+        403,
+        corsHeaders
+      );
+    }
+    try {
+      const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
+      const effEnv = body?.dataEnv === 'live' ? 'live' : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+      if (!canViewBooking2026(auth.actor, effEnv)) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: 'BOOKING_2026_FORBIDDEN',
+            message: 'Chỉ Founder và Lan Anh (Kế toán tổng hợp - NV005) được xem tab Đối soát 2026.'
+          },
+          403,
+          corsHeaders
+        );
+      }
+      return await handleListBooking2026(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    } catch (err) {
+      const status = Number(err?.status) || 500;
+      const extra = (err?.payload && typeof err.payload === 'object') ? err.payload : {};
+      return jsonResponse(
+        { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR', ...extra },
+        status >= 400 && status < 600 ? status : 500,
+        corsHeaders
+      );
+    }
+  }
+
+  if (BOOKING_2026_WRITE_ACTIONS.has(action)) {
+    const b26EnvHint = body?.dataEnv === 'live' ? 'live' : 'pilot';
+    if (!canWriteBooking2026(auth.actor, b26EnvHint)) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'BOOKING_2026_LAN_ANH_ONLY',
+          message: 'Chỉ Lan Anh (Kế toán tổng hợp - NV005) mới được phân loại hoặc bỏ đánh dấu Booking 2026.'
+        },
+        403,
+        corsHeaders
+      );
+    }
+    const b26NowMs = Number(context.nowMs || Date.now());
+    const b26NowIso = new Date(b26NowMs).toISOString();
+    try {
+      const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
+      const effEnv = body?.dataEnv === 'live' ? 'live' : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+      if (!canWriteBooking2026(auth.actor, effEnv)) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: 'BOOKING_2026_LAN_ANH_ONLY',
+            message: 'Chỉ Lan Anh (Kế toán tổng hợp - NV005) mới được phân loại hoặc bỏ đánh dấu Booking 2026.'
+          },
+          403,
+          corsHeaders
+        );
+      }
+      const rawCfgDoc = await fsGetDoc(env, auth.saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+      const rawCfg = rawCfgDoc?.data && typeof rawCfgDoc.data === 'object' ? rawCfgDoc.data : {};
+      if (body?.dryRun !== true) {
+        const finCfg = config?.financeLiveConfig && typeof config.financeLiveConfig === 'object' ? config.financeLiveConfig : {};
+        const ksCheck = assertFinanceWriteAllowed({
+          ...finCfg,
+          ...rawCfg,
+          killSwitchFinanceWrite: rawCfg.killSwitchFinanceWrite === true || finCfg.killSwitchFinanceWrite === true
+        });
+        if (!ksCheck.ok) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: ksCheck.error,
+              message: ksCheck.message,
+              killSwitch: 'killSwitchFinanceWrite'
+            },
+            ksCheck.status || 423,
+            corsHeaders
+          );
+        }
+      }
+      return await handleClassifyBooking2026(env, auth.saToken, auth.actor, config, rawCfg, body, b26NowIso, fetcher, corsHeaders);
+    } catch (err) {
+      const status = Number(err?.status) || 500;
+      const extra = (err?.payload && typeof err.payload === 'object') ? err.payload : {};
+      return jsonResponse(
+        { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR', ...extra },
+        status >= 400 && status < 600 ? status : 500,
+        corsHeaders
+      );
+    }
+  }
+
+  // KT37.05: Early RBAC gate for sync_reconcile_2027_sheet_row writes targeting Booking 2026 cols AN/AO
+  if (action === 'sync_reconcile_2027_sheet_row') {
+    const writesB26Cols = Boolean(
+      body?.booking2026Flag !== undefined
+      || body?.booking2026AmountVnd !== undefined
+      || (body?.cells && typeof body.cells === 'object' && !Array.isArray(body.cells) && Object.keys(body.cells).some((k) => {
+        const up = String(k || '').trim().toUpperCase();
+        return up === 'AN' || up === 'AO';
+      }))
+    );
+    const b26EnvHint = body?.dataEnv === 'live' ? 'live' : 'pilot';
+    if (writesB26Cols && !canWriteBooking2026(auth.actor, b26EnvHint)) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'BOOKING_2026_LAN_ANH_ONLY',
+          message: 'Chỉ Lan Anh (Kế toán tổng hợp - NV005) mới được ghi cột Booking 2026 (AN/AO).'
+        },
+        403,
+        corsHeaders
+      );
+    }
+  }
 
   // v6.10.7 (T25-M04): Read-only header probe allowed for Founder / NV005 / NV007 (blocks NV006, Sales, Manager, CTV, Pilot Persona)
   if (action === 'probe_reconcile_2027_headers') {
