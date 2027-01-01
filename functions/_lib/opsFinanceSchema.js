@@ -1368,224 +1368,6 @@ export function parseReconcile2027AllocationCell(rawCell, opts = {}) {
   });
 }
 
-// ============================================================================
-// KT37.05 (Batch 4/4): Booking 2026 Two-Way Schema Helpers (Cols AN:AO)
-// ============================================================================
-
-const BOOKING_2026_TRUE_TOKENS = new Set(['true', 'x', 'yes', 'co', '1', 'booking 2026', 'full']);
-const BOOKING_2026_FALSE_TOKENS = new Set(['', 'false', '0', 'no', 'khong']);
-
-/**
- * Parse two-way Booking 2026 columns AN (checkbox / pure flag) and AO (mixed VND amount).
- * Supports legacy numeric VND fallback placed directly in AN ONLY when AO is empty.
- * Never treats checkbox tokens '1' / '0' as 1 VND / 0 VND amounts.
- */
-export function parseBooking2026Cell(rawAn, rawAo, txAmountVnd = 0) {
-  const amount = Math.max(0, Math.round(Number(txAmountVnd) || 0));
-
-  const aoNormalized = typeof rawAo === 'boolean' ? (rawAo ? 'invalid_bool' : '') : rawAo;
-  const aoParsed = parseStrictBankAmountCell(aoNormalized);
-  if (aoParsed.invalid) {
-    return {
-      ok: false,
-      isBooking2026: false,
-      isPureBooking2026: false,
-      isMixedBooking2026: false,
-      booking2026Flag: false,
-      booking2026AmountVnd: 0,
-      allocatable2027Vnd: amount,
-      sourceFormat: 'none',
-      errorCode: 'INVALID_BOOKING2026_AMOUNT',
-      message: 'Số tiền Booking 2026 tại cột AO không hợp lệ (không được âm hoặc NaN).'
-    };
-  }
-
-  let anBool = false;
-  let legacyAnAmount = 0;
-  let isLegacyAnAmount = false;
-
-  if (typeof rawAn === 'boolean') {
-    anBool = rawAn;
-  } else if (typeof rawAn === 'number') {
-    if (rawAn === 1) {
-      anBool = true;
-    } else if (rawAn === 0) {
-      anBool = false;
-    } else if (Number.isFinite(rawAn) && rawAn > 0 && !aoParsed.hasValue) {
-      legacyAnAmount = Math.round(rawAn);
-      isLegacyAnAmount = legacyAnAmount > 0;
-    }
-  } else if (rawAn !== null && rawAn !== undefined) {
-    const rawAnStr = String(rawAn).trim();
-    const foldedAn = normalizeAsciiLookupKey(rawAnStr);
-    if (BOOKING_2026_TRUE_TOKENS.has(foldedAn)) {
-      anBool = true;
-    } else if (BOOKING_2026_FALSE_TOKENS.has(foldedAn) || rawAnStr === '-' || rawAnStr === '—') {
-      anBool = false;
-    } else if (!aoParsed.hasValue && /^[\d.,\s]+(?:vnđ|vnd|đ)?$/i.test(rawAnStr)) {
-      const anAmountParsed = parseStrictBankAmountCell(rawAnStr);
-      if (!anAmountParsed.invalid && anAmountParsed.hasValue && anAmountParsed.amount > 0) {
-        legacyAnAmount = anAmountParsed.amount;
-        isLegacyAnAmount = true;
-      }
-    }
-  }
-
-  const effectiveAoVal = aoParsed.hasValue ? aoParsed.amount : legacyAnAmount;
-
-  if (amount > 0 && effectiveAoVal > amount) {
-    return {
-      ok: false,
-      isBooking2026: false,
-      isPureBooking2026: false,
-      isMixedBooking2026: false,
-      booking2026Flag: false,
-      booking2026AmountVnd: 0,
-      allocatable2027Vnd: amount,
-      sourceFormat: isLegacyAnAmount ? 'legacy_amount_an' : 'mixed_amount_ao',
-      errorCode: 'BOOKING2026_EXCEEDS_TX_AMOUNT',
-      message: 'Số tiền Booking 2026 vượt quá tổng số tiền giao dịch sao kê.'
-    };
-  }
-
-  if (anBool === true && aoParsed.hasValue && aoParsed.amount > 0 && amount > 0 && aoParsed.amount < amount) {
-    return {
-      ok: false,
-      isBooking2026: false,
-      isPureBooking2026: false,
-      isMixedBooking2026: false,
-      booking2026Flag: false,
-      booking2026AmountVnd: 0,
-      allocatable2027Vnd: amount,
-      sourceFormat: 'none',
-      errorCode: 'BOOKING2026_PURE_MIXED_CONFLICT',
-      message: 'Xung đột dữ liệu: không thể vừa đánh dấu Booking 2026 thuần (AN) vừa ghi số tiền hỗn hợp nhỏ hơn giao dịch (AO).'
-    };
-  }
-
-  if (anBool === true || (amount > 0 && effectiveAoVal === amount)) {
-    const sourceFormat = isLegacyAnAmount
-      ? 'legacy_amount_an'
-      : (anBool === true ? 'pure_checkbox_an' : 'full_amount_ao');
-    return {
-      ok: true,
-      isBooking2026: true,
-      isPureBooking2026: true,
-      isMixedBooking2026: false,
-      booking2026Flag: true,
-      booking2026AmountVnd: amount,
-      allocatable2027Vnd: 0,
-      sourceFormat,
-      errorCode: ''
-    };
-  }
-
-  if (effectiveAoVal > 0 && (amount === 0 || effectiveAoVal < amount)) {
-    return {
-      ok: true,
-      isBooking2026: true,
-      isPureBooking2026: false,
-      isMixedBooking2026: true,
-      booking2026Flag: false,
-      booking2026AmountVnd: effectiveAoVal,
-      allocatable2027Vnd: Math.max(0, amount - effectiveAoVal),
-      sourceFormat: isLegacyAnAmount ? 'legacy_amount_an' : 'mixed_amount_ao',
-      errorCode: ''
-    };
-  }
-
-  return {
-    ok: true,
-    isBooking2026: false,
-    isPureBooking2026: false,
-    isMixedBooking2026: false,
-    booking2026Flag: false,
-    booking2026AmountVnd: 0,
-    allocatable2027Vnd: amount,
-    sourceFormat: 'none',
-    errorCode: ''
-  };
-}
-
-/**
- * Compute remaining 2027 allocatable amount for a mixed Booking 2026 + 2027 transaction.
- */
-export function computeMixedBooking2026Remaining({
-  txAmountVnd = 0,
-  allocated2027Vnd = 0,
-  booking2026AmountVnd = 0
-} = {}) {
-  const txAmount = Math.max(0, Math.round(Number(txAmountVnd) || 0));
-  const b26Amount = Math.max(0, Math.round(Number(booking2026AmountVnd) || 0));
-  const allocated = Math.max(0, Math.round(Number(allocated2027Vnd) || 0));
-  const allocatable2027Vnd = Math.max(0, txAmount - b26Amount);
-  const rawRemaining = allocatable2027Vnd - allocated;
-  const isOverAllocated = rawRemaining < 0;
-  const remainingAmount = Math.max(0, rawRemaining);
-  const isFullyReconciled = !isOverAllocated && remainingAmount === 0;
-  return {
-    txAmountVnd: txAmount,
-    booking2026AmountVnd: b26Amount,
-    allocatable2027Vnd,
-    allocated2027Vnd: allocated,
-    remainingAmount,
-    isFullyReconciled,
-    isOverAllocated
-  };
-}
-
-/**
- * Return true if the entire record must be excluded from 2027 P&L.
- * Mixed Booking 2026 transactions with allocatable2027Vnd > 0 are NOT excluded wholesale;
- * callers should take their 2027 portion via get2027OnlyAmountVnd(record).
- */
-export function isBooking2026ExcludedFrom2027Pnl(record) {
-  if (!record || typeof record !== 'object') return false;
-  return (
-    record?.isPureBooking2026 === true
-    || record?.booking2026Only === true
-    || (record?.isBooking2026 === true && record?.isMixedBooking2026 !== true && Number(record?.allocatable2027Vnd ?? -1) <= 0)
-    || Number(record?.bookingYear) === 2026
-  );
-}
-
-/**
- * Return the 2027-attributable VND amount for a record (0 for pure Booking 2026).
- */
-export function get2027OnlyAmountVnd(record) {
-  if (!record || typeof record !== 'object') return 0;
-  if (isBooking2026ExcludedFrom2027Pnl(record)) return 0;
-  const base = Math.max(0, Math.round(Number(record?.amountVnd ?? record?.amount ?? 0) || 0));
-  const b26 = Math.max(0, Math.round(Number(record?.booking2026AmountVnd) || 0));
-  return Math.max(0, base - b26);
-}
-
-/**
- * Reject attaching a 2027 Reserve Fund code/category to a Booking 2026 transaction.
- */
-export function validateBooking2026ReserveConflict({
-  isBooking2026 = false,
-  booking2026AmountVnd = 0,
-  reserveFundCode = '',
-  category30 = ''
-} = {}) {
-  const hasBooking2026 = isBooking2026 === true || (Number(booking2026AmountVnd) || 0) > 0;
-  const catFold = normalizeAsciiLookupKey(category30);
-  const hasReserveCategory = catFold.includes('quy du phong') || String(category30 || '').trim().toUpperCase().includes('QUY_DU_PHONG');
-  const hasReserveCode = String(reserveFundCode || '').trim().length > 0;
-  if (hasBooking2026 && (hasReserveCategory || hasReserveCode)) {
-    return {
-      ok: false,
-      errorCode: 'BOOKING2026_RESERVE_FUND_CONFLICT',
-      message: 'Giao dịch Booking 2026 không được gắn Quỹ dự phòng 2027.'
-    };
-  }
-  return {
-    ok: true,
-    errorCode: ''
-  };
-}
-
 /**
  * v6.8.6 (#7): Convert integer VND amount into standard Vietnamese words for A4 Customer Receipt PDF.
  */
@@ -4429,15 +4211,230 @@ export const RECONCILE_2027_DYNAMIC_HEADER_SPECS = Object.freeze({
   }),
   booking2026Col: Object.freeze({
     required: false,
-    aliases: Object.freeze(['BOOKING 2026', 'DON 2026', 'LA BOOKING 2026', 'BOOKING 2026 (CHECKBOX)', 'BOOKING 2026 PURE']),
+    aliases: Object.freeze(['BOOKING 2026', 'DON 2026', 'CO BOOKING 2026', 'BOOKING 2026 (THUAN)']),
     defaultColByLayout: Object.freeze({ STANDARD: 'AN', PL: 'AN' })
   }),
   booking2026AmountCol: Object.freeze({
     required: false,
-    aliases: Object.freeze(['TIEN BOOKING 2026', 'TIEN BOOKING 2026 (VND)', 'SO TIEN BOOKING 2026', 'BOOKING 2026 VND', 'BOOKING 2026 HON HOP']),
+    aliases: Object.freeze(['TIEN BOOKING 2026', 'TIEN BOOKING 2026 (VND)', 'SO TIEN BOOKING 2026', 'BOOKING 2026 VND', 'PHAN BO BOOKING 2026']),
     defaultColByLayout: Object.freeze({ STANDARD: 'AO', PL: 'AO' })
   })
 });
+
+export const BOOKING_2026_CLASSIFICATIONS = Object.freeze({
+  NONE_2027: 'NONE_2027',
+  PURE_2026: 'PURE_2026',
+  MIXED_2026_2027: 'MIXED_2026_2027'
+});
+
+/**
+ * KT37.05: Parse Google Sheet checkbox column AN ("BOOKING 2026") for 100% pure 2026 transactions.
+ */
+export function parseBooking2026FlagCell(rawCell) {
+  if (rawCell === true) return { isPureBooking2026: true, invalid: false, normalizedRaw: 'TRUE' };
+  if (rawCell === false || rawCell === null || rawCell === undefined) {
+    return { isPureBooking2026: false, invalid: false, normalizedRaw: 'FALSE' };
+  }
+  const s = String(rawCell).trim().toUpperCase();
+  if (!s || s === 'FALSE' || s === '0' || s === 'NO' || s === 'KHONG' || s === 'KHÔNG' || s === '—' || s === '-') {
+    return { isPureBooking2026: false, invalid: false, normalizedRaw: s || 'FALSE' };
+  }
+  if (s === 'TRUE' || s === '1' || s === 'X' || s === 'YES' || s === 'CO' || s === 'CÓ' || s === 'FULL') {
+    return { isPureBooking2026: true, invalid: false, normalizedRaw: 'TRUE' };
+  }
+  return { isPureBooking2026: false, invalid: true, normalizedRaw: s };
+}
+
+/**
+ * KT37.05: Parse column AO ("TIỀN BOOKING 2026 (VND)") strictly for mixed 2026 + 2027 transactions.
+ */
+export function parseBooking2026AmountCell(rawCell, txAmountVnd = 0) {
+  if (rawCell === null || rawCell === undefined || rawCell === '') {
+    return { amountVnd: 0, invalid: false, errorCode: '' };
+  }
+  if (typeof rawCell === 'number') {
+    if (!Number.isFinite(rawCell) || rawCell < 0) {
+      return { amountVnd: 0, invalid: true, errorCode: 'INVALID_BOOKING_2026_AMOUNT' };
+    }
+    const amt = Math.round(rawCell);
+    if (txAmountVnd > 0 && amt > txAmountVnd) {
+      return { amountVnd: amt, invalid: true, errorCode: 'BOOKING_2026_EXCEEDS_TX_AMOUNT' };
+    }
+    return { amountVnd: amt, invalid: false, errorCode: '' };
+  }
+  const s = String(rawCell).trim();
+  if (!s || s === '-' || s === '—') {
+    return { amountVnd: 0, invalid: false, errorCode: '' };
+  }
+  if (/[a-zA-Z]/.test(s.replace(/(?:vnd|đ|₫)/gi, ''))) {
+    return { amountVnd: 0, invalid: true, errorCode: 'INVALID_BOOKING_2026_AMOUNT' };
+  }
+  const parsed = parseStrictBankAmountCell(s);
+  if (parsed.invalid || parsed.amount < 0) {
+    return { amountVnd: 0, invalid: true, errorCode: 'INVALID_BOOKING_2026_AMOUNT' };
+  }
+  if (txAmountVnd > 0 && parsed.amount > txAmountVnd) {
+    return { amountVnd: parsed.amount, invalid: true, errorCode: 'BOOKING_2026_EXCEEDS_TX_AMOUNT' };
+  }
+  return { amountVnd: parsed.amount, invalid: false, errorCode: '' };
+}
+
+/**
+ * KT37.05: Unified conflict & allocation validator for pure (AN=TRUE) and mixed (AO>0) Booking 2026 rows.
+ * Guarantees bank statement total is ALWAYS preserved while 2026 portion is isolated from 2027 PT/PC/P&L/Reserve Fund.
+ */
+export function evaluateBooking2026RowClassification({
+  txAmountVnd = 0,
+  rawAnCell = false,
+  rawAoCell = '',
+  reserveFundCode = '',
+  categoryId = '',
+  hasExisting2027Voucher = false,
+  existing2027AllocatedVnd = 0
+} = {}) {
+  const txAmt = Math.max(0, Math.round(Number(txAmountVnd) || 0));
+  const alloc2027 = Math.max(0, Math.round(Number(existing2027AllocatedVnd) || 0));
+  const flag = parseBooking2026FlagCell(rawAnCell);
+  const ao = parseBooking2026AmountCell(rawAoCell, txAmt);
+  const catUpper = String(categoryId || '').trim().toUpperCase();
+  const isReserveRow = Boolean(String(reserveFundCode || '').trim()) || catUpper === 'QUY_DU_PHONG';
+
+  if (flag.invalid) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_BOOKING_2026_FLAG',
+      classification: BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+      isPureBooking2026: false,
+      isMixedBooking2026: false,
+      isBooking2026: false,
+      booking2026AmountVnd: 0,
+      allocatable2027Vnd: txAmt,
+      message: 'Cot AN (BOOKING 2026) chi nhan checkbox TRUE/FALSE.'
+    };
+  }
+  if (ao.invalid) {
+    return {
+      ok: false,
+      errorCode: ao.errorCode || 'INVALID_BOOKING_2026_AMOUNT',
+      classification: BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+      isPureBooking2026: false,
+      isMixedBooking2026: false,
+      isBooking2026: false,
+      booking2026AmountVnd: 0,
+      allocatable2027Vnd: txAmt,
+      message: ao.errorCode === 'BOOKING_2026_EXCEEDS_TX_AMOUNT'
+        ? 'Tien Booking 2026 (cot AO) khong duoc vuot qua so tien sao ke thuc te.'
+        : 'Tien Booking 2026 (cot AO) khong hop le.'
+    };
+  }
+
+  if (flag.isPureBooking2026 && ao.amountVnd > 0) {
+    return {
+      ok: false,
+      errorCode: 'CONFLICT_PURE_AND_MIXED_BOOKING_2026',
+      classification: BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+      isPureBooking2026: false,
+      isMixedBooking2026: false,
+      isBooking2026: false,
+      booking2026AmountVnd: 0,
+      allocatable2027Vnd: txAmt,
+      message: 'Giao dich hon hop khong duoc tick AN ca dong; chi dien so tien Booking 2026 o cot AO.'
+    };
+  }
+
+  if ((flag.isPureBooking2026 || ao.amountVnd > 0) && isReserveRow) {
+    return {
+      ok: false,
+      errorCode: 'CONFLICT_RESERVE_FUND_AND_BOOKING_2026',
+      classification: BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+      isPureBooking2026: false,
+      isMixedBooking2026: false,
+      isBooking2026: false,
+      booking2026AmountVnd: 0,
+      allocatable2027Vnd: txAmt,
+      message: 'Khong duoc danh dau Booking 2026 trung voi Quy du phong 2027.'
+    };
+  }
+
+  if (flag.isPureBooking2026) {
+    if (hasExisting2027Voucher || alloc2027 > 0) {
+      return {
+        ok: false,
+        errorCode: 'BOOKING_2026_BLOCKED_EXISTING_VOUCHER',
+        classification: BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+        isPureBooking2026: false,
+        isMixedBooking2026: false,
+        isBooking2026: false,
+        booking2026AmountVnd: 0,
+        allocatable2027Vnd: txAmt,
+        message: 'Giao dich da gan phieu hoac phan bo 2027 — phai xu ly chung tu truoc khi tick thuan Booking 2026.'
+      };
+    }
+    return {
+      ok: true,
+      errorCode: '',
+      classification: BOOKING_2026_CLASSIFICATIONS.PURE_2026,
+      isPureBooking2026: true,
+      isMixedBooking2026: false,
+      isBooking2026: true,
+      booking2026AmountVnd: txAmt,
+      allocatable2027Vnd: 0,
+      message: ''
+    };
+  }
+
+  if (ao.amountVnd > 0) {
+    if (txAmt > 0 && ao.amountVnd >= txAmt) {
+      return {
+        ok: false,
+        errorCode: 'BOOKING_2026_MIXED_MUST_BE_LESS_THAN_TX',
+        classification: BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+        isPureBooking2026: false,
+        isMixedBooking2026: false,
+        isBooking2026: false,
+        booking2026AmountVnd: ao.amountVnd,
+        allocatable2027Vnd: 0,
+        message: 'Neu 100% la Booking 2026, vui long tick checkbox cot AN thay vi nhap full so tien vao cot AO.'
+      };
+    }
+    if (txAmt > 0 && (ao.amountVnd + alloc2027) > txAmt) {
+      return {
+        ok: false,
+        errorCode: 'BOOKING_2026_EXCEEDS_TX_AMOUNT',
+        classification: BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+        isPureBooking2026: false,
+        isMixedBooking2026: false,
+        isBooking2026: false,
+        booking2026AmountVnd: ao.amountVnd,
+        allocatable2027Vnd: Math.max(0, txAmt - ao.amountVnd),
+        message: 'Tong tien Booking 2026 (AO) + tien da phan bo 2027 vuot qua so tien sao ke.'
+      };
+    }
+    return {
+      ok: true,
+      errorCode: '',
+      classification: BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027,
+      isPureBooking2026: false,
+      isMixedBooking2026: true,
+      isBooking2026: true,
+      booking2026AmountVnd: ao.amountVnd,
+      allocatable2027Vnd: Math.max(0, txAmt - ao.amountVnd),
+      message: ''
+    };
+  }
+
+  return {
+    ok: true,
+    errorCode: '',
+    classification: BOOKING_2026_CLASSIFICATIONS.NONE_2027,
+    isPureBooking2026: false,
+    isMixedBooking2026: false,
+    isBooking2026: false,
+    booking2026AmountVnd: 0,
+    allocatable2027Vnd: txAmt,
+    message: ''
+  };
+}
 
 /**
  * Step 1 & Step 2 of the 3-Step Fail-Closed Header Handshake for 'Đối soát 2027'.
@@ -4487,16 +4484,15 @@ export function resolveReconcile2027DynamicHeaders(headerRows = [], {
   const missingHeaders = [];
 
   for (const [key, spec] of Object.entries(RECONCILE_2027_DYNAMIC_HEADER_SPECS)) {
-    const foldedAliases = spec.aliases.map((alias) => foldSheetHeaderText(alias)).filter(Boolean);
     const exactHits = [];
     const fuzzyHits = [];
     for (const col of colHeaders) {
       if (!col.combined) continue;
-      const isExact = foldedAliases.some((alias) => col.parts.includes(alias) || col.combined === alias);
+      const isExact = spec.aliases.some((alias) => col.parts.includes(alias) || col.combined === alias);
       if (isExact) {
         exactHits.push(col);
       } else {
-        const isFuzzy = foldedAliases.some((alias) => alias.length >= 6 && (col.combined.includes(alias) || col.parts.some((p) => p.includes(alias))));
+        const isFuzzy = spec.aliases.some((alias) => alias.length >= 6 && (col.combined.includes(alias) || col.parts.some((p) => p.includes(alias))));
         if (isFuzzy) fuzzyHits.push(col);
       }
     }
@@ -6956,6 +6952,8 @@ export function validateReconcile2027Row(row, sourceTab = 'TK công ty', opts = 
   let rawNote = '';
   let rawDirectorParty = '';
   let rawReserveFundCode = '';
+  let rawBooking2026AN = false;
+  let rawBooking2026AO = '';
   let isExplicitDuplicate = false;
 
   if (Array.isArray(row)) {
@@ -6975,6 +6973,8 @@ export function validateReconcile2027Row(row, sourceTab = 'TK công ty', opts = 
     rawNote = at(c.noteCol);
     rawDirectorParty = at(c.directorPartyCol);
     rawReserveFundCode = at(c.reserveFundCodeCol);
+    rawBooking2026AN = at('AN');
+    rawBooking2026AO = at('AO');
   } else if (row && typeof row === 'object') {
     rawDate = row.txDate ?? row.statementDate ?? row.bankTxDate ?? row.date ?? '';
     rawTxRef = row.txRef ?? row.bankTxRef ?? row.bankStatementCode ?? row.txCode ?? '';
@@ -6989,6 +6989,8 @@ export function validateReconcile2027Row(row, sourceTab = 'TK công ty', opts = 
     rawNote = row.note ?? '';
     rawDirectorParty = row.directorParty ?? '';
     rawReserveFundCode = row.reserveFundCode ?? '';
+    rawBooking2026AN = row.AN ?? row.colAN ?? row.isPureBooking2026 ?? row.booking2026Flag ?? false;
+    rawBooking2026AO = row.AO ?? row.colAO ?? row.booking2026AmountVnd ?? row.booking2026Amount ?? '';
     isExplicitDuplicate = row.isDuplicateTxRef === true || row.duplicateTxRef === true;
   }
 
@@ -7068,9 +7070,19 @@ export function validateReconcile2027Row(row, sourceTab = 'TK công ty', opts = 
   const confirmedCode = sanitizeOpsText(rawConfirm, 200);
   const categoryText = sanitizeOpsText(rawCategory, 120);
   const normalizedCategory = categoryText ? normalizeReconcile2027Category(categoryText) : null;
+  const b26Check = evaluateBooking2026RowClassification({
+    txAmountVnd: amountVnd,
+    rawAnCell: rawBooking2026AN,
+    rawAoCell: rawBooking2026AO,
+    reserveFundCode: rawReserveFundCode,
+    categoryId: normalizedCategory ? normalizedCategory.id : categoryText
+  });
+  if (!b26Check.ok) {
+    pushErr(b26Check.errorCode.toLowerCase(), b26Check.errorCode, b26Check.message);
+  }
   const hasConfirmedCode = Boolean(confirmedCode);
   const hasValidNonOrderCategory = Boolean(normalizedCategory);
-  if (!hasConfirmedCode && (options.requireCode === true || (!hasValidNonOrderCategory && options.allowEmptyCodeAsPtc !== true))) {
+  if (!b26Check.isPureBooking2026 && !hasConfirmedCode && (options.requireCode === true || (!hasValidNonOrderCategory && options.allowEmptyCodeAsPtc !== true))) {
     pushErr(
       RECONCILE_2027_ROW_ERROR_REASONS.MISSING_CODE,
       'MISSING_CODE',
@@ -7080,12 +7092,13 @@ export function validateReconcile2027Row(row, sourceTab = 'TK công ty', opts = 
 
   const hardErrors = reasons.filter((r) => r !== RECONCILE_2027_ROW_ERROR_REASONS.MISSING_CODE);
   const canAutoCreatePtc = hardErrors.length === 0
+    && !b26Check.isPureBooking2026
     && direction === BANK_TX_DIRECTIONS.IN
     && !hasConfirmedCode
     && !hasValidNonOrderCategory;
 
   const ok = reasons.length === 0;
-  const rowColorState = hardErrors.length > 0 ? 'red' : (ok ? 'white' : 'pending_ptc');
+  const rowColorState = hardErrors.length > 0 ? 'red' : (b26Check.isPureBooking2026 ? 'booking_2026' : (ok ? 'white' : 'pending_ptc'));
 
   return {
     ok,
@@ -7111,7 +7124,13 @@ export function validateReconcile2027Row(row, sourceTab = 'TK công ty', opts = 
     categoryId: normalizedCategory ? normalizedCategory.id : '',
     note: sanitizeOpsText(rawNote, 300),
     directorParty: sanitizeOpsText(rawDirectorParty, 120),
-    reserveFundCode: sanitizeOpsText(rawReserveFundCode, 48)
+    reserveFundCode: sanitizeOpsText(rawReserveFundCode, 48),
+    booking2026Classification: b26Check.classification,
+    isBooking2026: b26Check.isBooking2026,
+    isPureBooking2026: b26Check.isPureBooking2026,
+    isMixedBooking2026: b26Check.isMixedBooking2026,
+    booking2026AmountVnd: b26Check.booking2026AmountVnd,
+    allocatable2027Vnd: b26Check.allocatable2027Vnd
   };
 }
 
