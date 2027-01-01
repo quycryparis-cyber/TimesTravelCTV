@@ -151,6 +151,10 @@ import {
 } from '../_lib/opsFinanceSchema.js';
 import { buildTaxDashboardOverview } from '../_lib/opsTaxReportCore.js';
 import {
+  buildPayrollAccrualForReportPeriod,
+  normalizePayrollCostUnitKeyAscii
+} from '../_lib/opsPayrollCore.js';
+import {
   CASHFLOW_2026_2027_SHEET_ID,
   CASHFLOW_KPI_TAB_GID,
   CASHFLOW_KPI_TAB_NAME,
@@ -7727,6 +7731,8 @@ export function computeUnifiedSummaryReport({
   reserveFunds = [],
   reserveFundBudgets = {},
   openingBalances = null,
+  payrollRuns = [],
+  payrollObligations = [],
   dataEnv = 'live',
   canViewFinancialColumns = true
 } = {}) {
@@ -7735,6 +7741,72 @@ export function computeUnifiedSummaryReport({
   const resolvedMode = normalizeUnifiedMode(mode);
 
   const matchesOffice = (colKey) => officeFilter === 'ALL' || colKey === officeFilter;
+
+  // KT37.03B: Payroll accrual & verified bank cash outflow (strictly additive; empty inputs leave all numbers 100% unchanged)
+  const hasPayrollInput = (Array.isArray(payrollRuns) && payrollRuns.length > 0)
+    || (Array.isArray(payrollObligations) && payrollObligations.length > 0);
+  const payrollAccrual = hasPayrollInput
+    ? buildPayrollAccrualForReportPeriod({
+        payrollRuns,
+        payrollObligations,
+        periodRange: {
+          startDate: range.start,
+          endDate: range.end,
+          startYm: String(range.start || '').slice(0, 7),
+          endYm: String(range.end || '').slice(0, 7)
+        },
+        officeFilter
+      })
+    : {
+        periodRange: {
+          startYm: String(range.start || '').slice(0, 7),
+          endYm: String(range.end || '').slice(0, 7),
+          startDate: range.start,
+          endDate: range.end
+        },
+        officeFilter,
+        closedRunsCount: 0,
+        closedRunIds: [],
+        closedRunYms: [],
+        draftRunsCount: 0,
+        draftRunYms: [],
+        accrualByCostUnit: {
+          VPPT: { grossSalaryVnd: 0, companyInsuranceExpenseVnd: 0, employeeInsuranceVnd: 0, agencyInsurancePayableVnd: 0, pitTaxVnd: 0, netPayVnd: 0, totalCostVnd: 0 },
+          VPDN: { grossSalaryVnd: 0, companyInsuranceExpenseVnd: 0, employeeInsuranceVnd: 0, agencyInsurancePayableVnd: 0, pitTaxVnd: 0, netPayVnd: 0, totalCostVnd: 0 },
+          VPHN: { grossSalaryVnd: 0, companyInsuranceExpenseVnd: 0, employeeInsuranceVnd: 0, agencyInsurancePayableVnd: 0, pitTaxVnd: 0, netPayVnd: 0, totalCostVnd: 0 },
+          HQ: { grossSalaryVnd: 0, companyInsuranceExpenseVnd: 0, employeeInsuranceVnd: 0, agencyInsurancePayableVnd: 0, pitTaxVnd: 0, netPayVnd: 0, totalCostVnd: 0 },
+          TOTAL: { grossSalaryVnd: 0, companyInsuranceExpenseVnd: 0, employeeInsuranceVnd: 0, agencyInsurancePayableVnd: 0, pitTaxVnd: 0, netPayVnd: 0, totalCostVnd: 0 }
+        },
+        accrualTotals: { grossSalaryVnd: 0, companyInsuranceExpenseVnd: 0, employeeInsuranceVnd: 0, agencyInsurancePayableVnd: 0, pitTaxVnd: 0, netPayVnd: 0, totalCostVnd: 0 },
+        filteredAccrualTotals: { grossSalaryVnd: 0, companyInsuranceExpenseVnd: 0, employeeInsuranceVnd: 0, agencyInsurancePayableVnd: 0, pitTaxVnd: 0, netPayVnd: 0, totalCostVnd: 0 },
+        cashOutflowByType: { salary: 0, insurance: 0, pit_tax: 0, total: 0 },
+        cashOutflowByCostUnit: { VPPT: 0, VPDN: 0, VPHN: 0, HQ: 0, TOTAL: 0 },
+        cashOutflowTotalVnd: 0,
+        unverifiedPaymentsIgnoredCount: 0,
+        linkedVoucherNos: [],
+        linkedObligationIds: []
+      };
+  const payrollLinkedVoucherNoSet = new Set(
+    (Array.isArray(payrollAccrual.linkedVoucherNos) ? payrollAccrual.linkedVoucherNos : [])
+      .map((s) => String(s || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  const payrollLinkedObligationIdSet = new Set(
+    (Array.isArray(payrollAccrual.linkedObligationIds) ? payrollAccrual.linkedObligationIds : [])
+      .map((s) => String(s || '').trim())
+      .filter(Boolean)
+  );
+  const payrollLinkedProposalIdSet = new Set();
+  if (hasPayrollInput) {
+    for (const rawOb of (Array.isArray(payrollObligations) ? payrollObligations : [])) {
+      const ob = rawOb?.data && typeof rawOb.data === 'object' ? { docId: rawOb.id, ...rawOb.data } : rawOb;
+      if (!ob || typeof ob !== 'object') continue;
+      for (const pid of [ob.proposalDocId, ob.proposalNo, ob.linkedDncNo]) {
+        const cleanPid = String(pid || '').trim().toUpperCase();
+        if (cleanPid) payrollLinkedProposalIdSet.add(cleanPid);
+      }
+    }
+  }
 
   // Build bankTx lookup & active OUT payment allocations lookup for strict statement-date & partial-paid attribution
   const bankTxById = new Map();
@@ -7858,6 +7930,21 @@ export function computeUnifiedSummaryReport({
 
     const vt = normalizeVoucherType(v.voucherType || (String(v.direction || '').toUpperCase() === 'OUT' ? 'PC' : 'PT'));
     const direction = String(v.direction || '').trim().toUpperCase() === 'OUT' || vt === VOUCHER_TYPES.PAYMENT ? 'OUT' : 'IN';
+
+    // KT37.03B: Skip double-counting any payroll PC voucher already governed by closed payroll runs / obligations
+    if (direction === 'OUT' && hasPayrollInput) {
+      const vNoUpper = String(v.voucherNo || vid || '').trim().toUpperCase();
+      const vObligationId = String(v.payrollObligationId || v.obligationId || '').trim();
+      const vLinkedDnc = String(v.linkedDncNo || v.proposalNo || '').trim().toUpperCase();
+      const vSourceType = String(v.sourceType || '').trim().toLowerCase();
+      const isLinkedPayrollPc = Boolean(
+        (vNoUpper && payrollLinkedVoucherNoSet.has(vNoUpper))
+        || (vObligationId && payrollLinkedObligationIdSet.has(vObligationId))
+        || (vLinkedDnc && payrollLinkedProposalIdSet.has(vLinkedDnc))
+        || (vSourceType.startsWith('payroll_') && payrollAccrual.closedRunsCount > 0)
+      );
+      if (isLinkedPayrollPc) continue;
+    }
 
     const catInput = v.reconcileCategory30 || v.category30 || v.businessCategory || '';
     const catObj = normalizeReconcile2027Category(catInput);
@@ -8681,6 +8768,224 @@ export function computeUnifiedSummaryReport({
     }
   }
 
+  // 4b. KT37.03B: Closed payroll accrual cost (gross + company-paid insurance; ZERO double-count of employeeInsuranceK),
+  // remaining payable as of period end, and bank-verified cash outflows by statementDate in range.
+  const payrollRemainingByUnit = { VPPT: 0, VPDN: 0, VPHN: 0, HQ: 0 };
+  const payrollCashOutByUnit = { VPPT: 0, VPDN: 0, VPHN: 0, HQ: 0 };
+  let payrollPayableRemainingTotalVnd = 0;
+  let payrollCashOutVerifiedTotalVnd = 0;
+  const payrollCashOutflowByTypeFiltered = { salary: 0, insurance: 0, pit_tax: 0, total: 0 };
+  const payrollCostTotals = payrollAccrual.filteredAccrualTotals || {
+    grossSalaryVnd: 0,
+    companyInsuranceExpenseVnd: 0,
+    employeeInsuranceVnd: 0,
+    agencyInsurancePayableVnd: 0,
+    pitTaxVnd: 0,
+    netPayVnd: 0,
+    totalCostVnd: 0
+  };
+  const hasClosedPayrollCost = Boolean(
+    hasPayrollInput && payrollAccrual.closedRunsCount > 0 && payrollCostTotals.totalCostVnd > 0
+  );
+
+  if (hasPayrollInput && canViewFinancialColumns) {
+    const unitKeys = ['VPPT', 'VPDN', 'VPHN', 'HQ'];
+    const closedRunIdSet = new Set(
+      (Array.isArray(payrollAccrual.closedRunIds) ? payrollAccrual.closedRunIds : [])
+        .map((s) => String(s || '').trim())
+        .filter(Boolean)
+    );
+    const closedRunYmSet = new Set(
+      (Array.isArray(payrollAccrual.closedRunYms) ? payrollAccrual.closedRunYms : [])
+        .map((s) => String(s || '').trim())
+        .filter(Boolean)
+    );
+    const isIsoValid = (s) => /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(String(s || '').trim());
+
+    // Accrual cost in period (strictly grossSalaryJ + companyInsuranceExpenseVnd, NEVER double-counting employeeInsuranceK)
+    if (hasClosedPayrollCost) {
+      hasAnyActivity = true;
+      const periodYmLabel = Array.isArray(payrollAccrual.closedRunYms) && payrollAccrual.closedRunYms.length > 0
+        ? Array.from(new Set(payrollAccrual.closedRunYms)).join(', ')
+        : range.periodKey;
+      for (const col of unitKeys) {
+        if (!matchesOffice(col)) continue;
+        const unitBucket = payrollAccrual.accrualByCostUnit[col];
+        if (!unitBucket || !(unitBucket.totalCostVnd > 0)) continue;
+        addUnifiedCol(opexActualByCol, col, unitBucket.totalCostVnd);
+        addUnifiedCol(opexProjByCol, col, unitBucket.totalCostVnd);
+        addUnifiedCol(g2TotalActual, col, unitBucket.totalCostVnd);
+        addUnifiedCol(g2TotalProj, col, unitBucket.totalCostVnd);
+        drilldownByGroup.GROUP_II_COSTS_PROJECTED.push({
+          kind: 'payroll_accrual',
+          voucherNo: `BL-${periodYmLabel}-${col}`,
+          ym: periodYmLabel,
+          office: col,
+          cashDate: range.end,
+          categoryId: 'LUONG_BAO_HIEM',
+          categoryLabel: 'Lương & Bảo hiểm (Bảng lương đã chốt)',
+          grossSalaryVnd: unitBucket.grossSalaryVnd,
+          companyInsuranceExpenseVnd: unitBucket.companyInsuranceExpenseVnd,
+          employeeInsuranceVnd: unitBucket.employeeInsuranceVnd,
+          paidVnd: 0,
+          remainingPayableVnd: 0,
+          totalVnd: unitBucket.totalCostVnd,
+          amountVnd: unitBucket.totalCostVnd,
+          isPaidReconciled: false,
+          modeScope: 'projected',
+          note: `Chi phí lương gộp ${unitBucket.grossSalaryVnd} + BH DN chịu ${unitBucket.companyInsuranceExpenseVnd} (không cộng trùng BH NLĐ ${unitBucket.employeeInsuranceVnd})`
+        });
+      }
+    }
+
+    // Deduplicate obligations by docId/obligationId and compute remaining payable + verified bank cash outflows
+    const seenObligationIds = new Set();
+    for (const rawOb of (Array.isArray(payrollObligations) ? payrollObligations : [])) {
+      const ob = rawOb?.data && typeof rawOb.data === 'object' ? { docId: rawOb.id, ...rawOb.data } : rawOb;
+      if (!ob || typeof ob !== 'object') continue;
+      const obId = String(ob.docId || ob.obligationId || '').trim();
+      if (obId) {
+        if (seenObligationIds.has(obId)) continue;
+        seenObligationIds.add(obId);
+      }
+      const obRunId = String(ob.payrollRunId || '').trim();
+      const obYm = String(ob.ym || '').trim();
+      const obType = String(ob.obligationType || '').trim().toLowerCase();
+      const obUnitAscii = normalizePayrollCostUnitKeyAscii(ob.costCenterOffice || 'HQ');
+      const obAmountVnd = Math.max(0, Math.round(Number(ob.amountVnd) || 0));
+      const payments = Array.isArray(ob.payments) ? ob.payments : [];
+
+      let verifiedPaidAsOfEnd = 0;
+      for (const p of payments) {
+        if (!p || typeof p !== 'object') continue;
+        const bankTxId = String(p.bankTxId || '').trim();
+        const stmtDate = String(p.statementDate || '').trim();
+        const amt = Math.round(Number(p.amountVnd) || 0);
+        if (!bankTxId || !isIsoValid(stmtDate) || !(amt > 0)) continue;
+
+        if (stmtDate <= range.end) {
+          verifiedPaidAsOfEnd += amt;
+        }
+        const payPos = classifyIsoDateVsRange(stmtDate, range);
+        if (payPos !== 'IN') continue;
+
+        const payUnitAscii = p.costCenterOffice
+          ? normalizePayrollCostUnitKeyAscii(p.costCenterOffice)
+          : obUnitAscii;
+        if (!matchesOffice(payUnitAscii)) continue;
+
+        hasAnyActivity = true;
+        payrollCashOutByUnit[payUnitAscii] = (payrollCashOutByUnit[payUnitAscii] || 0) + amt;
+        payrollCashOutVerifiedTotalVnd += amt;
+        if (obType === 'salary') payrollCashOutflowByTypeFiltered.salary += amt;
+        else if (obType === 'insurance') payrollCashOutflowByTypeFiltered.insurance += amt;
+        else if (obType === 'pit_tax') payrollCashOutflowByTypeFiltered.pit_tax += amt;
+        payrollCashOutflowByTypeFiltered.total += amt;
+
+        addUnifiedCol(g2PaidActual, payUnitAscii, amt);
+        addUnifiedCol(g2PaidProj, payUnitAscii, amt);
+        const payAccountGroup = normalizeFundAccountGroup(p.accountGroup || ob.accountGroup || 'COMPANY_BANK');
+        recordCashflowAccount(payAccountGroup, 'OUT', amt);
+        const payVoucherNo = String(p.voucherNo || p.pcVoucherNo || ob.voucherNo || ob.pcVoucherNo || obId || '').trim();
+        allReconciledCashInPeriod.push({
+          voucherNo: payVoucherNo,
+          direction: 'OUT',
+          amountVnd: amt,
+          cashDate: stmtDate,
+          office: payUnitAscii,
+          accountGroup: payAccountGroup,
+          categoryId: 'LUONG_BAO_HIEM',
+          isOfficeIncome: false,
+          orderCode: '',
+          bankTxId,
+          obligationId: obId,
+          obligationType: obType,
+          note: sanitizeOpsText(p.note || ob.title || `Thực chi ${obType || 'lương/BH/thuế'} kỳ ${obYm}`, 120)
+        });
+        drilldownByGroup.GROUP_II_COSTS_ACTUAL.push({
+          kind: 'payroll_cash_out_verified',
+          voucherNo: payVoucherNo,
+          bankTxId,
+          obligationId: obId,
+          obligationKey: String(ob.obligationKey || ''),
+          obligationType: obType,
+          staffId: String(ob.staffId || ''),
+          staffName: String(ob.staffName || ''),
+          ym: obYm,
+          office: payUnitAscii,
+          cashDate: stmtDate,
+          categoryId: 'LUONG_BAO_HIEM',
+          categoryLabel: ob.title || 'Thực chi Lương / Bảo hiểm / Thuế TNCN',
+          amountVnd: amt,
+          paidVnd: amt,
+          remainingPayableVnd: 0,
+          totalVnd: amt,
+          isPaidReconciled: true,
+          modeScope: 'actual',
+          note: sanitizeOpsText(p.note || `Sao kê ${stmtDate} - bankTxId: ${bankTxId}`, 160)
+        });
+      }
+
+      // Remaining payable strictly for obligations tied to closed runs in this cost period
+      const isTiedToClosedRunInPeriod = (obRunId && closedRunIdSet.has(obRunId)) || (obYm && closedRunYmSet.has(obYm));
+      if (isTiedToClosedRunInPeriod && obAmountVnd > 0) {
+        const remAmt = Math.max(0, obAmountVnd - verifiedPaidAsOfEnd);
+        if (remAmt > 0) {
+          const breakdown = ob.costBreakdownByUnit && typeof ob.costBreakdownByUnit === 'object' ? ob.costBreakdownByUnit : null;
+          let allocatedShares = null;
+          if (breakdown) {
+            const entries = unitKeys
+              .map((uk) => ({ uk, val: Math.max(0, Math.round(Number(breakdown[uk]) || 0)) }))
+              .filter((e) => e.val > 0);
+            const sumVal = entries.reduce((acc, e) => acc + e.val, 0);
+            if (sumVal > 0) {
+              allocatedShares = [];
+              let running = 0;
+              for (let i = 0; i < entries.length; i++) {
+                const isLast = i === entries.length - 1;
+                const share = isLast ? (remAmt - running) : Math.round((remAmt * entries[i].val) / sumVal);
+                running += share;
+                if (share > 0) allocatedShares.push({ uk: entries[i].uk, amt: share });
+              }
+            }
+          }
+          if (!allocatedShares) {
+            allocatedShares = [{ uk: obUnitAscii, amt: remAmt }];
+          }
+          for (const share of allocatedShares) {
+            if (!matchesOffice(share.uk) || !(share.amt > 0)) continue;
+            hasAnyActivity = true;
+            payrollRemainingByUnit[share.uk] = (payrollRemainingByUnit[share.uk] || 0) + share.amt;
+            payrollPayableRemainingTotalVnd += share.amt;
+            addUnifiedCol(g2RemPayActual, share.uk, share.amt);
+            addUnifiedCol(g2RemPayProj, share.uk, share.amt);
+            drilldownByGroup.GROUP_II_COSTS_REMAINING_PAYABLE.push({
+              kind: 'payroll_remaining_payable',
+              voucherNo: String(ob.voucherNo || ob.pcVoucherNo || ob.proposalNo || ob.proposalDocId || obId || ''),
+              obligationId: obId,
+              obligationKey: String(ob.obligationKey || ''),
+              obligationType: obType,
+              staffId: String(ob.staffId || ''),
+              staffName: String(ob.staffName || ''),
+              ym: obYm,
+              office: share.uk,
+              cashDate: range.end,
+              categoryId: 'LUONG_BAO_HIEM',
+              categoryLabel: ob.title || 'Nghĩa vụ lương / BH / thuế chưa đối soát NH',
+              amountVnd: share.amt,
+              paidVnd: 0,
+              remainingPayableVnd: share.amt,
+              totalVnd: share.amt,
+              isPaidReconciled: false,
+              modeScope: 'remaining_payable',
+              note: sanitizeOpsText(`Phải trả bảng lương kỳ ${obYm} chưa xác nhận sao kê đến ${range.end}`, 160)
+            });
+          }
+        }
+      }
+    }
+  }
+
   // 5. Opening Balance 2027 (strictly from Lan Anh-confirmed 2026 closing — never fabricated or retroactively assigned!)
   const confirmedOpening = openingBalances && typeof openingBalances === 'object'
     ? (openingBalances[String(range.year)] || openingBalances[range.periodKey] || (openingBalances.confirmed === true ? openingBalances : null))
@@ -8997,6 +9302,116 @@ export function computeUnifiedSummaryReport({
       message: `${carryoverOrders.length} đơn kỳ trước có công nợ/thu-chi chuyển tiếp trong kỳ (chỉ ghi phần thực thu/chi phát sinh & cộng LN kỳ trước đúng 1 lần khi đủ ĐK).`
     });
   }
+  if (payrollAccrual.draftRunsCount > 0) {
+    warnings.push({
+      code: 'PAYROLL_DRAFT_PENDING',
+      severity: 'info',
+      count: payrollAccrual.draftRunsCount,
+      message: `${payrollAccrual.draftRunsCount} bảng lương kỳ báo cáo chưa chốt — chưa ghi nhận vào chi phí kỳ.`
+    });
+  }
+
+  const payrollSummaryByOffice = {};
+  for (const col of ['VPPT', 'VPDN', 'VPHN', 'HQ', 'TOTAL']) {
+    const b = payrollAccrual.accrualByCostUnit[col] || {
+      grossSalaryVnd: 0,
+      employeeInsuranceVnd: 0,
+      netPayVnd: 0,
+      companyInsuranceExpenseVnd: 0,
+      agencyInsurancePayableVnd: 0,
+      pitTaxVnd: 0,
+      totalCostVnd: 0
+    };
+    const isTotal = col === 'TOTAL';
+    const allowed = isTotal || matchesOffice(col);
+    payrollSummaryByOffice[col] = {
+      grossSalaryVnd: canViewFinancialColumns ? (allowed ? (isTotal ? payrollCostTotals.grossSalaryVnd : b.grossSalaryVnd) : 0) : null,
+      employeeInsuranceVnd: canViewFinancialColumns ? (allowed ? (isTotal ? payrollCostTotals.employeeInsuranceVnd : b.employeeInsuranceVnd) : 0) : null,
+      netPayVnd: canViewFinancialColumns ? (allowed ? (isTotal ? payrollCostTotals.netPayVnd : b.netPayVnd) : 0) : null,
+      companyInsuranceExpenseVnd: canViewFinancialColumns ? (allowed ? (isTotal ? payrollCostTotals.companyInsuranceExpenseVnd : b.companyInsuranceExpenseVnd) : 0) : null,
+      agencyInsurancePayableVnd: canViewFinancialColumns ? (allowed ? (isTotal ? payrollCostTotals.agencyInsurancePayableVnd : b.agencyInsurancePayableVnd) : 0) : null,
+      pitTaxVnd: canViewFinancialColumns ? (allowed ? (isTotal ? payrollCostTotals.pitTaxVnd : b.pitTaxVnd) : 0) : null,
+      totalCompanyCostVnd: canViewFinancialColumns ? (allowed ? (isTotal ? payrollCostTotals.totalCostVnd : b.totalCostVnd) : 0) : null,
+      payableRemainingVnd: canViewFinancialColumns ? (allowed ? (isTotal ? payrollPayableRemainingTotalVnd : (payrollRemainingByUnit[col] || 0)) : 0) : null,
+      cashOutVerifiedInPeriodVnd: canViewFinancialColumns ? (allowed ? (isTotal ? payrollCashOutVerifiedTotalVnd : (payrollCashOutByUnit[col] || 0)) : 0) : null
+    };
+  }
+  const payrollSummary = {
+    hasClosedPayrollCost,
+    closedRunsCount: payrollAccrual.closedRunsCount,
+    draftRunsCount: payrollAccrual.draftRunsCount,
+    unverifiedPaymentsIgnoredCount: payrollAccrual.unverifiedPaymentsIgnoredCount || 0,
+    grossSalaryVnd: canViewFinancialColumns ? payrollCostTotals.grossSalaryVnd : null,
+    employeeInsuranceVnd: canViewFinancialColumns ? payrollCostTotals.employeeInsuranceVnd : null,
+    netPayVnd: canViewFinancialColumns ? payrollCostTotals.netPayVnd : null,
+    companyInsuranceExpenseVnd: canViewFinancialColumns ? payrollCostTotals.companyInsuranceExpenseVnd : null,
+    agencyInsurancePayableVnd: canViewFinancialColumns ? payrollCostTotals.agencyInsurancePayableVnd : null,
+    pitTaxVnd: canViewFinancialColumns ? payrollCostTotals.pitTaxVnd : null,
+    totalCompanyCostVnd: canViewFinancialColumns ? payrollCostTotals.totalCostVnd : null,
+    byOffice: payrollSummaryByOffice,
+    cashOutVerifiedInPeriodVnd: canViewFinancialColumns ? payrollCashOutVerifiedTotalVnd : null,
+    cashOutflowByType: canViewFinancialColumns ? { ...payrollCashOutflowByTypeFiltered } : null,
+    payableRemainingVnd: canViewFinancialColumns ? payrollPayableRemainingTotalVnd : null,
+    reconciliationRows: canViewFinancialColumns && (hasClosedPayrollCost || payrollCashOutVerifiedTotalVnd > 0 || payrollPayableRemainingTotalVnd > 0)
+      ? [
+          {
+            key: 'gross_salary',
+            label: 'Tổng lương gộp (J)',
+            amountVnd: payrollCostTotals.grossSalaryVnd,
+            note: 'Lương theo công/cố định + phụ cấp + làm thêm'
+          },
+          {
+            key: 'employee_insurance_deducted',
+            label: 'BH NLĐ khấu trừ (K)',
+            amountVnd: payrollCostTotals.employeeInsuranceVnd,
+            note: 'Khấu trừ từ lương NLĐ — không cộng trùng vào chi phí'
+          },
+          {
+            key: 'net_pay',
+            label: 'Tiền lương thực lĩnh (M = J - K - L)',
+            amountVnd: payrollCostTotals.netPayVnd,
+            note: 'Nghĩa vụ chi trả nhân sự'
+          },
+          {
+            key: 'company_insurance_expense',
+            label: 'BH doanh nghiệp chịu',
+            amountVnd: payrollCostTotals.companyInsuranceExpenseVnd,
+            note: 'BH DN đóng (+ phần NLĐ nếu DN trả thay)'
+          },
+          {
+            key: 'agency_insurance_payable',
+            label: 'BH phải nộp (DN + NLĐ)',
+            amountVnd: payrollCostTotals.agencyInsurancePayableVnd,
+            note: 'Tổng nộp cơ quan BHXH'
+          },
+          {
+            key: 'pit_tax_withheld',
+            label: 'Thuế TNCN khấu trừ',
+            amountVnd: payrollCostTotals.pitTaxVnd,
+            note: 'Nhập tay — không tự tính biểu thuế'
+          },
+          {
+            key: 'total_company_cost',
+            label: 'Tổng chi phí lương kỳ báo cáo (J + BH DN)',
+            amountVnd: payrollCostTotals.totalCostVnd,
+            note: 'Không tính trùng BH NLĐ'
+          },
+          {
+            key: 'payable_remaining',
+            label: 'Phải trả lương/BH/thuế chưa đối soát NH',
+            amountVnd: payrollPayableRemainingTotalVnd,
+            note: `Chưa có sao kê xác nhận đến ${range.end}`
+          },
+          {
+            key: 'cash_out_verified',
+            label: 'Thực chi lương/BH/thuế qua sao kê trong kỳ',
+            amountVnd: payrollCashOutVerifiedTotalVnd,
+            note: 'Chỉ tính khoản có bankTxId và ngày sao kê trong kỳ'
+          }
+        ]
+      : [],
+    ruleNote: 'Chi phí lương = Tổng lương gộp (J) + BH DN chịu (không tính trùng BH NLĐ). Dòng tiền thực chi chỉ ghi nhận theo ngày sao kê (statementDate) có bankTxId.'
+  };
 
   const emptyPeriodNote = !hasData
     ? `Chưa có số liệu ${range.label.toLowerCase()}. Dấu — là chưa có dữ liệu, không phải 0.`
@@ -9072,6 +9487,7 @@ export function computeUnifiedSummaryReport({
     },
     reserveFundLink: reserveFundLinkObj,
     reserveFund3Layer: reserveFundLinkObj,
+    payrollSummary,
     openingBalance: openingBalanceMeta,
     drilldownByGroup,
     cashflowByAccount: {
@@ -9118,7 +9534,7 @@ async function handleUnifiedSummaryReport(env, saToken, actor, body, config, fet
   const clamped = resolveClampedFilters(actor, clampInput);
   const perms = resolveFinancialPermissions(actor);
 
-  const [orderRows, voucherRows, bankTxRows, paymentAllocRows, openingSnap, reserveFundRows, reserveCfgSnap] = await Promise.all([
+  const [orderRows, voucherRows, bankTxRows, paymentAllocRows, openingSnap, reserveFundRows, reserveCfgSnap, payrollRunRows, payrollObligationRows] = await Promise.all([
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher),
     perms.canViewFinancialColumns
       ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher)
@@ -9137,7 +9553,13 @@ async function handleUnifiedSummaryReport(env, saToken, actor, body, config, fet
       : Promise.resolve([]),
     perms.canViewFinancialColumns
       ? fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, cleanOpsDocId(`reserve_fund_2027_${targetEnv}`, 64), fetcher).catch(() => null)
-      : Promise.resolve(null)
+      : Promise.resolve(null),
+    perms.canViewFinancialColumns
+      ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.PAYROLL_RUNS, fetcher, 1, 100).catch(() => [])
+      : Promise.resolve([]),
+    perms.canViewFinancialColumns
+      ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.PAYROLL_OBLIGATIONS, fetcher, 2, 300).catch(() => [])
+      : Promise.resolve([])
   ]);
 
   const scopedOrders = [];
@@ -9189,6 +9611,22 @@ async function handleUnifiedSummaryReport(env, saToken, actor, body, config, fet
     scopedPaymentAllocs.push({ allocationId: row.id, ...d });
   }
 
+  const scopedPayrollRuns = [];
+  for (const row of (Array.isArray(payrollRunRows) ? payrollRunRows : [])) {
+    const d = row?.data || {};
+    const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    scopedPayrollRuns.push({ docId: d.docId || row.id, ...d, dataEnv: recEnv });
+  }
+
+  const scopedPayrollObligations = [];
+  for (const row of (Array.isArray(payrollObligationRows) ? payrollObligationRows : [])) {
+    const d = row?.data || {};
+    const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    scopedPayrollObligations.push({ docId: d.docId || row.id, ...d, dataEnv: recEnv });
+  }
+
   const effectiveOffice = (clamped.branchCode || clamped.branchFilter)
     ? normalizeUnifiedOfficeFilter(clamped.branchCode || clamped.branchFilter)
     : normalizeUnifiedOfficeFilter(body?.office || body?.branch || 'ALL');
@@ -9219,6 +9657,8 @@ async function handleUnifiedSummaryReport(env, saToken, actor, body, config, fet
     reserveFunds: scopedReserveFunds,
     reserveFundBudgets: scopedReserveBudgets,
     openingBalances: openingSnap?.data || body?.openingBalances || null,
+    payrollRuns: scopedPayrollRuns,
+    payrollObligations: scopedPayrollObligations,
     dataEnv: targetEnv,
     canViewFinancialColumns: perms.canViewFinancialColumns
   });
