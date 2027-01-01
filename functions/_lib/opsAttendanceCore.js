@@ -59,11 +59,16 @@ export const ATTENDANCE_ERROR_CODES = Object.freeze({
   FORBIDDEN: 'ATTENDANCE_FORBIDDEN',
   DUTY_WRITE_FORBIDDEN: 'DUTY_SCHEDULE_WRITE_FORBIDDEN',
   MONTH_LOCKED: 'ATTENDANCE_MONTH_LOCKED',
+  PERMANENTLY_LOCKED: 'ATTENDANCE_PERMANENTLY_LOCKED',
   STALE_VERSION: 'DUTY_SCHEDULE_STALE_VERSION',
   SCHEDULE_CHANGED: 'DUTY_SCHEDULE_CHANGED_RELOAD_REQUIRED',
+  DUTY_SCHEDULE_MISSING: 'DUTY_SCHEDULE_MISSING',
   ALREADY_CLOSED: 'ATTENDANCE_ALREADY_CLOSED',
   UNRESOLVED_MISMATCH: 'UNRESOLVED_MISMATCH_REQUESTS',
   INSUFFICIENT_LEAVE: 'INSUFFICIENT_ANNUAL_LEAVE',
+  FUTURE_DATE_NOT_ALLOWED: 'FUTURE_DATE_NOT_ALLOWED',
+  OFF_DAY_NOT_EDITABLE: 'OFF_DAY_NOT_EDITABLE',
+  OVERTIME_REASON_REQUIRED: 'OVERTIME_REASON_REQUIRED',
   LIVE_PAUSED: 'ATTENDANCE_LIVE_PAUSED'
 });
 
@@ -685,4 +690,704 @@ export function resolveAttendanceTabsForActor(actor) {
     tabs.push('reconcile');
   }
   return tabs;
+}
+
+/* ============================================================================
+ * Batch 2 (KT37.01 & KT37.03): Daily/Monthly Grid, Overtime 0.5/1,
+ * Calendar-Year Annual Leave Ledger (Q3=A), Reconciliation, Permanent Lock 7B
+ * & CSV/Excel Export (Pure Zero-Dependency Helpers)
+ * ============================================================================ */
+
+export const DOW_LABELS_VI = Object.freeze(['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']);
+
+export function getDaysInMonthMeta(ym) {
+  const days = listDaysInMonth(ym);
+  return days.map((iso) => {
+    const [y, m, d] = iso.split('-').map(Number);
+    const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    return {
+      date: iso,
+      day: d,
+      dayPadded: String(d).padStart(2, '0'),
+      dow,
+      dowLabel: DOW_LABELS_VI[dow] || ''
+    };
+  });
+}
+
+export function isStaffProfileActiveStrict(staff) {
+  if (!staff || typeof staff !== 'object') return false;
+  if (staff.active === false || staff.departed === true || staff.isDeleted === true) return false;
+  const st = foldAsciiToken(staff.status || staff.trangThai || 'dang lam');
+  if (!st) return true;
+  if (['inactive', 'departed', 'resigned', 'locked', 'deleted', 'disabled', 'nghi viec', 'da nghi', 'tam nghi', 'paused'].includes(st)) {
+    return false;
+  }
+  return true;
+}
+
+export function isStaffCountedForAttendance(staff) {
+  if (!isStaffProfileActiveStrict(staff)) return false;
+  const cg = normalizeAttendanceOfficeCode(
+    staff.attendanceOffice ?? staff.permissions?.attendanceOffice ?? staff.permissions?.col_CG
+  );
+  return ATTENDANCE_OFFICES.includes(cg);
+}
+
+export function isStaffEligibleOnDate(staff, isoDate) {
+  if (!isStaffCountedForAttendance(staff)) return false;
+  if (!isValidIsoDate(isoDate)) return false;
+  const hireDate = String(staff.hireDate || staff.startDate || staff.joinDate || '').trim();
+  if (hireDate && isValidIsoDate(hireDate) && isoDate < hireDate) return false;
+  const departDate = String(staff.departDate || staff.endDate || staff.resignDate || '').trim();
+  if (departDate && isValidIsoDate(departDate) && isoDate > departDate) return false;
+  return true;
+}
+
+export function isFutureVnDate(isoDate, todayVnIso) {
+  if (!isValidIsoDate(isoDate) || !isValidIsoDate(todayVnIso)) return false;
+  return isoDate > todayVnIso;
+}
+
+export function getStaffDisplayOfficeLabel(officeCode) {
+  const norm = normalizeAttendanceOfficeCode(officeCode);
+  return ATTENDANCE_OFFICE_LABELS[norm] || String(officeCode || '');
+}
+
+/**
+ * Resolves the effective state of a single (staff, date) cell.
+ * Invariants:
+ *  - Scheduled OFF_DAY cannot hold K/P/X (returns status='OFF_DAY', code='OFF', credits=0).
+ *  - Future dates NEVER auto-fill X (only NL holiday marker is shown if company holiday).
+ *  - Invalid/legacy override codes (N, P/2, 1/2) are flagged in `invalidCode` — NEVER auto-converted.
+ *  - Overtime (0 | 0.5 | 1) is strictly decoupled from regular attendance codes and paid days E/F.
+ */
+export function resolveDayCellEffective({
+  isoDate,
+  daySetEntry,
+  overrideEntry = null,
+  todayVnIso = '',
+  staffEligible = true
+} = {}) {
+  const ov = overrideEntry && typeof overrideEntry === 'object' ? overrideEntry : null;
+  const rawOt = ov && (ov.overtime !== undefined ? ov.overtime : ov.ot);
+  const parsedOt = rawOt === undefined || rawOt === null || rawOt === '' ? 0 : normalizeAttendanceOvertime(rawOt);
+  const validOt = ATTENDANCE_OVERTIME_VALUES.includes(parsedOt) ? parsedOt : 0;
+  const invalidOt = !ATTENDANCE_OVERTIME_VALUES.includes(parsedOt) ? String(rawOt) : '';
+  const overtimeReason = cleanText(ov?.overtimeReason ?? ov?.otReason ?? '', 240);
+  const note = cleanText(ov?.note ?? '', 240);
+  const updatedAt = String(ov?.updatedAt || '');
+  const updatedByName = cleanText(ov?.updatedByName || '', 80);
+  const updatedByEmail = String(ov?.updatedByEmail || '').trim().toLowerCase();
+
+  const ds = daySetEntry && typeof daySetEntry === 'object'
+    ? daySetEntry
+    : { kind: 'OFF_DAY', stdCredit: 0, defaultCode: 'OFF', eventType: '', eventLabel: '', isOnDutySaturday: false };
+
+  const base = {
+    date: isoDate,
+    kind: ds.kind,
+    eventType: ds.eventType || '',
+    eventLabel: ds.eventLabel || '',
+    isOnDutySaturday: Boolean(ds.isOnDutySaturday),
+    stdCredit: ds.stdCredit || 0,
+    code: '',
+    source: 'inactive',
+    isFuture: Boolean(todayVnIso && isFutureVnDate(isoDate, todayVnIso)),
+    editable: false,
+    creditWork: 0,
+    creditUnpaid: 0,
+    creditHoliday: 0,
+    creditLeave: 0,
+    creditPaid: 0,
+    overtime: validOt,
+    overtimeReason,
+    invalidCode: '',
+    invalidOt,
+    note,
+    updatedAt,
+    updatedByName,
+    updatedByEmail
+  };
+
+  if (!staffEligible) {
+    return { ...base, stdCredit: 0, code: '', source: 'inactive', editable: false, overtime: 0 };
+  }
+
+  if (ds.kind === 'OFF_DAY') {
+    const hasRawCode = ov && ov.code !== undefined && ov.code !== null && String(ov.code).trim() !== '' && String(ov.code).trim().toUpperCase() !== 'OFF';
+    return {
+      ...base,
+      code: 'OFF',
+      source: 'off',
+      editable: false,
+      invalidCode: hasRawCode ? String(ov.code).trim() : '',
+      overtime: base.isFuture ? 0 : validOt
+    };
+  }
+
+  // Raw code check
+  const rawCode = ov && (ov.code !== undefined ? ov.code : ov.attendanceCode);
+  const hasRawCode = rawCode !== undefined && rawCode !== null && String(rawCode).trim() !== '';
+  const normCode = hasRawCode ? normalizeAttendanceCode(rawCode) : '';
+
+  if (hasRawCode && !normCode) {
+    return {
+      ...base,
+      code: String(rawCode).trim(),
+      source: 'override',
+      editable: !base.isFuture,
+      invalidCode: String(rawCode).trim()
+    };
+  }
+
+  if (base.isFuture) {
+    // NEVER auto-fill X on future dates! Holidays show NL badge without accruing realized work.
+    if (ds.kind === 'HOLIDAY_PAID_STD') {
+      return {
+        ...base,
+        code: 'NL',
+        source: 'future',
+        editable: false,
+        creditWork: 0,
+        creditHoliday: 0,
+        creditPaid: 0,
+        overtime: 0
+      };
+    }
+    return {
+      ...base,
+      code: '',
+      source: 'future',
+      editable: false,
+      creditWork: 0,
+      creditPaid: 0,
+      overtime: 0
+    };
+  }
+
+  // Past or Today (eligible workday or paid holiday)
+  const effectiveCode = normCode || (ds.kind === 'HOLIDAY_PAID_STD' ? 'NL' : 'X');
+  const source = normCode ? 'override' : 'default';
+  const editable = true;
+
+  if (effectiveCode === 'X') {
+    return { ...base, code: 'X', source, editable, creditWork: 1, creditPaid: 1 };
+  }
+  if (effectiveCode === 'X/2') {
+    return { ...base, code: 'X/2', source, editable, creditWork: 0.5, creditPaid: 0.5 };
+  }
+  if (effectiveCode === 'K') {
+    return { ...base, code: 'K', source, editable, creditUnpaid: 1, creditPaid: 0 };
+  }
+  if (effectiveCode === 'P') {
+    return { ...base, code: 'P', source, editable, creditLeave: 1, creditPaid: 1 };
+  }
+  if (effectiveCode === 'NL') {
+    return { ...base, code: 'NL', source, editable, creditHoliday: 1, creditPaid: 1 };
+  }
+  return { ...base, code: effectiveCode, source, editable, invalidCode: effectiveCode };
+}
+
+export function roundHalfStep(val) {
+  return Math.round((Number(val) || 0) * 100) / 100;
+}
+
+export function computeStaffMonthSummary({
+  ym,
+  staff,
+  dutySchedule,
+  monthDoc = null,
+  todayVnIso = ''
+} = {}) {
+  const cleanYm = String(ym || '').trim();
+  const officeCode = normalizeAttendanceOfficeCode(
+    staff?.attendanceOffice ?? staff?.permissions?.attendanceOffice ?? staff?.permissions?.col_CG
+  );
+  const costCenterOffice = normalizeCostCenterOfficeCode(
+    staff?.costCenterOffice ?? staff?.branchCode ?? 'HQ'
+  );
+  const daySet = ATTENDANCE_OFFICES.includes(officeCode)
+    ? computeOfficeDaySetForMonth(cleanYm, dutySchedule || {}, officeCode)
+    : {};
+  const daysMeta = getDaysInMonthMeta(cleanYm);
+  const overrides = monthDoc && monthDoc.days && typeof monthDoc.days === 'object' ? monthDoc.days : {};
+
+  // Check duplicate/malformed date keys inside raw doc (e.g., whitespace variants)
+  const seenNormalizedDates = new Set();
+  const duplicateDates = [];
+  for (const k of Object.keys(overrides)) {
+    const cleanKey = String(k || '').trim();
+    if (seenNormalizedDates.has(cleanKey)) duplicateDates.push(cleanKey);
+    seenNormalizedDates.add(cleanKey);
+  }
+
+  const cells = [];
+  const invalidCodes = [];
+  const invalidOtEntries = [];
+  let actualWorkDays = 0;
+  let unpaidLeaveDays = 0;
+  let holidayDays = 0;
+  let annualLeaveDays = 0;
+  let paidDays = 0;
+  let standardDays = 0;
+  let overtimeDays = 0;
+
+  for (const dm of daysMeta) {
+    const eligible = isStaffEligibleOnDate(staff, dm.date);
+    const cell = resolveDayCellEffective({
+      isoDate: dm.date,
+      daySetEntry: daySet[dm.date],
+      overrideEntry: overrides[dm.date] || null,
+      todayVnIso,
+      staffEligible: eligible
+    });
+    cells.push({
+      ...cell,
+      day: dm.day,
+      dayPadded: dm.dayPadded,
+      dow: dm.dow,
+      dowLabel: dm.dowLabel
+    });
+
+    if (eligible) {
+      standardDays += cell.stdCredit;
+      actualWorkDays += cell.creditWork;
+      unpaidLeaveDays += cell.creditUnpaid;
+      holidayDays += cell.creditHoliday;
+      annualLeaveDays += cell.creditLeave;
+      paidDays += cell.creditPaid;
+      overtimeDays += cell.overtime;
+    }
+    if (cell.invalidCode) {
+      invalidCodes.push({ date: dm.date, code: cell.invalidCode });
+    }
+    if (cell.invalidOt) {
+      invalidOtEntries.push({ date: dm.date, value: cell.invalidOt });
+    }
+  }
+
+  const actualRounded = roundHalfStep(actualWorkDays);
+  const holidayRounded = roundHalfStep(holidayDays);
+  const leaveRounded = roundHalfStep(annualLeaveDays);
+  const unpaidRounded = roundHalfStep(unpaidLeaveDays);
+  const paidRounded = roundHalfStep(actualRounded + holidayRounded + leaveRounded);
+  const stdRounded = roundHalfStep(standardDays);
+  const otRounded = roundHalfStep(overtimeDays);
+
+  const errorReasons = [];
+  if (invalidCodes.length) {
+    errorReasons.push(`Mã công không hợp lệ: ${invalidCodes.map((i) => `${i.date.slice(8, 10)}/${i.date.slice(5, 7)}="${i.code}"`).join(', ')}`);
+  }
+  if (invalidOtEntries.length) {
+    errorReasons.push(`Giá trị làm thêm không hợp lệ: ${invalidOtEntries.map((i) => `${i.date.slice(8, 10)}/${i.date.slice(5, 7)}="${i.value}"`).join(', ')}`);
+  }
+  if (duplicateDates.length) {
+    errorReasons.push(`Trùng dữ liệu ngày: ${duplicateDates.join(', ')}`);
+  }
+
+  return {
+    ym: cleanYm,
+    staffId: String(staff?.staffId || '').trim().toUpperCase(),
+    name: cleanText(staff?.name || staff?.fullName || staff?.email || '', 100),
+    email: String(staff?.email || '').trim().toLowerCase(),
+    role: cleanText(staff?.roleLabel || staff?.position || staff?.staffRole || '', 80),
+    department: cleanText(staff?.department || '', 80),
+    sheetOrder: Number(staff?.sheetOrder) || 999,
+    attendanceOffice: officeCode,
+    attendanceOfficeLabel: getStaffDisplayOfficeLabel(officeCode),
+    costCenterOffice,
+    costCenterOfficeLabel: getStaffDisplayOfficeLabel(costCenterOffice),
+    cells,
+    daysByDate: Object.fromEntries(cells.map((c) => [c.date, c])),
+    actualWorkDays: actualRounded,
+    unpaidLeaveDays: unpaidRounded,
+    holidayDays: holidayRounded,
+    annualLeaveDays: leaveRounded,
+    paidDays: paidRounded,
+    standardDays: stdRounded,
+    overtimeDays: otRounded,
+    version: Number(monthDoc?.version) || 0,
+    updatedAt: String(monthDoc?.updatedAt || ''),
+    updatedByName: cleanText(monthDoc?.updatedByName || '', 80),
+    invalidCodes,
+    invalidOtEntries,
+    duplicateDates,
+    errorReasons
+  };
+}
+
+/**
+ * Calendar-Year Annual Leave Entitlement (Điều 113-114 BLLĐ + Q3=A):
+ * - Calendar year: 01/01..31/12; zero auto-carry from previous year.
+ * - Full year / started before year-01-01: 12 days (+1 per full 5 years worked by year-12-31).
+ * - Started during `year` (under 12 months): each month with >= 15 calendar days worked from startDate = 1 round day.
+ * - Missing/invalid startDate returns status='NEEDS_START_DATE' (never silently fakes 12 or 0).
+ */
+export function computeCalendarYearLeaveEntitlement({
+  year,
+  leaveStartDate,
+  annualPolicyDays = 12,
+  seniorityBonus = true
+} = {}) {
+  const y = Math.floor(Number(year) || 0);
+  if (y < 2000 || y > 2100) {
+    return { status: 'INVALID_YEAR', year: y, leaveStartDate: '', entitledDays: 0, baseDays: 0, eligibleMonths: 0, seniorityYears: 0, bonusDays: 0 };
+  }
+  const cleanStart = String(leaveStartDate || '').trim();
+  if (!cleanStart || !isValidIsoDate(cleanStart)) {
+    return { status: 'NEEDS_START_DATE', year: y, leaveStartDate: '', entitledDays: 0, baseDays: 0, eligibleMonths: 0, seniorityYears: 0, bonusDays: 0 };
+  }
+  const [sy, sm, sd] = cleanStart.split('-').map(Number);
+  const yearStart = `${y}-01-01`;
+  const yearEnd = `${y}-12-31`;
+
+  if (cleanStart > yearEnd) {
+    return { status: 'NOT_STARTED', year: y, leaveStartDate: cleanStart, entitledDays: 0, baseDays: 0, eligibleMonths: 0, seniorityYears: 0, bonusDays: 0 };
+  }
+
+  let eligibleMonths = 0;
+  let baseDays = 0;
+  if (cleanStart <= yearStart) {
+    eligibleMonths = 12;
+    baseDays = Math.max(0, Math.floor(Number(annualPolicyDays) || 12));
+  } else {
+    // Started during `y`: count calendar days in each month from startDate through month end
+    for (let m = sm; m <= 12; m += 1) {
+      const daysInMo = new Date(Date.UTC(y, m, 0)).getUTCDate();
+      const workedDays = m === sm ? (daysInMo - sd + 1) : daysInMo;
+      if (workedDays >= 15) {
+        eligibleMonths += 1;
+      }
+    }
+    baseDays = eligibleMonths;
+  }
+
+  // Seniority bonus (Điều 114): +1 day per full 5 years worked as of Dec 31 of `year`
+  let seniorityYears = 0;
+  if (cleanStart < yearEnd) {
+    let diff = y - sy;
+    if (sm > 12 || (sm === 12 && sd > 31)) diff -= 1;
+    // Exact anniversary check against Dec 31 (started on or before Dec 31, so full years = y - sy)
+    if (sm === 12 && sd === 31) seniorityYears = Math.max(0, y - sy);
+    else seniorityYears = Math.max(0, diff);
+  }
+  const bonusDays = seniorityBonus ? Math.floor(seniorityYears / 5) : 0;
+  const entitledDays = baseDays + bonusDays;
+
+  return {
+    status: 'OK',
+    year: y,
+    leaveStartDate: cleanStart,
+    entitledDays,
+    baseDays,
+    eligibleMonths,
+    seniorityYears,
+    bonusDays
+  };
+}
+
+export function computeLeaveBalance({
+  entitledDays = 0,
+  adjustments = [],
+  usedByMonth = {}
+} = {}) {
+  const ent = Number(entitledDays) || 0;
+  const adjList = Array.isArray(adjustments) ? adjustments : [];
+  let adjustmentTotal = 0;
+  for (const a of adjList) {
+    const d = Number(a?.delta ?? a?.days ?? 0);
+    if (Number.isFinite(d)) adjustmentTotal += d;
+  }
+  adjustmentTotal = Math.round(adjustmentTotal * 100) / 100;
+
+  const cleanUsedByMonth = {};
+  let usedTotal = 0;
+  if (usedByMonth && typeof usedByMonth === 'object') {
+    for (const [k, v] of Object.entries(usedByMonth)) {
+      const num = Number(v) || 0;
+      if (num > 0) {
+        cleanUsedByMonth[k] = num;
+        usedTotal += num;
+      }
+    }
+  }
+  usedTotal = Math.round(usedTotal * 100) / 100;
+  const remainingDays = Math.round((ent + adjustmentTotal - usedTotal) * 100) / 100;
+
+  return {
+    entitledDays: ent,
+    adjustmentTotal,
+    usedTotal,
+    remainingDays,
+    usedByMonth: cleanUsedByMonth
+  };
+}
+
+/**
+ * Checks whether saving a single cell resolves a manual OPEN mismatch request.
+ * Invariants (KT37.04 #10):
+ *  - Must match EXACT staffId + date.
+ *  - Saving a different date, re-saving old X, or saving K when P is expected MUST return false.
+ */
+export function doesCellSaveResolveMismatchRequest(req, { staffId, date, code, overtime } = {}) {
+  if (!req || req.status !== 'OPEN') return false;
+  const reqStaff = String(req.staffId || '').trim().toUpperCase();
+  const reqDate = String(req.date || '').trim();
+  const savedStaff = String(staffId || '').trim().toUpperCase();
+  const savedDate = String(date || '').trim();
+  if (!reqStaff || !reqDate || reqStaff !== savedStaff || reqDate !== savedDate) return false;
+
+  const normSavedCode = normalizeAttendanceCode(code);
+  const normSavedOt = normalizeAttendanceOvertime(overtime);
+  if (!normSavedCode || !ATTENDANCE_OVERTIME_VALUES.includes(normSavedOt)) return false;
+
+  const hasExpectedCode = req.expectedCode !== undefined && req.expectedCode !== null && String(req.expectedCode).trim() !== '';
+  if (hasExpectedCode) {
+    const expCode = normalizeAttendanceCode(req.expectedCode);
+    if (!expCode || normSavedCode !== expCode) return false;
+  }
+
+  const hasExpectedOt = req.expectedOvertime !== undefined && req.expectedOvertime !== null && String(req.expectedOvertime).trim() !== '';
+  if (hasExpectedOt) {
+    const expOt = normalizeAttendanceOvertime(req.expectedOvertime);
+    if (!ATTENDANCE_OVERTIME_VALUES.includes(expOt) || normSavedOt !== expOt) return false;
+  }
+
+  return true;
+}
+
+export function evaluateStaffReconciliationRow({
+  summary,
+  leaveBalance = null,
+  openRequests = [],
+  dutyScheduleExists = true
+} = {}) {
+  const autoErrors = Array.isArray(summary?.errorReasons) ? [...summary.errorReasons] : [];
+  if (!summary?.staffId) {
+    autoErrors.push('Thiếu mã nhân viên hợp lệ');
+  }
+  if (!ATTENDANCE_OFFICES.includes(normalizeAttendanceOfficeCode(summary?.attendanceOffice))) {
+    autoErrors.push('VP tính công không hợp lệ');
+  }
+  if (leaveBalance && typeof leaveBalance.remainingDays === 'number' && leaveBalance.remainingDays < 0) {
+    autoErrors.push(`Vượt số phép năm còn lại (${leaveBalance.remainingDays} ngày)`);
+  }
+  if (!dutyScheduleExists) {
+    autoErrors.push('Chưa lưu Lịch trực tháng này');
+  }
+
+  const staffOpenReqs = (Array.isArray(openRequests) ? openRequests : [])
+    .filter((r) => r && r.status === 'OPEN' && String(r.staffId || '').trim().toUpperCase() === summary?.staffId);
+
+  const isUnmatched = autoErrors.length > 0 || staffOpenReqs.length > 0;
+  return {
+    staffId: summary?.staffId || '',
+    name: summary?.name || '',
+    attendanceOffice: summary?.attendanceOffice || '',
+    attendanceOfficeLabel: summary?.attendanceOfficeLabel || '',
+    costCenterOffice: summary?.costCenterOffice || 'HQ',
+    actualWorkDays: summary?.actualWorkDays ?? 0,
+    unpaidLeaveDays: summary?.unpaidLeaveDays ?? 0,
+    holidayDays: summary?.holidayDays ?? 0,
+    annualLeaveDays: summary?.annualLeaveDays ?? 0,
+    overtimeDays: summary?.overtimeDays ?? 0,
+    paidDays: summary?.paidDays ?? 0,
+    standardDays: summary?.standardDays ?? 0,
+    leaveRemainingDays: leaveBalance ? leaveBalance.remainingDays : null,
+    status: isUnmatched ? 'CHUA_KHOP' : 'KHOP',
+    autoErrors,
+    openRequests: staffOpenReqs
+  };
+}
+
+export function buildCompanyAttendanceClosureSnapshot({
+  ym,
+  dataEnv,
+  actor,
+  dutySchedule,
+  staffSummaries = [],
+  reconciliationRows = [],
+  closedAt = new Date().toISOString()
+} = {}) {
+  const unmatched = (Array.isArray(reconciliationRows) ? reconciliationRows : []).filter((r) => r.status !== 'KHOP');
+  if (unmatched.length > 0) {
+    throw Object.assign(
+      new Error(`Còn ${unmatched.length} nhân sự chưa khớp, chưa thể chốt công toàn công ty.`),
+      { status: 409, code: ATTENDANCE_ERROR_CODES.UNRESOLVED_MISMATCH, unmatchedCount: unmatched.length }
+    );
+  }
+
+  const seenIds = new Set();
+  const staffSnapshotsById = {};
+  const staffSnapshots = [];
+  const countByOffice = { VPHN: 0, VPPT: 0, 'VPĐN': 0 };
+
+  for (const s of Array.isArray(staffSummaries) ? staffSummaries : []) {
+    const sid = String(s?.staffId || '').trim().toUpperCase();
+    if (!sid || seenIds.has(sid)) continue;
+    seenIds.add(sid);
+    if (ATTENDANCE_OFFICES.includes(s.attendanceOffice)) {
+      countByOffice[s.attendanceOffice] += 1;
+    }
+    const snapItem = {
+      staffId: sid,
+      name: s.name,
+      role: s.role || '',
+      department: s.department || '',
+      sheetOrder: s.sheetOrder ?? 999,
+      attendanceOffice: s.attendanceOffice,
+      costCenterOffice: s.costCenterOffice || 'HQ',
+      actualWorkDays: s.actualWorkDays,
+      unpaidLeaveDays: s.unpaidLeaveDays,
+      holidayDays: s.holidayDays,
+      annualLeaveDays: s.annualLeaveDays,
+      paidDays: s.paidDays, // T11 col E
+      standardDays: s.standardDays, // T11 col F
+      overtimeDays: s.overtimeDays, // Separated OT (0.5 / 1)
+      daysSnapshot: Object.fromEntries(
+        (s.cells || []).map((c) => [c.date, { code: c.code, overtime: c.overtime || 0, overtimeReason: c.overtimeReason || '' }])
+      )
+    };
+    staffSnapshotsById[sid] = snapItem;
+    staffSnapshots.push(snapItem);
+  }
+  staffSnapshots.sort((a, b) => (a.sheetOrder - b.sheetOrder) || a.staffId.localeCompare(b.staffId));
+
+  const standardWorkdaysByOffice = computeStandardWorkdaysByOffice(ym, dutySchedule || {});
+  const docId = buildAttendanceClosureDocId(dataEnv, ym);
+
+  return {
+    docId,
+    dataEnv,
+    ym,
+    status: 'CLOSED_PERMANENT',
+    closed: true,
+    locked: true,
+    permanentNoUnlock: true,
+    version: 1,
+    totalCountedStaff: staffSnapshots.length,
+    countByOffice,
+    standardWorkdaysByOffice,
+    dutyScheduleVersion: Number(dutySchedule?.version) || 0,
+    staffSnapshots,
+    staffSnapshotsById,
+    closedAt,
+    closedByEmail: String(actor?.email || '').trim().toLowerCase(),
+    closedByName: cleanText(actor?.name || actor?.email || '', 80),
+    closedByStaffId: String(actor?.staffId || '').trim().toUpperCase()
+  };
+}
+
+/**
+ * Builds idempotent draft payroll run skeleton linked strictly to a locked attendance closure.
+ * - Zero fake 0đ values when a rule is missing (`ruleStatus: 'MISSING_RULE'`).
+ * - Zero `Đã chi` vouchers created.
+ */
+export function buildDraftPayrollRunSkeletonFromClosure({
+  closure,
+  existingPayrollRulesById = {}
+} = {}) {
+  if (!closure || !closure.docId || !closure.ym) {
+    throw new Error('INVALID_CLOSURE_FOR_PAYROLL_DRAFT');
+  }
+  const rulesMap = existingPayrollRulesById && typeof existingPayrollRulesById === 'object' ? existingPayrollRulesById : {};
+  const lines = (closure.staffSnapshots || []).map((snap) => {
+    const rule = rulesMap[snap.staffId] || null;
+    const hasRule = Boolean(rule && (rule.active !== false) && Number(rule.baseSalaryVnd) > 0);
+    return {
+      staffId: snap.staffId,
+      name: snap.name,
+      role: snap.role || '',
+      attendanceOffice: snap.attendanceOffice,
+      costCenterOffice: snap.costCenterOffice || 'HQ',
+      paidDaysE: snap.paidDays,
+      standardDaysF: snap.standardDays,
+      actualWorkDays: snap.actualWorkDays,
+      holidayDays: snap.holidayDays,
+      annualLeaveDays: snap.annualLeaveDays,
+      unpaidLeaveDays: snap.unpaidLeaveDays,
+      overtimeDays: snap.overtimeDays,
+      ruleStatus: hasRule ? 'RULE_READY' : 'MISSING_RULE',
+      baseSalaryG: hasRule ? Number(rule.baseSalaryVnd) : null,
+      timeSalaryH: null,
+      allowancesI: null,
+      overtimePay: null,
+      grossSalaryJ: null,
+      employeeInsuranceK: null,
+      otherDeductionsL: null,
+      netPayM: null
+    };
+  });
+
+  return {
+    docId: `${closure.dataEnv}__${closure.ym}`,
+    dataEnv: closure.dataEnv,
+    ym: closure.ym,
+    payrollVersion: 1,
+    status: 'DRAFT_FROM_ATTENDANCE',
+    sourceClosureDocId: closure.docId,
+    attendanceLockedAt: closure.closedAt,
+    missingRuleCount: lines.filter((l) => l.ruleStatus === 'MISSING_RULE').length,
+    totalLines: lines.length,
+    lines,
+    createdAt: closure.closedAt,
+    updatedAt: closure.closedAt,
+    createdByEmail: closure.closedByEmail,
+    createdByStaffId: closure.closedByStaffId,
+    createdByName: closure.closedByName
+  };
+}
+
+export function csvEscapeCell(val) {
+  let s = String(val ?? '');
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+export function generateAttendanceMonthlyCsv({ ym, rows = [] } = {}) {
+  const daysMeta = getDaysInMonthMeta(ym);
+  const header = [
+    'Mã NV',
+    'Họ tên',
+    'VP tính công',
+    ...daysMeta.map((d) => `${d.dayPadded} (${d.dowLabel})`),
+    'Công thực tế (AI)',
+    'Nghỉ không lương (AJ)',
+    'Nghỉ lễ (AK)',
+    'Phép năm (AL)',
+    'Làm thêm (OT)',
+    'Hưởng lương (AM/E)',
+    'Công chuẩn (AN/F)'
+  ];
+  const lines = [header.map(csvEscapeCell).join(',')];
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const dayVals = daysMeta.map((dm) => {
+      const c = r.daysByDate?.[dm.date];
+      if (!c) return '';
+      const code = c.code === 'OFF' ? '-' : (c.code || '');
+      const otSuffix = c.overtime > 0 ? ` (+${c.overtime} OT)` : '';
+      return `${code}${otSuffix}`.trim();
+    });
+    const rowArr = [
+      r.staffId || '',
+      r.name || '',
+      r.attendanceOfficeLabel || r.attendanceOffice || '',
+      ...dayVals,
+      r.actualWorkDays ?? 0,
+      r.unpaidLeaveDays ?? 0,
+      r.holidayDays ?? 0,
+      r.annualLeaveDays ?? 0,
+      r.overtimeDays ?? 0,
+      r.paidDays ?? 0,
+      r.standardDays ?? 0
+    ];
+    lines.push(rowArr.map(csvEscapeCell).join(','));
+  }
+  return `\uFEFF${lines.join('\r\n')}`;
 }
