@@ -2551,4 +2551,32 @@ export class OpsClient {
       body: { action: 'seed_pilot_demo', ...p }
     });
   }
+  savePayrollInsuranceBatch(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-payroll', {
+      method: 'POST',
+      body: { action: 'save_insurance_batch', ...p }
+    });
+  }
+  syncPayrollFromAttendance(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-payroll', {
+      method: 'POST',
+      body: { action: 'sync_from_attendance', ...p }
+    });
+  }
+  recordPayrollObligationPayment(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-payroll', {
+      method: 'POST',
+      body: { action: 'record_obligation_payment', ...p }
+    });
+  }
+  exportPayrollWorkbook(params = {}) {
+    const p = params && typeof params === 'object' ? { ...params } : {};
+    return this._request('/api/ops-payroll', {
+      method: 'GET',
+      query: { action: 'export_payload', ...p }
+    });
+  }
 }
