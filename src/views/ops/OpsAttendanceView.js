@@ -1,14 +1,17 @@
 /**
- * Times Travel CTV v6.11.92 (Thẻ 37 — Đợt 1/4 KT37.02)
- * Lazy-loaded Attendance & Office Duty Schedule View (src/views/ops/OpsAttendanceView.js)
+ * Times Travel CTV v6.11.92 (Thẻ 37 — Đợt 2/4 KT37.01, KT37.02 & KT37.03)
+ * Lazy-loaded Attendance, Leave Ledger, Reconciliation & Office Duty Schedule View
+ * (src/views/ops/OpsAttendanceView.js)
  *
  * INVARIANTS:
  * - Zero backend server-lib imports (frontend-isolated pure ESM)
  * - Zero Unicode Emoji, Zero external CDN, 100% Arial via assets/ops-attendance.css
  * - Role-based single-row tab bar (chốt 12:33-12:36):
  *     Lan Anh (5 tabs) | Phụ trách/QL/Phương Linh (4 tabs) | Founder/CEO (3 tabs) | NV thường (2 tabs) | Trụ sở không chấm công (1 tab) | NV006 (0 tabs)
- * - Batch 1 default opens tab `Lịch trực` (100% live API + Canvas 1240x700 Zalo PNG 3-tier Safari-safe copy)
- * - Batch 2 tabs render clean role-aware ready states (0 fake data, 0 broken controls)
+ * - All 6 tabs live-wired via OpsClient:
+ *     my_attendance | daily | monthly | duty | leave | reconcile
+ * - Permanent lock 7B: single button `Chốt công toàn công ty`, ZERO reopen/unlock button anywhere.
+ * - Keeps unsaved edits safe across tab/date/month/year switches via inline confirm banner.
  */
 
 const ATTENDANCE_CSS_HREF = './assets/ops-attendance.css';
@@ -51,6 +54,29 @@ const COMPANY_EVENT_TYPE_MAP_UI = Object.freeze(
   }, {})
 );
 
+const ATTENDANCE_CODE_OPTIONS_UI = Object.freeze([
+  Object.freeze({ code: 'X', shortLabel: 'X', dailyLabel: 'Đủ công', menuLabel: 'Đủ công (X)', tone: 'work' }),
+  Object.freeze({ code: 'X/2', shortLabel: '½', dailyLabel: 'Nửa công', menuLabel: 'Nửa công (X/2)', tone: 'half' }),
+  Object.freeze({ code: 'K', shortLabel: 'K', dailyLabel: 'Nghỉ không lương', menuLabel: 'Nghỉ không lương (K)', tone: 'unpaid' }),
+  Object.freeze({ code: 'P', shortLabel: 'P', dailyLabel: 'Phép năm', menuLabel: 'Phép năm (P)', tone: 'leave' }),
+  Object.freeze({ code: 'NL', shortLabel: 'NL', dailyLabel: 'Nghỉ lễ', menuLabel: 'Nghỉ lễ theo quy định (NL)', tone: 'holiday' })
+]);
+
+const ATTENDANCE_CODE_MAP_UI = Object.freeze(
+  ATTENDANCE_CODE_OPTIONS_UI.reduce((acc, item) => {
+    acc[item.code] = item;
+    return acc;
+  }, {})
+);
+
+const OVERTIME_OPTIONS_UI = Object.freeze([
+  Object.freeze({ value: 0, label: 'Không', chipLabel: '' }),
+  Object.freeze({ value: 0.5, label: '0,5 công', chipLabel: 'OT 0,5' }),
+  Object.freeze({ value: 1, label: '1 công', chipLabel: 'OT 1' })
+]);
+
+const DOW_CALENDAR_HEADERS_VI = Object.freeze(['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN']);
+
 function foldAscii(raw) {
   return String(raw ?? '')
     .normalize('NFD')
@@ -82,6 +108,25 @@ function normalizeOfficeUi(raw) {
   if (compact === 'VPPT' || compact === 'PT' || compact.includes('PHUTHO') || compact.includes('VIETTRI')) return 'VPPT';
   if (compact === 'VPDN' || compact === 'DN' || compact.includes('DANANG')) return 'VPĐN';
   return 'NONE';
+}
+
+function normalizeCodeUi(raw) {
+  const s = String(raw ?? '').trim().toUpperCase().replace(/\s+/g, '');
+  if (s === 'X') return 'X';
+  if (s === 'X/2' || s === 'X2' || s === '0.5' || s === '0,5' || s === '½') return 'X/2';
+  if (s === 'K') return 'K';
+  if (s === 'P') return 'P';
+  if (s === 'NL') return 'NL';
+  if (s === 'OFF') return 'OFF';
+  return '';
+}
+
+function normalizeOtUi(raw) {
+  if (raw === null || raw === undefined || raw === '') return 0;
+  const n = Number(String(raw).trim().replace(',', '.'));
+  if (n === 0.5) return 0.5;
+  if (n === 1) return 1;
+  return 0;
 }
 
 function isTaxAccountantUi(actor) {
@@ -156,23 +201,40 @@ function isValidYmUi(ym) {
   return /^\d{4}-(0[1-9]|1[0-2])$/.test(String(ym || '').trim());
 }
 
-function getCurrentVnYearMonthUi() {
+function isValidIsoDateUi(iso) {
+  const m = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.exec(String(iso || '').trim());
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
+function getCurrentVnDateIsoUi() {
   try {
-    const now = new Date();
     const parts = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Ho_Chi_Minh',
       year: 'numeric',
-      month: '2-digit'
-    }).formatToParts(now);
+      month: '2-digit',
+      day: '2-digit'
+    }).formatToParts(new Date());
     const y = parts.find((p) => p.type === 'year')?.value || '2027';
     const m = parts.find((p) => p.type === 'month')?.value || '01';
-    const ym = `${y}-${m}`;
-    if (isValidYmUi(ym)) return ym;
+    const d = parts.find((p) => p.type === 'day')?.value || '01';
+    const iso = `${y}-${m}-${d}`;
+    if (isValidIsoDateUi(iso)) return iso;
   } catch {
     // fallback below
   }
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  const dt = new Date();
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+function getCurrentVnYearMonthUi() {
+  const iso = getCurrentVnDateIsoUi();
+  const ym = iso.slice(0, 7);
+  return isValidYmUi(ym) ? ym : '2027-01';
 }
 
 function listDaysInMonthUi(ym) {
@@ -262,6 +324,50 @@ function formatFullDateVi(iso) {
   return m ? `${m[3]}/${m[2]}/${m[1]}` : String(iso || '');
 }
 
+function formatDateTimeVi(isoTs) {
+  if (!isoTs) return '';
+  try {
+    const dt = new Date(isoTs);
+    if (Number.isNaN(dt.getTime())) return String(isoTs);
+    return new Intl.DateTimeFormat('vi-VN', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    }).format(dt);
+  } catch {
+    return String(isoTs);
+  }
+}
+
+function formatNumVi(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '0';
+  const rounded = Math.round(n * 100) / 100;
+  return String(rounded).replace('.', ',');
+}
+
+function roundHalfStepUi(val) {
+  return Math.round((Number(val) || 0) * 100) / 100;
+}
+
+function formatOtChipLabel(ot) {
+  const n = normalizeOtUi(ot);
+  if (n === 0.5) return 'OT 0,5';
+  if (n === 1) return 'OT 1';
+  return '';
+}
+
+function getMonthBoundsUi(ym) {
+  const days = listDaysInMonthUi(ym);
+  return {
+    min: days[0] || `${ym}-01`,
+    max: days[days.length - 1] || `${ym}-28`
+  };
+}
+
 function buildMonthOptionsUi(activeYm) {
   const currentYm = getCurrentVnYearMonthUi();
   const currYear = Number(currentYm.split('-')[0]) || 2027;
@@ -278,6 +384,24 @@ function buildMonthOptionsUi(activeYm) {
   return opts;
 }
 
+function buildYearOptionsUi(activeYear) {
+  const currYear = Number(getCurrentVnYearMonthUi().split('-')[0]) || 2027;
+  const ay = Math.floor(Number(activeYear) || currYear);
+  const start = Math.min(2026, currYear, ay);
+  const end = Math.max(2028, currYear + 1, ay);
+  const out = [];
+  for (let y = start; y <= end; y += 1) out.push(y);
+  return out;
+}
+
+function getOfficeLabelUi(code, fallback = '') {
+  const norm = normalizeOfficeUi(code);
+  if (norm && ATTENDANCE_OFFICE_LABEL_MAP_UI[norm] && norm !== 'NONE') {
+    return ATTENDANCE_OFFICE_LABEL_MAP_UI[norm];
+  }
+  return fallback || ATTENDANCE_OFFICE_LABEL_MAP_UI[code] || String(code || '');
+}
+
 function ensureAttendanceStylesheet(doc) {
   if (!doc || !doc.head) return;
   if (doc.getElementById(ATTENDANCE_CSS_ID)) return;
@@ -291,44 +415,105 @@ function ensureAttendanceStylesheet(doc) {
   doc.head.appendChild(link);
 }
 
-function createCheckSvg(doc) {
+/* ==================== INLINE SVG ICONS (ZERO EMOJI / ZERO CDN) ==================== */
+function makeSvg(doc, viewBox, w, h, childrenBuilder) {
   const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('viewBox', viewBox);
+  if (w) svg.setAttribute('width', String(w));
+  if (h) svg.setAttribute('height', String(h));
   svg.setAttribute('fill', 'none');
   svg.setAttribute('aria-hidden', 'true');
-  const path = doc.createElementNS('http://www.w3.org/2000/svg', 'path');
-  path.setAttribute('d', 'M3.2 8.4L6.4 11.6L12.8 4.8');
-  path.setAttribute('stroke', 'currentColor');
-  path.setAttribute('stroke-width', '2.2');
-  path.setAttribute('stroke-linecap', 'round');
-  path.setAttribute('stroke-linejoin', 'round');
-  svg.appendChild(path);
+  childrenBuilder(svg);
   return svg;
 }
 
+function svgEl(doc, tag, attrs = {}) {
+  const el = doc.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+  return el;
+}
+
+function createCheckSvg(doc) {
+  return makeSvg(doc, '0 0 16 16', 14, 14, (svg) => {
+    svg.appendChild(svgEl(doc, 'path', {
+      d: 'M3.2 8.4L6.4 11.6L12.8 4.8',
+      stroke: 'currentColor',
+      'stroke-width': '2.2',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round'
+    }));
+  });
+}
+
 function createCopySvg(doc) {
-  const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 20 20');
-  svg.setAttribute('width', '15');
-  svg.setAttribute('height', '15');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('aria-hidden', 'true');
-  const rect1 = doc.createElementNS('http://www.w3.org/2000/svg', 'rect');
-  rect1.setAttribute('x', '7');
-  rect1.setAttribute('y', '7');
-  rect1.setAttribute('width', '10');
-  rect1.setAttribute('height', '10');
-  rect1.setAttribute('rx', '2');
-  rect1.setAttribute('stroke', 'currentColor');
-  rect1.setAttribute('stroke-width', '1.7');
-  const path = doc.createElementNS('http://www.w3.org/2000/svg', 'path');
-  path.setAttribute('d', 'M5 13H4a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 4 3h7a1.5 1.5 0 0 1 1.5 1.5V5');
-  path.setAttribute('stroke', 'currentColor');
-  path.setAttribute('stroke-width', '1.7');
-  path.setAttribute('stroke-linecap', 'round');
-  svg.appendChild(rect1);
-  svg.appendChild(path);
-  return svg;
+  return makeSvg(doc, '0 0 20 20', 15, 15, (svg) => {
+    svg.appendChild(svgEl(doc, 'rect', {
+      x: '7', y: '7', width: '10', height: '10', rx: '2',
+      stroke: 'currentColor', 'stroke-width': '1.7'
+    }));
+    svg.appendChild(svgEl(doc, 'path', {
+      d: 'M5 13H4a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 4 3h7a1.5 1.5 0 0 1 1.5 1.5V5',
+      stroke: 'currentColor', 'stroke-width': '1.7', 'stroke-linecap': 'round'
+    }));
+  });
+}
+
+function createChevronDownSvg(doc) {
+  return makeSvg(doc, '0 0 16 16', 13, 13, (svg) => {
+    svg.appendChild(svgEl(doc, 'path', {
+      d: 'M4 6l4 4 4-4',
+      stroke: 'currentColor', 'stroke-width': '1.9', 'stroke-linecap': 'round', 'stroke-linejoin': 'round'
+    }));
+  });
+}
+
+function createDownloadSvg(doc) {
+  return makeSvg(doc, '0 0 18 18', 14, 14, (svg) => {
+    svg.appendChild(svgEl(doc, 'path', {
+      d: 'M9 3v8.5M5.5 8.5L9 12l3.5-3.5M3 14.5h12',
+      stroke: 'currentColor', 'stroke-width': '1.7', 'stroke-linecap': 'round', 'stroke-linejoin': 'round'
+    }));
+  });
+}
+
+function createFilterSvg(doc) {
+  return makeSvg(doc, '0 0 18 18', 14, 14, (svg) => {
+    svg.appendChild(svgEl(doc, 'path', {
+      d: 'M2.5 4h13M5 9h8M7.5 14h3',
+      stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round'
+    }));
+  });
+}
+
+function createArrowRightSvg(doc) {
+  return makeSvg(doc, '0 0 16 16', 14, 14, (svg) => {
+    svg.appendChild(svgEl(doc, 'path', {
+      d: 'M3 8h10M9 4l4 4-4 4',
+      stroke: 'currentColor', 'stroke-width': '1.9', 'stroke-linecap': 'round', 'stroke-linejoin': 'round'
+    }));
+  });
+}
+
+function createLockSvg(doc) {
+  return makeSvg(doc, '0 0 18 18', 15, 15, (svg) => {
+    svg.appendChild(svgEl(doc, 'rect', {
+      x: '3.5', y: '8', width: '11', height: '7.5', rx: '2',
+      stroke: 'currentColor', 'stroke-width': '1.6'
+    }));
+    svg.appendChild(svgEl(doc, 'path', {
+      d: 'M6 8V5.8a3 3 0 1 1 6 0V8',
+      stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round'
+    }));
+  });
+}
+
+function createPlusSvg(doc) {
+  return makeSvg(doc, '0 0 14 14', 12, 12, (svg) => {
+    svg.appendChild(svgEl(doc, 'path', {
+      d: 'M7 2.5v9M2.5 7h9',
+      stroke: 'currentColor', 'stroke-width': '1.9', 'stroke-linecap': 'round'
+    }));
+  });
 }
 
 function drawRoundedRectPath(ctx2d, x, y, w, h, r) {
@@ -347,12 +532,7 @@ function drawRoundedRectPath(ctx2d, x, y, w, h, r) {
 }
 
 /**
- * Draws the clean 1240x700 PNG Zalo Poster strictly matching IMG_04:
- * - Forest emerald #134E3A header, TIMES TRAVEL, LỊCH ĐI LÀM THỨ BẢY, Tháng MM/YYYY
- * - 2 columns: Ngày | Văn phòng đi làm
- * - Cream-amber row (#FCEFD3) for "Nghỉ toàn công ty"
- * - Bold office names (Hà Nội, Phú Thọ, Đà Nẵng)
- * - Zero buttons, zero personal/attendance data
+ * Draws the clean 1240x700 PNG Zalo Poster strictly matching IMG_04
  */
 export function renderDutyScheduleCanvas({ ym, saturdays = [], doc = globalThis.document } = {}) {
   const canvas = doc.createElement('canvas');
@@ -367,7 +547,6 @@ export function renderDutyScheduleCanvas({ ym, saturdays = [], doc = globalThis.
     ? saturdays
     : listSaturdaysInMonthUi(ym).map((date) => ({ date, offices: [] }));
 
-  // Clean outer white canvas
   c.fillStyle = '#FFFFFF';
   c.fillRect(0, 0, W, H);
 
@@ -377,16 +556,13 @@ export function renderDutyScheduleCanvas({ ym, saturdays = [], doc = globalThis.
   const cardH = H - 48;
   const cardR = 18;
 
-  // Clip inside rounded card
   c.save();
   drawRoundedRectPath(c, cardX, cardY, cardW, cardH, cardR);
   c.clip();
 
-  // Card white background
   c.fillStyle = '#FFFFFF';
   c.fillRect(cardX, cardY, cardW, cardH);
 
-  // Header band (#134E3A)
   const headerH = 152;
   c.fillStyle = '#134E3A';
   c.fillRect(cardX, cardY, cardW, headerH);
@@ -406,7 +582,6 @@ export function renderDutyScheduleCanvas({ ym, saturdays = [], doc = globalThis.
   c.font = '600 25px Arial, sans-serif';
   c.fillText(formatMonthVi(ym), cardX + 34, cardY + 134);
 
-  // Table header band (#E6F0EC)
   const tableHeadY = cardY + headerH;
   const tableHeadH = 62;
   c.fillStyle = '#E6F0EC';
@@ -420,11 +595,9 @@ export function renderDutyScheduleCanvas({ ym, saturdays = [], doc = globalThis.
   c.fillText('Ngày', colDateX, tableHeadY + tableHeadH / 2);
   c.fillText('Văn phòng đi làm', colOfficesX, tableHeadY + tableHeadH / 2);
 
-  // Divider below table header
   c.fillStyle = '#D5E3DC';
   c.fillRect(cardX, tableHeadY + tableHeadH - 1, cardW, 1);
 
-  // Saturday rows
   const footerH = 66;
   const rowsTopY = tableHeadY + tableHeadH;
   const availRowsH = cardH - headerH - tableHeadH - footerH;
@@ -444,7 +617,6 @@ export function renderDutyScheduleCanvas({ ym, saturdays = [], doc = globalThis.
     }
     c.fillRect(cardX, ry, cardW, actualH);
 
-    // Bottom divider
     c.fillStyle = '#E6EFEA';
     c.fillRect(cardX, ry + actualH - 1, cardW, 1);
 
@@ -469,7 +641,6 @@ export function renderDutyScheduleCanvas({ ym, saturdays = [], doc = globalThis.
     }
   });
 
-  // Footer band
   const footerY = cardY + cardH - footerH;
   c.fillStyle = '#FFFFFF';
   c.fillRect(cardX, footerY, cardW, footerH);
@@ -483,7 +654,6 @@ export function renderDutyScheduleCanvas({ ym, saturdays = [], doc = globalThis.
 
   c.restore();
 
-  // Outer card crisp border
   c.strokeStyle = '#D4E1DB';
   c.lineWidth = 2;
   drawRoundedRectPath(c, cardX, cardY, cardW, cardH, cardR);
@@ -506,17 +676,13 @@ function canvasToPngBlob(canvas) {
 }
 
 /**
- * 3-Tier Safari-safe PNG copy helper:
- *  Tier 1: Synchronous ClipboardItem({ 'image/png': Promise<Blob> }) (preserves Safari iOS user activation)
- *  Tier 2: Resolved Blob ClipboardItem({ 'image/png': Blob }) (older Chromium/WebView compatibility)
- *  Tier 3: Fallback PNG download + inline preview modal
+ * 3-Tier Safari-safe PNG copy helper
  */
 export async function copyDutyScheduleCanvas3Tier({ canvas, ym, doc = globalThis.document, onFallbackPreview } = {}) {
   const clip = globalThis.navigator?.clipboard;
   const CItem = globalThis.ClipboardItem;
   const canClipboardWrite = Boolean(clip && typeof clip.write === 'function' && typeof CItem === 'function');
 
-  // Tier 1: Promise-wrapped ClipboardItem (Safari-safe synchronous activation)
   if (canClipboardWrite && typeof canvas?.toBlob === 'function') {
     try {
       const pngBlobPromise = canvasToPngBlob(canvas);
@@ -527,7 +693,6 @@ export async function copyDutyScheduleCanvas3Tier({ canvas, ym, doc = globalThis
     }
   }
 
-  // Tier 2: Resolved Blob ClipboardItem
   let resolvedBlob = null;
   try {
     resolvedBlob = await canvasToPngBlob(canvas);
@@ -544,7 +709,6 @@ export async function copyDutyScheduleCanvas3Tier({ canvas, ym, doc = globalThis
     }
   }
 
-  // Tier 3: Fallback PNG download + preview
   const fileName = `lich-truc-${String(ym || 'thang').replace(/[^0-9a-zA-Z_-]/g, '-')}.png`;
   let previewUrl = '';
   let revokeNeeded = false;
@@ -575,6 +739,28 @@ export async function copyDutyScheduleCanvas3Tier({ canvas, ym, doc = globalThis
   return { ok: true, tier: 3, method: 'download_and_preview_png', fileName, previewUrl };
 }
 
+function triggerCsvDownload(doc, filename, csvContent, mimeType = 'text/csv;charset=utf-8') {
+  const safeName = String(filename || 'bang-cong.csv').replace(/[^0-9a-zA-Z._-]/g, '-');
+  const raw = String(csvContent || '');
+  const withBom = raw.startsWith('\uFEFF') ? raw : `\uFEFF${raw}`;
+  if (typeof Blob === 'function' && typeof URL?.createObjectURL === 'function' && doc?.createElement) {
+    const blob = new Blob([withBom], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = doc.createElement('a');
+    a.href = url;
+    a.download = safeName;
+    a.style.display = 'none';
+    doc.body?.appendChild?.(a);
+    a.click?.();
+    if (a.parentNode) a.parentNode.removeChild(a);
+    setTimeout(() => {
+      try { URL.revokeObjectURL(url); } catch { /* noop */ }
+    }, 1500);
+    return true;
+  }
+  return false;
+}
+
 function cloneSaturdays(list = []) {
   return (Array.isArray(list) ? list : []).map((row) => ({
     date: String(row?.date || ''),
@@ -601,6 +787,245 @@ function serializeDutyDraft(saturdays = [], companyEvents = []) {
   return JSON.stringify({ normSats, normEvs });
 }
 
+function cellDirtyKey(staffId, date) {
+  return `${String(staffId || '').trim().toUpperCase()}::${String(date || '').trim()}`;
+}
+
+function readDailyRowNormalized(raw = {}, fallbackDate = '') {
+  const cell = raw.cell && typeof raw.cell === 'object' ? raw.cell : raw;
+  const code = normalizeCodeUi(cell.code ?? raw.code ?? '');
+  const overtime = normalizeOtUi(cell.overtime ?? raw.overtime ?? 0);
+  const overtimeReason = String(cell.overtimeReason ?? raw.overtimeReason ?? '').trim();
+  const note = String(cell.note ?? raw.note ?? '').trim();
+  const kind = String(cell.kind ?? raw.kind ?? '');
+  const isOffDay = kind === 'OFF_DAY' || code === 'OFF';
+  const isFuture = Boolean(cell.isFuture ?? raw.isFuture);
+  const openRequests = Array.isArray(raw.openRequests) ? raw.openRequests.filter((r) => r && r.status !== 'RESOLVED') : [];
+  return {
+    staffId: String(raw.staffId || '').trim().toUpperCase(),
+    name: String(raw.name || raw.fullName || raw.email || '').trim(),
+    email: String(raw.email || '').trim().toLowerCase(),
+    role: String(raw.role || raw.roleLabel || '').trim(),
+    attendanceOffice: normalizeOfficeUi(raw.attendanceOffice || ''),
+    attendanceOfficeLabel: getOfficeLabelUi(raw.attendanceOffice, raw.attendanceOfficeLabel || ''),
+    date: String(raw.date || cell.date || fallbackDate || '').trim(),
+    code: isOffDay ? 'OFF' : code,
+    overtime,
+    overtimeReason,
+    note,
+    kind,
+    eventLabel: String(cell.eventLabel ?? raw.eventLabel ?? '').trim(),
+    isOffDay,
+    isFuture,
+    editable: Boolean(raw.editable === true && !isOffDay && !isFuture),
+    openRequests,
+    leaveRemainingDays: raw.leaveRemainingDays !== undefined ? raw.leaveRemainingDays : null
+  };
+}
+
+function getEffectiveDailyCell(row, dirtyMap) {
+  const key = cellDirtyKey(row.staffId, row.date);
+  const d = dirtyMap.get(key);
+  if (!d) {
+    return {
+      code: row.code,
+      overtime: row.overtime,
+      overtimeReason: row.overtimeReason,
+      note: row.note,
+      isDirty: false
+    };
+  }
+  return {
+    code: d.code,
+    overtime: d.overtime,
+    overtimeReason: d.overtimeReason,
+    note: d.note,
+    isDirty: true
+  };
+}
+
+function getEffectiveMonthlyCell(row, cell, dirtyMap) {
+  const key = cellDirtyKey(row.staffId, cell.date);
+  const d = dirtyMap.get(key);
+  if (!d) {
+    return {
+      ...cell,
+      code: normalizeCodeUi(cell.code) || (cell.code === 'OFF' ? 'OFF' : String(cell.code || '')),
+      overtime: normalizeOtUi(cell.overtime),
+      overtimeReason: String(cell.overtimeReason || '').trim(),
+      note: String(cell.note || '').trim(),
+      isDirty: false
+    };
+  }
+  const code = d.code;
+  return {
+    ...cell,
+    code,
+    overtime: d.overtime,
+    overtimeReason: d.overtimeReason,
+    note: d.note,
+    creditWork: code === 'X' ? 1 : (code === 'X/2' ? 0.5 : 0),
+    creditUnpaid: code === 'K' ? 1 : 0,
+    creditHoliday: code === 'NL' ? 1 : 0,
+    creditLeave: code === 'P' ? 1 : 0,
+    creditPaid: (code === 'X' || code === 'P' || code === 'NL') ? 1 : (code === 'X/2' ? 0.5 : 0),
+    isDirty: true
+  };
+}
+
+function computeLiveMonthlyRowTotals(row, daysMeta, dirtyMap) {
+  const metaList = Array.isArray(daysMeta) && daysMeta.length ? daysMeta : [];
+  let actual = 0;
+  let unpaid = 0;
+  let holiday = 0;
+  let leave = 0;
+  let ot = 0;
+  let hasAnyDirty = false;
+  let hasException = false;
+  let hasOt = false;
+
+  for (const dm of metaList) {
+    const rawCell = row.daysByDate?.[dm.date]
+      || (Array.isArray(row.cells) ? row.cells.find((c) => c.date === dm.date) : null);
+    if (!rawCell) continue;
+    const eff = getEffectiveMonthlyCell(row, rawCell, dirtyMap);
+    if (eff.isDirty) hasAnyDirty = true;
+    if (eff.overtime > 0) hasOt = true;
+    if (!eff.isFuture && eff.kind !== 'OFF_DAY' && eff.source !== 'inactive') {
+      if (eff.code === 'X') actual += 1;
+      else if (eff.code === 'X/2') { actual += 0.5; hasException = true; }
+      else if (eff.code === 'K') { unpaid += 1; hasException = true; }
+      else if (eff.code === 'P') { leave += 1; hasException = true; }
+      else if (eff.code === 'NL') { holiday += 1; hasException = true; }
+      ot += normalizeOtUi(eff.overtime);
+    }
+  }
+  if (!hasAnyDirty && !metaList.length) {
+    return {
+      actualWorkDays: Number(row.actualWorkDays) || 0,
+      unpaidLeaveDays: Number(row.unpaidLeaveDays) || 0,
+      holidayDays: Number(row.holidayDays) || 0,
+      annualLeaveDays: Number(row.annualLeaveDays) || 0,
+      overtimeDays: Number(row.overtimeDays) || 0,
+      paidDays: Number(row.paidDays) || 0,
+      standardDays: Number(row.standardDays) || 0,
+      hasException: false,
+      hasOt: (Number(row.overtimeDays) || 0) > 0,
+      hasAnyDirty: false
+    };
+  }
+  if (!hasAnyDirty) {
+    return {
+      actualWorkDays: Number(row.actualWorkDays) || 0,
+      unpaidLeaveDays: Number(row.unpaidLeaveDays) || 0,
+      holidayDays: Number(row.holidayDays) || 0,
+      annualLeaveDays: Number(row.annualLeaveDays) || 0,
+      overtimeDays: Number(row.overtimeDays) || 0,
+      paidDays: Number(row.paidDays) || 0,
+      standardDays: Number(row.standardDays) || 0,
+      hasException,
+      hasOt: hasOt || (Number(row.overtimeDays) || 0) > 0,
+      hasAnyDirty: false
+    };
+  }
+  const actualR = roundHalfStepUi(actual);
+  const unpaidR = roundHalfStepUi(unpaid);
+  const holidayR = roundHalfStepUi(holiday);
+  const leaveR = roundHalfStepUi(leave);
+  const otR = roundHalfStepUi(ot);
+  const paidR = roundHalfStepUi(actualR + holidayR + leaveR);
+  return {
+    actualWorkDays: actualR,
+    unpaidLeaveDays: unpaidR,
+    holidayDays: holidayR,
+    annualLeaveDays: leaveR,
+    overtimeDays: otR,
+    paidDays: paidR,
+    standardDays: Number(row.standardDays) || 0,
+    hasException,
+    hasOt,
+    hasAnyDirty: true
+  };
+}
+
+function getToneClassForCode(code) {
+  const def = ATTENDANCE_CODE_MAP_UI[code];
+  return def ? def.tone : 'off';
+}
+
+function getCodeDisplayShort(code) {
+  if (code === 'OFF') return '–';
+  if (code === 'X/2') return '½';
+  return code || '';
+}
+
+function getCodeDisplayDaily(code, isOffDay = false, isFuture = false) {
+  if (isOffDay || code === 'OFF') return 'Nghỉ';
+  if (isFuture && code === 'NL') return 'NL';
+  if (isFuture && !code) return 'Chưa đến ngày';
+  const def = ATTENDANCE_CODE_MAP_UI[code];
+  if (def) return def.dailyLabel;
+  return code || 'Chưa chấm';
+}
+
+function getCodeDisplayCalendar(code, isOffDay = false, isFuture = false) {
+  if (isOffDay || code === 'OFF') return 'Nghỉ';
+  if (isFuture && code === 'NL') return 'NL';
+  if (isFuture) return '';
+  if (code === 'X') return 'Đủ công';
+  if (code === 'X/2') return '½ công';
+  if (code === 'P') return 'P';
+  if (code === 'K') return 'K';
+  if (code === 'NL') return 'NL';
+  return code || '';
+}
+
+function positionFloatingPopover(popoverEl, anchorEl, doc, preferredWidth = 260) {
+  if (!popoverEl || !doc) return;
+  const win = doc.defaultView || globalThis;
+  const vw = Number(win?.innerWidth) || 1366;
+  const vh = Number(win?.innerHeight) || 768;
+
+  if (vw <= 640) {
+    popoverEl.classList.add('is-sheet');
+    popoverEl.style.left = '';
+    popoverEl.style.top = '';
+    popoverEl.style.bottom = '';
+    popoverEl.style.width = '';
+    return;
+  }
+
+  const rect = anchorEl && typeof anchorEl.getBoundingClientRect === 'function'
+    ? anchorEl.getBoundingClientRect()
+    : null;
+  if (!rect || (rect.width === 0 && rect.height === 0)) {
+    popoverEl.classList.add('is-sheet');
+    return;
+  }
+
+  popoverEl.classList.remove('is-sheet');
+  const popW = Math.min(preferredWidth, vw - 16);
+  let left = rect.left;
+  if (left + popW > vw - 10) {
+    left = Math.max(10, vw - popW - 10);
+  }
+  left = Math.max(10, left);
+
+  const spaceBelow = vh - rect.bottom;
+  const estHeight = 270;
+  popoverEl.style.width = `${popW}px`;
+  popoverEl.style.left = `${Math.round(left)}px`;
+  if (spaceBelow < estHeight && rect.top > estHeight * 0.6) {
+    popoverEl.classList.add('is-flip-up');
+    popoverEl.style.top = 'auto';
+    popoverEl.style.bottom = `${Math.max(10, Math.round(vh - rect.top + 6))}px`;
+  } else {
+    popoverEl.classList.remove('is-flip-up');
+    popoverEl.style.bottom = 'auto';
+    popoverEl.style.top = `${Math.max(10, Math.round(rect.bottom + 6))}px`;
+  }
+}
+
 export async function mountOpsAttendanceView(container, ctx = {}, routeParams = {}) {
   const doc = ctx?.doc || container?.ownerDocument || globalThis.document;
   const client = ctx?.client || null;
@@ -609,21 +1034,57 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
 
   let isDestroyed = false;
   let loadSeq = 0;
+  const tabSeq = { my_attendance: 0, daily: 0, monthly: 0, leave: 0, reconcile: 0 };
 
-  const initialYm = isValidYmUi(routeParams?.ym) ? String(routeParams.ym).trim() : getCurrentVnYearMonthUi();
+  const initialToday = getCurrentVnDateIsoUi();
+  const initialYm = isValidYmUi(routeParams?.ym) ? String(routeParams.ym).trim() : initialToday.slice(0, 7);
+  const initialYear = Number(initialYm.split('-')[0]) || 2027;
   const initialActor = ctx?.actor && typeof ctx.actor === 'object' ? ctx.actor : {};
   const initialTabs = resolveAttendanceTabsUi(initialActor);
+  const requestedRouteTab = String(routeParams?.tab || '').trim().toLowerCase();
+
+  function pickFallbackDefaultTab(tabs, caps) {
+    if (!tabs.length) return '';
+    if (caps?.defaultTab && tabs.includes(caps.defaultTab)) return caps.defaultTab;
+    const canRec = Boolean(caps?.canReconcileAttendance || caps?.canCloseCompanyAttendance);
+    if (tabs.includes('monthly') && canRec) return 'monthly';
+    if (tabs.includes('daily')) return 'daily';
+    if (tabs.includes('my_attendance')) return 'my_attendance';
+    if (tabs.includes('duty')) return 'duty';
+    return tabs[0] || '';
+  }
 
   const state = {
     ym: initialYm,
+    todayVnIso: initialToday,
     actor: initialActor,
+    capabilities: {
+      staffId: String(initialActor.staffId || '').trim().toUpperCase(),
+      name: String(initialActor.name || initialActor.email || '').trim(),
+      email: String(initialActor.email || '').trim().toLowerCase(),
+      attendanceViewScope: normalizeScopeUi(initialActor.attendanceViewScope ?? initialActor.permissions?.attendanceViewScope),
+      attendanceOffice: normalizeOfficeUi(initialActor.attendanceOffice ?? initialActor.permissions?.attendanceOffice),
+      attendanceMarkOffice: normalizeOfficeUi(initialActor.attendanceMarkOffice ?? initialActor.permissions?.attendanceMarkOffice),
+      canEditDutySchedule: canEditDutyScheduleUi(initialActor),
+      canMarkAttendance: Boolean(!initialActor.isPersonaReadOnly && readBoolFlagUi(initialActor, 'canMarkAttendance', 'col_CB')),
+      canReconcileAttendance: Boolean(!initialActor.isPersonaReadOnly && readBoolFlagUi(initialActor, 'canReconcileAttendance', 'col_CD')),
+      canCloseCompanyAttendance: Boolean(!initialActor.isPersonaReadOnly && readBoolFlagUi(initialActor, 'canCloseCompanyAttendance', 'col_CE')),
+      canAdjustAnnualLeave: Boolean(!initialActor.isPersonaReadOnly && readBoolFlagUi(initialActor, 'canAdjustAnnualLeave', 'col_CF')),
+      isPersonaReadOnly: Boolean(initialActor.isPersonaReadOnly || initialActor.isPilotPersonaReadOnly)
+    },
     tabs: initialTabs,
     canEditDuty: canEditDutyScheduleUi(initialActor),
-    activeTab: (() => {
-      const requested = String(routeParams?.tab || '').trim().toLowerCase();
-      if (requested && initialTabs.includes(requested)) return requested;
-      return initialTabs.includes('duty') ? 'duty' : (initialTabs[0] || '');
-    })(),
+    userPickedTab: Boolean(requestedRouteTab && initialTabs.includes(requestedRouteTab)),
+    activeTab: (requestedRouteTab && initialTabs.includes(requestedRouteTab))
+      ? requestedRouteTab
+      : pickFallbackDefaultTab(initialTabs, initialActor),
+
+    // Shared UI chrome
+    pendingConfirm: null,
+    activePopover: null, // { type, anchorEl, ... }
+    previewModal: null,
+
+    // Tab: duty
     loading: false,
     saving: false,
     errorMessage: '',
@@ -636,12 +1097,147 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     savedSnapshot: '',
     updatedAt: '',
     updatedByName: '',
-    previewModal: null
+
+    // Tab: my_attendance
+    my: {
+      ym: initialYm,
+      year: initialYear,
+      loading: false,
+      loaded: false,
+      error: '',
+      monthLocked: false,
+      monthClosure: null,
+      dutyScheduleExists: true,
+      staff: null,
+      standardDays: 0,
+      daysMeta: [],
+      summary: null,
+      cells: [],
+      leaveLedger: null
+    },
+
+    // Tab: daily
+    daily: {
+      date: isValidIsoDateUi(routeParams?.date) ? String(routeParams.date).trim() : (initialToday.startsWith(initialYm) ? initialToday : `${initialYm}-01`),
+      ym: initialYm,
+      office: String(routeParams?.office || '').trim(),
+      q: '',
+      showGuide: false,
+      loading: false,
+      saving: false,
+      loaded: false,
+      error: '',
+      isFutureDate: false,
+      monthLocked: false,
+      monthClosure: null,
+      dutyScheduleExists: true,
+      allowedOfficeFilter: false,
+      selectedOffice: '',
+      rows: [],
+      summary: null,
+      dirtyMap: new Map()
+    },
+
+    // Tab: monthly
+    monthly: {
+      ym: initialYm,
+      office: String(routeParams?.office || '').trim(),
+      q: '',
+      filters: { exceptionOnly: false, mismatchOnly: false, overtimeOnly: false },
+      loading: false,
+      saving: false,
+      exporting: false,
+      loaded: false,
+      error: '',
+      monthLocked: false,
+      monthClosure: null,
+      dutyScheduleExists: true,
+      standardWorkdaysByOffice: {},
+      daysMeta: [],
+      allowedOfficeFilter: false,
+      selectedOffice: '',
+      editableOffice: '',
+      rows: [],
+      totalCount: 0,
+      dirtyMap: new Map()
+    },
+
+    // Tab: leave
+    leave: {
+      year: initialYear,
+      office: '',
+      q: '',
+      loading: false,
+      loaded: false,
+      error: '',
+      rows: [],
+      savingStartStaffId: '',
+      draftStartDates: new Map(),
+      modal: null // { staffRow, deltaStr, effectiveDate, reason, saving, error, readOnly }
+    },
+
+    // Tab: reconcile
+    reconcile: {
+      ym: initialYm,
+      office: String(routeParams?.office || '').trim(),
+      status: 'all', // 'all' | 'KHOP' | 'CHUA_KHOP'
+      q: '',
+      loading: false,
+      saving: false,
+      exporting: false,
+      loaded: false,
+      error: '',
+      dutyScheduleExists: true,
+      monthLocked: false,
+      monthClosure: null,
+      counts: { total: 0, matched: 0, unmatched: 0 },
+      rows: [],
+      canCloseNow: false,
+      blockedReasons: [],
+      closeModalOpen: false
+    }
   };
   state.savedSnapshot = serializeDutyDraft(state.saturdays, state.companyEvents);
 
-  function isDirty() {
+  function isDutyDirty() {
     return serializeDutyDraft(state.saturdays, state.companyEvents) !== state.savedSnapshot;
+  }
+
+  function getTabDirtyCount(tabKey = state.activeTab) {
+    if (tabKey === 'duty') return isDutyDirty() ? 1 : 0;
+    if (tabKey === 'daily') return state.daily.dirtyMap.size;
+    if (tabKey === 'monthly') return state.monthly.dirtyMap.size;
+    return 0;
+  }
+
+  function clearTabDirty(tabKey) {
+    if (tabKey === 'duty') {
+      state.savedSnapshot = serializeDutyDraft(state.saturdays, state.companyEvents);
+    } else if (tabKey === 'daily') {
+      state.daily.dirtyMap.clear();
+    } else if (tabKey === 'monthly') {
+      state.monthly.dirtyMap.clear();
+    }
+  }
+
+  function guardUnsaved(tabKey, onProceed, customMsg = '') {
+    const count = getTabDirtyCount(tabKey);
+    if (count <= 0) {
+      onProceed();
+      return;
+    }
+    state.activePopover = null;
+    state.pendingConfirm = {
+      message: customMsg || (tabKey === 'duty'
+        ? 'Lịch trực hiện có thay đổi chưa lưu. Anh/chị muốn bỏ thay đổi để chuyển?'
+        : `Còn ${count} thay đổi chưa lưu. Anh/chị muốn tiếp tục mà không lưu?`),
+      onProceed: () => {
+        clearTabDirty(tabKey);
+        state.pendingConfirm = null;
+        onProceed();
+      }
+    };
+    render();
   }
 
   function closePreviewModal() {
@@ -649,6 +1245,12 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       try { URL.revokeObjectURL(state.previewModal.previewUrl); } catch { /* noop */ }
     }
     state.previewModal = null;
+  }
+
+  function closePopover(shouldRender = true) {
+    if (!state.activePopover) return;
+    state.activePopover = null;
+    if (shouldRender) render();
   }
 
   function applyScheduleData(scheduleObj, ym) {
@@ -669,6 +1271,73 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     state.savedSnapshot = serializeDutyDraft(state.saturdays, state.companyEvents);
   }
 
+  /* ==================== GLOBAL DISMISS LISTENERS (ESCAPE + OUTSIDE CLICK) ==================== */
+  function handleDocKeyDown(ev) {
+    if (isDestroyed) return;
+    if (ev.key === 'Escape') {
+      if (state.activePopover) {
+        ev.preventDefault();
+        closePopover(true);
+      } else if (state.leave.modal && !state.leave.modal.saving) {
+        ev.preventDefault();
+        state.leave.modal = null;
+        render();
+      } else if (state.reconcile.closeModalOpen && !state.reconcile.saving) {
+        ev.preventDefault();
+        state.reconcile.closeModalOpen = false;
+        render();
+      } else if (state.previewModal) {
+        ev.preventDefault();
+        closePreviewModal();
+        render();
+      }
+    }
+  }
+
+  function handleDocClick(ev) {
+    if (isDestroyed || !state.activePopover) return;
+    const target = ev.target;
+    if (target && typeof target.closest === 'function') {
+      if (target.closest('[data-ops-att-popover-box="1"]') || target.closest('[data-ops-att-popover-trigger="1"]')) {
+        return;
+      }
+    }
+    closePopover(true);
+  }
+
+  if (doc && typeof doc.addEventListener === 'function') {
+    doc.addEventListener('keydown', handleDocKeyDown);
+    doc.addEventListener('click', handleDocClick);
+  }
+
+  /* ==================== DATA LOADERS ==================== */
+  async function loadActiveTabData(force = false) {
+    if (isDestroyed || !state.activeTab) return;
+    if (state.activeTab === 'duty') {
+      if (force) await loadDutyMonth(state.ym);
+      return;
+    }
+    if (state.activeTab === 'my_attendance') {
+      if (force || !state.my.loaded) await loadMyAttendance(state.my.ym);
+      return;
+    }
+    if (state.activeTab === 'daily') {
+      if (force || !state.daily.loaded) await loadDailyAttendance(state.daily.date, state.daily.office);
+      return;
+    }
+    if (state.activeTab === 'monthly') {
+      if (force || !state.monthly.loaded) await loadMonthlyAttendance(state.monthly.ym, state.monthly.office);
+      return;
+    }
+    if (state.activeTab === 'leave') {
+      if (force || !state.leave.loaded) await loadLeaveLedger(state.leave.year, state.leave.office);
+      return;
+    }
+    if (state.activeTab === 'reconcile') {
+      if (force || !state.reconcile.loaded) await loadReconcile(state.reconcile.ym, state.reconcile.office, state.reconcile.status);
+    }
+  }
+
   async function loadBootstrap(ym) {
     if (!client || typeof client.getAttendanceBootstrap !== 'function') {
       state.loading = false;
@@ -682,6 +1351,14 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     try {
       const res = await client.getAttendanceBootstrap({ ym });
       if (isDestroyed || seq !== loadSeq) return;
+
+      if (res?.todayVnIso && isValidIsoDateUi(res.todayVnIso)) {
+        state.todayVnIso = res.todayVnIso;
+        if (!routeParams?.date && res.todayVnIso.startsWith(ym)) {
+          state.daily.date = res.todayVnIso;
+        }
+      }
+
       const cap = res?.capabilities || res?.actor || {};
       if (Array.isArray(cap.tabs)) {
         state.tabs = cap.tabs.filter((k) => Boolean(ATTENDANCE_TAB_DEFS_UI[k]));
@@ -689,12 +1366,29 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       if (cap.canEditDutySchedule !== undefined) {
         state.canEditDuty = Boolean(cap.canEditDutySchedule);
       }
-      state.actor = { ...state.actor, ...cap };
+      state.capabilities = {
+        ...state.capabilities,
+        ...cap,
+        canEditDutySchedule: Boolean(cap.canEditDutySchedule ?? state.canEditDuty),
+        canMarkAttendance: Boolean(cap.canMarkAttendance ?? state.capabilities.canMarkAttendance),
+        canReconcileAttendance: Boolean(cap.canReconcileAttendance ?? state.capabilities.canReconcileAttendance),
+        canCloseCompanyAttendance: Boolean(cap.canCloseCompanyAttendance ?? state.capabilities.canCloseCompanyAttendance),
+        canAdjustAnnualLeave: Boolean(cap.canAdjustAnnualLeave ?? state.capabilities.canAdjustAnnualLeave),
+        isPersonaReadOnly: Boolean(cap.isPersonaReadOnly ?? state.capabilities.isPersonaReadOnly),
+        attendanceMarkOffice: normalizeOfficeUi(cap.attendanceMarkOffice ?? state.capabilities.attendanceMarkOffice),
+        attendanceOffice: normalizeOfficeUi(cap.attendanceOffice ?? state.capabilities.attendanceOffice),
+        attendanceViewScope: normalizeScopeUi(cap.attendanceViewScope ?? state.capabilities.attendanceViewScope)
+      };
+      state.actor = { ...state.actor, ...state.capabilities };
 
-      const requested = String(routeParams?.tab || '').trim().toLowerCase();
-      if (!state.tabs.includes(state.activeTab)) {
-        if (requested && state.tabs.includes(requested)) state.activeTab = requested;
-        else state.activeTab = state.tabs.includes('duty') ? 'duty' : (state.tabs[0] || '');
+      if (!state.userPickedTab) {
+        if (requestedRouteTab && state.tabs.includes(requestedRouteTab)) {
+          state.activeTab = requestedRouteTab;
+        } else {
+          state.activeTab = pickFallbackDefaultTab(state.tabs, state.capabilities);
+        }
+      } else if (!state.tabs.includes(state.activeTab)) {
+        state.activeTab = pickFallbackDefaultTab(state.tabs, state.capabilities);
       }
 
       if (res?.dutySchedule) {
@@ -704,6 +1398,10 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       }
       state.loading = false;
       render();
+
+      if (state.activeTab && state.activeTab !== 'duty') {
+        await loadActiveTabData(false);
+      }
     } catch (err) {
       if (isDestroyed || seq !== loadSeq) return;
       state.loading = false;
@@ -728,6 +1426,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       if (isDestroyed || seq !== loadSeq) return;
       if (res?.canEditDutySchedule !== undefined) {
         state.canEditDuty = Boolean(res.canEditDutySchedule);
+        state.capabilities.canEditDutySchedule = state.canEditDuty;
       }
       applyScheduleData(res?.schedule || { ym }, ym);
       state.loading = false;
@@ -740,8 +1439,221 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     }
   }
 
+  async function loadMyAttendance(ym) {
+    const cleanYm = isValidYmUi(ym) ? ym : state.todayVnIso.slice(0, 7);
+    state.my.ym = cleanYm;
+    if (!client || typeof client.getMyAttendance !== 'function') {
+      state.my.error = 'Chưa sẵn sàng kết nối API Công của tôi.';
+      state.my.loading = false;
+      render();
+      return;
+    }
+    const seq = ++tabSeq.my_attendance;
+    state.my.loading = true;
+    state.my.error = '';
+    render();
+    try {
+      const res = await client.getMyAttendance({ ym: cleanYm });
+      if (isDestroyed || seq !== tabSeq.my_attendance) return;
+      if (res?.todayVnIso && isValidIsoDateUi(res.todayVnIso)) state.todayVnIso = res.todayVnIso;
+      state.my.ym = res?.ym || cleanYm;
+      state.my.year = Number(res?.year) || Number(cleanYm.split('-')[0]) || 2027;
+      state.my.monthLocked = Boolean(res?.monthLocked);
+      state.my.monthClosure = res?.monthClosure || null;
+      state.my.dutyScheduleExists = res?.dutyScheduleExists !== false;
+      state.my.staff = res?.staff || null;
+      state.my.standardDays = Number(res?.standardDays ?? res?.summary?.standardDays ?? 0);
+      state.my.daysMeta = Array.isArray(res?.daysMeta) ? res.daysMeta : [];
+      state.my.summary = res?.summary || null;
+      state.my.cells = Array.isArray(res?.cells) ? res.cells : [];
+      state.my.leaveLedger = res?.leaveLedger || null;
+      state.my.loaded = true;
+      state.my.loading = false;
+      render();
+    } catch (err) {
+      if (isDestroyed || seq !== tabSeq.my_attendance) return;
+      state.my.loading = false;
+      state.my.error = err?.message || 'Không thể tải dữ liệu Công của tôi.';
+      render();
+    }
+  }
+
+  async function loadDailyAttendance(date, office = state.daily.office) {
+    const cleanDate = isValidIsoDateUi(date) ? date : state.todayVnIso;
+    state.daily.date = cleanDate;
+    state.daily.ym = cleanDate.slice(0, 7);
+    state.daily.office = office || '';
+    if (!client || typeof client.getDailyAttendance !== 'function') {
+      state.daily.error = 'Chưa sẵn sàng kết nối API Chấm công ngày.';
+      state.daily.loading = false;
+      render();
+      return;
+    }
+    const seq = ++tabSeq.daily;
+    state.daily.loading = true;
+    state.daily.error = '';
+    render();
+    try {
+      const res = await client.getDailyAttendance({
+        date: cleanDate,
+        office: state.daily.office
+      });
+      if (isDestroyed || seq !== tabSeq.daily) return;
+      if (res?.todayVnIso && isValidIsoDateUi(res.todayVnIso)) state.todayVnIso = res.todayVnIso;
+      state.daily.date = res?.date || cleanDate;
+      state.daily.ym = res?.ym || cleanDate.slice(0, 7);
+      state.daily.isFutureDate = Boolean(res?.isFutureDate);
+      state.daily.monthLocked = Boolean(res?.monthLocked);
+      state.daily.monthClosure = res?.monthClosure || null;
+      state.daily.dutyScheduleExists = res?.dutyScheduleExists !== false;
+      state.daily.allowedOfficeFilter = Boolean(res?.allowedOfficeFilter);
+      state.daily.selectedOffice = String(res?.selectedOffice ?? state.daily.office);
+      state.daily.rows = (Array.isArray(res?.rows) ? res.rows : []).map((r) => readDailyRowNormalized(r, state.daily.date));
+      state.daily.summary = res?.summary || null;
+      state.daily.loaded = true;
+      state.daily.loading = false;
+      render();
+    } catch (err) {
+      if (isDestroyed || seq !== tabSeq.daily) return;
+      state.daily.loading = false;
+      state.daily.error = err?.message || 'Không thể tải danh sách chấm công ngày.';
+      render();
+    }
+  }
+
+  async function loadMonthlyAttendance(ym, office = state.monthly.office) {
+    const cleanYm = isValidYmUi(ym) ? ym : state.todayVnIso.slice(0, 7);
+    state.monthly.ym = cleanYm;
+    state.monthly.office = office || '';
+    if (!client || typeof client.getMonthlyAttendance !== 'function') {
+      state.monthly.error = 'Chưa sẵn sàng kết nối API Bảng công tháng.';
+      state.monthly.loading = false;
+      render();
+      return;
+    }
+    const seq = ++tabSeq.monthly;
+    state.monthly.loading = true;
+    state.monthly.error = '';
+    render();
+    try {
+      const res = await client.getMonthlyAttendance({
+        ym: cleanYm,
+        office: state.monthly.office
+      });
+      if (isDestroyed || seq !== tabSeq.monthly) return;
+      if (res?.todayVnIso && isValidIsoDateUi(res.todayVnIso)) state.todayVnIso = res.todayVnIso;
+      state.monthly.ym = res?.ym || cleanYm;
+      state.monthly.monthLocked = Boolean(res?.monthLocked);
+      state.monthly.monthClosure = res?.monthClosure || null;
+      state.monthly.dutyScheduleExists = res?.dutyScheduleExists !== false;
+      state.monthly.standardWorkdaysByOffice = res?.standardWorkdaysByOffice || {};
+      state.monthly.daysMeta = Array.isArray(res?.daysMeta) ? res.daysMeta : [];
+      state.monthly.allowedOfficeFilter = Boolean(res?.allowedOfficeFilter);
+      state.monthly.selectedOffice = String(res?.selectedOffice ?? state.monthly.office);
+      state.monthly.editableOffice = normalizeOfficeUi(res?.editableOffice || '');
+      state.monthly.rows = Array.isArray(res?.rows) ? res.rows : [];
+      state.monthly.totalCount = Number(res?.totalCount ?? state.monthly.rows.length);
+      state.monthly.loaded = true;
+      state.monthly.loading = false;
+      render();
+    } catch (err) {
+      if (isDestroyed || seq !== tabSeq.monthly) return;
+      state.monthly.loading = false;
+      state.monthly.error = err?.message || 'Không thể tải Bảng công tháng.';
+      render();
+    }
+  }
+
+  async function loadLeaveLedger(year, office = state.leave.office) {
+    const cleanYear = Math.floor(Number(year) || Number(state.todayVnIso.slice(0, 4)) || 2027);
+    state.leave.year = cleanYear;
+    state.leave.office = office || '';
+    if (!client || typeof client.getLeaveLedger !== 'function') {
+      state.leave.error = 'Chưa sẵn sàng kết nối API Phép năm.';
+      state.leave.loading = false;
+      render();
+      return;
+    }
+    const seq = ++tabSeq.leave;
+    state.leave.loading = true;
+    state.leave.error = '';
+    render();
+    try {
+      const res = await client.getLeaveLedger({
+        year: cleanYear,
+        office: state.leave.office
+      });
+      if (isDestroyed || seq !== tabSeq.leave) return;
+      state.leave.year = Number(res?.year) || cleanYear;
+      state.leave.rows = Array.isArray(res?.rows) ? res.rows : [];
+      state.leave.loaded = true;
+      state.leave.loading = false;
+      render();
+    } catch (err) {
+      if (isDestroyed || seq !== tabSeq.leave) return;
+      state.leave.loading = false;
+      state.leave.error = err?.message || 'Không thể tải sổ Phép năm.';
+      render();
+    }
+  }
+
+  async function loadReconcile(ym, office = state.reconcile.office, status = state.reconcile.status) {
+    const cleanYm = isValidYmUi(ym) ? ym : state.todayVnIso.slice(0, 7);
+    state.reconcile.ym = cleanYm;
+    state.reconcile.office = office || '';
+    state.reconcile.status = status || 'all';
+    if (!client || typeof client.getAttendanceReconcile !== 'function') {
+      state.reconcile.error = 'Chưa sẵn sàng kết nối API Đối soát & chốt công.';
+      state.reconcile.loading = false;
+      render();
+      return;
+    }
+    const seq = ++tabSeq.reconcile;
+    state.reconcile.loading = true;
+    state.reconcile.error = '';
+    render();
+    try {
+      const statusParam = state.reconcile.status === 'all' ? '' : state.reconcile.status;
+      const res = await client.getAttendanceReconcile({
+        ym: cleanYm,
+        office: state.reconcile.office,
+        status: statusParam
+      });
+      if (isDestroyed || seq !== tabSeq.reconcile) return;
+      if (res?.todayVnIso && isValidIsoDateUi(res.todayVnIso)) state.todayVnIso = res.todayVnIso;
+      state.reconcile.ym = res?.ym || cleanYm;
+      state.reconcile.dutyScheduleExists = res?.dutyScheduleExists !== false;
+      state.reconcile.monthLocked = Boolean(res?.monthLocked);
+      state.reconcile.monthClosure = res?.monthClosure || null;
+      const rows = Array.isArray(res?.rows) ? res.rows : [];
+      state.reconcile.rows = rows;
+      state.reconcile.counts = res?.counts && typeof res.counts === 'object'
+        ? {
+          total: Number(res.counts.total ?? rows.length),
+          matched: Number(res.counts.matched ?? rows.filter((r) => r.status === 'KHOP').length),
+          unmatched: Number(res.counts.unmatched ?? rows.filter((r) => r.status !== 'KHOP').length)
+        }
+        : {
+          total: rows.length,
+          matched: rows.filter((r) => r.status === 'KHOP').length,
+          unmatched: rows.filter((r) => r.status !== 'KHOP').length
+        };
+      state.reconcile.canCloseNow = Boolean(res?.canCloseNow);
+      state.reconcile.blockedReasons = Array.isArray(res?.blockedReasons) ? res.blockedReasons : [];
+      state.reconcile.loaded = true;
+      state.reconcile.loading = false;
+      render();
+    } catch (err) {
+      if (isDestroyed || seq !== tabSeq.reconcile) return;
+      state.reconcile.loading = false;
+      state.reconcile.error = err?.message || 'Không thể tải danh sách Đối soát công.';
+      render();
+    }
+  }
+
+  /* ==================== ACTION HANDLERS ==================== */
   async function handleSaveDuty() {
-    if (!state.canEditDuty || state.monthLocked || state.saving || !isDirty()) return;
+    if (!state.canEditDuty || state.monthLocked || state.saving || !isDutyDirty()) return;
     if (!client || typeof client.saveDutySchedule !== 'function') return;
 
     state.saving = true;
@@ -761,6 +1673,11 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
         state.version += 1;
         state.savedSnapshot = serializeDutyDraft(state.saturdays, state.companyEvents);
       }
+      state.daily.loaded = false;
+      state.monthly.loaded = false;
+      state.my.loaded = false;
+      state.reconcile.loaded = false;
+      state.pendingConfirm = null;
       state.saving = false;
       onToast(`Đã lưu Lịch trực ${formatMonthVi(state.ym)}.`, 'success');
       render();
@@ -787,7 +1704,6 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
   }
 
   function handleCopyPosterImage() {
-    // Draw synchronously inside click handler to keep Safari user gesture active for Tier 1 ClipboardItem
     const canvas = renderDutyScheduleCanvas({
       ym: state.ym,
       saturdays: state.saturdays,
@@ -857,6 +1773,2183 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     render();
   }
 
+  function stageDirtyCell(dirtyMap, origInfo, patch) {
+    const key = cellDirtyKey(origInfo.staffId, origInfo.date);
+    const prev = dirtyMap.get(key);
+    const nextCode = patch.code !== undefined ? patch.code : (prev ? prev.code : origInfo.code);
+    const nextOt = patch.overtime !== undefined ? normalizeOtUi(patch.overtime) : (prev ? prev.overtime : origInfo.overtime);
+    const nextOtReason = patch.overtimeReason !== undefined
+      ? String(patch.overtimeReason).trim()
+      : (nextOt === 0 ? '' : (prev ? prev.overtimeReason : origInfo.overtimeReason));
+    const nextNote = patch.note !== undefined ? String(patch.note).trim() : (prev ? prev.note : origInfo.note);
+    const nextRequestId = patch.requestId !== undefined ? patch.requestId : (prev ? prev.requestId : origInfo.requestId || '');
+
+    const sameAsOrig = (
+      nextCode === origInfo.code
+      && nextOt === origInfo.overtime
+      && nextOtReason === origInfo.overtimeReason
+      && nextNote === origInfo.note
+    );
+    if (sameAsOrig) {
+      dirtyMap.delete(key);
+    } else {
+      dirtyMap.set(key, {
+        staffId: origInfo.staffId,
+        date: origInfo.date,
+        code: nextCode,
+        overtime: nextOt,
+        overtimeReason: nextOtReason,
+        note: nextNote,
+        requestId: nextRequestId
+      });
+    }
+  }
+
+  async function handleSaveBatch(tabKey) {
+    const targetState = tabKey === 'daily' ? state.daily : state.monthly;
+    if (targetState.saving || targetState.monthLocked || !state.capabilities.canMarkAttendance || !targetState.dirtyMap.size) {
+      return;
+    }
+    if (!client || typeof client.saveDailyAttendanceBatch !== 'function') {
+      onToast('Chưa sẵn sàng kết nối API lưu chấm công.', 'error');
+      return;
+    }
+    const changes = Array.from(targetState.dirtyMap.values()).map((d) => ({
+      staffId: d.staffId,
+      date: d.date,
+      code: d.code,
+      overtime: d.overtime,
+      overtimeReason: d.overtime > 0 ? d.overtimeReason : '',
+      note: d.note,
+      ...(d.requestId ? { requestId: d.requestId } : {})
+    }));
+    const missingOtReason = changes.find((c) => c.overtime > 0 && !String(c.overtimeReason || '').trim());
+    if (missingOtReason) {
+      targetState.error = `Nhân viên ${missingOtReason.staffId} (${formatShortDateVi(missingOtReason.date)}) có làm thêm nhưng chưa nhập lý do.`;
+      onToast(targetState.error, 'warning');
+      render();
+      return;
+    }
+
+    targetState.saving = true;
+    targetState.error = '';
+    state.activePopover = null;
+    render();
+    try {
+      const res = await client.saveDailyAttendanceBatch({
+        ym: targetState.ym,
+        changes
+      });
+      if (isDestroyed) return;
+      targetState.saving = false;
+      targetState.dirtyMap.clear();
+      state.pendingConfirm = null;
+      const savedCount = Number(res?.savedCount ?? changes.length);
+      const resolvedCount = Array.isArray(res?.resolvedRequestIds) ? res.resolvedRequestIds.length : 0;
+      const msg = resolvedCount > 0
+        ? `Đã lưu ${savedCount} thay đổi và tự động giải quyết ${resolvedCount} yêu cầu chỉnh sửa.`
+        : `Đã lưu ${savedCount} thay đổi chấm công.`;
+      onToast(msg, 'success');
+
+      // Invalidate cross-tabs so fresh totals appear everywhere
+      state.my.loaded = false;
+      state.leave.loaded = false;
+      state.reconcile.loaded = false;
+      if (tabKey === 'daily') {
+        state.monthly.loaded = false;
+        await loadDailyAttendance(state.daily.date, state.daily.office);
+      } else {
+        state.daily.loaded = false;
+        await loadMonthlyAttendance(state.monthly.ym, state.monthly.office);
+      }
+    } catch (err) {
+      if (isDestroyed) return;
+      targetState.saving = false;
+      // Preserve unsaved edits intact on error!
+      targetState.error = err?.message || 'Lưu chấm công thất bại. Các thay đổi chưa lưu vẫn được giữ nguyên.';
+      onToast(targetState.error, 'error');
+      render();
+    }
+  }
+
+  async function handleExportExcel(ym, office, targetState) {
+    if (!client || typeof client.exportMonthlyAttendanceCsv !== 'function') {
+      onToast('Chưa sẵn sàng tính năng Xuất Excel.', 'error');
+      return;
+    }
+    if (targetState.exporting) return;
+    targetState.exporting = true;
+    render();
+    try {
+      const res = await client.exportMonthlyAttendanceCsv({ ym, office });
+      if (isDestroyed) return;
+      targetState.exporting = false;
+      const ok = triggerCsvDownload(
+        doc,
+        res?.filename || `bang-cong-${ym}.csv`,
+        res?.csvContent || '',
+        res?.mimeType || 'text/csv;charset=utf-8'
+      );
+      if (ok) {
+        onToast(`Đã tải xuống tệp ${res?.filename || `bang-cong-${ym}.csv`}.`, 'success');
+      } else {
+        onToast('Trình duyệt hiện tại không hỗ trợ tải tệp trực tiếp.', 'warning');
+      }
+      render();
+    } catch (err) {
+      if (isDestroyed) return;
+      targetState.exporting = false;
+      onToast(err?.message || 'Không thể xuất tệp Excel/CSV.', 'error');
+      render();
+    }
+  }
+
+  async function handleSaveLeaveStartDate(staffId, leaveStartDate) {
+    if (!state.capabilities.canAdjustAnnualLeave) return;
+    if (!client || typeof client.saveLeaveStartDate !== 'function') return;
+    const cleanDate = String(leaveStartDate || '').trim();
+    if (!isValidIsoDateUi(cleanDate)) {
+      onToast('Vui lòng chọn Ngày tính phép hợp lệ (YYYY-MM-DD).', 'warning');
+      return;
+    }
+    state.leave.savingStartStaffId = staffId;
+    render();
+    try {
+      const res = await client.saveLeaveStartDate({
+        year: state.leave.year,
+        staffId,
+        leaveStartDate: cleanDate
+      });
+      if (isDestroyed) return;
+      state.leave.savingStartStaffId = '';
+      state.leave.draftStartDates.delete(staffId);
+      if (res?.ledger) {
+        const idx = state.leave.rows.findIndex((r) => String(r.staffId || '').toUpperCase() === staffId);
+        if (idx >= 0) {
+          state.leave.rows[idx] = { ...state.leave.rows[idx], ...res.ledger };
+        } else {
+          await loadLeaveLedger(state.leave.year, state.leave.office);
+        }
+      } else {
+        await loadLeaveLedger(state.leave.year, state.leave.office);
+      }
+      state.my.loaded = false;
+      state.reconcile.loaded = false;
+      onToast(`Đã lưu Ngày tính phép cho ${staffId}.`, 'success');
+      render();
+    } catch (err) {
+      if (isDestroyed) return;
+      state.leave.savingStartStaffId = '';
+      onToast(err?.message || 'Không thể lưu Ngày tính phép.', 'error');
+      render();
+    }
+  }
+
+  async function handleSaveLeaveAdjustment() {
+    const m = state.leave.modal;
+    if (!m || m.readOnly || m.saving) return;
+    const delta = Number(String(m.deltaStr || '').trim());
+    if (!Number.isInteger(delta) || delta === 0) {
+      m.error = 'Số ngày tăng/giảm phải là số nguyên khác 0 (ví dụ: 1, 2 hoặc -1).';
+      render();
+      return;
+    }
+    if (!isValidIsoDateUi(m.effectiveDate)) {
+      m.error = 'Vui lòng chọn Ngày hiệu lực hợp lệ.';
+      render();
+      return;
+    }
+    const reason = String(m.reason || '').trim();
+    if (!reason) {
+      m.error = 'Vui lòng nhập lý do điều chỉnh phép.';
+      render();
+      return;
+    }
+    const currentRemaining = Number(m.staffRow?.remainingDays ?? 0);
+    if (currentRemaining + delta < 0) {
+      m.error = `Không thể điều chỉnh: số phép còn lại sau điều chỉnh (${formatNumVi(currentRemaining + delta)}) nhỏ hơn 0.`;
+      render();
+      return;
+    }
+    if (!client || typeof client.saveLeaveAdjustment !== 'function') {
+      m.error = 'Chưa sẵn sàng kết nối API điều chỉnh phép.';
+      render();
+      return;
+    }
+
+    m.saving = true;
+    m.error = '';
+    render();
+    try {
+      const res = await client.saveLeaveAdjustment({
+        year: state.leave.year,
+        staffId: m.staffRow.staffId,
+        delta,
+        effectiveDate: m.effectiveDate,
+        reason
+      });
+      if (isDestroyed) return;
+      if (res?.ledger) {
+        const idx = state.leave.rows.findIndex((r) => String(r.staffId || '').toUpperCase() === m.staffRow.staffId);
+        if (idx >= 0) state.leave.rows[idx] = { ...state.leave.rows[idx], ...res.ledger };
+      } else {
+        await loadLeaveLedger(state.leave.year, state.leave.office);
+      }
+      state.my.loaded = false;
+      state.reconcile.loaded = false;
+      state.leave.modal = null;
+      onToast(`Đã điều chỉnh phép năm cho ${m.staffRow.name || m.staffRow.staffId}.`, 'success');
+      render();
+    } catch (err) {
+      if (isDestroyed) return;
+      m.saving = false;
+      m.error = err?.message || 'Không thể lưu điều chỉnh phép năm.';
+      render();
+    }
+  }
+
+  async function handleConfirmCloseCompany() {
+    if (state.reconcile.saving || state.reconcile.monthLocked || !state.capabilities.canCloseCompanyAttendance || !state.reconcile.canCloseNow) {
+      return;
+    }
+    if (!client || typeof client.closeCompanyAttendance !== 'function') return;
+
+    state.reconcile.saving = true;
+    render();
+    try {
+      const res = await client.closeCompanyAttendance({ ym: state.reconcile.ym });
+      if (isDestroyed) return;
+      state.reconcile.saving = false;
+      state.reconcile.closeModalOpen = false;
+      state.reconcile.monthLocked = true;
+      state.reconcile.monthClosure = res?.closure || { locked: true };
+      state.daily.loaded = false;
+      state.monthly.loaded = false;
+      state.my.loaded = false;
+      onToast(`Đã chốt công toàn công ty ${formatMonthVi(state.reconcile.ym)} (khóa vĩnh viễn).`, 'success');
+      render();
+
+      const navTarget = res?.navigateTo;
+      if (typeof ctx?.navigate === 'function') {
+        const params = {
+          section: navTarget?.section || 'commissions',
+          subTab: navTarget?.subTab || 'payroll',
+          payrollTab: navTarget?.payrollTab || 'bang-luong',
+          ym: navTarget?.ym || state.reconcile.ym
+        };
+        ctx.navigate(navTarget?.route || 'finance', params);
+      } else {
+        await loadReconcile(state.reconcile.ym, state.reconcile.office, state.reconcile.status);
+      }
+    } catch (err) {
+      if (isDestroyed) return;
+      state.reconcile.saving = false;
+      state.reconcile.closeModalOpen = false;
+      state.reconcile.error = err?.message || 'Không thể chốt công toàn công ty.';
+      onToast(state.reconcile.error, 'error');
+      await loadReconcile(state.reconcile.ym, state.reconcile.office, state.reconcile.status);
+    }
+  }
+
+  /* ==================== SHARED UI HELPERS ==================== */
+  function createOfficeFilterControl(allowed, currentValue, fixedLabel, onChange, ariaLabel) {
+    if (!allowed) {
+      const badge = doc.createElement('span');
+      badge.className = 'ops-att-office-badge';
+      badge.textContent = fixedLabel || 'VP mình';
+      return badge;
+    }
+    const sel = doc.createElement('select');
+    sel.className = 'ops-att-select ops-att-office-select';
+    sel.setAttribute('aria-label', ariaLabel || 'Lọc theo văn phòng');
+    const allOpt = doc.createElement('option');
+    allOpt.value = '';
+    allOpt.textContent = 'Tất cả văn phòng';
+    sel.appendChild(allOpt);
+    for (const { code, label } of ATTENDANCE_OFFICES_UI) {
+      const o = doc.createElement('option');
+      o.value = code;
+      o.textContent = label;
+      if (currentValue === code) o.selected = true;
+      sel.appendChild(o);
+    }
+    sel.addEventListener('change', () => onChange(sel.value));
+    return sel;
+  }
+
+  function createMonthSelectEl(currentYm, onChange, ariaLabel) {
+    const sel = doc.createElement('select');
+    sel.className = 'ops-att-month-select';
+    sel.setAttribute('aria-label', ariaLabel || 'Chọn tháng');
+    for (const optDef of buildMonthOptionsUi(currentYm)) {
+      const opt = doc.createElement('option');
+      opt.value = optDef.ym;
+      opt.textContent = optDef.label;
+      if (optDef.ym === currentYm) opt.selected = true;
+      sel.appendChild(opt);
+    }
+    sel.addEventListener('change', () => {
+      if (isValidYmUi(sel.value) && sel.value !== currentYm) onChange(sel.value);
+    });
+    return sel;
+  }
+
+  function createLockedBanner(ym, closure) {
+    const div = doc.createElement('div');
+    div.className = 'ops-att-banner ops-att-banner--emerald-lock';
+    div.setAttribute('data-ops-att-locked', 'true');
+    div.appendChild(createLockSvg(doc));
+    const span = doc.createElement('span');
+    const parts = [`Kỳ công ${formatMonthVi(ym)} đã KHÓA VĨNH VIỄN`];
+    if (closure?.closedAt) parts.push(`lúc ${formatDateTimeVi(closure.closedAt)}`);
+    if (closure?.closedByName) parts.push(`bởi ${closure.closedByName}`);
+    span.textContent = `${parts.join(' ')}.`;
+    div.appendChild(span);
+    return div;
+  }
+
+  function createSearchInput(value, placeholder, onInput, dataAttr) {
+    const inp = doc.createElement('input');
+    inp.type = 'search';
+    inp.className = 'ops-att-input ops-att-search-input';
+    inp.placeholder = placeholder || 'Tìm tên nhân viên...';
+    inp.value = value || '';
+    inp.setAttribute('aria-label', placeholder || 'Tìm tên nhân viên');
+    if (dataAttr) inp.setAttribute(dataAttr, '1');
+    inp.addEventListener('input', () => {
+      onInput(inp.value);
+    });
+    return inp;
+  }
+
+  function matchSearchQuery(row, q) {
+    const fq = foldAscii(q);
+    if (!fq) return true;
+    const hay = foldAscii(`${row.name || ''} ${row.staffId || ''} ${row.email || ''} ${row.attendanceOfficeLabel || ''} ${row.role || ''}`);
+    return hay.includes(fq);
+  }
+
+  function createStickySaveBar(dirtyCount, saving, disabledReason, onSave, onReset) {
+    const bar = doc.createElement('div');
+    bar.className = 'ops-att-sticky-bar';
+    bar.setAttribute('data-ops-att-save-bar', '1');
+
+    const left = doc.createElement('div');
+    left.className = 'ops-att-sticky-bar-info';
+    if (disabledReason) {
+      left.textContent = disabledReason;
+    } else if (dirtyCount > 0) {
+      left.textContent = `Đang có ${dirtyCount} thay đổi chưa lưu.`;
+    } else {
+      left.textContent = 'Chỉ lưu khi có thay đổi.';
+    }
+    bar.appendChild(left);
+
+    const actions = doc.createElement('div');
+    actions.className = 'ops-att-sticky-bar-actions';
+
+    if (dirtyCount > 0 && !saving && typeof onReset === 'function') {
+      const resetBtn = doc.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'ops-att-btn-ghost';
+      resetBtn.textContent = 'Hủy tạm';
+      resetBtn.addEventListener('click', onReset);
+      actions.appendChild(resetBtn);
+    }
+
+    const saveBtn = doc.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'ops-att-btn-primary';
+    saveBtn.setAttribute('data-ops-att-save-batch', '1');
+    saveBtn.disabled = saving || dirtyCount <= 0 || Boolean(disabledReason);
+    saveBtn.textContent = saving
+      ? 'Đang lưu...'
+      : (dirtyCount > 0 ? `Lưu thay đổi (${dirtyCount})` : 'Lưu thay đổi (0)');
+    saveBtn.addEventListener('click', onSave);
+    actions.appendChild(saveBtn);
+
+    bar.appendChild(actions);
+    return bar;
+  }
+
+  /* ==================== TAB 1: CÔNG CỦA TÔI (IMG_09, IMG_24) ==================== */
+  function renderMyAttendanceTab(shell) {
+    const my = state.my;
+    if (my.monthLocked) shell.appendChild(createLockedBanner(my.ym, my.monthClosure));
+    if (!my.dutyScheduleExists && my.loaded) {
+      const warn = doc.createElement('div');
+      warn.className = 'ops-att-banner ops-att-banner--amber';
+      warn.textContent = 'Chưa lưu Lịch trực tháng này — số công chuẩn có thể chưa đầy đủ.';
+      shell.appendChild(warn);
+    }
+    if (my.error) {
+      const err = doc.createElement('div');
+      err.className = 'ops-att-banner ops-att-banner--error';
+      err.textContent = my.error;
+      shell.appendChild(err);
+    }
+
+    // Full-width month selector ONLY (no VP filter, no search box!)
+    const toolbar = doc.createElement('div');
+    toolbar.className = 'ops-att-my-toolbar';
+    const sel = createMonthSelectEl(my.ym, (nextYm) => loadMyAttendance(nextYm), 'Chọn tháng xem công cá nhân');
+    sel.classList.add('is-full-width');
+    sel.setAttribute('data-ops-att-my-month', '1');
+    toolbar.appendChild(sel);
+    shell.appendChild(toolbar);
+
+    if (my.loading) {
+      const loadingCard = doc.createElement('div');
+      loadingCard.className = 'ops-att-card ops-att-empty';
+      loadingCard.textContent = 'Đang tải dữ liệu công cá nhân...';
+      shell.appendChild(loadingCard);
+      return;
+    }
+
+    const summary = my.summary || {};
+    const actualVal = Number(summary.actualWorkDays ?? 0);
+    const holidayVal = Number(summary.holidayDays ?? 0);
+    const paidVal = Number(summary.paidDays ?? 0);
+    const otVal = Number(summary.overtimeDays ?? 0);
+
+    // 3 KPI cards (+ compact OT badge if > 0)
+    const kpiRow = doc.createElement('div');
+    kpiRow.className = 'ops-att-my-kpis';
+    kpiRow.setAttribute('data-ops-att-my-kpis', '1');
+    const kpiDefs = [
+      { label: 'Công thực tế', value: formatNumVi(actualVal), tone: 'default' },
+      { label: 'Lễ hưởng lương', value: formatNumVi(holidayVal), tone: 'amber' },
+      { label: 'Hưởng lương', value: formatNumVi(paidVal), tone: 'emerald' }
+    ];
+    for (const k of kpiDefs) {
+      const card = doc.createElement('div');
+      card.className = `ops-att-kpi-card ops-att-kpi-card--${k.tone}`;
+      const lbl = doc.createElement('div');
+      lbl.className = 'ops-att-kpi-label';
+      lbl.textContent = k.label;
+      const val = doc.createElement('div');
+      val.className = 'ops-att-kpi-value';
+      val.textContent = k.value;
+      card.appendChild(lbl);
+      card.appendChild(val);
+      kpiRow.appendChild(card);
+    }
+    shell.appendChild(kpiRow);
+
+    if (otVal > 0) {
+      const otStrip = doc.createElement('div');
+      otStrip.className = 'ops-att-my-ot-strip';
+      const otBadge = doc.createElement('span');
+      otBadge.className = 'ops-att-ot-pill is-active';
+      otBadge.textContent = `Làm thêm trong tháng: ${formatNumVi(otVal)} công`;
+      otStrip.appendChild(otBadge);
+      shell.appendChild(otStrip);
+    }
+
+    // T2..CN Monthly Calendar Grid
+    const calCard = doc.createElement('section');
+    calCard.className = 'ops-att-card ops-att-cal-card';
+    const calHead = doc.createElement('div');
+    calHead.className = 'ops-att-card-head';
+    const calTitle = doc.createElement('h2');
+    calTitle.className = 'ops-att-card-title';
+    calTitle.textContent = `Lịch công ${formatMonthVi(my.ym)}`;
+    calHead.appendChild(calTitle);
+    const staffMeta = my.staff;
+    if (staffMeta?.attendanceOfficeLabel || staffMeta?.attendanceOffice) {
+      const offTag = doc.createElement('span');
+      offTag.className = 'ops-att-office-badge';
+      offTag.textContent = getOfficeLabelUi(staffMeta.attendanceOffice, staffMeta.attendanceOfficeLabel);
+      calHead.appendChild(offTag);
+    }
+    calCard.appendChild(calHead);
+
+    const calGrid = doc.createElement('div');
+    calGrid.className = 'ops-att-cal-grid';
+    calGrid.setAttribute('data-ops-att-my-calendar', '1');
+    for (const h of DOW_CALENDAR_HEADERS_VI) {
+      const hd = doc.createElement('div');
+      hd.className = 'ops-att-cal-dow';
+      hd.textContent = h;
+      calGrid.appendChild(hd);
+    }
+
+    const cells = Array.isArray(my.cells) && my.cells.length
+      ? my.cells
+      : listDaysInMonthUi(my.ym).map((date) => {
+        const [y, m, d] = date.split('-').map(Number);
+        return { date, day: d, dow: new Date(Date.UTC(y, m - 1, d)).getUTCDay(), code: '', isFuture: true };
+      });
+    if (cells.length > 0) {
+      const firstDow = cells[0].dow !== undefined
+        ? Number(cells[0].dow)
+        : new Date(Date.UTC(Number(cells[0].date.slice(0, 4)), Number(cells[0].date.slice(5, 7)) - 1, Number(cells[0].date.slice(8, 10)))).getUTCDay();
+      const leadEmpty = (firstDow + 6) % 7; // Monday = 0 .. Sunday = 6
+      for (let i = 0; i < leadEmpty; i += 1) {
+        const emp = doc.createElement('div');
+        emp.className = 'ops-att-cal-cell is-empty';
+        calGrid.appendChild(emp);
+      }
+
+      for (const cell of cells) {
+        const normCode = normalizeCodeUi(cell.code);
+        const isOff = cell.kind === 'OFF_DAY' || normCode === 'OFF';
+        const isFuture = Boolean(cell.isFuture);
+        const isToday = cell.date === state.todayVnIso;
+        const ot = normalizeOtUi(cell.overtime);
+
+        const el = doc.createElement('div');
+        let modClass = 'is-blank';
+        if (isOff) modClass = 'is-off';
+        else if (isFuture && normCode === 'NL') modClass = 'is-holiday';
+        else if (isFuture) modClass = 'is-future';
+        else if (normCode === 'X') modClass = 'is-work';
+        else if (normCode === 'X/2') modClass = 'is-half';
+        else if (normCode === 'P') modClass = 'is-leave';
+        else if (normCode === 'K') modClass = 'is-unpaid';
+        else if (normCode === 'NL') modClass = 'is-holiday';
+        el.className = `ops-att-cal-cell ${modClass}${isToday ? ' is-today' : ''}`;
+        el.setAttribute('data-cal-date', cell.date || '');
+        const tips = [formatFullDateVi(cell.date)];
+        if (cell.eventLabel) tips.push(cell.eventLabel);
+        if (cell.overtimeReason) tips.push(`OT: ${cell.overtimeReason}`);
+        if (cell.note) tips.push(cell.note);
+        el.title = tips.join(' · ');
+
+        const dayNum = doc.createElement('div');
+        dayNum.className = 'ops-att-cal-day';
+        dayNum.textContent = String(cell.day ?? Number(String(cell.date || '').slice(8, 10) || 0));
+        el.appendChild(dayNum);
+
+        const statusTxt = getCodeDisplayCalendar(normCode, isOff, isFuture);
+        if (statusTxt) {
+          const tag = doc.createElement('div');
+          tag.className = 'ops-att-cal-tag';
+          tag.textContent = statusTxt;
+          el.appendChild(tag);
+        }
+
+        if (ot > 0) {
+          const otPill = doc.createElement('span');
+          otPill.className = 'ops-att-cal-ot';
+          otPill.textContent = formatOtChipLabel(ot);
+          el.appendChild(otPill);
+        }
+
+        calGrid.appendChild(el);
+      }
+
+      const totalSlots = leadEmpty + cells.length;
+      const tailEmpty = (7 - (totalSlots % 7)) % 7;
+      for (let i = 0; i < tailEmpty; i += 1) {
+        const emp = doc.createElement('div');
+        emp.className = 'ops-att-cal-cell is-empty';
+        calGrid.appendChild(emp);
+      }
+    }
+    calCard.appendChild(calGrid);
+    shell.appendChild(calCard);
+
+    // Công chuẩn: X info card
+    const stdCard = doc.createElement('div');
+    stdCard.className = 'ops-att-my-std-card';
+    stdCard.setAttribute('data-ops-att-my-std', '1');
+    const stdStrong = doc.createElement('strong');
+    stdStrong.textContent = `Công chuẩn: ${formatNumVi(my.standardDays)}`;
+    stdCard.appendChild(stdStrong);
+    const stdHint = doc.createElement('span');
+    stdHint.textContent = `Áp dụng cho ${formatMonthVi(my.ym)}${my.staff?.attendanceOfficeLabel ? ` · ${my.staff.attendanceOfficeLabel}` : ''}.`;
+    stdCard.appendChild(stdHint);
+    shell.appendChild(stdCard);
+
+    // Phép năm của tôi · YYYY card
+    const leave = my.leaveLedger || {};
+    const leaveCard = doc.createElement('section');
+    leaveCard.className = 'ops-att-my-leave-card';
+    leaveCard.setAttribute('data-ops-att-my-leave', '1');
+
+    const lTitle = doc.createElement('h3');
+    lTitle.className = 'ops-att-card-title';
+    lTitle.textContent = `Phép năm của tôi · ${my.year}`;
+    leaveCard.appendChild(lTitle);
+
+    const needsStart = leave.entitlementStatus === 'NEEDS_START_DATE' || leave.status === 'NEEDS_START_DATE';
+    const lMetrics = doc.createElement('div');
+    lMetrics.className = 'ops-att-my-leave-metrics';
+    const entVal = leave.entitledDays !== undefined && leave.entitledDays !== null ? formatNumVi(leave.entitledDays) : '—';
+    const usedVal = leave.usedTotal !== undefined && leave.usedTotal !== null ? formatNumVi(leave.usedTotal) : '0';
+    const remVal = leave.remainingDays !== undefined && leave.remainingDays !== null ? formatNumVi(leave.remainingDays) : '—';
+    for (const m of [
+      { label: 'Được hưởng', value: needsStart ? 'Chưa có' : entVal },
+      { label: 'Đã dùng', value: usedVal },
+      { label: 'Còn lại', value: needsStart ? 'Chưa có' : remVal }
+    ]) {
+      const box = doc.createElement('div');
+      box.className = 'ops-att-leave-metric';
+      const ml = doc.createElement('div');
+      ml.className = 'ops-att-leave-metric-lbl';
+      ml.textContent = m.label;
+      const mv = doc.createElement('div');
+      mv.className = 'ops-att-leave-metric-val';
+      mv.textContent = m.value;
+      box.appendChild(ml);
+      box.appendChild(mv);
+      lMetrics.appendChild(box);
+    }
+    leaveCard.appendChild(lMetrics);
+
+    if (needsStart) {
+      const note = doc.createElement('div');
+      note.className = 'ops-att-banner ops-att-banner--amber';
+      note.textContent = 'Chưa có Ngày tính phép năm. Vui lòng liên hệ Kế toán tổng hợp để cập nhật.';
+      leaveCard.appendChild(note);
+    } else if (Number(leave.adjustmentTotal) !== 0 && leave.adjustmentTotal !== undefined) {
+      const note = doc.createElement('p');
+      note.className = 'ops-att-card-note';
+      const adj = Number(leave.adjustmentTotal);
+      note.textContent = `Bao gồm điều chỉnh năm ${my.year}: ${adj > 0 ? `+${formatNumVi(adj)}` : formatNumVi(adj)} ngày.`;
+      leaveCard.appendChild(note);
+    }
+
+    shell.appendChild(leaveCard);
+  }
+
+  /* ==================== TAB 2: CHẤM CÔNG NGÀY (IMG_11, IMG_25, IMG_26, IMG_29, IMG_30, IMG_39) ==================== */
+  function renderDailyTab(shell) {
+    const dState = state.daily;
+    const canMarkRole = Boolean(state.capabilities.canMarkAttendance && !state.capabilities.isPersonaReadOnly);
+
+    if (dState.monthLocked) shell.appendChild(createLockedBanner(dState.ym, dState.monthClosure));
+    if (!dState.dutyScheduleExists && dState.loaded) {
+      const warn = doc.createElement('div');
+      warn.className = 'ops-att-banner ops-att-banner--amber';
+      warn.textContent = 'Chưa lưu Lịch trực tháng này — vui lòng lưu Lịch trực trước khi chốt công.';
+      shell.appendChild(warn);
+    }
+    if (dState.isFutureDate && dState.loaded) {
+      const info = doc.createElement('div');
+      info.className = 'ops-att-banner ops-att-banner--amber';
+      info.textContent = 'Ngày trong tương lai chưa được chấm công. Chỉ xem lịch dự kiến.';
+      shell.appendChild(info);
+    }
+    if (dState.error) {
+      const err = doc.createElement('div');
+      err.className = 'ops-att-banner ops-att-banner--error';
+      err.textContent = dState.error;
+      shell.appendChild(err);
+    }
+
+    // Toolbar
+    const toolbar = doc.createElement('div');
+    toolbar.className = 'ops-att-filter-toolbar';
+
+    const dateInp = doc.createElement('input');
+    dateInp.type = 'date';
+    dateInp.className = 'ops-att-input ops-att-date-input';
+    dateInp.value = dState.date;
+    dateInp.setAttribute('aria-label', 'Chọn ngày chấm công');
+    dateInp.setAttribute('data-ops-att-daily-date', '1');
+    dateInp.addEventListener('change', () => {
+      const nextDate = dateInp.value;
+      if (!isValidIsoDateUi(nextDate) || nextDate === dState.date) return;
+      guardUnsaved('daily', () => {
+        loadDailyAttendance(nextDate, dState.office);
+      }, `Còn ${dState.dirtyMap.size} thay đổi chưa lưu ở ngày ${formatFullDateVi(dState.date)}. Bỏ thay đổi để chuyển ngày?`);
+    });
+    toolbar.appendChild(dateInp);
+
+    const fixedOfficeLabel = dState.selectedOffice
+      ? getOfficeLabelUi(dState.selectedOffice)
+      : (state.capabilities.attendanceMarkOffice ? getOfficeLabelUi(state.capabilities.attendanceMarkOffice) : 'VP mình');
+    toolbar.appendChild(createOfficeFilterControl(
+      dState.allowedOfficeFilter,
+      dState.office,
+      fixedOfficeLabel,
+      (val) => {
+        guardUnsaved('daily', () => {
+          loadDailyAttendance(dState.date, val);
+        }, `Còn ${dState.dirtyMap.size} thay đổi chưa lưu. Bỏ thay đổi để đổi văn phòng?`);
+      },
+      'Lọc văn phòng chấm công ngày'
+    ));
+
+    toolbar.appendChild(createSearchInput(
+      dState.q,
+      'Tìm tên nhân viên...',
+      (val) => {
+        dState.q = val;
+        // Filter rows without wiping dirty edits or losing input focus
+        renderDailyListInto(listHost);
+      },
+      'data-ops-att-daily-search'
+    ));
+
+    const helpBtn = doc.createElement('button');
+    helpBtn.type = 'button';
+    helpBtn.className = `ops-att-btn-help${dState.showGuide ? ' is-active' : ''}`;
+    helpBtn.setAttribute('aria-expanded', dState.showGuide ? 'true' : 'false');
+    helpBtn.setAttribute('aria-label', 'Hướng dẫn chấm công ngày');
+    helpBtn.setAttribute('data-ops-att-daily-help', '1');
+    helpBtn.textContent = '?';
+    helpBtn.addEventListener('click', () => {
+      dState.showGuide = !dState.showGuide;
+      render();
+    });
+    toolbar.appendChild(helpBtn);
+
+    shell.appendChild(toolbar);
+
+    // Inline guide box (toggles cleanly without wiping unsaved edits!)
+    if (dState.showGuide) {
+      const guide = doc.createElement('div');
+      guide.className = 'ops-att-guide-box';
+      guide.setAttribute('data-ops-att-daily-guide', '1');
+      guide.innerHTML = '';
+      const gt = doc.createElement('strong');
+      gt.textContent = 'Hướng dẫn chấm công nhanh:';
+      guide.appendChild(gt);
+      const gl = doc.createElement('ul');
+      for (const line of [
+        'Tích ô vuông để chuyển nhanh giữa Đủ công (X) và Nửa công (X/2).',
+        'Bấm vào nhãn trạng thái để chọn 1 trong 5 mã: X, X/2, K, P, NL.',
+        'Làm thêm giờ (OT): chọn 0,5 công hoặc 1 công và nhập lý do bắt buộc — không ghi đè mã công chính.',
+        'Dòng nền vàng là nhân sự có yêu cầu chỉnh sửa từ Đối soát cần xử lý đúng ngày và trạng thái đích.'
+      ]) {
+        const li = doc.createElement('li');
+        li.textContent = line;
+        gl.appendChild(li);
+      }
+      guide.appendChild(gl);
+      shell.appendChild(guide);
+    }
+
+    const summaryStripHost = doc.createElement('div');
+    summaryStripHost.className = 'ops-att-summary-strip';
+    shell.appendChild(summaryStripHost);
+
+    const listHost = doc.createElement('div');
+    listHost.className = 'ops-att-daily-list-host';
+    shell.appendChild(listHost);
+
+    function renderSummaryStrip(rows) {
+      summaryStripHost.innerHTML = '';
+      let cX = 0; let cHalf = 0; let cK = 0; let cP = 0; let cNL = 0; let cOff = 0; let cOt = 0;
+      for (const r of rows) {
+        if (r.isOffDay) { cOff += 1; continue; }
+        const eff = getEffectiveDailyCell(r, dState.dirtyMap);
+        if (eff.code === 'X') cX += 1;
+        else if (eff.code === 'X/2') cHalf += 1;
+        else if (eff.code === 'K') cK += 1;
+        else if (eff.code === 'P') cP += 1;
+        else if (eff.code === 'NL') cNL += 1;
+        if (eff.overtime > 0) cOt += eff.overtime;
+      }
+      const left = doc.createElement('div');
+      left.className = 'ops-att-summary-counts';
+      const parts = [`${rows.length} nhân viên`];
+      if (cX) parts.push(`${cX} đủ công`);
+      if (cHalf) parts.push(`${cHalf} nửa công`);
+      if (cP) parts.push(`${cP} phép`);
+      if (cK) parts.push(`${cK} không lương`);
+      if (cNL) parts.push(`${cNL} nghỉ lễ`);
+      if (cOff && !cX && !cHalf && !cK && !cP && !cNL) parts.push(`${cOff} nghỉ theo lịch`);
+      if (cOt > 0) parts.push(`OT ${formatNumVi(cOt)}`);
+      left.textContent = parts.join(' · ');
+      summaryStripHost.appendChild(left);
+
+      const right = doc.createElement('div');
+      right.className = 'ops-att-summary-hint';
+      right.textContent = (canMarkRole && !dState.monthLocked && !dState.isFutureDate)
+        ? 'Chỉ lưu khi có thay đổi'
+        : 'Chỉ xem';
+      summaryStripHost.appendChild(right);
+    }
+
+    function renderDailyListInto(host) {
+      host.innerHTML = '';
+      if (dState.loading) {
+        const ld = doc.createElement('div');
+        ld.className = 'ops-att-card ops-att-empty';
+        ld.textContent = 'Đang tải danh sách nhân viên...';
+        host.appendChild(ld);
+        renderSummaryStrip([]);
+        return;
+      }
+      const filtered = dState.rows.filter((r) => matchSearchQuery(r, dState.q));
+      renderSummaryStrip(filtered);
+
+      if (!filtered.length) {
+        const empty = doc.createElement('div');
+        empty.className = 'ops-att-card ops-att-empty';
+        empty.textContent = dState.q ? 'Không tìm thấy nhân viên phù hợp.' : 'Không có nhân sự chấm công trong phạm vi này.';
+        host.appendChild(empty);
+        return;
+      }
+
+      const wrap = doc.createElement('div');
+      wrap.className = 'ops-att-table-wrap';
+      const tbl = doc.createElement('table');
+      tbl.className = 'ops-att-daily-table';
+
+      const thead = doc.createElement('thead');
+      const hr = doc.createElement('tr');
+      const headers = [
+        { label: 'STT', cls: 'col-stt' },
+        { label: 'Họ và tên', cls: 'col-name' },
+        { label: 'Công hôm nay', cls: 'col-status' },
+        { label: 'Làm thêm', cls: 'col-ot' },
+        { label: 'Ghi chú', cls: 'col-note' }
+      ];
+      for (const h of headers) {
+        const th = doc.createElement('th');
+        th.className = h.cls;
+        th.textContent = h.label;
+        hr.appendChild(th);
+      }
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+
+      const tbody = doc.createElement('tbody');
+      filtered.forEach((row, idx) => {
+        const eff = getEffectiveDailyCell(row, dState.dirtyMap);
+        const canEditRow = Boolean(
+          canMarkRole
+          && row.editable
+          && !dState.monthLocked
+          && !dState.isFutureDate
+          && !row.isOffDay
+        );
+        const hasReq = row.openRequests.length > 0;
+        const tr = doc.createElement('tr');
+        tr.className = `${hasReq ? 'is-has-request' : ''}${eff.isDirty ? ' is-dirty-row' : ''}`.trim();
+        tr.setAttribute('data-daily-staff-id', row.staffId);
+
+        // STT
+        const tdStt = doc.createElement('td');
+        tdStt.className = 'col-stt';
+        tdStt.textContent = String(idx + 1);
+        tr.appendChild(tdStt);
+
+        // Họ và tên
+        const tdName = doc.createElement('td');
+        tdName.className = 'col-name';
+        const nm = doc.createElement('div');
+        nm.className = 'ops-att-staff-name';
+        nm.textContent = row.name || row.staffId;
+        tdName.appendChild(nm);
+
+        const meta = doc.createElement('div');
+        meta.className = 'ops-att-staff-meta';
+        const metaParts = [row.staffId];
+        if (row.attendanceOfficeLabel) metaParts.push(row.attendanceOfficeLabel);
+        if (row.role) metaParts.push(row.role);
+        meta.textContent = metaParts.join(' · ');
+        tdName.appendChild(meta);
+
+        if (hasReq) {
+          for (const req of row.openRequests) {
+            const reqBox = doc.createElement('div');
+            reqBox.className = 'ops-att-req-inline';
+            const reqParts = [`Yêu cầu sửa (${formatShortDateVi(req.date || row.date)}): ${req.reason || 'Cần kiểm tra lại'}`];
+            if (req.expectedCode) reqParts.push(`Đích: ${req.expectedCode}`);
+            if (req.expectedOvertime !== undefined && req.expectedOvertime !== null && String(req.expectedOvertime) !== '') {
+              reqParts.push(`OT: ${formatNumVi(req.expectedOvertime)}`);
+            }
+            reqBox.textContent = reqParts.join(' · ');
+            tdName.appendChild(reqBox);
+          }
+        }
+        tr.appendChild(tdName);
+
+        // Công hôm nay
+        const tdStatus = doc.createElement('td');
+        tdStatus.className = 'col-status';
+        const statusWrap = doc.createElement('div');
+        statusWrap.className = 'ops-att-status-cell';
+
+        if (canEditRow) {
+          // Square checkbox toggling X <-> X/2
+          const chkLbl = doc.createElement('label');
+          chkLbl.className = 'ops-att-chk-label is-compact';
+          chkLbl.title = 'Tích để chuyển Đủ công (X) / Nửa công (X/2)';
+          const chk = doc.createElement('input');
+          chk.type = 'checkbox';
+          chk.className = 'ops-att-chk-input';
+          chk.checked = eff.code === 'X';
+          chk.setAttribute('aria-label', `Chấm nhanh đủ công cho ${row.name || row.staffId}`);
+          chk.addEventListener('change', () => {
+            const nextCode = eff.code === 'X' ? 'X/2' : 'X';
+            stageDirtyCell(dState.dirtyMap, row, {
+              code: nextCode,
+              requestId: row.openRequests[0]?.id || row.openRequests[0]?.requestId || ''
+            });
+            render();
+          });
+          const box = doc.createElement('span');
+          box.className = 'ops-att-chk-box';
+          box.appendChild(createCheckSvg(doc));
+          chkLbl.appendChild(chk);
+          chkLbl.appendChild(box);
+          statusWrap.appendChild(chkLbl);
+
+          // Wide status pill dropdown trigger
+          const pillBtn = doc.createElement('button');
+          pillBtn.type = 'button';
+          pillBtn.className = `ops-att-status-pill is-editable is-tone-${getToneClassForCode(eff.code)}`;
+          pillBtn.setAttribute('data-ops-att-popover-trigger', '1');
+          pillBtn.setAttribute('data-daily-status-btn', row.staffId);
+          pillBtn.setAttribute('aria-expanded', state.activePopover?.type === 'daily_status' && state.activePopover?.staffId === row.staffId ? 'true' : 'false');
+          const lblSpan = doc.createElement('span');
+          lblSpan.textContent = getCodeDisplayDaily(eff.code, row.isOffDay, row.isFuture);
+          pillBtn.appendChild(lblSpan);
+          pillBtn.appendChild(createChevronDownSvg(doc));
+          pillBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            if (state.activePopover?.type === 'daily_status' && state.activePopover?.staffId === row.staffId) {
+              closePopover(true);
+              return;
+            }
+            state.activePopover = {
+              type: 'daily_status',
+              staffId: row.staffId,
+              date: row.date,
+              row,
+              anchorEl: pillBtn,
+              anchorSelector: `[data-daily-status-btn="${row.staffId}"]`
+            };
+            render();
+          });
+          statusWrap.appendChild(pillBtn);
+        } else {
+          // Read-only pill: NO checkbox, NO dropdown arrow
+          const roPill = doc.createElement('span');
+          const tone = row.isOffDay ? 'off' : (row.isFuture && eff.code !== 'NL' ? 'future' : getToneClassForCode(eff.code));
+          roPill.className = `ops-att-status-pill is-readonly is-tone-${tone}`;
+          roPill.textContent = getCodeDisplayDaily(eff.code, row.isOffDay, row.isFuture);
+          statusWrap.appendChild(roPill);
+        }
+
+        // Mobile inline OT button/pill (shown <= 640px)
+        const mobOtWrap = doc.createElement('span');
+        mobOtWrap.className = 'ops-att-mob-ot';
+        if (canEditRow) {
+          const otBtnMob = doc.createElement('button');
+          otBtnMob.type = 'button';
+          otBtnMob.className = `ops-att-ot-btn${eff.overtime > 0 ? ' is-active' : ''}`;
+          otBtnMob.setAttribute('data-ops-att-popover-trigger', '1');
+          if (eff.overtime > 0) {
+            otBtnMob.textContent = formatOtChipLabel(eff.overtime);
+          } else {
+            otBtnMob.appendChild(createPlusSvg(doc));
+            otBtnMob.appendChild(doc.createTextNode(' OT'));
+          }
+          otBtnMob.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            state.activePopover = {
+              type: 'daily_ot',
+              staffId: row.staffId,
+              date: row.date,
+              row,
+              draftOt: eff.overtime,
+              draftReason: eff.overtimeReason,
+              error: '',
+              anchorEl: otBtnMob,
+              anchorSelector: `[data-daily-status-btn="${row.staffId}"]`
+            };
+            render();
+          });
+          mobOtWrap.appendChild(otBtnMob);
+        } else if (eff.overtime > 0) {
+          const otChip = doc.createElement('span');
+          otChip.className = 'ops-att-ot-pill is-active';
+          otChip.textContent = formatOtChipLabel(eff.overtime);
+          mobOtWrap.appendChild(otChip);
+        }
+        statusWrap.appendChild(mobOtWrap);
+        tdStatus.appendChild(statusWrap);
+        tr.appendChild(tdStatus);
+
+        // Làm thêm (Desktop column)
+        const tdOt = doc.createElement('td');
+        tdOt.className = 'col-ot';
+        if (canEditRow) {
+          const otBtn = doc.createElement('button');
+          otBtn.type = 'button';
+          otBtn.className = `ops-att-ot-btn${eff.overtime > 0 ? ' is-active' : ''}`;
+          otBtn.setAttribute('data-ops-att-popover-trigger', '1');
+          otBtn.setAttribute('data-daily-ot-btn', row.staffId);
+          if (eff.overtime > 0) {
+            otBtn.textContent = formatOtChipLabel(eff.overtime);
+            otBtn.title = eff.overtimeReason || '';
+          } else {
+            otBtn.appendChild(createPlusSvg(doc));
+            otBtn.appendChild(doc.createTextNode(' Làm thêm'));
+          }
+          otBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            state.activePopover = {
+              type: 'daily_ot',
+              staffId: row.staffId,
+              date: row.date,
+              row,
+              draftOt: eff.overtime,
+              draftReason: eff.overtimeReason,
+              error: '',
+              anchorEl: otBtn,
+              anchorSelector: `[data-daily-ot-btn="${row.staffId}"]`
+            };
+            render();
+          });
+          tdOt.appendChild(otBtn);
+        } else if (eff.overtime > 0) {
+          const otChip = doc.createElement('span');
+          otChip.className = 'ops-att-ot-pill is-active';
+          otChip.textContent = formatOtChipLabel(eff.overtime);
+          otChip.title = eff.overtimeReason || '';
+          tdOt.appendChild(otChip);
+        } else {
+          const dash = doc.createElement('span');
+          dash.className = 'ops-att-muted-dash';
+          dash.textContent = '–';
+          tdOt.appendChild(dash);
+        }
+        tr.appendChild(tdOt);
+
+        // Ghi chú
+        const tdNote = doc.createElement('td');
+        tdNote.className = 'col-note';
+        if (canEditRow) {
+          const noteInp = doc.createElement('input');
+          noteInp.type = 'text';
+          noteInp.className = 'ops-att-input ops-att-note-input';
+          noteInp.placeholder = eff.overtimeReason ? `OT: ${eff.overtimeReason}` : (row.eventLabel || 'Ghi chú...');
+          noteInp.maxLength = 240;
+          noteInp.value = eff.note;
+          noteInp.setAttribute('aria-label', `Ghi chú chấm công cho ${row.name || row.staffId}`);
+          noteInp.addEventListener('input', () => {
+            stageDirtyCell(dState.dirtyMap, row, {
+              note: noteInp.value,
+              requestId: row.openRequests[0]?.id || row.openRequests[0]?.requestId || ''
+            });
+            updateStickySaveBarInline();
+          });
+          tdNote.appendChild(noteInp);
+        } else {
+          const parts = [];
+          if (eff.note) parts.push(eff.note);
+          if (eff.overtimeReason) parts.push(`OT: ${eff.overtimeReason}`);
+          if (row.eventLabel && !parts.length) parts.push(row.eventLabel);
+          tdNote.textContent = parts.join(' · ') || '–';
+        }
+        tr.appendChild(tdNote);
+
+        tbody.appendChild(tr);
+      });
+      tbl.appendChild(tbody);
+      wrap.appendChild(tbl);
+      host.appendChild(wrap);
+    }
+
+    function updateStickySaveBarInline() {
+      const bar = shell.querySelector('[data-ops-att-save-bar="1"]');
+      if (!bar) return;
+      const count = dState.dirtyMap.size;
+      const btn = bar.querySelector('[data-ops-att-save-batch="1"]');
+      const info = bar.querySelector('.ops-att-sticky-bar-info');
+      const blocked = dState.monthLocked ? 'Kỳ công đã khóa vĩnh viễn.' : (dState.isFutureDate ? 'Không thể lưu ngày tương lai.' : '');
+      if (info) {
+        info.textContent = blocked || (count > 0 ? `Đang có ${count} thay đổi chưa lưu.` : 'Chỉ lưu khi có thay đổi.');
+      }
+      if (btn) {
+        btn.disabled = dState.saving || count <= 0 || Boolean(blocked);
+        btn.textContent = count > 0 ? `Lưu thay đổi (${count})` : 'Lưu thay đổi (0)';
+      }
+    }
+
+    renderDailyListInto(listHost);
+
+    // Sticky bottom Save bar rendered ONLY if user has canMarkAttendance === true
+    if (canMarkRole) {
+      const disabledReason = dState.monthLocked
+        ? 'Kỳ công đã khóa vĩnh viễn.'
+        : (dState.isFutureDate ? 'Không thể lưu ngày tương lai.' : '');
+      shell.appendChild(createStickySaveBar(
+        dState.dirtyMap.size,
+        dState.saving,
+        disabledReason,
+        () => handleSaveBatch('daily'),
+        () => {
+          dState.dirtyMap.clear();
+          dState.error = '';
+          state.pendingConfirm = null;
+          render();
+        }
+      ));
+    }
+  }
+
+  /* ==================== TAB 3: BẢNG CÔNG THÁNG (IMG_12, IMG_17, IMG_27..34) ==================== */
+  function renderMonthlyTab(shell) {
+    const mState = state.monthly;
+    const canMarkRole = Boolean(state.capabilities.canMarkAttendance && !state.capabilities.isPersonaReadOnly);
+    const canReconcileRole = Boolean(state.capabilities.canReconcileAttendance || state.capabilities.canCloseCompanyAttendance);
+
+    if (mState.monthLocked) shell.appendChild(createLockedBanner(mState.ym, mState.monthClosure));
+    if (!mState.dutyScheduleExists && mState.loaded) {
+      const warn = doc.createElement('div');
+      warn.className = 'ops-att-banner ops-att-banner--amber';
+      warn.textContent = 'Chưa lưu Lịch trực tháng này — số công chuẩn đang ở chế độ tạm tính.';
+      shell.appendChild(warn);
+    }
+    if (mState.error) {
+      const err = doc.createElement('div');
+      err.className = 'ops-att-banner ops-att-banner--error';
+      err.textContent = mState.error;
+      shell.appendChild(err);
+    }
+
+    // Toolbar
+    const toolbar = doc.createElement('div');
+    toolbar.className = 'ops-att-filter-toolbar';
+
+    toolbar.appendChild(createMonthSelectEl(mState.ym, (nextYm) => {
+      guardUnsaved('monthly', () => {
+        loadMonthlyAttendance(nextYm, mState.office);
+      }, `Còn ${mState.dirtyMap.size} thay đổi chưa lưu ở ${formatMonthVi(mState.ym)}. Bỏ thay đổi để chuyển tháng?`);
+    }, 'Chọn tháng bảng công'));
+
+    toolbar.appendChild(createOfficeFilterControl(
+      mState.allowedOfficeFilter,
+      mState.office,
+      mState.selectedOffice ? getOfficeLabelUi(mState.selectedOffice) : 'VP mình',
+      (val) => {
+        guardUnsaved('monthly', () => {
+          loadMonthlyAttendance(mState.ym, val);
+        }, `Còn ${mState.dirtyMap.size} thay đổi chưa lưu. Bỏ thay đổi để đổi văn phòng?`);
+      },
+      'Lọc văn phòng bảng công tháng'
+    ));
+
+    toolbar.appendChild(createSearchInput(
+      mState.q,
+      'Tìm tên nhân viên...',
+      (val) => {
+        mState.q = val;
+        renderMonthlyGridInto(gridHost);
+      },
+      'data-ops-att-monthly-search'
+    ));
+
+    const activeFilterCount = (mState.filters.exceptionOnly ? 1 : 0)
+      + (mState.filters.mismatchOnly ? 1 : 0)
+      + (mState.filters.overtimeOnly ? 1 : 0);
+    const filterBtn = doc.createElement('button');
+    filterBtn.type = 'button';
+    filterBtn.className = `ops-att-btn-copy${activeFilterCount > 0 ? ' is-active-filter' : ''}`;
+    filterBtn.setAttribute('data-ops-att-popover-trigger', '1');
+    filterBtn.setAttribute('data-ops-att-monthly-filter', '1');
+    filterBtn.appendChild(createFilterSvg(doc));
+    filterBtn.appendChild(doc.createTextNode(activeFilterCount > 0 ? `Bộ lọc (${activeFilterCount})` : 'Bộ lọc'));
+    filterBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (state.activePopover?.type === 'monthly_filter') {
+        closePopover(true);
+        return;
+      }
+      state.activePopover = { type: 'monthly_filter', anchorEl: filterBtn, anchorSelector: '[data-ops-att-monthly-filter="1"]' };
+      render();
+    });
+    toolbar.appendChild(filterBtn);
+
+    const exportBtn = doc.createElement('button');
+    exportBtn.type = 'button';
+    exportBtn.className = 'ops-att-btn-secondary';
+    exportBtn.setAttribute('data-ops-att-monthly-export', '1');
+    exportBtn.disabled = mState.exporting || mState.loading;
+    exportBtn.appendChild(createDownloadSvg(doc));
+    exportBtn.appendChild(doc.createTextNode(mState.exporting ? 'Đang xuất...' : 'Xuất Excel'));
+    exportBtn.addEventListener('click', () => handleExportExcel(mState.ym, mState.office, mState));
+    toolbar.appendChild(exportBtn);
+
+    shell.appendChild(toolbar);
+
+    const summaryStrip = doc.createElement('div');
+    summaryStrip.className = 'ops-att-summary-strip ops-att-monthly-strip';
+    shell.appendChild(summaryStrip);
+
+    const gridHost = doc.createElement('div');
+    gridHost.className = 'ops-att-monthly-host';
+    shell.appendChild(gridHost);
+
+    function formatStandardDaysLabel() {
+      const stdObj = mState.standardWorkdaysByOffice || {};
+      const vals = ATTENDANCE_OFFICES_UI.map(({ code, label }) => ({
+        label,
+        val: stdObj[code]?.standardDays
+      })).filter((x) => x.val !== undefined);
+      if (!vals.length) return '';
+      const allSame = vals.every((x) => x.val === vals[0].val);
+      if (allSame) return `Công chuẩn ${formatNumVi(vals[0].val)}`;
+      return `Công chuẩn: ${vals.map((x) => `${x.label} ${formatNumVi(x.val)}`).join(' / ')}`;
+    }
+
+    function renderMonthlyGridInto(host) {
+      host.innerHTML = '';
+      summaryStrip.innerHTML = '';
+
+      const daysMeta = Array.isArray(mState.daysMeta) && mState.daysMeta.length
+        ? mState.daysMeta
+        : listDaysInMonthUi(mState.ym).map((date) => {
+          const [y, m, d] = date.split('-').map(Number);
+          const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+          return { date, day: d, dayPadded: String(d).padStart(2, '0'), dow, dowLabel: ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'][dow] || '' };
+        });
+
+      const decoratedRows = mState.rows.map((row) => ({
+        row,
+        totals: computeLiveMonthlyRowTotals(row, daysMeta, mState.dirtyMap),
+        hasMismatch: Array.isArray(row.openRequests) && row.openRequests.some((r) => r && r.status !== 'RESOLVED')
+      }));
+
+      const filtered = decoratedRows.filter(({ row, totals, hasMismatch }) => {
+        if (!matchSearchQuery(row, mState.q)) return false;
+        if (mState.filters.exceptionOnly && !totals.hasException) return false;
+        if (mState.filters.mismatchOnly && !hasMismatch) return false;
+        if (mState.filters.overtimeOnly && !totals.hasOt) return false;
+        return true;
+      });
+
+      const leftSum = doc.createElement('div');
+      leftSum.className = 'ops-att-summary-counts';
+      const stdText = formatStandardDaysLabel();
+      leftSum.textContent = stdText ? `${filtered.length} nhân viên · ${stdText}` : `${filtered.length} nhân viên`;
+      summaryStrip.appendChild(leftSum);
+
+      const legend = doc.createElement('div');
+      legend.className = 'ops-att-legend';
+      legend.textContent = 'X đủ công · ½ nửa công · P phép năm · K không lương · NL lễ · – nghỉ theo lịch';
+      summaryStrip.appendChild(legend);
+
+      if (mState.loading) {
+        const ld = doc.createElement('div');
+        ld.className = 'ops-att-card ops-att-empty';
+        ld.textContent = 'Đang tải Bảng công tháng...';
+        host.appendChild(ld);
+        return;
+      }
+
+      if (!filtered.length) {
+        const empty = doc.createElement('div');
+        empty.className = 'ops-att-card ops-att-empty';
+        empty.textContent = 'Không có dữ liệu phù hợp với bộ lọc hiện tại.';
+        host.appendChild(empty);
+        return;
+      }
+
+      const wrap = doc.createElement('div');
+      wrap.className = 'ops-att-month-grid-wrap';
+      wrap.setAttribute('data-ops-att-monthly-grid', '1');
+
+      const tbl = doc.createElement('table');
+      tbl.className = 'ops-att-month-table';
+
+      const thead = doc.createElement('thead');
+      const hr = doc.createElement('tr');
+
+      const thName = doc.createElement('th');
+      thName.className = 'is-sticky-left';
+      thName.textContent = 'Nhân viên / VP';
+      hr.appendChild(thName);
+
+      for (const dm of daysMeta) {
+        const th = doc.createElement('th');
+        const isWknd = dm.dow === 0 || dm.dow === 6;
+        const isToday = dm.date === state.todayVnIso;
+        th.className = `is-day-col${isWknd ? ' is-weekend' : ''}${isToday ? ' is-today' : ''}`;
+        const dTop = doc.createElement('div');
+        dTop.className = 'ops-att-th-day';
+        dTop.textContent = dm.dayPadded || String(dm.day).padStart(2, '0');
+        const dSub = doc.createElement('div');
+        dSub.className = 'ops-att-th-dow';
+        dSub.textContent = dm.dowLabel || '';
+        th.appendChild(dTop);
+        th.appendChild(dSub);
+        hr.appendChild(th);
+      }
+
+      for (const colLabel of ['Công', 'K', 'P', 'Lễ', 'Làm thêm', 'Hưởng lương']) {
+        const th = doc.createElement('th');
+        th.className = 'is-sum-col';
+        th.textContent = colLabel;
+        hr.appendChild(th);
+      }
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+
+      const tbody = doc.createElement('tbody');
+      for (const { row, totals, hasMismatch } of filtered) {
+        const tr = doc.createElement('tr');
+        if (hasMismatch) tr.className = 'is-has-request';
+        tr.setAttribute('data-monthly-staff-id', row.staffId);
+
+        const tdName = doc.createElement('td');
+        tdName.className = 'is-sticky-left';
+        const nm = doc.createElement('div');
+        nm.className = 'ops-att-staff-name';
+        nm.textContent = row.name || row.staffId;
+        const sub = doc.createElement('div');
+        sub.className = 'ops-att-staff-meta';
+        sub.textContent = `${row.staffId} · ${getOfficeLabelUi(row.attendanceOffice, row.attendanceOfficeLabel)}`;
+        tdName.appendChild(nm);
+        tdName.appendChild(sub);
+        if (hasMismatch) {
+          const mmBadge = doc.createElement('span');
+          mmBadge.className = 'ops-att-req-tag';
+          mmBadge.textContent = 'Chưa khớp';
+          tdName.appendChild(mmBadge);
+        }
+        tr.appendChild(tdName);
+
+        const rowOpenByDate = new Map();
+        for (const req of Array.isArray(row.openRequests) ? row.openRequests : []) {
+          if (req && req.status !== 'RESOLVED' && req.date) {
+            rowOpenByDate.set(req.date, req);
+          }
+        }
+
+        const markOffice = (mState.editableOffice && mState.editableOffice !== 'NONE')
+          ? mState.editableOffice
+          : normalizeOfficeUi(state.capabilities.attendanceMarkOffice);
+        const canEditThisOffice = Boolean(
+          canMarkRole
+          && !mState.monthLocked
+          && row.editable !== false
+          && markOffice
+          && markOffice !== 'NONE'
+          && normalizeOfficeUi(row.attendanceOffice) === markOffice
+        );
+
+        for (const dm of daysMeta) {
+          const rawCell = row.daysByDate?.[dm.date]
+            || (Array.isArray(row.cells) ? row.cells.find((c) => c.date === dm.date) : null)
+            || { date: dm.date, code: '', kind: 'OFF_DAY', editable: false, isFuture: true };
+          const eff = getEffectiveMonthlyCell(row, rawCell, mState.dirtyMap);
+          const isOff = eff.kind === 'OFF_DAY' || eff.code === 'OFF';
+          const isCellEditable = Boolean(canEditThisOffice && eff.editable && !eff.isFuture && !isOff);
+          const openReq = rowOpenByDate.get(dm.date) || null;
+
+          const td = doc.createElement('td');
+          td.className = `is-day-cell${dm.date === state.todayVnIso ? ' is-today' : ''}${eff.isDirty ? ' is-dirty-cell' : ''}${openReq ? ' is-req-cell' : ''}`;
+
+          const displayShort = eff.isFuture
+            ? (eff.code === 'NL' ? 'NL' : '')
+            : getCodeDisplayShort(eff.code);
+          const tone = isOff ? 'off' : (eff.isFuture && eff.code !== 'NL' ? 'future' : getToneClassForCode(eff.code));
+
+          if (isCellEditable) {
+            const btn = doc.createElement('button');
+            btn.type = 'button';
+            btn.className = `ops-att-cell-btn is-tone-${tone}`;
+            btn.setAttribute('data-ops-att-popover-trigger', '1');
+            btn.setAttribute('data-monthly-cell', `${row.staffId}:${dm.date}`);
+            btn.setAttribute('aria-label', `${row.name || row.staffId} ngày ${formatFullDateVi(dm.date)}: ${getCodeDisplayDaily(eff.code)}`);
+            btn.textContent = displayShort;
+            if (eff.overtime > 0) {
+              const dot = doc.createElement('span');
+              dot.className = 'ops-att-cell-ot-dot';
+              dot.textContent = eff.overtime === 1 ? '+1' : '+½';
+              btn.appendChild(dot);
+            }
+            if (openReq) {
+              btn.title = `Yêu cầu sửa: ${openReq.reason || ''}`;
+            } else if (eff.overtimeReason) {
+              btn.title = `OT ${formatNumVi(eff.overtime)}: ${eff.overtimeReason}`;
+            }
+            btn.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              state.activePopover = {
+                type: 'monthly_cell',
+                staffId: row.staffId,
+                staffName: row.name || row.staffId,
+                date: dm.date,
+                origInfo: {
+                  staffId: row.staffId,
+                  date: dm.date,
+                  code: normalizeCodeUi(rawCell.code) || 'X',
+                  overtime: normalizeOtUi(rawCell.overtime),
+                  overtimeReason: String(rawCell.overtimeReason || '').trim(),
+                  note: String(rawCell.note || '').trim(),
+                  requestId: openReq?.id || openReq?.requestId || ''
+                },
+                openReq,
+                draftCode: eff.code || 'X',
+                draftOt: eff.overtime,
+                draftReason: eff.overtimeReason,
+                draftNote: eff.note,
+                error: '',
+                anchorEl: btn,
+                anchorSelector: `[data-monthly-cell="${row.staffId}:${dm.date}"]`
+              };
+              render();
+            });
+            td.appendChild(btn);
+          } else {
+            const sp = doc.createElement('span');
+            sp.className = `ops-att-cell-static is-tone-${tone}`;
+            sp.textContent = displayShort;
+            if (eff.overtime > 0) {
+              const dot = doc.createElement('span');
+              dot.className = 'ops-att-cell-ot-dot';
+              dot.textContent = eff.overtime === 1 ? '+1' : '+½';
+              sp.appendChild(dot);
+            }
+            if (eff.eventLabel) sp.title = eff.eventLabel;
+            td.appendChild(sp);
+          }
+          tr.appendChild(td);
+        }
+
+        // 6 Summary columns
+        for (const sVal of [
+          { val: formatNumVi(totals.actualWorkDays), cls: 'is-bold' },
+          { val: formatNumVi(totals.unpaidLeaveDays), cls: totals.unpaidLeaveDays > 0 ? 'is-unpaid-ink' : '' },
+          { val: formatNumVi(totals.annualLeaveDays), cls: totals.annualLeaveDays > 0 ? 'is-amber-ink' : '' },
+          { val: formatNumVi(totals.holidayDays), cls: totals.holidayDays > 0 ? 'is-amber-ink' : '' },
+          { val: formatNumVi(totals.overtimeDays), cls: totals.overtimeDays > 0 ? 'is-emerald-ink' : '' },
+          { val: formatNumVi(totals.paidDays), cls: 'is-paid-col' }
+        ]) {
+          const td = doc.createElement('td');
+          td.className = `is-sum-cell ${sVal.cls}`.trim();
+          td.textContent = sVal.val;
+          tr.appendChild(td);
+        }
+
+        tbody.appendChild(tr);
+      }
+
+      tbl.appendChild(tbody);
+      wrap.appendChild(tbl);
+      host.appendChild(wrap);
+    }
+
+    renderMonthlyGridInto(gridHost);
+
+    // Bottom bars: marker Save bar + Lan Anh Reconcile CTA
+    if (canMarkRole) {
+      shell.appendChild(createStickySaveBar(
+        mState.dirtyMap.size,
+        mState.saving,
+        mState.monthLocked ? 'Kỳ công đã khóa vĩnh viễn.' : '',
+        () => handleSaveBatch('monthly'),
+        () => {
+          mState.dirtyMap.clear();
+          mState.error = '';
+          state.pendingConfirm = null;
+          render();
+        }
+      ));
+    }
+
+    if (canReconcileRole && state.tabs.includes('reconcile')) {
+      const ctaBar = doc.createElement('div');
+      ctaBar.className = 'ops-att-cta-row';
+      const goBtn = doc.createElement('button');
+      goBtn.type = 'button';
+      goBtn.className = 'ops-att-btn-primary';
+      goBtn.setAttribute('data-ops-att-go-reconcile', '1');
+      goBtn.appendChild(doc.createTextNode('Đối soát & chốt công'));
+      goBtn.appendChild(createArrowRightSvg(doc));
+      goBtn.addEventListener('click', () => {
+        guardUnsaved('monthly', () => {
+          state.userPickedTab = true;
+          state.activeTab = 'reconcile';
+          state.reconcile.ym = mState.ym;
+          state.reconcile.office = mState.office;
+          state.reconcile.loaded = false;
+          loadReconcile(mState.ym, mState.office, state.reconcile.status);
+        });
+      });
+      ctaBar.appendChild(goBtn);
+      shell.appendChild(ctaBar);
+    }
+  }
+
+  /* ==================== TAB 4: PHÉP NĂM (IMG_08, IMG_35, IMG_36) ==================== */
+  function renderLeaveTab(shell) {
+    const lState = state.leave;
+    const canAdjust = Boolean(state.capabilities.canAdjustAnnualLeave && !state.capabilities.isPersonaReadOnly);
+
+    if (lState.error) {
+      const err = doc.createElement('div');
+      err.className = 'ops-att-banner ops-att-banner--error';
+      err.textContent = lState.error;
+      shell.appendChild(err);
+    }
+
+    // Toolbar
+    const toolbar = doc.createElement('div');
+    toolbar.className = 'ops-att-filter-toolbar';
+
+    const yearSel = doc.createElement('select');
+    yearSel.className = 'ops-att-month-select ops-att-year-select';
+    yearSel.setAttribute('aria-label', 'Chọn năm sổ phép');
+    yearSel.setAttribute('data-ops-att-leave-year', '1');
+    for (const y of buildYearOptionsUi(lState.year)) {
+      const opt = doc.createElement('option');
+      opt.value = String(y);
+      opt.textContent = `Năm ${y}`;
+      if (y === lState.year) opt.selected = true;
+      yearSel.appendChild(opt);
+    }
+    yearSel.addEventListener('change', () => {
+      const ny = Number(yearSel.value);
+      if (ny && ny !== lState.year) loadLeaveLedger(ny, lState.office);
+    });
+    toolbar.appendChild(yearSel);
+
+    toolbar.appendChild(createOfficeFilterControl(
+      true,
+      lState.office,
+      '',
+      (val) => loadLeaveLedger(lState.year, val),
+      'Lọc văn phòng sổ phép năm'
+    ));
+
+    toolbar.appendChild(createSearchInput(
+      lState.q,
+      'Tìm tên nhân viên...',
+      (val) => {
+        lState.q = val;
+        renderLeaveListInto(listHost);
+      },
+      'data-ops-att-leave-search'
+    ));
+    shell.appendChild(toolbar);
+
+    // Formula banner
+    const formula = doc.createElement('div');
+    formula.className = 'ops-att-banner ops-att-banner--info';
+    formula.textContent = 'Phép năm hưởng lương · Còn lại = Được hưởng + Điều chỉnh - Đã dùng · Theo năm dương lịch 01/01–31/12, không tự cộng tồn năm cũ.';
+    shell.appendChild(formula);
+
+    const listHost = doc.createElement('div');
+    listHost.className = 'ops-att-leave-host';
+    shell.appendChild(listHost);
+
+    function openAdjustModal(row, readOnly = false) {
+      const todayInYear = state.todayVnIso.startsWith(`${lState.year}-`)
+        ? state.todayVnIso
+        : `${lState.year}-01-01`;
+      lState.modal = {
+        staffRow: row,
+        deltaStr: '1',
+        effectiveDate: todayInYear,
+        reason: '',
+        saving: false,
+        error: '',
+        readOnly
+      };
+      render();
+    }
+
+    function renderLeaveListInto(host) {
+      host.innerHTML = '';
+      if (lState.loading) {
+        const ld = doc.createElement('div');
+        ld.className = 'ops-att-card ops-att-empty';
+        ld.textContent = 'Đang tải sổ Phép năm...';
+        host.appendChild(ld);
+        return;
+      }
+      const filtered = lState.rows.filter((r) => matchSearchQuery(r, lState.q));
+      if (!filtered.length) {
+        const empty = doc.createElement('div');
+        empty.className = 'ops-att-card ops-att-empty';
+        empty.textContent = 'Không tìm thấy nhân viên phù hợp.';
+        host.appendChild(empty);
+        return;
+      }
+
+      // Desktop table
+      const wrap = doc.createElement('div');
+      wrap.className = 'ops-att-table-wrap ops-att-desktop-only';
+      const tbl = doc.createElement('table');
+      tbl.className = 'ops-att-leave-table';
+
+      const thead = doc.createElement('thead');
+      const hr = doc.createElement('tr');
+      for (const h of ['Nhân viên', 'Văn phòng', 'Ngày tính phép', 'Được hưởng', 'Điều chỉnh', 'Đã dùng', 'Còn lại', 'Thao tác']) {
+        const th = doc.createElement('th');
+        th.textContent = h;
+        hr.appendChild(th);
+      }
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+
+      const tbody = doc.createElement('tbody');
+      for (const row of filtered) {
+        const sid = String(row.staffId || '').toUpperCase();
+        const needsStart = !row.leaveStartDate || row.entitlementStatus === 'NEEDS_START_DATE' || row.status === 'NEEDS_START_DATE';
+        const rem = Number(row.remainingDays ?? 0);
+        const adj = Number(row.adjustmentTotal ?? 0);
+
+        const tr = doc.createElement('tr');
+        tr.setAttribute('data-leave-staff-id', sid);
+
+        const tdName = doc.createElement('td');
+        const nm = doc.createElement('div');
+        nm.className = 'ops-att-staff-name';
+        nm.textContent = row.name || sid;
+        const sm = doc.createElement('div');
+        sm.className = 'ops-att-staff-meta';
+        sm.textContent = sid;
+        tdName.appendChild(nm);
+        tdName.appendChild(sm);
+        tr.appendChild(tdName);
+
+        const tdOff = doc.createElement('td');
+        tdOff.textContent = getOfficeLabelUi(row.attendanceOffice, row.attendanceOfficeLabel);
+        tr.appendChild(tdOff);
+
+        const tdStart = doc.createElement('td');
+        if (canAdjust) {
+          const startWrap = doc.createElement('div');
+          startWrap.className = 'ops-att-inline-date-edit';
+          if (needsStart) {
+            const miss = doc.createElement('span');
+            miss.className = 'ops-att-event-badge ops-att-event-badge--holiday';
+            miss.textContent = 'Chưa nhập';
+            startWrap.appendChild(miss);
+          }
+          const di = doc.createElement('input');
+          di.type = 'date';
+          di.className = 'ops-att-input ops-att-start-date-input';
+          di.value = lState.draftStartDates.has(sid) ? lState.draftStartDates.get(sid) : String(row.leaveStartDate || '');
+          di.setAttribute('aria-label', `Ngày tính phép của ${row.name || sid}`);
+          di.addEventListener('change', () => {
+            lState.draftStartDates.set(sid, di.value);
+          });
+          const sb = doc.createElement('button');
+          sb.type = 'button';
+          sb.className = 'ops-att-btn-secondary ops-att-btn-xs';
+          sb.textContent = lState.savingStartStaffId === sid ? '...' : 'Lưu';
+          sb.disabled = lState.savingStartStaffId === sid;
+          sb.addEventListener('click', () => handleSaveLeaveStartDate(sid, di.value));
+          startWrap.appendChild(di);
+          startWrap.appendChild(sb);
+          tdStart.appendChild(startWrap);
+        } else if (needsStart) {
+          const miss = doc.createElement('span');
+          miss.className = 'ops-att-event-badge ops-att-event-badge--holiday';
+          miss.textContent = 'Chưa nhập';
+          tdStart.appendChild(miss);
+        } else {
+          tdStart.textContent = formatFullDateVi(row.leaveStartDate);
+        }
+        tr.appendChild(tdStart);
+
+        const tdEnt = doc.createElement('td');
+        tdEnt.className = 'is-num';
+        tdEnt.textContent = needsStart ? '–' : formatNumVi(row.entitledDays ?? 0);
+        tr.appendChild(tdEnt);
+
+        const tdAdj = doc.createElement('td');
+        tdAdj.className = `is-num${adj > 0 ? ' is-emerald-ink' : (adj < 0 ? ' is-unpaid-ink' : '')}`;
+        tdAdj.textContent = adj > 0 ? `+${formatNumVi(adj)}` : formatNumVi(adj);
+        tr.appendChild(tdAdj);
+
+        const tdUsed = doc.createElement('td');
+        tdUsed.className = 'is-num';
+        tdUsed.textContent = formatNumVi(row.usedTotal ?? 0);
+        tr.appendChild(tdUsed);
+
+        const tdRem = doc.createElement('td');
+        tdRem.className = `is-num is-bold${rem < 0 ? ' is-unpaid-ink' : ' is-emerald-ink'}`;
+        tdRem.textContent = needsStart ? '–' : formatNumVi(rem);
+        tr.appendChild(tdRem);
+
+        const tdAct = doc.createElement('td');
+        tdAct.className = 'is-center';
+        const actBtn = doc.createElement('button');
+        actBtn.type = 'button';
+        actBtn.className = canAdjust ? 'ops-att-btn-secondary ops-att-btn-xs' : 'ops-att-btn-copy ops-att-btn-xs';
+        actBtn.setAttribute('data-leave-adjust-btn', sid);
+        actBtn.textContent = canAdjust ? 'Điều chỉnh' : 'Lịch sử';
+        actBtn.addEventListener('click', () => openAdjustModal(row, !canAdjust));
+        tdAct.appendChild(actBtn);
+        tr.appendChild(tdAct);
+
+        tbody.appendChild(tr);
+      }
+      tbl.appendChild(tbody);
+      wrap.appendChild(tbl);
+      host.appendChild(wrap);
+
+      // Mobile stacked cards (IMG_36)
+      const cardsWrap = doc.createElement('div');
+      cardsWrap.className = 'ops-att-leave-cards ops-att-mobile-only';
+      for (const row of filtered) {
+        const sid = String(row.staffId || '').toUpperCase();
+        const needsStart = !row.leaveStartDate || row.entitlementStatus === 'NEEDS_START_DATE' || row.status === 'NEEDS_START_DATE';
+        const rem = Number(row.remainingDays ?? 0);
+        const adj = Number(row.adjustmentTotal ?? 0);
+
+        const card = doc.createElement('article');
+        card.className = 'ops-att-card ops-att-leave-mob-card';
+
+        const cTop = doc.createElement('div');
+        cTop.className = 'ops-att-mob-card-top';
+        const left = doc.createElement('div');
+        const nm = doc.createElement('div');
+        nm.className = 'ops-att-staff-name';
+        nm.textContent = row.name || sid;
+        const sm = doc.createElement('div');
+        sm.className = 'ops-att-staff-meta';
+        sm.textContent = `${sid} · ${getOfficeLabelUi(row.attendanceOffice, row.attendanceOfficeLabel)}`;
+        left.appendChild(nm);
+        left.appendChild(sm);
+        cTop.appendChild(left);
+
+        const remBadge = doc.createElement('span');
+        remBadge.className = `ops-att-status-pill is-readonly is-tone-${needsStart ? 'holiday' : (rem < 0 ? 'unpaid' : 'work')}`;
+        remBadge.textContent = needsStart ? 'Chưa nhập' : `Còn ${formatNumVi(rem)}`;
+        cTop.appendChild(remBadge);
+        card.appendChild(cTop);
+
+        const kpis = doc.createElement('div');
+        kpis.className = 'ops-att-mob-leave-grid';
+        for (const m of [
+          { lbl: 'Được hưởng', val: needsStart ? '–' : formatNumVi(row.entitledDays ?? 0) },
+          { lbl: 'Điều chỉnh', val: adj > 0 ? `+${formatNumVi(adj)}` : formatNumVi(adj) },
+          { lbl: 'Đã dùng', val: formatNumVi(row.usedTotal ?? 0) }
+        ]) {
+          const item = doc.createElement('div');
+          item.className = 'ops-att-mob-metric';
+          const ml = doc.createElement('span');
+          ml.textContent = m.lbl;
+          const mv = doc.createElement('strong');
+          mv.textContent = m.val;
+          item.appendChild(ml);
+          item.appendChild(mv);
+          kpis.appendChild(item);
+        }
+        card.appendChild(kpis);
+
+        if (canAdjust) {
+          const sRow = doc.createElement('div');
+          sRow.className = 'ops-att-inline-date-edit';
+          const di = doc.createElement('input');
+          di.type = 'date';
+          di.className = 'ops-att-input';
+          di.value = lState.draftStartDates.has(sid) ? lState.draftStartDates.get(sid) : String(row.leaveStartDate || '');
+          di.addEventListener('change', () => lState.draftStartDates.set(sid, di.value));
+          const sb = doc.createElement('button');
+          sb.type = 'button';
+          sb.className = 'ops-att-btn-secondary ops-att-btn-xs';
+          sb.textContent = lState.savingStartStaffId === sid ? '...' : 'Lưu ngày';
+          sb.disabled = lState.savingStartStaffId === sid;
+          sb.addEventListener('click', () => handleSaveLeaveStartDate(sid, di.value));
+          sRow.appendChild(di);
+          sRow.appendChild(sb);
+          card.appendChild(sRow);
+        }
+
+        const actBtn = doc.createElement('button');
+        actBtn.type = 'button';
+        actBtn.className = canAdjust ? 'ops-att-btn-primary ops-att-btn-block' : 'ops-att-btn-copy ops-att-btn-block';
+        actBtn.textContent = canAdjust ? 'Điều chỉnh phép năm' : 'Xem lịch sử điều chỉnh';
+        actBtn.addEventListener('click', () => openAdjustModal(row, !canAdjust));
+        card.appendChild(actBtn);
+        cardsWrap.appendChild(card);
+      }
+      host.appendChild(cardsWrap);
+    }
+
+    renderLeaveListInto(listHost);
+  }
+
+  /* ==================== TAB 5: ĐỐI SOÁT & CHỐT CÔNG (IMG_05, IMG_06, IMG_37, IMG_38) ==================== */
+  function renderReconcileTab(shell) {
+    const rState = state.reconcile;
+    const canReconcile = Boolean(state.capabilities.canReconcileAttendance && !state.capabilities.isPersonaReadOnly);
+    const canClose = Boolean(state.capabilities.canCloseCompanyAttendance && !state.capabilities.isPersonaReadOnly);
+
+    if (rState.monthLocked) shell.appendChild(createLockedBanner(rState.ym, rState.monthClosure));
+    if (rState.error) {
+      const err = doc.createElement('div');
+      err.className = 'ops-att-banner ops-att-banner--error';
+      err.textContent = rState.error;
+      shell.appendChild(err);
+    }
+
+    // Toolbar
+    const toolbar = doc.createElement('div');
+    toolbar.className = 'ops-att-filter-toolbar';
+
+    toolbar.appendChild(createMonthSelectEl(rState.ym, (nextYm) => {
+      state.activePopover = null;
+      loadReconcile(nextYm, rState.office, rState.status);
+    }, 'Chọn tháng đối soát'));
+
+    toolbar.appendChild(createOfficeFilterControl(
+      true,
+      rState.office,
+      '',
+      (val) => {
+        state.activePopover = null;
+        loadReconcile(rState.ym, val, rState.status);
+      },
+      'Lọc văn phòng đối soát'
+    ));
+
+    toolbar.appendChild(createSearchInput(
+      rState.q,
+      'Tìm tên nhân viên...',
+      (val) => {
+        rState.q = val;
+        renderReconcileListInto(listHost);
+      },
+      'data-ops-att-rec-search'
+    ));
+
+    const exportBtn = doc.createElement('button');
+    exportBtn.type = 'button';
+    exportBtn.className = 'ops-att-btn-secondary';
+    exportBtn.disabled = rState.exporting || rState.loading;
+    exportBtn.appendChild(createDownloadSvg(doc));
+    exportBtn.appendChild(doc.createTextNode(rState.exporting ? 'Đang xuất...' : 'Xuất Excel'));
+    exportBtn.addEventListener('click', () => handleExportExcel(rState.ym, rState.office, rState));
+    toolbar.appendChild(exportBtn);
+
+    shell.appendChild(toolbar);
+
+    // Status filter pills + right hint
+    const pillsRow = doc.createElement('div');
+    pillsRow.className = 'ops-att-rec-pills-row';
+
+    const pillGroup = doc.createElement('div');
+    pillGroup.className = 'ops-att-pill-group';
+    const counts = rState.counts || { total: 0, matched: 0, unmatched: 0 };
+    for (const p of [
+      { key: 'all', label: `Tất cả (${counts.total})` },
+      { key: 'KHOP', label: `Khớp (${counts.matched})` },
+      { key: 'CHUA_KHOP', label: `Chưa khớp (${counts.unmatched})` }
+    ]) {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = `ops-att-filter-pill${rState.status === p.key ? ' is-active' : ''}${p.key === 'CHUA_KHOP' && counts.unmatched > 0 ? ' is-warn' : ''}`;
+      btn.setAttribute('data-rec-status-filter', p.key);
+      btn.textContent = p.label;
+      btn.addEventListener('click', () => {
+        if (rState.status !== p.key) {
+          state.activePopover = null;
+          loadReconcile(rState.ym, rState.office, p.key);
+        }
+      });
+      pillGroup.appendChild(btn);
+    }
+    pillsRow.appendChild(pillGroup);
+
+    const hint = doc.createElement('div');
+    hint.className = 'ops-att-rec-hint';
+    if (rState.monthLocked) {
+      hint.classList.add('is-emerald');
+      hint.textContent = 'Kỳ công đã chốt toàn công ty';
+    } else if (!rState.dutyScheduleExists) {
+      hint.classList.add('is-amber');
+      hint.textContent = 'Chưa lưu Lịch trực tháng này';
+    } else if (counts.unmatched > 0) {
+      hint.classList.add('is-amber');
+      hint.textContent = `Còn ${counts.unmatched} dòng cần VP chỉnh sửa`;
+    } else {
+      hint.classList.add('is-emerald');
+      hint.textContent = 'Mặc định công hợp lệ là Khớp';
+    }
+    pillsRow.appendChild(hint);
+    shell.appendChild(pillsRow);
+
+    if (!rState.monthLocked && Array.isArray(rState.blockedReasons) && rState.blockedReasons.length > 0) {
+      const blockBox = doc.createElement('div');
+      blockBox.className = 'ops-att-banner ops-att-banner--amber';
+      blockBox.textContent = `Chưa thể chốt công: ${rState.blockedReasons.join(' · ')}`;
+      shell.appendChild(blockBox);
+    }
+
+    const listHost = doc.createElement('div');
+    listHost.className = 'ops-att-rec-host';
+    shell.appendChild(listHost);
+
+    function openMismatchPopover(row, anchorEl) {
+      const bounds = getMonthBoundsUi(rState.ym);
+      const defaultDate = state.todayVnIso.startsWith(`${rState.ym}-`) ? state.todayVnIso : bounds.min;
+      state.activePopover = {
+        type: 'reconcile_mismatch',
+        staffId: row.staffId,
+        row,
+        date: defaultDate,
+        expectedCode: '',
+        expectedOvertime: '',
+        reason: '',
+        saving: false,
+        error: '',
+        anchorEl,
+        anchorSelector: `[data-rec-flag-btn="${row.staffId}"]`
+      };
+      render();
+    }
+
+    function renderReconcileListInto(host) {
+      host.innerHTML = '';
+      if (rState.loading) {
+        const ld = doc.createElement('div');
+        ld.className = 'ops-att-card ops-att-empty';
+        ld.textContent = 'Đang tải danh sách Đối soát...';
+        host.appendChild(ld);
+        return;
+      }
+      const filtered = rState.rows.filter((r) => matchSearchQuery(r, rState.q));
+      if (!filtered.length) {
+        const empty = doc.createElement('div');
+        empty.className = 'ops-att-card ops-att-empty';
+        empty.textContent = 'Không có dòng đối soát nào phù hợp.';
+        host.appendChild(empty);
+        return;
+      }
+
+      // Desktop table
+      const wrap = doc.createElement('div');
+      wrap.className = 'ops-att-table-wrap ops-att-desktop-only';
+      const tbl = doc.createElement('table');
+      tbl.className = 'ops-att-rec-table';
+
+      const thead = doc.createElement('thead');
+      const hr = doc.createElement('tr');
+      for (const h of ['Nhân viên', 'Văn phòng', 'Công thực tế', 'K', 'Phép năm', 'Nghỉ lễ', 'Làm thêm', 'Hưởng lương', 'Công chuẩn', 'Trạng thái']) {
+        const th = doc.createElement('th');
+        th.textContent = h;
+        hr.appendChild(th);
+      }
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+
+      const tbody = doc.createElement('tbody');
+      for (const row of filtered) {
+        const isMatched = row.status === 'KHOP';
+        const openReqs = Array.isArray(row.openRequests) ? row.openRequests : [];
+        const autoErrors = Array.isArray(row.autoErrors) ? row.autoErrors : [];
+        const tr = doc.createElement('tr');
+        tr.className = isMatched ? '' : 'is-unmatched-row';
+        tr.setAttribute('data-rec-staff-id', row.staffId);
+
+        const tdName = doc.createElement('td');
+        const nm = doc.createElement('div');
+        nm.className = 'ops-att-staff-name';
+        nm.textContent = row.name || row.staffId;
+        const sm = doc.createElement('div');
+        sm.className = 'ops-att-staff-meta';
+        sm.textContent = row.staffId;
+        tdName.appendChild(nm);
+        tdName.appendChild(sm);
+        tr.appendChild(tdName);
+
+        const tdOff = doc.createElement('td');
+        tdOff.textContent = getOfficeLabelUi(row.attendanceOffice, row.attendanceOfficeLabel);
+        tr.appendChild(tdOff);
+
+        for (const numVal of [
+          { v: formatNumVi(row.actualWorkDays), cls: 'is-bold' },
+          { v: formatNumVi(row.unpaidLeaveDays), cls: Number(row.unpaidLeaveDays) > 0 ? 'is-unpaid-ink' : '' },
+          { v: formatNumVi(row.annualLeaveDays), cls: '' },
+          { v: formatNumVi(row.holidayDays), cls: '' },
+          { v: formatNumVi(row.overtimeDays), cls: Number(row.overtimeDays) > 0 ? 'is-emerald-ink' : '' },
+          { v: formatNumVi(row.paidDays), cls: 'is-bold is-emerald-ink' },
+          { v: formatNumVi(row.standardDays), cls: '' }
+        ]) {
+          const td = doc.createElement('td');
+          td.className = `is-num ${numVal.cls}`.trim();
+          td.textContent = numVal.v;
+          tr.appendChild(td);
+        }
+
+        const tdSt = doc.createElement('td');
+        tdSt.className = 'is-center';
+        if (canReconcile && !rState.monthLocked) {
+          const stBtn = doc.createElement('button');
+          stBtn.type = 'button';
+          stBtn.className = `ops-att-status-pill is-editable is-compact-pill is-tone-${isMatched ? 'work' : 'unpaid'}`;
+          stBtn.setAttribute('data-ops-att-popover-trigger', '1');
+          stBtn.setAttribute('data-rec-flag-btn', row.staffId);
+          stBtn.textContent = isMatched ? 'Khớp' : 'Chưa khớp';
+          stBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            openMismatchPopover(row, stBtn);
+          });
+          tdSt.appendChild(stBtn);
+        } else {
+          const stSpan = doc.createElement('span');
+          stSpan.className = `ops-att-status-pill is-readonly is-compact-pill is-tone-${isMatched ? 'work' : 'unpaid'}`;
+          stSpan.textContent = isMatched ? 'Khớp' : 'Chưa khớp';
+          tdSt.appendChild(stSpan);
+        }
+        tr.appendChild(tdSt);
+        tbody.appendChild(tr);
+
+        if (autoErrors.length > 0 || openReqs.length > 0) {
+          const detailTr = doc.createElement('tr');
+          detailTr.className = 'is-rec-detail-row';
+          const detailTd = doc.createElement('td');
+          detailTd.colSpan = 10;
+          const chips = doc.createElement('div');
+          chips.className = 'ops-att-rec-chips';
+          for (const ae of autoErrors) {
+            const c = doc.createElement('span');
+            c.className = 'ops-att-req-chip is-error';
+            c.textContent = ae;
+            chips.appendChild(c);
+          }
+          for (const rq of openReqs) {
+            const c = doc.createElement('span');
+            c.className = 'ops-att-req-chip is-amber';
+            const rp = [`Cần sửa ${formatShortDateVi(rq.date || '')}`];
+            if (rq.expectedCode) rp.push(`Đích: ${rq.expectedCode}`);
+            if (rq.expectedOvertime !== undefined && rq.expectedOvertime !== null && String(rq.expectedOvertime) !== '') {
+              rp.push(`OT: ${formatNumVi(rq.expectedOvertime)}`);
+            }
+            if (rq.reason) rp.push(rq.reason);
+            c.textContent = rp.join(' · ');
+            chips.appendChild(c);
+          }
+          detailTd.appendChild(chips);
+          detailTr.appendChild(detailTd);
+          tbody.appendChild(detailTr);
+        }
+      }
+      tbl.appendChild(tbody);
+      wrap.appendChild(tbl);
+      host.appendChild(wrap);
+
+      // Mobile cards
+      const cards = doc.createElement('div');
+      cards.className = 'ops-att-rec-cards ops-att-mobile-only';
+      for (const row of filtered) {
+        const isMatched = row.status === 'KHOP';
+        const openReqs = Array.isArray(row.openRequests) ? row.openRequests : [];
+        const autoErrors = Array.isArray(row.autoErrors) ? row.autoErrors : [];
+        const card = doc.createElement('article');
+        card.className = `ops-att-card ops-att-rec-mob-card${isMatched ? '' : ' is-unmatched-card'}`;
+
+        const top = doc.createElement('div');
+        top.className = 'ops-att-mob-card-top';
+        const left = doc.createElement('div');
+        const nm = doc.createElement('div');
+        nm.className = 'ops-att-staff-name';
+        nm.textContent = row.name || row.staffId;
+        const sm = doc.createElement('div');
+        sm.className = 'ops-att-staff-meta';
+        sm.textContent = `${row.staffId} · ${getOfficeLabelUi(row.attendanceOffice, row.attendanceOfficeLabel)}`;
+        left.appendChild(nm);
+        left.appendChild(sm);
+        top.appendChild(left);
+
+        if (canReconcile && !rState.monthLocked) {
+          const stBtn = doc.createElement('button');
+          stBtn.type = 'button';
+          stBtn.className = `ops-att-status-pill is-editable is-compact-pill is-tone-${isMatched ? 'work' : 'unpaid'}`;
+          stBtn.setAttribute('data-ops-att-popover-trigger', '1');
+          stBtn.textContent = isMatched ? 'Khớp' : 'Chưa khớp';
+          stBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            openMismatchPopover(row, stBtn);
+          });
+          top.appendChild(stBtn);
+        } else {
+          const stSpan = doc.createElement('span');
+          stSpan.className = `ops-att-status-pill is-readonly is-compact-pill is-tone-${isMatched ? 'work' : 'unpaid'}`;
+          stSpan.textContent = isMatched ? 'Khớp' : 'Chưa khớp';
+          top.appendChild(stSpan);
+        }
+        card.appendChild(top);
+
+        const metrics = doc.createElement('div');
+        metrics.className = 'ops-att-mob-leave-grid is-cols-4';
+        for (const m of [
+          { lbl: 'Thực tế', val: formatNumVi(row.actualWorkDays) },
+          { lbl: 'K / P / Lễ', val: `${formatNumVi(row.unpaidLeaveDays)}/${formatNumVi(row.annualLeaveDays)}/${formatNumVi(row.holidayDays)}` },
+          { lbl: 'OT', val: formatNumVi(row.overtimeDays) },
+          { lbl: 'H.lương/Chuẩn', val: `${formatNumVi(row.paidDays)}/${formatNumVi(row.standardDays)}` }
+        ]) {
+          const item = doc.createElement('div');
+          item.className = 'ops-att-mob-metric';
+          const ml = doc.createElement('span');
+          ml.textContent = m.lbl;
+          const mv = doc.createElement('strong');
+          mv.textContent = m.val;
+          item.appendChild(ml);
+          item.appendChild(mv);
+          metrics.appendChild(item);
+        }
+        card.appendChild(metrics);
+
+        if (autoErrors.length > 0 || openReqs.length > 0) {
+          const chips = doc.createElement('div');
+          chips.className = 'ops-att-rec-chips';
+          for (const ae of autoErrors) {
+            const c = doc.createElement('span');
+            c.className = 'ops-att-req-chip is-error';
+            c.textContent = ae;
+            chips.appendChild(c);
+          }
+          for (const rq of openReqs) {
+            const c = doc.createElement('span');
+            c.className = 'ops-att-req-chip is-amber';
+            c.textContent = `Cần sửa ${formatShortDateVi(rq.date || '')}${rq.expectedCode ? ` (${rq.expectedCode})` : ''}: ${rq.reason || ''}`;
+            chips.appendChild(c);
+          }
+          card.appendChild(chips);
+        }
+        cards.appendChild(card);
+      }
+      host.appendChild(cards);
+    }
+
+    renderReconcileListInto(listHost);
+
+    // Single permanent bottom lock bar (7B): ONLY ONE button `Chốt công toàn công ty`
+    const lockBar = doc.createElement('div');
+    lockBar.className = 'ops-att-sticky-bar is-lock-bar';
+    lockBar.setAttribute('data-ops-att-lock-bar', '1');
+
+    const lockInfo = doc.createElement('div');
+    lockInfo.className = 'ops-att-sticky-bar-info';
+    if (rState.monthLocked) {
+      lockInfo.textContent = `Kỳ công ${formatMonthVi(rState.ym)} đã khóa vĩnh viễn.`;
+    } else if (!canClose) {
+      lockInfo.textContent = 'Tài khoản không có quyền chốt công toàn công ty.';
+    } else if (!rState.dutyScheduleExists) {
+      lockInfo.textContent = 'Chưa lưu Lịch trực tháng này.';
+    } else if (!rState.canCloseNow || counts.unmatched > 0) {
+      lockInfo.textContent = `Còn ${counts.unmatched} nhân sự chưa khớp — chưa thể chốt.`;
+    } else {
+      lockInfo.textContent = '100% nhân sự đã Khớp — sẵn sàng chốt công toàn công ty.';
+    }
+    lockBar.appendChild(lockInfo);
+
+    const closeBtn = doc.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'ops-att-btn-primary';
+    closeBtn.setAttribute('data-ops-att-close-company', '1');
+    closeBtn.disabled = Boolean(!rState.canCloseNow || rState.monthLocked || !canClose || rState.saving || rState.loading);
+    closeBtn.textContent = rState.saving ? 'Đang chốt công...' : 'Chốt công toàn công ty';
+    closeBtn.addEventListener('click', () => {
+      if (closeBtn.disabled) return;
+      rState.closeModalOpen = true;
+      render();
+    });
+    lockBar.appendChild(closeBtn);
+    shell.appendChild(lockBar);
+  }
+
+  /* ==================== TAB 6: LỊCH TRỰC (ĐỢT 1/4 — GIỮ NGUYÊN 100%) ==================== */
   function renderDutyTab(shell) {
     const stdByOffice = computeStandardWorkdaysUi(state.ym, state.saturdays, state.companyEvents);
     const satCounts = { VPHN: 0, VPPT: 0, 'VPĐN': 0 };
@@ -881,7 +3974,6 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       shell.appendChild(errBanner);
     }
 
-    // Section Toolbar
     const toolbar = doc.createElement('div');
     toolbar.className = 'ops-att-duty-toolbar';
 
@@ -907,18 +3999,19 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     monthSelect.addEventListener('change', () => {
       const nextYm = monthSelect.value;
       if (isValidYmUi(nextYm) && nextYm !== state.ym) {
-        loadDutyMonth(nextYm);
+        guardUnsaved('duty', () => {
+          loadDutyMonth(nextYm);
+        });
       }
     });
     controls.appendChild(monthSelect);
 
-    // Save button: 0-DOM for non-BS users (matching IMG_03)
     if (state.canEditDuty) {
       const saveBtn = doc.createElement('button');
       saveBtn.type = 'button';
       saveBtn.className = 'ops-att-btn-primary';
       saveBtn.setAttribute('data-ops-att-save-duty', '1');
-      saveBtn.disabled = state.loading || state.saving || state.monthLocked || !isDirty();
+      saveBtn.disabled = state.loading || state.saving || state.monthLocked || !isDutyDirty();
       saveBtn.textContent = state.saving ? 'Đang lưu...' : 'Lưu thay đổi';
       saveBtn.addEventListener('click', () => handleSaveDuty());
       controls.appendChild(saveBtn);
@@ -927,17 +4020,14 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     toolbar.appendChild(controls);
     shell.appendChild(toolbar);
 
-    // Main 2-column grid (1-column centered when read-only)
     const grid = doc.createElement('div');
     grid.className = `ops-att-duty-grid${state.canEditDuty ? '' : ' is-readonly'}`;
 
-    // LEFT COLUMN — ONLY rendered when canEditDuty === true (0-DOM for read-only staff)
     if (state.canEditDuty) {
       const leftCol = doc.createElement('div');
       leftCol.className = 'ops-att-duty-col';
       leftCol.setAttribute('data-ops-att-edit-panel', '1');
 
-      // Card 1: Saturday Office Checkbox Matrix
       const matrixCard = doc.createElement('section');
       matrixCard.className = 'ops-att-card';
 
@@ -1015,7 +4105,6 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       matrixCard.appendChild(note);
       leftCol.appendChild(matrixCard);
 
-      // 3 Summary Cards (Desktop IMG_01)
       const countRow = doc.createElement('div');
       countRow.className = 'ops-att-sat-counts';
       for (const { code, label } of ATTENDANCE_OFFICES_UI) {
@@ -1042,7 +4131,6 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       }
       leftCol.appendChild(countRow);
 
-      // Card 2: Compact Company Holidays / Comp-Off / Makeup Work (BS=TRUE ONLY)
       const evCard = doc.createElement('section');
       evCard.className = 'ops-att-card ops-att-events-card';
       evCard.setAttribute('data-ops-att-events-card', '1');
@@ -1161,11 +4249,9 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       }
       evCard.appendChild(evList);
       leftCol.appendChild(evCard);
-
       grid.appendChild(leftCol);
     }
 
-    // RIGHT COLUMN — Live Announcement Card + Copy Image (Visible to ALL allowed roles)
     const rightCol = doc.createElement('div');
     rightCol.className = 'ops-att-duty-col';
 
@@ -1200,7 +4286,6 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     pHead.appendChild(copyBtn);
     previewCard.appendChild(pHead);
 
-    // Poster preview mirroring IMG_04 1:1
     const poster = doc.createElement('div');
     poster.className = 'ops-att-poster';
     poster.setAttribute('data-ops-att-poster', '1');
@@ -1244,11 +4329,9 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       tdDate.textContent = formatFullDateVi(sat.date);
 
       const tdVal = doc.createElement('td');
-      if (isOff) {
-        tdVal.textContent = 'Nghỉ toàn công ty';
-      } else {
-        tdVal.textContent = sat.offices.map((code) => ATTENDANCE_OFFICE_LABEL_MAP_UI[code] || code).join(' + ');
-      }
+      tdVal.textContent = isOff
+        ? 'Nghỉ toàn công ty'
+        : sat.offices.map((code) => ATTENDANCE_OFFICE_LABEL_MAP_UI[code] || code).join(' + ');
       tr.appendChild(tdDate);
       tr.appendChild(tdVal);
       pTbody.appendChild(tr);
@@ -1263,7 +4346,6 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
 
     previewCard.appendChild(poster);
 
-    // Compact standard workdays strip (shows Day-Set standard days for 3 VPs)
     const stdStrip = doc.createElement('div');
     stdStrip.className = 'ops-att-std-strip';
     stdStrip.setAttribute('data-ops-att-std-strip', '1');
@@ -1282,7 +4364,6 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     });
     previewCard.appendChild(stdStrip);
 
-    // Read-only view of company holidays/events (if any configured in the month)
     if (!state.canEditDuty && state.companyEvents.length > 0) {
       const roEvBox = doc.createElement('div');
       roEvBox.className = 'ops-att-event-list';
@@ -1322,48 +4403,771 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     shell.appendChild(grid);
   }
 
-  function renderBatch2PlaceholderTab(shell, tabKey) {
-    const def = ATTENDANCE_TAB_DEFS_UI[tabKey] || { labelDesktop: 'Chấm công' };
-    const card = doc.createElement('section');
-    card.className = 'ops-att-placeholder';
-    card.setAttribute('data-ops-att-placeholder', tabKey);
+  /* ==================== FLOATING POPOVERS (AUTO-FLIP + MOBILE SHEET) ==================== */
+  function renderActivePopover(pageEl) {
+    const pop = state.activePopover;
+    if (!pop) return;
 
-    const badge = doc.createElement('span');
-    badge.className = 'ops-att-placeholder-badge';
-    badge.textContent = 'Sẵn sàng cho Đợt 2/4';
+    const backdrop = doc.createElement('div');
+    backdrop.className = 'ops-att-popover-backdrop';
+    backdrop.addEventListener('click', () => closePopover(true));
 
-    const title = doc.createElement('h2');
-    title.className = 'ops-att-placeholder-title';
-    title.textContent = def.labelDesktop;
+    const box = doc.createElement('div');
+    box.className = 'ops-att-popover';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('data-ops-att-popover-box', '1');
+    box.setAttribute('data-ops-att-popover-type', pop.type);
+    box.addEventListener('click', (ev) => ev.stopPropagation());
 
-    const scopeMap = {
-      all: 'Toàn công ty (3 văn phòng)',
-      branch: 'Văn phòng phụ trách',
-      own: 'Cá nhân',
-      none: 'Chỉ xem Lịch trực'
-    };
-    const scopeText = scopeMap[normalizeScopeUi(state.actor?.attendanceViewScope)] || 'Theo phân quyền hiện hành';
-    const desc = doc.createElement('p');
-    desc.className = 'ops-att-placeholder-desc';
-    desc.textContent = `Màn hình "${def.labelDesktop}" (phạm vi: ${scopeText}) đã hoàn tất khóa phân quyền và chuẩn bị sẵn cấu trúc cho Đợt 2/4. Không hiển thị số liệu giả lập trên hệ thống. Anh/chị có thể chuyển sang mục Lịch trực để xem và sao chép ảnh Zalo ngay.`;
-
-    card.appendChild(badge);
-    card.appendChild(title);
-    card.appendChild(desc);
-
-    if (state.tabs.includes('duty')) {
-      const goBtn = doc.createElement('button');
-      goBtn.type = 'button';
-      goBtn.className = 'ops-att-btn-secondary';
-      goBtn.textContent = 'Mở Lịch trực';
-      goBtn.addEventListener('click', () => {
-        state.activeTab = 'duty';
-        render();
-      });
-      card.appendChild(goBtn);
+    const liveAnchor = (pop.anchorSelector && pageEl.querySelector)
+      ? (pageEl.querySelector(pop.anchorSelector) || pop.anchorEl)
+      : pop.anchorEl;
+    if (pop.type === 'daily_status') {
+      box.classList.add('is-menu');
+      const title = doc.createElement('div');
+      title.className = 'ops-att-popover-title';
+      title.textContent = `${pop.row.name || pop.row.staffId} · ${formatShortDateVi(pop.date)}`;
+      box.appendChild(title);
+      const eff = getEffectiveDailyCell(pop.row, state.daily.dirtyMap);
+      for (const opt of ATTENDANCE_CODE_OPTIONS_UI) {
+        const item = doc.createElement('button');
+        item.type = 'button';
+        item.className = `ops-att-menu-item is-tone-${opt.tone}${eff.code === opt.code ? ' is-selected' : ''}`;
+        item.setAttribute('data-pick-code', opt.code);
+        item.textContent = opt.menuLabel;
+        item.addEventListener('click', () => {
+          stageDirtyCell(state.daily.dirtyMap, pop.row, {
+            code: opt.code,
+            requestId: pop.row.openRequests[0]?.id || pop.row.openRequests[0]?.requestId || ''
+          });
+          state.activePopover = null;
+          render();
+        });
+        box.appendChild(item);
+      }
+      pageEl.appendChild(backdrop);
+      pageEl.appendChild(box);
+      positionFloatingPopover(box, liveAnchor, doc, 260);
+      return;
     }
 
-    shell.appendChild(card);
+    if (pop.type === 'daily_ot') {
+      const title = doc.createElement('div');
+      title.className = 'ops-att-popover-title';
+      title.textContent = `Làm thêm (OT) · ${pop.row.name || pop.row.staffId}`;
+      box.appendChild(title);
+
+      const errEl = doc.createElement('div');
+      errEl.className = 'ops-att-inline-error';
+      if (pop.error) errEl.textContent = pop.error;
+      box.appendChild(errEl);
+
+      const radioGroup = doc.createElement('div');
+      radioGroup.className = 'ops-att-ot-choices';
+      for (const opt of OVERTIME_OPTIONS_UI) {
+        const b = doc.createElement('button');
+        b.type = 'button';
+        b.className = `ops-att-choice-btn${pop.draftOt === opt.value ? ' is-selected' : ''}`;
+        b.textContent = opt.label;
+        b.addEventListener('click', () => {
+          pop.draftOt = opt.value;
+          if (opt.value === 0) pop.error = '';
+          render();
+        });
+        radioGroup.appendChild(b);
+      }
+      box.appendChild(radioGroup);
+
+      const lbl = doc.createElement('label');
+      lbl.className = 'ops-att-field-label';
+      lbl.textContent = pop.draftOt > 0 ? 'Lý do làm thêm (bắt buộc)' : 'Lý do làm thêm';
+      box.appendChild(lbl);
+
+      const reasonInp = doc.createElement('input');
+      reasonInp.type = 'text';
+      reasonInp.className = 'ops-att-input';
+      reasonInp.placeholder = 'VD: Hỗ trợ chốt đơn khách đoàn...';
+      reasonInp.maxLength = 240;
+      reasonInp.value = pop.draftReason || '';
+      reasonInp.disabled = pop.draftOt === 0;
+      reasonInp.addEventListener('input', () => { pop.draftReason = reasonInp.value; });
+      box.appendChild(reasonInp);
+
+      const actions = doc.createElement('div');
+      actions.className = 'ops-att-popover-actions';
+      const cancelBtn = doc.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'ops-att-btn-ghost';
+      cancelBtn.textContent = 'Hủy';
+      cancelBtn.addEventListener('click', () => closePopover(true));
+
+      const applyBtn = doc.createElement('button');
+      applyBtn.type = 'button';
+      applyBtn.className = 'ops-att-btn-primary ops-att-btn-sm';
+      applyBtn.textContent = 'Lưu tạm';
+      applyBtn.addEventListener('click', () => {
+        const r = String(pop.draftReason || '').trim();
+        if (pop.draftOt > 0 && !r) {
+          pop.error = 'Vui lòng nhập lý do khi có làm thêm giờ.';
+          render();
+          return;
+        }
+        stageDirtyCell(state.daily.dirtyMap, pop.row, {
+          overtime: pop.draftOt,
+          overtimeReason: pop.draftOt > 0 ? r : '',
+          requestId: pop.row.openRequests[0]?.id || pop.row.openRequests[0]?.requestId || ''
+        });
+        state.activePopover = null;
+        render();
+      });
+      actions.appendChild(cancelBtn);
+      actions.appendChild(applyBtn);
+      box.appendChild(actions);
+
+      pageEl.appendChild(backdrop);
+      pageEl.appendChild(box);
+      positionFloatingPopover(box, liveAnchor, doc, 300);
+      return;
+    }
+
+    if (pop.type === 'monthly_filter') {
+      const title = doc.createElement('div');
+      title.className = 'ops-att-popover-title';
+      title.textContent = 'Lọc nhanh Bảng công tháng';
+      box.appendChild(title);
+
+      for (const f of [
+        { key: 'exceptionOnly', label: 'Chỉ hiện có ngoại lệ (½, K, P, NL)' },
+        { key: 'mismatchOnly', label: 'Chỉ hiện Chưa khớp' },
+        { key: 'overtimeOnly', label: 'Chỉ hiện có Làm thêm (OT)' }
+      ]) {
+        const lbl = doc.createElement('label');
+        lbl.className = 'ops-att-filter-check';
+        const chk = doc.createElement('input');
+        chk.type = 'checkbox';
+        chk.checked = Boolean(state.monthly.filters[f.key]);
+        chk.addEventListener('change', () => {
+          state.monthly.filters[f.key] = chk.checked;
+          render();
+        });
+        const span = doc.createElement('span');
+        span.textContent = f.label;
+        lbl.appendChild(chk);
+        lbl.appendChild(span);
+        box.appendChild(lbl);
+      }
+
+      const actions = doc.createElement('div');
+      actions.className = 'ops-att-popover-actions';
+      const clearBtn = doc.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'ops-att-btn-ghost';
+      clearBtn.textContent = 'Bỏ lọc';
+      clearBtn.addEventListener('click', () => {
+        state.monthly.filters = { exceptionOnly: false, mismatchOnly: false, overtimeOnly: false };
+        state.activePopover = null;
+        render();
+      });
+      const doneBtn = doc.createElement('button');
+      doneBtn.type = 'button';
+      doneBtn.className = 'ops-att-btn-primary ops-att-btn-sm';
+      doneBtn.textContent = 'Đóng';
+      doneBtn.addEventListener('click', () => closePopover(true));
+      actions.appendChild(clearBtn);
+      actions.appendChild(doneBtn);
+      box.appendChild(actions);
+
+      pageEl.appendChild(backdrop);
+      pageEl.appendChild(box);
+      positionFloatingPopover(box, liveAnchor, doc, 290);
+      return;
+    }
+
+    if (pop.type === 'monthly_cell') {
+      const title = doc.createElement('div');
+      title.className = 'ops-att-popover-title';
+      title.textContent = `${pop.staffName} · ${formatFullDateVi(pop.date)}`;
+      box.appendChild(title);
+
+      if (pop.openReq) {
+        const reqInfo = doc.createElement('div');
+        reqInfo.className = 'ops-att-req-inline';
+        reqInfo.textContent = `Yêu cầu sửa: ${pop.openReq.reason || ''}${pop.openReq.expectedCode ? ` · Đích: ${pop.openReq.expectedCode}` : ''}`;
+        box.appendChild(reqInfo);
+      }
+
+      if (pop.error) {
+        const errEl = doc.createElement('div');
+        errEl.className = 'ops-att-inline-error';
+        errEl.textContent = pop.error;
+        box.appendChild(errEl);
+      }
+
+      const codeLbl = doc.createElement('label');
+      codeLbl.className = 'ops-att-field-label';
+      codeLbl.textContent = 'Mã công';
+      box.appendChild(codeLbl);
+
+      const codeGrid = doc.createElement('div');
+      codeGrid.className = 'ops-att-code-choices';
+      for (const opt of ATTENDANCE_CODE_OPTIONS_UI) {
+        const b = doc.createElement('button');
+        b.type = 'button';
+        b.className = `ops-att-choice-btn is-tone-${opt.tone}${pop.draftCode === opt.code ? ' is-selected' : ''}`;
+        b.textContent = opt.code;
+        b.title = opt.menuLabel;
+        b.addEventListener('click', () => {
+          pop.draftCode = opt.code;
+          render();
+        });
+        codeGrid.appendChild(b);
+      }
+      box.appendChild(codeGrid);
+
+      const otLbl = doc.createElement('label');
+      otLbl.className = 'ops-att-field-label';
+      otLbl.textContent = 'Làm thêm (OT)';
+      box.appendChild(otLbl);
+
+      const otRow = doc.createElement('div');
+      otRow.className = 'ops-att-ot-choices';
+      for (const opt of OVERTIME_OPTIONS_UI) {
+        const b = doc.createElement('button');
+        b.type = 'button';
+        b.className = `ops-att-choice-btn${pop.draftOt === opt.value ? ' is-selected' : ''}`;
+        b.textContent = opt.label;
+        b.addEventListener('click', () => {
+          pop.draftOt = opt.value;
+          if (opt.value === 0) pop.error = '';
+          render();
+        });
+        otRow.appendChild(b);
+      }
+      box.appendChild(otRow);
+
+      const rInp = doc.createElement('input');
+      rInp.type = 'text';
+      rInp.className = 'ops-att-input';
+      rInp.placeholder = pop.draftOt > 0 ? 'Lý do làm thêm (bắt buộc)...' : 'Lý do làm thêm...';
+      rInp.maxLength = 240;
+      rInp.value = pop.draftReason || '';
+      rInp.disabled = pop.draftOt === 0;
+      rInp.addEventListener('input', () => { pop.draftReason = rInp.value; });
+      box.appendChild(rInp);
+
+      const nInp = doc.createElement('input');
+      nInp.type = 'text';
+      nInp.className = 'ops-att-input';
+      nInp.placeholder = 'Ghi chú ngày công (tùy chọn)';
+      nInp.maxLength = 240;
+      nInp.value = pop.draftNote || '';
+      nInp.addEventListener('input', () => { pop.draftNote = nInp.value; });
+      box.appendChild(nInp);
+
+      const actions = doc.createElement('div');
+      actions.className = 'ops-att-popover-actions';
+      const cancelBtn = doc.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'ops-att-btn-ghost';
+      cancelBtn.textContent = 'Hủy';
+      cancelBtn.addEventListener('click', () => closePopover(true));
+      const applyBtn = doc.createElement('button');
+      applyBtn.type = 'button';
+      applyBtn.className = 'ops-att-btn-primary ops-att-btn-sm';
+      applyBtn.textContent = 'Lưu tạm';
+      applyBtn.addEventListener('click', () => {
+        const r = String(pop.draftReason || '').trim();
+        if (pop.draftOt > 0 && !r) {
+          pop.error = 'Vui lòng nhập lý do khi có làm thêm giờ.';
+          render();
+          return;
+        }
+        stageDirtyCell(state.monthly.dirtyMap, pop.origInfo, {
+          code: pop.draftCode,
+          overtime: pop.draftOt,
+          overtimeReason: pop.draftOt > 0 ? r : '',
+          note: String(pop.draftNote || '').trim(),
+          requestId: pop.origInfo.requestId || ''
+        });
+        state.activePopover = null;
+        render();
+      });
+      actions.appendChild(cancelBtn);
+      actions.appendChild(applyBtn);
+      box.appendChild(actions);
+
+      pageEl.appendChild(backdrop);
+      pageEl.appendChild(box);
+      positionFloatingPopover(box, liveAnchor, doc, 320);
+      return;
+    }
+
+    if (pop.type === 'reconcile_mismatch') {
+      const bounds = getMonthBoundsUi(state.reconcile.ym);
+      const title = doc.createElement('div');
+      title.className = 'ops-att-popover-title';
+      title.textContent = `Đánh dấu Chưa khớp · ${pop.row.name || pop.row.staffId}`;
+      box.appendChild(title);
+
+      if (pop.row.targetMarkerName || pop.row.targetMarkerEmail) {
+        const targetInfo = doc.createElement('div');
+        targetInfo.className = 'ops-att-target-marker';
+        targetInfo.textContent = `Người chấm công VP: ${pop.row.targetMarkerName || ''}${pop.row.targetMarkerEmail ? ` (${pop.row.targetMarkerEmail})` : ''}`;
+        box.appendChild(targetInfo);
+      }
+
+      if (pop.error) {
+        const errEl = doc.createElement('div');
+        errEl.className = 'ops-att-inline-error';
+        errEl.textContent = pop.error;
+        box.appendChild(errEl);
+      }
+
+      const dLbl = doc.createElement('label');
+      dLbl.className = 'ops-att-field-label';
+      dLbl.textContent = 'Ngày cần sửa';
+      box.appendChild(dLbl);
+
+      const dInp = doc.createElement('input');
+      dInp.type = 'date';
+      dInp.className = 'ops-att-input';
+      dInp.min = bounds.min;
+      dInp.max = bounds.max;
+      dInp.value = pop.date;
+      dInp.addEventListener('change', () => { pop.date = dInp.value; });
+      box.appendChild(dInp);
+
+      const cLbl = doc.createElement('label');
+      cLbl.className = 'ops-att-field-label';
+      cLbl.textContent = 'Trạng thái đích cần sửa (tùy chọn)';
+      box.appendChild(cLbl);
+
+      const cSel = doc.createElement('select');
+      cSel.className = 'ops-att-select';
+      const emptyCodeOpt = doc.createElement('option');
+      emptyCodeOpt.value = '';
+      emptyCodeOpt.textContent = 'Không chỉ định';
+      cSel.appendChild(emptyCodeOpt);
+      for (const opt of ATTENDANCE_CODE_OPTIONS_UI) {
+        const o = doc.createElement('option');
+        o.value = opt.code;
+        o.textContent = opt.menuLabel;
+        if (pop.expectedCode === opt.code) o.selected = true;
+        cSel.appendChild(o);
+      }
+      cSel.addEventListener('change', () => { pop.expectedCode = cSel.value; });
+      box.appendChild(cSel);
+
+      const oLbl = doc.createElement('label');
+      oLbl.className = 'ops-att-field-label';
+      oLbl.textContent = 'Làm thêm đích cần sửa (tùy chọn)';
+      box.appendChild(oLbl);
+
+      const oSel = doc.createElement('select');
+      oSel.className = 'ops-att-select';
+      for (const opt of [
+        { v: '', l: 'Không chỉ định' },
+        { v: '0', l: '0 công' },
+        { v: '0.5', l: '0,5 công' },
+        { v: '1', l: '1 công' }
+      ]) {
+        const o = doc.createElement('option');
+        o.value = opt.v;
+        o.textContent = opt.l;
+        if (String(pop.expectedOvertime) === opt.v) o.selected = true;
+        oSel.appendChild(o);
+      }
+      oSel.addEventListener('change', () => { pop.expectedOvertime = oSel.value; });
+      box.appendChild(oSel);
+
+      const rLbl = doc.createElement('label');
+      rLbl.className = 'ops-att-field-label';
+      rLbl.textContent = 'Ghi lỗi / lý do cần chỉnh (bắt buộc)';
+      box.appendChild(rLbl);
+
+      const rTxt = doc.createElement('textarea');
+      rTxt.className = 'ops-att-textarea';
+      rTxt.rows = 3;
+      rTxt.maxLength = 300;
+      rTxt.placeholder = 'Ghi lỗi / lý do cần chỉnh...';
+      rTxt.value = pop.reason || '';
+      rTxt.addEventListener('input', () => { pop.reason = rTxt.value; });
+      box.appendChild(rTxt);
+
+      const actions = doc.createElement('div');
+      actions.className = 'ops-att-popover-actions';
+      const cancelBtn = doc.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'ops-att-btn-ghost';
+      cancelBtn.disabled = Boolean(pop.saving);
+      cancelBtn.textContent = 'Hủy';
+      cancelBtn.addEventListener('click', () => closePopover(true));
+
+      const sendBtn = doc.createElement('button');
+      sendBtn.type = 'button';
+      sendBtn.className = 'ops-att-btn-primary ops-att-btn-sm';
+      sendBtn.setAttribute('data-rec-send-flag', '1');
+      sendBtn.disabled = Boolean(pop.saving);
+      sendBtn.textContent = pop.saving ? 'Đang gửi...' : 'Gửi người chấm công VP';
+      sendBtn.addEventListener('click', async () => {
+        const cleanDate = String(pop.date || '').trim();
+        const cleanReason = String(pop.reason || '').trim();
+        if (!isValidIsoDateUi(cleanDate) || !cleanDate.startsWith(`${state.reconcile.ym}-`)) {
+          pop.error = `Ngày cần sửa phải nằm trong ${formatMonthVi(state.reconcile.ym)}.`;
+          render();
+          return;
+        }
+        if (!cleanReason) {
+          pop.error = 'Vui lòng nhập lý do cần chỉnh sửa.';
+          render();
+          return;
+        }
+        if (!client || typeof client.flagAttendanceMismatch !== 'function') {
+          pop.error = 'Chưa sẵn sàng kết nối API đánh dấu Chưa khớp.';
+          render();
+          return;
+        }
+        pop.saving = true;
+        pop.error = '';
+        render();
+        try {
+          const payload = {
+            ym: state.reconcile.ym,
+            staffId: pop.staffId,
+            date: cleanDate,
+            reason: cleanReason
+          };
+          if (pop.expectedCode) payload.expectedCode = pop.expectedCode;
+          if (pop.expectedOvertime !== '') payload.expectedOvertime = Number(pop.expectedOvertime);
+          await client.flagAttendanceMismatch(payload);
+          if (isDestroyed) return;
+          state.activePopover = null;
+          state.daily.loaded = false;
+          state.monthly.loaded = false;
+          onToast(`Đã gửi yêu cầu chỉnh sửa cho ${pop.row.targetMarkerName || 'người chấm công VP'}.`, 'success');
+          await loadReconcile(state.reconcile.ym, state.reconcile.office, state.reconcile.status);
+        } catch (err) {
+          if (isDestroyed) return;
+          pop.saving = false;
+          pop.error = err?.message || 'Không thể gửi yêu cầu Chưa khớp.';
+          render();
+        }
+      });
+      actions.appendChild(cancelBtn);
+      actions.appendChild(sendBtn);
+      box.appendChild(actions);
+
+      pageEl.appendChild(backdrop);
+      pageEl.appendChild(box);
+      positionFloatingPopover(box, liveAnchor, doc, 330);
+    }
+  }
+
+  /* ==================== MODALS (LEAVE ADJUSTMENT + CLOSE CONFIRM + POSTER PREVIEW) ==================== */
+  function renderLeaveModal(pageEl) {
+    const m = state.leave.modal;
+    if (!m) return;
+    const row = m.staffRow || {};
+    const sid = String(row.staffId || '').toUpperCase();
+    const ent = Number(row.entitledDays ?? 0);
+    const used = Number(row.usedTotal ?? 0);
+    const rem = Number(row.remainingDays ?? 0);
+    const parsedDelta = Number(String(m.deltaStr || '').trim());
+    const validDelta = Number.isInteger(parsedDelta) && parsedDelta !== 0;
+    const previewAfter = validDelta ? roundHalfStepUi(rem + parsedDelta) : rem;
+    const invalidAfter = validDelta && previewAfter < 0;
+
+    const backdrop = doc.createElement('div');
+    backdrop.className = 'ops-att-modal-backdrop';
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
+    backdrop.setAttribute('data-ops-att-leave-modal', '1');
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop && !m.saving) {
+        state.leave.modal = null;
+        render();
+      }
+    });
+
+    const modal = doc.createElement('div');
+    modal.className = 'ops-att-modal ops-att-leave-modal';
+
+    const title = doc.createElement('h3');
+    title.className = 'ops-att-card-title';
+    title.textContent = m.readOnly ? `Lịch sử điều chỉnh phép · ${state.leave.year}` : `Điều chỉnh phép năm · ${state.leave.year}`;
+    modal.appendChild(title);
+
+    const empInfo = doc.createElement('div');
+    empInfo.className = 'ops-att-modal-emp';
+    const empName = doc.createElement('strong');
+    empName.textContent = row.name || sid;
+    const empSub = doc.createElement('span');
+    empSub.textContent = `${sid} · ${getOfficeLabelUi(row.attendanceOffice, row.attendanceOfficeLabel)}`;
+    empInfo.appendChild(empName);
+    empInfo.appendChild(empSub);
+    modal.appendChild(empInfo);
+
+    // 3 KPI metrics
+    const kpiRow = doc.createElement('div');
+    kpiRow.className = 'ops-att-modal-kpis';
+    for (const k of [
+      { label: 'Được hưởng', val: formatNumVi(ent) },
+      { label: 'Đã dùng', val: formatNumVi(used) },
+      { label: 'Còn lại', val: formatNumVi(rem) }
+    ]) {
+      const box = doc.createElement('div');
+      box.className = 'ops-att-leave-metric';
+      const kl = doc.createElement('div');
+      kl.className = 'ops-att-leave-metric-lbl';
+      kl.textContent = k.label;
+      const kv = doc.createElement('div');
+      kv.className = 'ops-att-leave-metric-val';
+      kv.textContent = k.val;
+      box.appendChild(kl);
+      box.appendChild(kv);
+      kpiRow.appendChild(box);
+    }
+    modal.appendChild(kpiRow);
+
+    if (!m.readOnly) {
+      if (m.error) {
+        const err = doc.createElement('div');
+        err.className = 'ops-att-banner ops-att-banner--error';
+        err.textContent = m.error;
+        modal.appendChild(err);
+      }
+
+      const formGrid = doc.createElement('div');
+      formGrid.className = 'ops-att-modal-form-grid';
+
+      const f1 = doc.createElement('div');
+      const l1 = doc.createElement('label');
+      l1.className = 'ops-att-field-label';
+      l1.textContent = 'Số ngày tăng/giảm (nguyên khác 0)';
+      const i1 = doc.createElement('input');
+      i1.type = 'number';
+      i1.step = '1';
+      i1.className = 'ops-att-input';
+      i1.value = m.deltaStr;
+      i1.setAttribute('data-leave-delta-input', '1');
+      i1.addEventListener('input', () => {
+        m.deltaStr = i1.value;
+        updatePreviewOnly();
+      });
+      f1.appendChild(l1);
+      f1.appendChild(i1);
+      formGrid.appendChild(f1);
+
+      const f2 = doc.createElement('div');
+      const l2 = doc.createElement('label');
+      l2.className = 'ops-att-field-label';
+      l2.textContent = 'Ngày hiệu lực';
+      const i2 = doc.createElement('input');
+      i2.type = 'date';
+      i2.className = 'ops-att-input';
+      i2.value = m.effectiveDate;
+      i2.setAttribute('data-leave-effective-input', '1');
+      i2.addEventListener('change', () => { m.effectiveDate = i2.value; });
+      f2.appendChild(l2);
+      f2.appendChild(i2);
+      formGrid.appendChild(f2);
+      modal.appendChild(formGrid);
+
+      const f3 = doc.createElement('div');
+      const l3 = doc.createElement('label');
+      l3.className = 'ops-att-field-label';
+      l3.textContent = 'Lý do (bắt buộc)';
+      const i3 = doc.createElement('textarea');
+      i3.className = 'ops-att-textarea';
+      i3.rows = 2;
+      i3.maxLength = 300;
+      i3.placeholder = 'VD: Chuyển tồn phép theo quyết định BGĐ, điều chỉnh bổ sung...';
+      i3.value = m.reason;
+      i3.setAttribute('data-leave-reason-input', '1');
+      i3.addEventListener('input', () => { m.reason = i3.value; });
+      f3.appendChild(l3);
+      f3.appendChild(i3);
+      modal.appendChild(f3);
+
+      const previewBox = doc.createElement('div');
+      previewBox.className = `ops-att-leave-preview${invalidAfter ? ' is-error' : ''}`;
+      previewBox.textContent = validDelta
+        ? `Còn lại sau điều chỉnh: ${formatNumVi(previewAfter)} ngày`
+        : 'Nhập số nguyên khác 0 để xem số phép còn lại sau điều chỉnh.';
+      modal.appendChild(previewBox);
+
+      const noteZeroEdit = doc.createElement('p');
+      noteZeroEdit.className = 'ops-att-card-note';
+      noteZeroEdit.textContent = 'Điều chỉnh này chỉ cập nhật hạn mức phép năm, không sửa trực tiếp ngày công P/K.';
+      modal.appendChild(noteZeroEdit);
+
+      const saveBtnRef = doc.createElement('button');
+      saveBtnRef.type = 'button';
+      saveBtnRef.className = 'ops-att-btn-primary';
+      saveBtnRef.setAttribute('data-leave-save-btn', '1');
+      saveBtnRef.disabled = m.saving || invalidAfter;
+      saveBtnRef.textContent = m.saving ? 'Đang lưu...' : 'Lưu điều chỉnh phép';
+      saveBtnRef.addEventListener('click', () => handleSaveLeaveAdjustment());
+
+      function updatePreviewOnly() {
+        const d = Number(String(m.deltaStr || '').trim());
+        const ok = Number.isInteger(d) && d !== 0;
+        const after = ok ? roundHalfStepUi(rem + d) : rem;
+        const bad = ok && after < 0;
+        previewBox.className = `ops-att-leave-preview${bad ? ' is-error' : ''}`;
+        previewBox.textContent = ok
+          ? `Còn lại sau điều chỉnh: ${formatNumVi(after)} ngày`
+          : 'Nhập số nguyên khác 0 để xem số phép còn lại sau điều chỉnh.';
+        saveBtnRef.disabled = m.saving || bad;
+      }
+
+      const actions = doc.createElement('div');
+      actions.className = 'ops-att-modal-actions';
+      const closeBtn = doc.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'ops-att-btn-ghost';
+      closeBtn.disabled = m.saving;
+      closeBtn.textContent = 'Đóng';
+      closeBtn.addEventListener('click', () => {
+        state.leave.modal = null;
+        render();
+      });
+      actions.appendChild(closeBtn);
+      actions.appendChild(saveBtnRef);
+      modal.appendChild(actions);
+    }
+
+    // Audit History List
+    const history = Array.isArray(row.adjustments) ? row.adjustments : [];
+    const hBox = doc.createElement('div');
+    hBox.className = 'ops-att-leave-history';
+    const hTitle = doc.createElement('div');
+    hTitle.className = 'ops-att-field-label';
+    hTitle.textContent = `Lịch sử điều chỉnh (${history.length})`;
+    hBox.appendChild(hTitle);
+
+    if (!history.length) {
+      const emp = doc.createElement('p');
+      emp.className = 'ops-att-card-note';
+      emp.textContent = 'Chưa có lịch sử điều chỉnh phép trong năm này.';
+      hBox.appendChild(emp);
+    } else {
+      const list = doc.createElement('div');
+      list.className = 'ops-att-history-list';
+      for (const adj of [...history].reverse()) {
+        const item = doc.createElement('div');
+        item.className = 'ops-att-history-item';
+        const dVal = Number(adj?.delta ?? adj?.days ?? 0);
+        const top = doc.createElement('div');
+        top.className = 'ops-att-history-top';
+        const badge = doc.createElement('span');
+        badge.className = `ops-att-event-badge ${dVal >= 0 ? 'ops-att-event-badge--makeup' : 'ops-att-event-badge--holiday'}`;
+        badge.textContent = `${dVal > 0 ? '+' : ''}${formatNumVi(dVal)} ngày`;
+        const eff = doc.createElement('span');
+        eff.className = 'ops-att-staff-meta';
+        eff.textContent = `Hiệu lực: ${formatFullDateVi(adj?.effectiveDate || '')}`;
+        top.appendChild(badge);
+        top.appendChild(eff);
+        item.appendChild(top);
+
+        const rsn = doc.createElement('div');
+        rsn.className = 'ops-att-history-reason';
+        rsn.textContent = String(adj?.reason || '');
+        item.appendChild(rsn);
+
+        const meta = doc.createElement('div');
+        meta.className = 'ops-att-staff-meta';
+        const mp = [];
+        if (adj?.beforeRemaining !== undefined && adj?.afterRemaining !== undefined) {
+          mp.push(`${formatNumVi(adj.beforeRemaining)} -> ${formatNumVi(adj.afterRemaining)}`);
+        }
+        if (adj?.createdByName || adj?.createdByEmail) mp.push(adj.createdByName || adj.createdByEmail);
+        if (adj?.createdAt) mp.push(formatDateTimeVi(adj.createdAt));
+        meta.textContent = mp.join(' · ');
+        item.appendChild(meta);
+        list.appendChild(item);
+      }
+      hBox.appendChild(list);
+    }
+    modal.appendChild(hBox);
+
+    if (m.readOnly) {
+      const actions = doc.createElement('div');
+      actions.className = 'ops-att-modal-actions';
+      const closeBtn = doc.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'ops-att-btn-primary';
+      closeBtn.textContent = 'Đóng';
+      closeBtn.addEventListener('click', () => {
+        state.leave.modal = null;
+        render();
+      });
+      actions.appendChild(closeBtn);
+      modal.appendChild(actions);
+    }
+
+    backdrop.appendChild(modal);
+    pageEl.appendChild(backdrop);
+  }
+
+  function renderCloseCompanyModal(pageEl) {
+    if (!state.reconcile.closeModalOpen) return;
+    const backdrop = doc.createElement('div');
+    backdrop.className = 'ops-att-modal-backdrop';
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
+    backdrop.setAttribute('data-ops-att-close-modal', '1');
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop && !state.reconcile.saving) {
+        state.reconcile.closeModalOpen = false;
+        render();
+      }
+    });
+
+    const modal = doc.createElement('div');
+    modal.className = 'ops-att-modal ops-att-close-modal';
+
+    const title = doc.createElement('h3');
+    title.className = 'ops-att-card-title';
+    title.textContent = `Xác nhận chốt công toàn công ty · ${formatMonthVi(state.reconcile.ym)}`;
+    modal.appendChild(title);
+
+    const warnBox = doc.createElement('div');
+    warnBox.className = 'ops-att-banner ops-att-banner--error';
+    warnBox.textContent = 'Sau khi chốt, kỳ công cả 3 văn phòng sẽ KHÓA VĨNH VIỄN (không có nút mở lại kể cả Founder) và tự chuyển sang Bảng lương đúng kỳ.';
+    modal.appendChild(warnBox);
+
+    const sum = doc.createElement('p');
+    sum.className = 'ops-att-card-note';
+    sum.textContent = `Số nhân sự đối soát Khớp: ${state.reconcile.counts.matched}/${state.reconcile.counts.total}.`;
+    modal.appendChild(sum);
+
+    const actions = doc.createElement('div');
+    actions.className = 'ops-att-modal-actions';
+    const cancelBtn = doc.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'ops-att-btn-ghost';
+    cancelBtn.disabled = state.reconcile.saving;
+    cancelBtn.textContent = 'Hủy';
+    cancelBtn.addEventListener('click', () => {
+      state.reconcile.closeModalOpen = false;
+      render();
+    });
+
+    const okBtn = doc.createElement('button');
+    okBtn.type = 'button';
+    okBtn.className = 'ops-att-btn-primary';
+    okBtn.setAttribute('data-confirm-close-company', '1');
+    okBtn.disabled = state.reconcile.saving;
+    okBtn.textContent = state.reconcile.saving ? 'Đang chốt...' : 'Xác nhận chốt vĩnh viễn';
+    okBtn.addEventListener('click', () => handleConfirmCloseCompany());
+
+    actions.appendChild(cancelBtn);
+    actions.appendChild(okBtn);
+    modal.appendChild(actions);
+
+    backdrop.appendChild(modal);
+    pageEl.appendChild(backdrop);
   }
 
   function renderPreviewModal(pageEl) {
@@ -1425,8 +5229,29 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     pageEl.appendChild(backdrop);
   }
 
+  /* ==================== MAIN RENDER (WITH SCROLL PRESERVATION) ==================== */
+  function getSubtitleForTab() {
+    if (state.activeTab === 'duty') {
+      return state.canEditDuty ? 'Lịch làm việc của các văn phòng' : 'Xem lịch trực tất cả văn phòng';
+    }
+    if (state.activeTab === 'my_attendance') return 'Theo dõi công và phép năm cá nhân';
+    if (state.activeTab === 'daily') return 'Ghi nhận công hằng ngày và làm thêm giờ';
+    if (state.activeTab === 'monthly') return 'Tổng hợp công cả tháng theo văn phòng';
+    if (state.activeTab === 'leave') return 'Quản lý quỹ phép năm dương lịch (01/01–31/12)';
+    if (state.activeTab === 'reconcile') return 'Đối soát 3 văn phòng và chốt công vĩnh viễn';
+    return 'Lịch làm việc và chấm công văn phòng';
+  }
+
   function render() {
     if (isDestroyed || !container) return;
+
+    // Preserve horizontal/vertical scroll inside monthly grid & outer scroll container
+    const prevGrid = container.querySelector('[data-ops-att-monthly-grid="1"]');
+    const savedGridScrollLeft = prevGrid ? prevGrid.scrollLeft : 0;
+    const savedGridScrollTop = prevGrid ? prevGrid.scrollTop : 0;
+    const win = doc?.defaultView || globalThis;
+    const savedWinY = Number(win?.scrollY) || 0;
+
     container.innerHTML = '';
 
     const page = doc.createElement('div');
@@ -1450,25 +5275,25 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
 
     const sub = doc.createElement('p');
     sub.className = 'ops-att-subtitle';
-    sub.textContent = state.canEditDuty
-      ? 'Lịch làm việc của các văn phòng'
-      : 'Xem lịch trực tất cả văn phòng';
+    sub.textContent = getSubtitleForTab();
 
     hLeft.appendChild(h1);
     hLeft.appendChild(sub);
     header.appendChild(hLeft);
 
     const actorDisplayName = String(state.actor?.name || state.actor?.email || 'Nhân sự').trim();
+    const roleTag = state.capabilities.canCloseCompanyAttendance
+      ? 'Chốt công'
+      : (state.canEditDuty
+        ? 'Quản lý lịch trực'
+        : (state.capabilities.canMarkAttendance ? 'Chấm công VP' : 'Chỉ xem'));
     const pill = doc.createElement('div');
     pill.className = 'ops-att-role-pill';
-    pill.textContent = state.canEditDuty
-      ? `${actorDisplayName} · Quyền sửa lịch`
-      : `${actorDisplayName} · Chỉ xem`;
+    pill.textContent = `${actorDisplayName} · ${roleTag}`;
     header.appendChild(pill);
-
     shell.appendChild(header);
 
-    // Zero-tab access guard (e.g., NV006 navigated via direct hash)
+    // Zero-tab access guard (e.g., NV006)
     if (!state.tabs.length) {
       const denied = doc.createElement('div');
       denied.className = 'ops-att-banner ops-att-banner--error';
@@ -1508,24 +5333,85 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       btn.appendChild(spanDesk);
       btn.appendChild(spanMob);
       btn.addEventListener('click', () => {
-        if (state.activeTab !== tabKey) {
+        if (state.activeTab === tabKey) return;
+        const fromTab = state.activeTab;
+        guardUnsaved(fromTab, () => {
+          state.activePopover = null;
+          state.userPickedTab = true;
           state.activeTab = tabKey;
           render();
-        }
+          loadActiveTabData(false);
+        });
       });
       tabBar.appendChild(btn);
     }
     shell.appendChild(tabBar);
 
+    // Inline unsaved warning banner (if pending action)
+    if (state.pendingConfirm) {
+      const warn = doc.createElement('div');
+      warn.className = 'ops-att-unsaved-banner';
+      warn.setAttribute('data-ops-att-unsaved-confirm', '1');
+      const msg = doc.createElement('span');
+      msg.textContent = state.pendingConfirm.message;
+      warn.appendChild(msg);
+
+      const btns = doc.createElement('div');
+      btns.className = 'ops-att-unsaved-actions';
+      const cancelBtn = doc.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'ops-att-btn-ghost ops-att-btn-xs';
+      cancelBtn.textContent = 'Hủy bỏ';
+      cancelBtn.addEventListener('click', () => {
+        state.pendingConfirm = null;
+        render();
+      });
+      const goBtn = doc.createElement('button');
+      goBtn.type = 'button';
+      goBtn.className = 'ops-att-btn-primary ops-att-btn-xs';
+      goBtn.textContent = 'Tiếp tục không lưu';
+      goBtn.addEventListener('click', () => {
+        const fn = state.pendingConfirm?.onProceed;
+        if (typeof fn === 'function') fn();
+      });
+      btns.appendChild(cancelBtn);
+      btns.appendChild(goBtn);
+      warn.appendChild(btns);
+      shell.appendChild(warn);
+    }
+
     if (state.activeTab === 'duty') {
       renderDutyTab(shell);
-    } else {
-      renderBatch2PlaceholderTab(shell, state.activeTab);
+    } else if (state.activeTab === 'my_attendance') {
+      renderMyAttendanceTab(shell);
+    } else if (state.activeTab === 'daily') {
+      renderDailyTab(shell);
+    } else if (state.activeTab === 'monthly') {
+      renderMonthlyTab(shell);
+    } else if (state.activeTab === 'leave') {
+      renderLeaveTab(shell);
+    } else if (state.activeTab === 'reconcile') {
+      renderReconcileTab(shell);
     }
 
     page.appendChild(shell);
+    renderActivePopover(page);
+    renderLeaveModal(page);
+    renderCloseCompanyModal(page);
     renderPreviewModal(page);
     container.appendChild(page);
+
+    // Restore scroll positions smoothly
+    if (savedGridScrollLeft || savedGridScrollTop) {
+      const nextGrid = container.querySelector('[data-ops-att-monthly-grid="1"]');
+      if (nextGrid) {
+        nextGrid.scrollLeft = savedGridScrollLeft;
+        nextGrid.scrollTop = savedGridScrollTop;
+      }
+    }
+    if (savedWinY > 0 && typeof win?.scrollTo === 'function') {
+      try { win.scrollTo(0, savedWinY); } catch { /* noop */ }
+    }
   }
 
   // Initial synchronous render + live bootstrap fetch
@@ -1536,6 +5422,10 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     destroy() {
       isDestroyed = true;
       closePreviewModal();
+      if (doc && typeof doc.removeEventListener === 'function') {
+        doc.removeEventListener('keydown', handleDocKeyDown);
+        doc.removeEventListener('click', handleDocClick);
+      }
       if (container) container.innerHTML = '';
     }
   };
