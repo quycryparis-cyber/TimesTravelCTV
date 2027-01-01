@@ -1422,7 +1422,7 @@ export function exportUnifiedSummaryReportXlsx({
   const safeReport = report && typeof report === 'object' ? report : {};
   const resolvedMode = String(mode || safeReport.mode || 'actual').trim().toLowerCase();
   const resolvedOffice = String(office || safeReport.office || 'ALL').trim().toUpperCase();
-  const periodKey = String(safeReport.periodKey || '2026-12').trim();
+  const periodKey = String(safeReport.periodKey || getCurrentVnYearMonth().ym).trim();
   const periodLabel = String(safeReport.periodLabel || periodKey).trim();
   const outName = String(
     filename || `TimesTravel_BaoCaoTongHop_${periodKey.replace(/[^0-9A-Za-z_-]/g, '')}_${resolvedMode}.xlsx`
@@ -2253,9 +2253,11 @@ export function extractOverviewMetricsFromUnifiedReport(report, office = 'ALL') 
   };
 }
 
-function buildOverviewMonthOptions() {
+function buildOverviewMonthOptions(nowMs = Date.now()) {
+  const vnNow = getCurrentVnYearMonth(nowMs);
+  const maxYr = Math.max(2027, vnNow.year);
   const opts = [];
-  for (const yr of [2026, 2027]) {
+  for (let yr = 2026; yr <= maxYr; yr += 1) {
     for (let m = 1; m <= 12; m += 1) {
       const mm = String(m).padStart(2, '0');
       opts.push({ key: `${yr}-${mm}`, label: `Tháng ${mm}/${yr}` });
@@ -2471,7 +2473,8 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   };
 
   // Reports 2027 & Reserve Funds state (M35.18 + M16: default to current Vietnam month — 0 hardcoded month 6!)
-  const vnCurrentYm = getCurrentVnYearMonth();
+  const vnCurrentYm = getCurrentVnYearMonth(params?.nowMs ?? ctx?.nowMs ?? Date.now());
+  const currentVnQuarterKey = `${vnCurrentYm.year}-Q${Math.floor((vnCurrentYm.month - 1) / 3) + 1}`;
   const initRfYear = Number(params?.year) >= 2026 ? Math.floor(Number(params.year)) : Math.max(2027, vnCurrentYm.year);
   const initRfMonth = (Number(params?.month) >= 1 && Number(params?.month) <= 12) ? Math.floor(Number(params.month)) : vnCurrentYm.month;
   let reportsReadOnlyState = {
@@ -2544,12 +2547,14 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     draft: null
   };
 
-  // v6.11.65 Item #6: Unified Summary Report state (B01..B08)
+  // v6.11.65 Item #6 + v6.11.89: Unified Summary Report state (default current VN month/quarter/year, ZERO hardcoded 2026-12)
   const initUrPeriodType = ['month', 'quarter', 'year'].includes(String(params?.periodType || '').toLowerCase())
     ? String(params.periodType).toLowerCase()
     : 'month';
   const initUrPeriodKey = String(params?.periodKey || params?.ym || '').trim()
-    || (initUrPeriodType === 'year' ? String(initRfYear) : (initUrPeriodType === 'quarter' ? '2026-Q4' : '2026-12'));
+    || (initUrPeriodType === 'year'
+      ? String(vnCurrentYm.year)
+      : (initUrPeriodType === 'quarter' ? currentVnQuarterKey : vnCurrentYm.ym));
   let unifiedReportState = {
     loading: false,
     error: '',
@@ -2563,10 +2568,10 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     data: null
   };
 
-  // v6.11.70 Overview state (100% shared getUnifiedSummaryReport for Founder/KTT; role-scoped for AGM/THUE)
+  // v6.11.70 + v6.11.89 Overview state (default current VN month via Asia/Ho_Chi_Minh, ZERO hardcoded 2026-12)
   const initOvPeriodKey = /^\d{4}-\d{2}$/.test(String(params?.periodKey || params?.ym || '').trim())
     ? String(params.periodKey || params.ym).trim()
-    : '2026-12';
+    : vnCurrentYm.ym;
   let overviewState = {
     periodKey: initOvPeriodKey,
     office: String(params?.office || params?.branch || 'ALL').trim().toUpperCase() || 'ALL',
@@ -3685,7 +3690,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       const startInp = doc.createElement('input');
       startInp.type = 'month';
       startInp.className = 'ops-input';
-      startInp.value = allocState.ym || '2027-01';
+      startInp.value = allocState.ym || vnCurrentYm.ym;
       startInp.setAttribute('data-field', 'multi-period-start');
       fStart.appendChild(startInp);
       g1.append(fAmt, fPeriods, fStart);
@@ -3724,7 +3729,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       const updateSchedulePreview = () => {
         const total = Math.max(0, Math.round(Number(amtInp.value) || 0));
         const periods = Math.max(2, Math.min(60, Math.floor(Number(periodsInp.value) || 2)));
-        const startYmVal = startInp.value || allocState.ym || '2027-01';
+        const startYmVal = startInp.value || allocState.ym || vnCurrentYm.ym;
         const preview = buildCostAllocationScheduleUi(total, periods, startYmVal);
         scheduleHost.innerHTML = '';
         if (total <= 0) {
@@ -3798,8 +3803,8 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
               accountGroup: 'COMPANY_BANK',
               amount: total,
               allocationPeriods: periods,
-              allocationStartMonth: startInp.value || allocState.ym || '2027-01',
-              benefitMonth: startInp.value || allocState.ym || '2027-01',
+              allocationStartMonth: startInp.value || allocState.ym || vnCurrentYm.ym,
+              benefitMonth: startInp.value || allocState.ym || vnCurrentYm.ym,
               branchOffice: officeSel.value,
               officeCode: officeSel.value,
               partyName: 'Nhà cung cấp dịch vụ định kỳ',
@@ -5544,21 +5549,22 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
   function buildUnifiedPeriodOptions(periodType) {
     const out = [];
+    const maxYr = Math.max(2027, vnCurrentYm.year);
     if (periodType === 'year') {
-      for (const y of [2027, 2026, 2025]) {
+      for (let y = maxYr; y >= 2025; y -= 1) {
         out.push({ key: String(y), label: `Năm ${y}` });
       }
       return out;
     }
     if (periodType === 'quarter') {
-      for (const y of [2027, 2026]) {
+      for (let y = maxYr; y >= 2026; y -= 1) {
         for (let q = 4; q >= 1; q -= 1) {
           out.push({ key: `${y}-Q${q}`, label: `Quý ${q}/${y}` });
         }
       }
       return out;
     }
-    for (const y of [2027, 2026]) {
+    for (let y = maxYr; y >= 2026; y -= 1) {
       for (let m = 12; m >= 1; m -= 1) {
         out.push({ key: `${y}-${String(m).padStart(2, '0')}`, label: `Tháng ${m}/${y}` });
       }
@@ -6132,9 +6138,9 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       // [Tháng | Quý | Năm]
       const pTypeSeg = el(doc, 'div', 'ops-ur-seg');
       [
-        { id: 'month', label: 'Tháng', defaultKey: '2026-12' },
-        { id: 'quarter', label: 'Quý', defaultKey: '2026-Q4' },
-        { id: 'year', label: 'Năm', defaultKey: '2027' }
+        { id: 'month', label: 'Tháng', defaultKey: vnCurrentYm.ym },
+        { id: 'quarter', label: 'Quý', defaultKey: currentVnQuarterKey },
+        { id: 'year', label: 'Năm', defaultKey: String(vnCurrentYm.year) }
       ].forEach((pt) => {
         const b = el(doc, 'button', `ops-ur-pill${unifiedReportState.periodType === pt.id ? ' is-active' : ''}`, pt.label);
         b.type = 'button';
@@ -6592,48 +6598,8 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       }
       wrap.appendChild(mobileCard);
 
-      // M16 Reserve Fund 3-Layer Management Block (separate Trích dự phòng kế hoạch in Dự kiến vs Thực chi quỹ đối soát in Thực tế — 0% double-counting!)
-      const rfLink = extractReserveFundReportLinkUi(report);
-      if (rfLink.hasReserveSection) {
-        const rfCard = el(doc, 'section', 'ops-ur-rf-link-card');
-        rfCard.setAttribute('data-unified-reserve-3layer', 'true');
-        rfCard.appendChild(el(doc, 'strong', 'ops-ur-mobile-hero-title', 'Quỹ dự phòng (Tách riêng Dự kiến vs Thực tế · 0% trừ kép)'));
-        const rfTbl = el(doc, 'table', 'ops-ur-mobile-cmp-table');
-        const rfHead = doc.createElement('thead');
-        const rfHr = doc.createElement('tr');
-        ['Chỉ tiêu Quỹ dự phòng', 'Dự kiến', 'Thực tế / Dòng tiền'].forEach((h) => rfHr.appendChild(el(doc, 'th', '', h)));
-        rfHead.appendChild(rfHr);
-        rfTbl.appendChild(rfHead);
-        const rfBody = doc.createElement('tbody');
-
-        const trPlan = doc.createElement('tr');
-        trPlan.setAttribute('data-reserve-report-row', 'plan_accrual');
-        trPlan.append(
-          el(doc, 'td', '', 'Trích dự phòng (kế hoạch)'),
-          el(doc, 'td', '', formatReserveCommaVnd(rfLink.plannedReserveVnd)),
-          el(doc, 'td', 'is-muted', '\u2014')
-        );
-        const trActual = doc.createElement('tr');
-        trActual.setAttribute('data-reserve-report-row', 'actual_spend');
-        trActual.append(
-          el(doc, 'td', '', 'Thực chi quỹ (đối soát)'),
-          el(doc, 'td', 'is-muted', '\u2014'),
-          el(doc, 'td', '', formatReserveCommaVnd(rfLink.actualReserveNetVnd))
-        );
-        rfBody.append(trPlan, trActual);
-        rfTbl.appendChild(rfBody);
-        rfCard.appendChild(rfTbl);
-
-        const varNote = el(
-          doc,
-          'div',
-          'ops-ur-footnote',
-          `Chênh lệch trích \u2013 thực chi (quyết toán cuối năm): ${formatReserveCommaVnd(rfLink.yearEndVarianceVnd, { showPlus: true })} · ${rfLink.varianceNote}`
-        );
-        varNote.setAttribute('data-reserve-variance-note', 'true');
-        rfCard.appendChild(varNote);
-        wrap.appendChild(rfCard);
-      }
+      // v6.11.89: Removed duplicate bottom Quỹ dự phòng card — Reserve Fund already has its dedicated
+      // top tab [Quỹ dự phòng] AND Group VII sub-rows inside the 7-group table (0% duplication).
 
       // M17 Order Counter Reconciliation Block (V3..V10: V6=V3-V4, V7=V3-V4-V5, V8=V9+V10)
       const v3v10 = extractReportV3V10CountersUi(report);
@@ -7144,7 +7110,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     overviewState.exportingTaxExcel = true;
     renderHub();
     try {
-      const ym = overviewState.periodKey || '2026-12';
+      const ym = overviewState.periodKey || vnCurrentYm.ym;
       const [yy, mm] = ym.split('-').map(Number);
       const lastDay = (yy && mm) ? new Date(Date.UTC(yy, mm, 0)).getUTCDate() : 31;
       const res = await ctx.client.exportTaxReport4Tabs({
@@ -7474,7 +7440,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       }
       wrap.appendChild(taxGrid);
 
-      // Row 3: TÌNH HÌNH HÓA ĐƠN VAT (Tháng 12/2026 | Theo kỳ)
+      // Row 3: TÌNH HÌNH HÓA ĐƠN VAT (Tháng hiện tại | Theo kỳ)
       const vatSec = el(doc, 'section', 'ops-ov-report-sec');
       vatSec.setAttribute('data-overview-vat-section', 'true');
       const vatHead = el(doc, 'div', 'ops-ov-report-head');
@@ -7713,7 +7679,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       }
       wrap.appendChild(agmGrid);
 
-      // Row 3: THANH TOÁN CẦN XỬ LÝ (Tháng 12/2026 | Theo quyền)
+      // Row 3: THANH TOÁN CẦN XỬ LÝ (Tháng hiện tại | Theo quyền)
       const paySec = el(doc, 'section', 'ops-ov-report-sec');
       paySec.setAttribute('data-overview-payment-section', 'true');
       const payHead = el(doc, 'div', 'ops-ov-report-head');
