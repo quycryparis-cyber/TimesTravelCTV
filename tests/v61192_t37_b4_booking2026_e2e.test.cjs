@@ -5,9 +5,17 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 
 const REPO = path.resolve(__dirname, '..');
+
+const SHARED_RSA = (() => {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  const pubJwk = { ...publicKey.export({ format: 'jwk' }), kid: 'kid_t37_b4', alg: 'RS256', use: 'sig' };
+  return { pem, pubJwk, kid: 'kid_t37_b4' };
+})();
 
 async function importEsm(...parts) {
   return import(pathToFileURL(path.join(REPO, ...parts)).href);
@@ -91,6 +99,9 @@ function makeMockPlatform() {
     if (u.includes('oauth2.googleapis.com/token')) {
       return makeRes(200, { access_token: 'mock-sa-token', expires_in: 3600 });
     }
+    if (u.includes('googleapis.com/service_accounts/v1/jwk/') || u.includes('googleapis.com/robot/v1/metadata/jwk/')) {
+      return makeRes(200, { keys: [SHARED_RSA.pubJwk] });
+    }
     if (u.includes('sheets.googleapis.com/v4/spreadsheets/')) {
       if (u.includes('/values:batchGet')) {
         const parsed = new URL(u);
@@ -151,6 +162,10 @@ function makeMockPlatform() {
       const p = decodeURIComponent(docMatch[1]);
       if (method === 'GET') {
         if (docs.has(p)) return makeRes(200, toDocJson(p, docs.get(p)));
+        const colItems = listCol(p);
+        if (colItems.length > 0 || !p.includes('/')) {
+          return makeRes(200, { documents: colItems.map((x) => toDocJson(`${p}/${x.id}`, x.data)) });
+        }
         return makeRes(404, { error: { status: 'NOT_FOUND' } });
       }
       if (method === 'PATCH' || method === 'POST') {
@@ -182,20 +197,36 @@ function makeMockPlatform() {
 
 function makeEnv() {
   return {
+    FIREBASE_PROJECT_ID: 'timestravelctv',
     FB_PROJECT_ID: 'timestravelctv',
     FB_SA_CLIENT_EMAIL: 'sa@timestravelctv.iam.gserviceaccount.com',
-    FB_SA_PRIVATE_KEY: 'MOCK_KEY',
+    FB_SA_PRIVATE_KEY: SHARED_RSA.pem,
     OPS_BRIDGE_HMAC_SECRET: '0123456789abcdef0123456789abcdef',
     RECONCILE_2027_SHEET_ID: '1XWUPvPu7YiTIdauOi6KqKW3E-bXrzj49rBT2JWl_5Vc'
   };
 }
 
-function makeAuthHeaders(email) {
-  const payload = Buffer.from(JSON.stringify({ email, uid: `uid_${email}`, email_verified: true })).toString('base64url');
+function makeAuthHeaders(email, role = 'accountant_general', uid = '') {
+  const now = Math.floor(Date.now() / 1000);
+  const sub = uid || `uid_${email}`;
+  const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: SHARED_RSA.kid })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({
+    iss: 'https://securetoken.google.com/timestravelctv',
+    aud: 'timestravelctv',
+    sub,
+    user_id: sub,
+    email,
+    email_verified: true,
+    role,
+    iat: now - 10,
+    exp: now + 3600
+  })).toString('base64url');
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(`${header}.${payload}`);
+  const sig = signer.sign(SHARED_RSA.pem).toString('base64url');
   return {
     'content-type': 'application/json',
-    'x-mock-user-email': email,
-    authorization: `Bearer hdr.${payload}.sig`
+    authorization: `Bearer ${header}.${payload}.${sig}`
   };
 }
 
@@ -223,7 +254,10 @@ function seedRoles(plat, { dataEnv = 'pilot', writebackLive = false } = {}) {
     attendanceEnabledLive: false,
     payrollEnabledLive: false,
     reconcile2027SheetId: '1XWUPvPu7YiTIdauOi6KqKW3E-bXrzj49rBT2JWl_5Vc',
+    pilotAccountantEmails: ['dieuhanh.timestravel@gmail.com'],
     financeLiveConfig: {
+      voucherPrefixPt: 'PT',
+      voucherPrefixPc: 'PC',
       vatRuleConfigured: true,
       vatRate: 0.08,
       vatMethod: 'margin_included',
@@ -233,7 +267,34 @@ function seedRoles(plat, { dataEnv = 'pilot', writebackLive = false } = {}) {
     }
   });
   plat.setDoc('ops_staff_profiles/NV001', { staffId: 'NV001', email: 'founder@timestravel.vn', role: 'founder', isSuperAdmin: true, active: true, canLogin: true, canViewReconcile: true, canViewBooking2026: true });
-  plat.setDoc('ops_staff_profiles/NV005', { staffId: 'NV005', email: 'dieuhanh.timestravel@gmail.com', role: 'accountant', accountingSubrole: 'accountant_general', isStrictAccountant: true, active: true, canLogin: true, canMutateVouchers: true, canReconcile: true });
+  plat.setDoc('ops_staff_profiles/NV005', {
+    staffId: 'NV005',
+    uid: 'u-nv005',
+    email: 'dieuhanh.timestravel@gmail.com',
+    role: 'accountant',
+    accountingSubrole: 'accountant_general',
+    isStrictAccountant: true,
+    canMutateFinanceVouchers: true,
+    canReconcileBank: true,
+    canApprovePaymentRequest: true,
+    canCreateReceiptVoucher: true,
+    canCreatePaymentVoucher: true,
+    active: true,
+    canLogin: true,
+    employmentStatus: 'active',
+    rbacLocked: true,
+    rbacSource: 'phan_quyen_75col_a_bw',
+    staffName: 'Lan Anh'
+  });
+  plat.setDoc('portal_admins/dieuhanh.timestravel@gmail.com', {
+    email: 'dieuhanh.timestravel@gmail.com',
+    uid: 'u-nv005',
+    staffId: 'NV005',
+    role: 'accountant',
+    accountingSubrole: 'accountant_general',
+    active: true,
+    isSuperAdmin: false
+  });
   plat.setDoc('ops_staff_profiles/NV006', { staffId: 'NV006', email: 'tax@timestravel.vn', role: 'accountant', accountingSubrole: 'accountant_tax', active: true, canLogin: true });
   plat.setDoc('ops_staff_profiles/NV007', { staffId: 'NV007', email: 'ados@timestravel.vn', role: 'accountant', accountingSubrole: 'accountant_payment', active: true, canLogin: true });
   plat.setDoc('ops_staff_profiles/NV021', { staffId: 'NV021', email: 'sales@timestravel.vn', role: 'sales', active: true, canLogin: true });
@@ -424,4 +485,130 @@ test('KT37.05 UI RBAC & AdminSheetSyncHubCard #3/#8 + KT37.04 global invariants'
   assert.equal(fs.existsSync(path.join(REPO, 'src', 'views', 'ops', 'OpsAttendanceView.js')), true);
   assert.equal(fs.existsSync(path.join(REPO, 'src', 'views', 'ops', 'OpsPayrollInsuranceView.js')), true);
   assert.equal(fs.existsSync(path.join(REPO, 'scripts', 'reconcile_2027_sheet_formulas_an_ao.md')), true);
+  // P2-1 check: persona preview denied on UI to match backend 403
+  assert.equal(ui.canActorViewBooking2026({ staffId: 'NV005', pilotPersonaActive: 'accountant_general' }), false);
+});
+
+test('KT37.05 P0-1 E2E: mixed PTC keeps GROSS amount (10M = 6M 2026 + 4M 2027) -> list=4M -> approve/convert 4M OK, 5M blocked 409', async () => {
+  const recApi = await importEsm('functions', 'api', 'ops-reconcile.js');
+  const vchApi = await importEsm('functions', 'api', 'ops-vouchers.js');
+  const edgeAuth = await importEsm('functions', '_lib', 'edgeAuth.js');
+  edgeAuth.clearEdgeAuthCachesForTest();
+
+  const plat = makeMockPlatform();
+  const env = makeEnv();
+  seedRoles(plat, { dataEnv: 'pilot', writebackLive: false });
+
+  plat.setDoc('ops_bank_transactions/GD_MIX_P01', {
+    txId: 'GD_MIX_P01',
+    canonicalTxCode: 'GD_MIX_P01',
+    dataEnv: 'pilot',
+    direction: 'IN',
+    accountGroup: 'COMPANY_ACCOUNT',
+    fundAccountGroup: 'COMPANY_BANK',
+    amount: 10000000,
+    allocatedAmount: 0,
+    remainingAmount: 10000000,
+    txDate: '2027-01-08',
+    txRef: 'FT_MIX_P01',
+    status: 'unallocated',
+    linkedVoucherNo: 'PTC0901',
+    linkedVoucherNos: ['PTC0901']
+  });
+  plat.setDoc('ops_vouchers_cash/PTC0901', {
+    voucherNo: 'PTC0901',
+    voucherType: 'PTC',
+    dataEnv: 'pilot',
+    status: 'pending',
+    bankTxId: 'GD_MIX_P01',
+    linkedBankTxId: 'GD_MIX_P01',
+    amount: 10000000,
+    allocatedAmount: 0,
+    remainingAmount: 10000000,
+    signedAmount: 10000000,
+    voucherDate: '2027-01-08',
+    txDate: '2027-01-08',
+    statementDate: '2027-01-08',
+    accountGroup: 'COMPANY_ACCOUNT',
+    fundAccountGroup: 'COMPANY_BANK'
+  });
+  plat.setDoc('ops_orders/TIMESBK2027P01', {
+    orderCode: 'TIMESBK2027P01',
+    dataEnv: 'pilot',
+    status: 'confirmed',
+    totalReceivable: 10000000,
+    actualReceived: 0,
+    remainingReceivable: 10000000,
+    confirmedAccountMask: 0
+  });
+
+  // Step 1: Lan Anh marks mixed 6M Booking 2026 + 4M Booking 2027
+  const clsRes = await recApi.onRequestPost({
+    request: new Request('https://ctv.timestravel.vn/api/ops-reconcile', {
+      method: 'POST',
+      headers: makeAuthHeaders('dieuhanh.timestravel@gmail.com', 'accountant_general', 'u-nv005'),
+      body: JSON.stringify({
+        action: 'classify_booking_2026',
+        txId: 'GD_MIX_P01',
+        mode: 'MIXED_2026_2027',
+        booking2026AmountVnd: 6000000,
+        orderRef: 'OLD2026-088',
+        note: '6tr don 2026 + 4tr don 2027',
+        dataEnv: 'pilot',
+        syncToSheet: false
+      })
+    }),
+    env,
+    fetcher: plat.fetcher
+  });
+  const clsJson = await clsRes.json();
+  assert.equal(clsRes.status, 200, JSON.stringify(clsJson));
+  const ptcAfter = plat.getDoc('ops_vouchers_cash/PTC0901');
+  assert.equal(ptcAfter.amount, 10000000, 'Mixed PTC must keep GROSS bank amount 10M');
+  assert.equal(ptcAfter.booking2026AmountVnd, 6000000);
+  assert.equal(ptcAfter.allocatable2027Vnd, 4000000);
+  assert.equal(ptcAfter.remainingAmount, 4000000);
+
+  // Step 2: list vouchers shows 4,000,000 VND (NOT 0 VND!)
+  const listRes = await vchApi.onRequestPost({
+    request: new Request('https://ctv.timestravel.vn/api/ops-vouchers', {
+      method: 'POST',
+      headers: makeAuthHeaders('dieuhanh.timestravel@gmail.com', 'accountant_general', 'u-nv005'),
+      body: JSON.stringify({ action: 'list', voucherType: 'PTC', dataEnv: 'pilot' })
+    }),
+    env,
+    fetcher: plat.fetcher
+  });
+  const listJson = await listRes.json();
+  assert.equal(listRes.status, 200);
+  assert.equal(listJson.summary.totalPendingReceiptAmount, 4000000);
+
+  // Step 3: approve_pending_receipt for 5M MUST fail 409 BOOKING_2026_PORTION_LOCKED
+  const overRes = await vchApi.onRequestPost({
+    request: new Request('https://ctv.timestravel.vn/api/ops-vouchers', {
+      method: 'POST',
+      headers: makeAuthHeaders('dieuhanh.timestravel@gmail.com', 'accountant_general', 'u-nv005'),
+      body: JSON.stringify({ action: 'approve_pending_receipt', voucherNo: 'PTC0901', orderCode: 'TIMESBK2027P01', amount: 5000000, dataEnv: 'pilot' })
+    }),
+    env,
+    fetcher: plat.fetcher
+  });
+  const overJson = await overRes.json();
+  assert.equal(overRes.status, 409, JSON.stringify(overJson));
+  assert.equal(overJson.error, 'BOOKING_2026_PORTION_LOCKED');
+
+  // Step 4: approve_pending_receipt for 4M MUST succeed cleanly!
+  const okRes = await vchApi.onRequestPost({
+    request: new Request('https://ctv.timestravel.vn/api/ops-vouchers', {
+      method: 'POST',
+      headers: makeAuthHeaders('dieuhanh.timestravel@gmail.com', 'accountant_general', 'u-nv005'),
+      body: JSON.stringify({ action: 'approve_pending_receipt', voucherNo: 'PTC0901', orderCode: 'TIMESBK2027P01', amount: 4000000, dataEnv: 'pilot' })
+    }),
+    env,
+    fetcher: plat.fetcher
+  });
+  const okJson = await okRes.json();
+  assert.equal(okRes.status, 200, JSON.stringify(okJson));
+  assert.equal(okJson.ok, true);
+  assert.equal(plat.getDoc('ops_orders/TIMESBK2027P01').actualReceived, 4000000);
 });

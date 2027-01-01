@@ -11508,10 +11508,11 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
 
     // Tab 36 M06 / C07: Match-First existing PCxxxx via debitAutoPcEngine.js (0 duplicate PC!)
     if (row.isPcMatchFirstCandidate === true && row.matchedPcCode) {
+      const effPcAmount = row.isMixedBooking2026 ? row.allocatable2027Vnd : row.amountVnd;
       const matchRes = evaluateDebitStatementRowMatchFirst(
         {
           direction: row.direction,
-          amount: row.amountVnd,
+          amount: effPcAmount,
           fundAccountGroup: row.sourceGroup,
           accountGroup: row.sourceGroup,
           txDate: row.txDateIso,
@@ -11542,7 +11543,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
       }
       row.pcMatchResult = matchRes;
       row.resolvedAllocs = [];
-      row.totalAllocated = row.amountVnd;
+      row.totalAllocated = effPcAmount;
       row.surplusAmount = 0;
       row.isPartialSurplus = matchRes.isPartialPayment === true;
       row.outcome = 'MATCHED_EXISTING_PC';
@@ -11570,7 +11571,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
     // Tab 36 M06 / C07: Standalone Internal Operating Expense PC without booking code
     if (row.isInternalExpenseNonOrder === true && row.internalExpenseCategory) {
       row.resolvedAllocs = [];
-      row.totalAllocated = row.amountVnd;
+      row.totalAllocated = row.isMixedBooking2026 ? row.allocatable2027Vnd : row.amountVnd;
       row.surplusAmount = 0;
       row.isPartialSurplus = false;
       row.rowColorState = 'green';
@@ -11583,7 +11584,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
     // v6.11.65 (Item #7): Non-order Office Income row (Thu văn phòng - Trụ sở/HN/ĐN/PT) -> standalone PT, 0 booking order allocation
     if (row.isOfficeIncomeNonOrder === true && row.officeIncomeCategory) {
       row.resolvedAllocs = [];
-      row.totalAllocated = row.amountVnd;
+      row.totalAllocated = row.isMixedBooking2026 ? row.allocatable2027Vnd : row.amountVnd;
       row.surplusAmount = 0;
       row.isPartialSurplus = false;
       row.rowColorState = 'green';
@@ -12000,7 +12001,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
         // Branch A: Auto-PTC for valid 2027 uncoded inflows (M04 / C04)
         if (row.isAutoPtcCandidate === true) {
           const ptcNo = ptcCodes[ptcCursor++];
-          const ptcAmountVnd = row.isMixedBooking2026 ? row.allocatable2027Vnd : row.amountVnd;
+          const ptcRemaining2027Vnd = row.isMixedBooking2026 ? row.allocatable2027Vnd : row.amountVnd;
           rowVoucherNos.push(ptcNo);
           tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, ptcNo, {
             voucherNo: ptcNo,
@@ -12017,10 +12018,11 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             canonicalTxLockId: row.canonicalTxLockId,
             reconcileIdemKey: row.idemKey,
             pendingReason: 'MISSING_CONFIRMED_CODE_2027',
-            amount: ptcAmountVnd,
+            // KT37.05 P0-1 contract: store GROSS bank amount on mixed PTC so ops-vouchers subtracts booking2026AmountVnd ONCE
+            amount: row.amountVnd,
             allocatedAmount: 0,
-            remainingAmount: ptcAmountVnd,
-            signedAmount: ptcAmountVnd,
+            remainingAmount: ptcRemaining2027Vnd,
+            signedAmount: ptcRemaining2027Vnd,
             ...(row.isMixedBooking2026 ? {
               booking2026Classification: BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027,
               isBooking2026: true,
@@ -12188,6 +12190,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             liveOrdersMap.set(synced.orderCode, synced);
           }
 
+          const effPcAmt = row.isMixedBooking2026 ? row.allocatable2027Vnd : row.amountVnd;
           const allocId = cleanOpsDocId(`alloc_${gdCode}_${applied.updatedPcDoc.voucherNo}_${stamp}`, 120);
           tx.set(OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, allocId, {
             allocationId: allocId,
@@ -12196,7 +12199,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             orderCode: linkedOrderCode,
             dataEnv: targetEnv,
             direction: BANK_TX_DIRECTIONS.OUT,
-            amount: row.amountVnd,
+            amount: effPcAmt,
             status: ALLOCATION_STATUSES.ACTIVE,
             accountGroup,
             fundAccountGroup,
@@ -12222,7 +12225,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             txDateIso: row.txDateIso,
             direction: row.direction,
             amountVnd: row.amountVnd,
-            allocatedTotalVnd: row.amountVnd,
+            allocatedTotalVnd: effPcAmt,
             txId: gdCode,
             voucherNo: applied.updatedPcDoc.voucherNo,
             voucherNos: [applied.updatedPcDoc.voucherNo],
@@ -12253,8 +12256,16 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             fundAccountGroup,
             direction: BANK_TX_DIRECTIONS.OUT,
             amount: row.amountVnd,
-            allocatedAmount: row.amountVnd,
+            allocatedAmount: effPcAmt,
             remainingAmount: 0,
+            ...(row.isMixedBooking2026 ? {
+              booking2026Classification: BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027,
+              isBooking2026: true,
+              isPureBooking2026: false,
+              isMixedBooking2026: true,
+              booking2026AmountVnd: row.booking2026AmountVnd,
+              allocatable2027Vnd: row.allocatable2027Vnd
+            } : {}),
             txDate: row.txDateIso,
             txRef: row.txRefNormalized,
             description: row.description,
@@ -12282,6 +12293,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
         // Branch C: Standalone Internal Operating Expense PC without booking code (M06 / C07)
         if (row.isInternalExpenseNonOrder === true && row.internalExpenseCategory) {
           const pcNo = pcCodes[pcCursor++];
+          const effIntAmt = row.isMixedBooking2026 ? row.allocatable2027Vnd : row.amountVnd;
           const webLink = `https://ctv.timestravel.vn/?opsView=reconcile&voucher=${encodeURIComponent(pcNo)}`;
           rowVoucherNos.push(pcNo);
           tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, pcNo, {
@@ -12302,10 +12314,10 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             linkedBankTxId: gdCode,
             canonicalTxLockId: row.canonicalTxLockId,
             reconcileIdemKey: row.idemKey,
-            amount: row.amountVnd,
-            actualPaidVnd: row.amountVnd,
+            amount: effIntAmt,
+            actualPaidVnd: effIntAmt,
             remainingToPayVnd: 0,
-            signedAmount: -row.amountVnd,
+            signedAmount: -effIntAmt,
             partyName: realBankPayer || row.internalExpenseCategory.label,
             bankPayerName: realBankPayer,
             receiverName: realBankPayer || row.internalExpenseCategory.label,
@@ -12344,7 +12356,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             txDateIso: row.txDateIso,
             direction: row.direction,
             amountVnd: row.amountVnd,
-            allocatedTotalVnd: row.amountVnd,
+            allocatedTotalVnd: effIntAmt,
             txId: gdCode,
             voucherNo: pcNo,
             voucherNos: [pcNo],
@@ -12377,8 +12389,16 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             fundAccountGroup,
             direction: row.direction,
             amount: row.amountVnd,
-            allocatedAmount: row.amountVnd,
+            allocatedAmount: effIntAmt,
             remainingAmount: 0,
+            ...(row.isMixedBooking2026 ? {
+              booking2026Classification: BOOKING_2026_CLASSIFICATIONS.MIXED_2026_2027,
+              isBooking2026: true,
+              isPureBooking2026: false,
+              isMixedBooking2026: true,
+              booking2026AmountVnd: row.booking2026AmountVnd,
+              allocatable2027Vnd: row.allocatable2027Vnd
+            } : {}),
             txDate: row.txDateIso,
             txRef: row.txRefNormalized,
             description: row.description,
@@ -12408,6 +12428,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
         // Branch D: Non-order Office Income PT
         if (row.isOfficeIncomeNonOrder === true && catObj && isRowOfficeIncome) {
           const vNo = ptCodes[ptCursor++];
+          const effOffAmt = row.isMixedBooking2026 ? row.allocatable2027Vnd : row.amountVnd;
           rowVoucherNos.push(vNo);
           tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, vNo, {
             voucherNo: vNo,
@@ -12433,8 +12454,8 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             linkedBankTxId: gdCode,
             canonicalTxLockId: row.canonicalTxLockId,
             reconcileIdemKey: row.idemKey,
-            amount: row.amountVnd,
-            signedAmount: row.amountVnd,
+            amount: effOffAmt,
+            signedAmount: effOffAmt,
             partyName: realBankPayer || catObj.label,
             bankPayerName: realBankPayer,
             payerName: realBankPayer || catObj.label,
@@ -12470,7 +12491,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             txDateIso: row.txDateIso,
             direction: row.direction,
             amountVnd: row.amountVnd,
-            allocatedTotalVnd: row.amountVnd,
+            allocatedTotalVnd: effOffAmt,
             txId: gdCode,
             voucherNo: vNo,
             voucherNos: [vNo],
@@ -15761,7 +15782,7 @@ async function handleClassifyBooking2026(env, saToken, actor, config, rawCfg, bo
           });
           updatedPtcNos.push(pNo);
         } else if (evalRes.isMixedBooking2026) {
-          const nextPtcAmt = Math.max(0, evalRes.allocatable2027Vnd - existingAllocated2027Vnd);
+          const nextPtcRem2027 = Math.max(0, evalRes.allocatable2027Vnd - existingAllocated2027Vnd);
           tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, pNo, {
             ...pDoc,
             status: 'pending',
@@ -15772,9 +15793,10 @@ async function handleClassifyBooking2026(env, saToken, actor, config, rawCfg, bo
             booking2026AmountVnd: evalRes.booking2026AmountVnd,
             allocatable2027Vnd: evalRes.allocatable2027Vnd,
             bookingYear: null,
-            amount: nextPtcAmt,
-            remainingAmount: nextPtcAmt,
-            signedAmount: normalizeDirection(bankTx.direction) === BANK_TX_DIRECTIONS.OUT ? -nextPtcAmt : nextPtcAmt,
+            // KT37.05 P0-1 contract: store GROSS bank amount on mixed PTC so ops-vouchers subtracts booking2026AmountVnd ONCE
+            amount: txAmount,
+            remainingAmount: nextPtcRem2027,
+            signedAmount: normalizeDirection(bankTx.direction) === BANK_TX_DIRECTIONS.OUT ? -nextPtcRem2027 : nextPtcRem2027,
             booking2026OrderRef: orderRef || pDoc.booking2026OrderRef || '',
             booking2026Note: note || pDoc.booking2026Note || '',
             booking2026Reason: reason || pDoc.booking2026Reason || '',
@@ -15795,7 +15817,7 @@ async function handleClassifyBooking2026(env, saToken, actor, config, rawCfg, bo
             booking2026AmountVnd: 0,
             allocatable2027Vnd: txAmount,
             bookingYear: null,
-            amount: restoredAmt,
+            amount: txAmount,
             remainingAmount: restoredAmt,
             signedAmount: normalizeDirection(bankTx.direction) === BANK_TX_DIRECTIONS.OUT ? -restoredAmt : restoredAmt,
             booking2026OrderRef: '',

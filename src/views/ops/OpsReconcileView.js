@@ -1578,7 +1578,8 @@ export function canActorViewBooking2026(actor = {}) {
   if (!actor || typeof actor !== 'object') return false;
   const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
   if (persona) {
-    return persona === 'founder' || persona === 'super_admin' || persona === 'accountant' || persona === 'accountant_general';
+    // Backend strictly denies pilot persona preview (403 BOOKING_2026_FORBIDDEN)
+    return false;
   }
   const staffId = String(actor.staffId || '').trim().toUpperCase();
   if (staffId === 'NV006' || staffId === 'NV007') return false;
@@ -6898,7 +6899,8 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
     const refreshLiveMultiCodeCap = () => {
       const amtNum = Math.max(0, Math.round(Number(multiCodeState.amountRaw) || 0));
-      const localCheck = parseMultiCodeAllocationLocal(multiCodeState.rawCell, amtNum, { direction: multiCodeState.direction });
+      const b26Num = Math.max(0, Math.round(Number(multiCodeState.booking2026AmountVnd) || 0));
+      const localCheck = parseMultiCodeAllocationLocal(multiCodeState.rawCell, amtNum, { direction: multiCodeState.direction, booking2026AmountVnd: b26Num });
       if (localCheck.exceedsAmountCap) {
         liveCapBox.className = 'ops-rec-cap-warn';
         liveCapBox.setAttribute('data-cap-exceeded', 'true');
@@ -6965,7 +6967,8 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
             rowColor: res?.rowColorState || res?.rowColor || (res?.ok === false ? 'red' : (surplusVal > 0 ? 'green_partial_surplus' : 'green'))
           };
         } else {
-          multiCodeState.preview = parseMultiCodeAllocationLocal(multiCodeState.rawCell, amountVnd, { direction: multiCodeState.direction });
+          const b26Num = Math.max(0, Math.round(Number(multiCodeState.booking2026AmountVnd) || 0));
+          multiCodeState.preview = parseMultiCodeAllocationLocal(multiCodeState.rawCell, amountVnd, { direction: multiCodeState.direction, booking2026AmountVnd: b26Num });
         }
       } catch (err) {
         multiCodeState.preview = {
