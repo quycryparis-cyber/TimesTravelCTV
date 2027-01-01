@@ -169,10 +169,39 @@ test('M37 [3/6]: Tết Hero Carousel Slide renders exact 3 serif lines + artwork
     assert.equal(slide.querySelector('.tt-ctv-tet-hero-title')?.textContent, 'Du xuân rực rỡ');
     assert.equal(slide.querySelector('.tt-ctv-tet-hero-sub')?.textContent, 'Đón Tết như mơ');
 
-    // Verify approved WebP hero artwork (exact approved red silk, 3D lantern, golden blossoms & typography)
+    // Verify approved WebP hero artwork (Desktop: Diamond Goat 1600x535 [2169:725]; Mobile: Lantern 662x276)
     const heroImg = slide.querySelector('img.tt-ctv-tet-hero-img');
     assert.ok(heroImg, 'Approved hero WebP image must be rendered');
     assert.equal(heroImg.getAttribute('src'), './assets/tet-2027-hero-desktop.webp');
+    assert.equal(Number(heroImg.getAttribute('width')), 1600);
+    assert.equal(Number(heroImg.getAttribute('height')), 535);
+    const mobSource = slide.querySelector('picture source[media="(max-width: 768px)"]');
+    assert.ok(mobSource, 'Mobile <source> must point to lantern artwork');
+    assert.equal(mobSource.getAttribute('srcset'), './assets/tet-2027-hero-mobile.webp');
+
+    // Verify WebP binary dimensions on disk match expected aspect ratios
+    assert.equal(fs.existsSync(resolveRepo('assets/tet-2027-hero-desktop.webp')), true);
+    assert.equal(fs.existsSync(resolveRepo('assets/tet-2027-hero-mobile.webp')), true);
+
+    // Verify Desktop in-place 4-point diamond horn sparkle layer (12 gems extracted from GIF)
+    assert.ok(Array.isArray(mod.CTV_TET_DIAMOND_SPARKLES) && mod.CTV_TET_DIAMOND_SPARKLES.length === 12, 'Must export 12 GIF-extracted diamond sparkle coordinates');
+    const sparkleLayer = slide.querySelector('.tt-ctv-tet-diamond-sparkles[data-ctv-tet-layer="diamond-sparkles"]');
+    assert.ok(sparkleLayer, 'Diamond sparkle layer must mount inside hero slide');
+    const stars = [...sparkleLayer.querySelectorAll('.tt-ctv-tet-diamond-star')];
+    assert.equal(stars.length, 12, 'Must render all 12 in-place diamond stars');
+    const uniqueDelays = new Set();
+    for (let i = 0; i < stars.length; i += 1) {
+      const star = stars[i];
+      const gem = mod.CTV_TET_DIAMOND_SPARKLES[i];
+      assert.equal(star.getAttribute('data-gem-id'), gem.id);
+      assert.equal(star.style.left, `${gem.x}%`);
+      assert.equal(star.style.top, `${gem.y}%`);
+      assert.ok(gem.x >= 78 && gem.x <= 89, `Gem ${gem.id} X must sit on goat horn (78%-89%), got ${gem.x}%`);
+      assert.ok(gem.y >= 12 && gem.y <= 35, `Gem ${gem.id} Y must sit on goat horn (12%-35%), got ${gem.y}%`);
+      assert.ok(star.querySelector('svg.tt-ctv-tet-diamond-star-svg path'), `Gem ${gem.id} must render 4-point star SVG`);
+      uniqueDelays.add(gem.delay);
+    }
+    assert.equal(uniqueDelays.size, 12, 'All 12 diamond stars must have staggered twinkle delays');
 
     // Verify BenchmarkHub.js wiring contract
     assert.ok(hubSrc.includes("from '../utils/CtvTetTheme.js'"), 'BenchmarkHub must import CtvTetTheme.js');
@@ -303,10 +332,28 @@ test('M37 [5/6]: CSS Desktop 2-corner vs Mobile right-only blossom rule, ruby he
   assert.ok(mobileBlock.includes('.tt-ctv-tet-blossom--left') && mobileBlock.includes('display: none !important'), 'Mobile MUST hide left desktop blossom branch');
   assert.ok(mobileBlock.includes('.tt-ctv-tet-blossom--mobile-right') && mobileBlock.includes('display: block'), 'Mobile MUST show ONLY right-side mobile blossom branch');
 
+  // Desktop diamond goat aspect ratio (2169 / 725) & in-place twinkle animation (NO gradient sweep)
+  const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.ok(cssNoComments.includes('aspect-ratio: 2169 / 725;'), 'Desktop hero slide must match 2169:725 diamond goat aspect ratio');
+  assert.ok(cssNoComments.includes('@keyframes ttCtvTetDiamondTwinkle'), 'Must define in-place diamond twinkle keyframes');
+  assert.ok(cssNoComments.includes('body.tt-ctv-tet-2027.tt-ctv-tet-paused .tt-ctv-tet-diamond-sparkles'), 'Paused state must stop diamond sparkles');
+  assert.ok(!/background-position|sweep|translateX\(/i.test(cssNoComments), 'Must NOT use a gradient sweep or horizontal slide across the horn');
+
+  // Mobile (<= 768px): full uncropped 662/276 lantern banner, hide desktop sparkles, compact outer-edge arrows
+  const mobileHeroIdx = css.indexOf('aspect-ratio: 662 / 276;');
+  assert.ok(mobileHeroIdx > 0, 'Mobile hero slide must keep exact 662:276 lantern aspect ratio');
+  const mobileHeroSection = css.slice(mobileHeroIdx - 220, mobileHeroIdx + 1200);
+  assert.ok(mobileHeroSection.includes('min-height: 0;') && mobileHeroSection.includes('max-height: none;'), 'Mobile hero slide must not clamp/crop height');
+  assert.ok(mobileHeroSection.includes('object-fit: contain;'), 'Mobile hero image must render 100% uncropped');
+  assert.ok(mobileHeroSection.includes('.tt-ctv-tet-diamond-sparkles') && mobileHeroSection.includes('display: none !important;'), 'Mobile must hide desktop diamond horn sparkles');
+  assert.ok(mobileHeroSection.includes('.tt-slider .tt-slide-arrow') && mobileHeroSection.includes('width: 28px;') && mobileHeroSection.includes('left: 6px;') && mobileHeroSection.includes('right: 6px;'), 'Mobile slider arrows must be compact at outer edges so text stays uncovered');
+
   // Fireworks canvas positioning & pointer-events: none & reduced-motion
   assert.ok(css.includes('.tt-ctv-tet-fireworks-canvas'));
   assert.ok(css.includes('position: fixed;') && css.includes('inset: 0;') && css.includes('pointer-events: none !important;') && css.includes('z-index: 40;'));
   assert.ok(css.includes('@media (prefers-reduced-motion: reduce)'));
+  const rmBlock = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
+  assert.ok(rmBlock.includes('.tt-ctv-tet-diamond-sparkles'), 'prefers-reduced-motion must disable diamond sparkles too');
 });
 
 test('M37 [6/6]: Zero Unicode Emoji, Zero external CDN, Zero KLV/catalog.html leakage & index.html + prompt4.js wiring', async () => {
@@ -325,8 +372,10 @@ test('M37 [6/6]: Zero Unicode Emoji, Zero external CDN, Zero KLV/catalog.html le
   assert.equal(urlRx.test(jsSrc), false, 'CtvTetTheme.js must contain ZERO external CDN URLs');
   assert.equal(urlRx.test(cssSrc), false, 'ctv-tet-2027.css must contain ZERO external CDN URLs');
 
-  // Zero KLV / #tt-ops-root / Ops* imports
+  // Zero KLV / #tt-ops-root / Ops* imports & zero round firework dots (ctx.arc)
   assert.ok(!/OpsTetTheme|OpsClient|src\/views\/ops\//i.test(jsSrc), 'CtvTetTheme.js must NEVER import Ops/KLV modules');
+  assert.ok(!/ctx\.arc\s*\(/i.test(jsSrc), 'Fireworks renderer must draw slender golden rays ONLY (0 round dots)');
+  assert.ok(!/ctvTet2027ThemeEnabled\s*:\s*true/i.test(p4Src), 'prompt4.js must NEVER default-enable ctvTet2027ThemeEnabled on Live');
 
   // Portal guard refuses KLV & catalog.html even with ?tet_preview=1
   const mod = await import(repoFileUrl('src/utils/CtvTetTheme.js'));

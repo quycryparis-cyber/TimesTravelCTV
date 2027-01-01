@@ -182,14 +182,28 @@ body.tt-ctv-tet-2027 .tt-ctv-tet-blossom {
 
 /* ============================================================================
  * 4. Tết Đinh Mùi 2027 Hero Carousel Slide (inside existing `.tt-slider`)
+ *    - Desktop (> 768px): Diamond-encrusted Goat banner (2169:725) + 12 in-place
+ *      4-point diamond horn sparkles (NO gradient sweep).
+ *    - Mobile (<= 768px): Lantern banner (662:276) shown 100% uncropped + compact
+ *      edge arrows (< >) that NEVER cover "Du xuân rực rỡ" / "Đón Tết như mơ".
  * ============================================================================ */
+body.tt-ctv-tet-2027 .tt-slider,
+body.tt-ctv-tet-2027.tt-quiet-luxury .tt-slider {
+  background: #5E0613 !important;
+}
+
+body.tt-ctv-tet-2027 .tt-slider-stage {
+  min-height: 0;
+}
+
 body.tt-ctv-tet-2027 .tt-slider .tt-slide.tt-ctv-tet-hero-slide {
   position: relative;
   display: block;
   width: 100%;
-  aspect-ratio: 785 / 240;
-  min-height: 210px;
-  max-height: 310px;
+  aspect-ratio: 2169 / 725;
+  height: auto;
+  min-height: 0;
+  max-height: none;
   background: linear-gradient(125deg, #5E0613 0%, #8A0E22 52%, #48040F 100%);
   overflow: hidden;
   border-radius: inherit;
@@ -198,17 +212,101 @@ body.tt-ctv-tet-2027 .tt-slider .tt-slide.tt-ctv-tet-hero-slide {
 body.tt-ctv-tet-2027 .tt-ctv-tet-hero-bg {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
   z-index: 1;
 }
 
+body.tt-ctv-tet-2027 .tt-ctv-tet-hero-pic,
 body.tt-ctv-tet-2027 .tt-ctv-tet-hero-img {
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   object-position: center;
   user-select: none;
+}
+
+/* Desktop-only (> 768px) in-place 4-point diamond horn sparkles */
+body.tt-ctv-tet-2027 .tt-ctv-tet-diamond-sparkles {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none !important;
+  overflow: hidden;
+  z-index: 2;
+}
+
+body.tt-ctv-tet-2027 .tt-ctv-tet-diamond-star {
+  position: absolute;
+  display: block;
+  width: 2.75%;
+  aspect-ratio: 1 / 1;
+  transform: translate(-50%, -50%) scale(0.28);
+  opacity: 0;
+  pointer-events: none !important;
+  will-change: transform, opacity;
+  filter: drop-shadow(0 0 4px rgba(255, 245, 198, 0.92)) drop-shadow(0 0 10px rgba(255, 214, 112, 0.58));
+}
+
+body.tt-ctv-tet-2027 .tt-ctv-tet-diamond-star--sm {
+  width: 2.25%;
+}
+
+body.tt-ctv-tet-2027 .tt-ctv-tet-diamond-star--md {
+  width: 2.8%;
+}
+
+body.tt-ctv-tet-2027 .tt-ctv-tet-diamond-star--lg {
+  width: 3.35%;
+}
+
+body.tt-ctv-tet-2027 .tt-ctv-tet-diamond-star-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+@keyframes ttCtvTetDiamondTwinkle {
+  0%, 6%, 100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.28);
+  }
+  11% {
+    opacity: 0.72;
+    transform: translate(-50%, -50%) scale(0.84);
+  }
+  15% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.08);
+  }
+  19% {
+    opacity: 0.68;
+    transform: translate(-50%, -50%) scale(0.78);
+  }
+  25% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.3);
+  }
+}
+
+body.tt-ctv-tet-2027:not(.tt-ctv-tet-paused) .tt-ctv-tet-diamond-star {
+  animation-name: ttCtvTetDiamondTwinkle;
+  animation-duration: var(--tt-sparkle-dur, 4.5s);
+  animation-delay: var(--tt-sparkle-delay, 0s);
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  animation-fill-mode: both;
+}
+
+body.tt-ctv-tet-2027.tt-ctv-tet-paused .tt-ctv-tet-diamond-sparkles,
+body.tt-ctv-tet-2027.tt-ctv-tet-paused .tt-ctv-tet-diamond-star {
+  animation: none !important;
+  opacity: 0 !important;
+  visibility: hidden;
 }
 
 body.tt-ctv-tet-2027 .tt-ctv-tet-sr-only {
@@ -278,10 +376,20 @@ body.tt-ctv-tet-2027 .tt-ctv-tet-hero-sub {
 }
 
 @media (max-width: 768px) {
+  body.tt-ctv-tet-2027 .tt-slider {
+    border-radius: 0.95rem;
+  }
+
+  body.tt-ctv-tet-2027 .tt-slider-stage {
+    min-height: 0;
+  }
+
   body.tt-ctv-tet-2027 .tt-slider .tt-slide.tt-ctv-tet-hero-slide {
     aspect-ratio: 662 / 276;
-    min-height: 148px;
-    max-height: 220px;
+    width: 100%;
+    height: auto;
+    min-height: 0;
+    max-height: none;
   }
 
   body.tt-ctv-tet-2027 .tt-ctv-tet-hero-pic,
@@ -289,8 +397,64 @@ body.tt-ctv-tet-2027 .tt-ctv-tet-hero-sub {
     display: block;
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: contain;
     object-position: center;
+  }
+
+  /* Mobile uses lantern banner — strictly hide desktop goat diamond sparkles */
+  body.tt-ctv-tet-2027 .tt-ctv-tet-diamond-sparkles {
+    display: none !important;
+  }
+
+  /* Compact outer-edge slider arrows so < > NEVER cover "Du xuân rực rỡ" / "Đón Tết như mơ" */
+  body.tt-ctv-tet-2027 .tt-slider .tt-slide-arrow {
+    width: 28px;
+    height: 28px;
+    font-size: 1.05rem;
+    line-height: 1;
+    padding: 0;
+    background: rgba(255, 255, 255, 0.92);
+    color: #7D142C;
+    box-shadow: 0 2px 6px rgba(45, 4, 12, 0.28);
+  }
+
+  body.tt-ctv-tet-2027 .tt-slider .tt-slide-arrow.prev {
+    left: 6px;
+  }
+
+  body.tt-ctv-tet-2027 .tt-slider .tt-slide-arrow.next {
+    right: 6px;
+  }
+
+  body.tt-ctv-tet-2027 .tt-slider .tt-slider-dots {
+    bottom: 7px;
+    right: 10px;
+    gap: 4px;
+  }
+
+  body.tt-ctv-tet-2027 .tt-slider .tt-dot {
+    width: 6px;
+    height: 6px;
+  }
+
+  body.tt-ctv-tet-2027 .tt-slider .tt-dot.active {
+    width: 16px;
+  }
+}
+
+@media (max-width: 400px) {
+  body.tt-ctv-tet-2027 .tt-slider .tt-slide-arrow {
+    width: 24px;
+    height: 24px;
+    font-size: 0.95rem;
+  }
+
+  body.tt-ctv-tet-2027 .tt-slider .tt-slide-arrow.prev {
+    left: 4px;
+  }
+
+  body.tt-ctv-tet-2027 .tt-slider .tt-slide-arrow.next {
+    right: 4px;
   }
 }
 
@@ -357,8 +521,11 @@ body.tt-ctv-tet-2027.tt-ctv-tet-paused .tt-ctv-tet-fireworks-layer {
 
 @media (prefers-reduced-motion: reduce) {
   body.tt-ctv-tet-2027 .tt-ctv-tet-fireworks-canvas,
-  body.tt-ctv-tet-2027 .tt-ctv-tet-fireworks-layer {
+  body.tt-ctv-tet-2027 .tt-ctv-tet-fireworks-layer,
+  body.tt-ctv-tet-2027 .tt-ctv-tet-diamond-sparkles,
+  body.tt-ctv-tet-2027 .tt-ctv-tet-diamond-star {
     display: none !important;
+    animation: none !important;
   }
 
   body.tt-ctv-tet-2027 .tt-ctv-tet-lantern-main {
@@ -421,6 +588,7 @@ body.tt-ctv-tet-2027 .tt-ctv-tet-pause-btn[aria-pressed="true"] {
 @media print {
   body.tt-ctv-tet-2027 .tt-ctv-tet-fireworks-layer,
   body.tt-ctv-tet-2027 .tt-ctv-tet-fireworks-canvas,
+  body.tt-ctv-tet-2027 .tt-ctv-tet-diamond-sparkles,
   body.tt-ctv-tet-2027 .tt-ctv-tet-footer-bar,
   body.tt-ctv-tet-2027 .tt-ctv-tet-header-decor {
     display: none !important;

@@ -33,6 +33,28 @@ export const CTV_TET_FIREWORK_PALETTE = Object.freeze([
   '#DFB654'
 ]);
 
+/**
+ * Exact % (x, y) coordinates & staggered twinkle schedule of the 12 sparkling
+ * diamond gems on the Year-of-the-Goat (Đinh Mùi 2027) desktop banner horns.
+ * Extracted via Python 70-frame diff analysis of `CTV-De-dinh-kim-cuong-lap-lanh-tai-cho.gif`
+ * (1400x468, aligned 1:1 with `CTV-Desktop-Tet-2027-de-dinh-kim-cuong.png` 2169x725).
+ * Strictly Desktop-only (> 768px) — Mobile displays the lantern hero artwork.
+ */
+export const CTV_TET_DIAMOND_SPARKLES = Object.freeze([
+  Object.freeze({ id: 'g1', x: 80.64, y: 15.71, size: 'lg', delay: 0.36, duration: 4.6, peakFrame: 6 }),
+  Object.freeze({ id: 'g2', x: 86.79, y: 21.47, size: 'sm', delay: 0.66, duration: 4.4, peakFrame: 11 }),
+  Object.freeze({ id: 'g3', x: 79.14, y: 19.34, size: 'md', delay: 0.96, duration: 4.7, peakFrame: 16 }),
+  Object.freeze({ id: 'g4', x: 83.86, y: 18.80, size: 'md', delay: 1.44, duration: 4.5, peakFrame: 24 }),
+  Object.freeze({ id: 'g5', x: 87.43, y: 26.18, size: 'lg', delay: 2.04, duration: 4.8, peakFrame: 34 }),
+  Object.freeze({ id: 'g6', x: 82.29, y: 14.32, size: 'sm', delay: 2.16, duration: 4.3, peakFrame: 36 }),
+  Object.freeze({ id: 'g7', x: 81.21, y: 21.69, size: 'sm', delay: 2.52, duration: 4.5, peakFrame: 42 }),
+  Object.freeze({ id: 'g8', x: 85.14, y: 18.91, size: 'md', delay: 2.94, duration: 4.6, peakFrame: 49 }),
+  Object.freeze({ id: 'g9', x: 87.57, y: 29.49, size: 'md', delay: 3.36, duration: 4.7, peakFrame: 56 }),
+  Object.freeze({ id: 'g10', x: 83.64, y: 13.89, size: 'lg', delay: 3.54, duration: 4.5, peakFrame: 59 }),
+  Object.freeze({ id: 'g11', x: 80.07, y: 24.79, size: 'sm', delay: 3.78, duration: 4.4, peakFrame: 63 }),
+  Object.freeze({ id: 'g12', x: 87.07, y: 32.59, size: 'sm', delay: 3.96, duration: 4.6, peakFrame: 66 })
+]);
+
 const MAX_CONCURRENT_BURSTS = 2;
 const MIN_FRAME_MS = 32;
 const DEFAULT_PEAK_OPACITY_MIN = 0.42;
@@ -517,8 +539,57 @@ export function buildCtvTetHeroArtworkSvg() {
 }
 
 /**
+ * Pure vector 4-point diamond star flare SVG (zero external CDN, zero duplicate IDs).
+ * Twinkles strictly in place via CSS opacity/scale on each gem of the Desktop goat horns.
+ */
+export function buildCtvDiamondSparkleStarSvg() {
+  return [
+    '<svg class="tt-ctv-tet-diamond-star-svg" viewBox="0 0 64 64" fill="none" aria-hidden="true">',
+    '<circle cx="32" cy="32" r="10.5" fill="#FFE699" opacity="0.34"/>',
+    '<path d="M32 3 Q33.8 29 58 32 Q33.8 35 32 61 Q30.2 35 6 32 Q30.2 29 32 3 Z" fill="#FFF3B8" opacity="0.74"/>',
+    '<path d="M32 1 Q33 30.2 60 32 Q33 33.8 32 63 Q31 33.8 4 32 Q31 30.2 32 1 Z" fill="#FFFFFF"/>',
+    '<path d="M32 19 Q32.9 31 44 32 Q32.9 33 32 45 Q31.1 33 20 32 Q31.1 31 32 19 Z" transform="rotate(45 32 32)" fill="#FFFDF2" opacity="0.72"/>',
+    '<circle cx="32" cy="32" r="3.4" fill="#FFFFFF"/>',
+    '</svg>'
+  ].join('');
+}
+
+/**
+ * Builds the Desktop-only (> 768px) diamond sparkle overlay containing 12 in-place
+ * 4-point stars pinned directly to the extracted horn diamond coordinates.
+ */
+export function buildCtvDiamondSparkleLayer(doc) {
+  const d = resolveDoc(doc);
+  if (!d) return null;
+
+  const layer = d.createElement('div');
+  layer.className = 'tt-ctv-tet-diamond-sparkles';
+  layer.setAttribute('data-ctv-tet-layer', 'diamond-sparkles');
+  layer.setAttribute('aria-hidden', 'true');
+
+  const starSvg = buildCtvDiamondSparkleStarSvg();
+  for (const gem of CTV_TET_DIAMOND_SPARKLES) {
+    const star = d.createElement('span');
+    star.className = `tt-ctv-tet-diamond-star tt-ctv-tet-diamond-star--${gem.size}`;
+    star.setAttribute('data-gem-id', gem.id);
+    star.setAttribute('data-gem-x', String(gem.x));
+    star.setAttribute('data-gem-y', String(gem.y));
+    star.setAttribute('aria-hidden', 'true');
+    star.style.left = `${gem.x}%`;
+    star.style.top = `${gem.y}%`;
+    star.style.setProperty('--tt-sparkle-delay', `${gem.delay}s`);
+    star.style.setProperty('--tt-sparkle-dur', `${gem.duration}s`);
+    star.innerHTML = starSvg;
+    layer.appendChild(star);
+  }
+  return layer;
+}
+
+/**
  * Renders the Tết Đinh Mùi 2027 hero carousel slide element for `BenchmarkHub.js`.
- * Preserves exact `.tt-slide.active` carousel geometry and displays the 3 required serif lines cleanly.
+ * - Desktop (> 768px): Diamond-encrusted Goat banner (`tet-2027-hero-desktop.webp`, 1600x535, 2169:725)
+ *   with 12 in-place 4-point diamond horn sparkles.
+ * - Mobile (<= 768px): Lantern banner (`tet-2027-hero-mobile.webp`, 662x276) shown in full without cropping.
  */
 export function renderCtvTetHeroSlide({ doc } = {}) {
   const d = resolveDoc(doc);
@@ -541,10 +612,15 @@ export function renderCtvTetHeroSlide({ doc } = {}) {
   heroImg.className = 'tt-ctv-tet-hero-img';
   heroImg.src = './assets/tet-2027-hero-desktop.webp';
   heroImg.alt = `${CTV_TET_COPY.eyebrow} — ${CTV_TET_COPY.headline} · ${CTV_TET_COPY.subheadline}`;
+  heroImg.width = 1600;
+  heroImg.height = 535;
   heroImg.decoding = 'async';
   heroImg.setAttribute('draggable', 'false');
   pic.append(mobSrc, heroImg);
   bgWrap.appendChild(pic);
+
+  const sparkleLayer = buildCtvDiamondSparkleLayer(d);
+  if (sparkleLayer) bgWrap.appendChild(sparkleLayer);
 
   const copyWrap = d.createElement('div');
   copyWrap.className = 'tt-ctv-tet-hero-copy tt-ctv-tet-sr-only';
