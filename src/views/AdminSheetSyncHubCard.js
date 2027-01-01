@@ -57,19 +57,19 @@ export const SHEET_SYNC_REGISTRY_V6816 = Object.freeze([
   Object.freeze({
     no: 3,
     key: 'ops_staff',
-    name: 'Ops #1 — Nhân sự & Phân quyền',
+    name: 'Ops #1 — Nhân sự & Phân quyền (85–90 cột CA:CG + CH:CL)',
     sheetIdShort: '1juM5OYR…',
-    scriptFile: '3_BonSheetOps_OpsEdgeSheetBridge_v6.8.15.gs',
-    localPath: 'D:\\Antigravity Tổng\\làm web\\Goi_Tai_Ve_Va_Backup\\KetQua_XuLyTaiLieu\\TimesTravelCTV_The16_v6.8.13_Dot3\\3_BonSheetOps_OpsEdgeSheetBridge_v6.8.15.gs',
-    scriptPasteStatus: 'ĐÃ gắn OpsEdgeSheetBridge.gs + ĐÃ lưu 2 Properties từ trước; cần cập nhật thêm onBridgeChange & bật Trigger',
-    defaultStatus: 'ĐÃ DÁN CODE · CHỜ BẬT TRIGGER',
+    scriptFile: 'scripts/gas_phan_quyen_75_autosync.gs',
+    localPath: 'D:\\làm web\\TimesTravelCTV\\scripts\\gas_phan_quyen_75_autosync.gs',
+    scriptPasteStatus: 'ĐÃ nâng cấp scripts/gas_phan_quyen_75_autosync.gs (đọc động 85–90 cột CA:CG + CH:CL, bảo vệ R/BK/BL) — cần dán bản mới & kiểm tra Trigger',
+    defaultStatus: 'ĐÃ NÂNG CẤP CODE · CẦN DÁN & KIỂM TRA TRIGGER',
     defaultTone: 'warn',
-    syncMechanism: 'onBridgeEdit + onBridgeChange (HMAC 4 lớp → /api/ops-sheet-bridge; cấm đọc tab THÔNG TIN)',
+    syncMechanism: 'onEdit + onChange + kiểm tra theo giờ (đọc động 85–90 cột A:CG / A:CL, HMAC 4 lớp -> /api/ops-staff; cấm sửa cột R/BK/BL)',
     steps: Object.freeze([
-      'Bước 1 (Cập nhật code có onChange): Bấm "Mở Apps Script (Dán code)" → dán đè 3_BonSheetOps_OpsEdgeSheetBridge_v6.8.15.gs → Ctrl+S (giữ nguyên 2 Script Properties đã lưu).',
-      'Bước 2 (Bật 2 Trigger): Chọn hàm setupBridgeTriggers → bấm Chạy (hoặc bấm "Mở Triggers" kiểm tra đã có đủ onBridgeEdit + onBridgeChange).'
+      'Bước 1 (Dán code mới): Bấm "Mở Apps Script (Dán code)" -> dán đè scripts/gas_phan_quyen_75_autosync.gs -> Ctrl+S (giữ nguyên 2 Script Properties đã lưu).',
+      'Bước 2 (Bật Trigger): Chọn hàm installPhanQuyen75Triggers -> bấm Chạy (kiểm tra đủ onEdit + onChange + trigger theo giờ; giữ bảo vệ R/BK/BL).'
     ]),
-    copyCmd: 'setupBridgeTriggers',
+    copyCmd: 'installPhanQuyen75Triggers',
     copyLabel: 'Copy tên hàm',
     links: Object.freeze([
       Object.freeze({ label: 'Mở Google Sheet', url: 'https://docs.google.com/spreadsheets/d/1juM5OYRNt3qdn-octltaa4UtN1662DtBv_aOslxO7R0/edit', style: 'primary' }),
@@ -168,20 +168,25 @@ export const SHEET_SYNC_REGISTRY_V6816 = Object.freeze([
   }),
   Object.freeze({
     no: 8,
-    key: 'template_reconcile',
-    name: 'File mẫu #6 — Đối soát Thanh toán Pilot (9 tab)',
+    key: 'ops_reconcile_2027',
+    name: 'Đối soát Ngân hàng 2027 (41 cột A:AO — 2 chiều Booking 2026)',
     sheetIdShort: '1XWUPvPu…',
-    scriptFile: 'Chỉ tham chiếu bố cục (FORBIDDEN_INBOUND)',
-    localPath: '',
-    scriptPasteStatus: 'KHÔNG dán Apps Script (file mẫu tham chiếu cố định)',
-    defaultStatus: 'KHÓA CHẶN INBOUND',
-    defaultTone: 'muted',
-    syncMechanism: 'Chỉ làm mẫu đối soát Pilot — chờ file sao kê ngân hàng & vé máy bay thật',
-    steps: Object.freeze(['Giữ nguyên trạng thái khóa an toàn cho tới khi chốt file sao kê thật.']),
-    copyCmd: '',
-    copyLabel: '',
+    scriptFile: 'scripts/gas_reconcile_2027_autosync.gs (v6.11.92)',
+    localPath: 'D:\\làm web\\TimesTravelCTV\\scripts\\gas_reconcile_2027_autosync.gs',
+    scriptPasteStatus: 'Sẵn sàng triển khai v6.11.92 (Sheet live hiện 39 cột A:AM; giữ booking2026SheetWritebackLive=false cho tới khi xong 4 bước)',
+    defaultStatus: 'HOẠT ĐỘNG · CHỜ MỞ RỘNG A:AO & BẬT GHI 2 CHIỀU',
+    defaultTone: 'warn',
+    syncMechanism: 'onEdit + onChange 2 chiều (đọc động 39/40/41 cột A:AM/AN/AO, Booking 2026 thuần AN & hỗn hợp AO; giữ TK PL!U:W chỉ đọc)',
+    steps: Object.freeze([
+      'Bước 1: Mở rộng 4 tab sao kê (TK công ty, TK PL, TK NTS, Nguồn khác) lên 41 cột A:AO (AN = BOOKING 2026 checkbox, AO = TIỀN BOOKING 2026 (VND)) và tạo Protected Range AN1:AO5000 (chỉ Founder, Lan Anh NV005 và Service Account Web Sync được sửa).',
+      'Bước 2: Vá lỗi regex AE2 ở tab TK NTS & Nguồn khác thành ([1-9][0-9]{0,2}(,[0-9]{3})+) và cập nhật công thức AF2/AG2/AM2 theo tài liệu scripts/reconcile_2027_sheet_formulas_an_ao.md.',
+      'Bước 3: Mở Extensions -> Apps Script của Sheet, dán scripts/gas_reconcile_2027_autosync.gs (v6.11.92), Lưu và chạy setupReconcile2027Triggers (giữ TK PL!U:W chỉ đọc).',
+      'Bước 4: Xác minh biến RECONCILE_2027_SHEET_ID trên Cloudflare Pages, kiểm thử đối chiếu 1 dòng rồi mới bật booking2026SheetWritebackLive=true.'
+    ]),
+    copyCmd: 'setupReconcile2027Triggers',
+    copyLabel: 'Copy tên hàm',
     links: Object.freeze([
-      Object.freeze({ label: 'Xem file mẫu', url: 'https://docs.google.com/spreadsheets/d/1XWUPvPu7YiTIdauOi6KqKW3E-bXrzj49rBT2JWl_5Vc/edit', style: 'soft' })
+      Object.freeze({ label: 'Mở Google Sheet', url: 'https://docs.google.com/spreadsheets/d/1XWUPvPu7YiTIdauOi6KqKW3E-bXrzj49rBT2JWl_5Vc/edit', style: 'primary' })
     ])
   })
 ]);
@@ -516,13 +521,13 @@ export function renderAdminSheetSyncHubCard({
     };
 
     renderGroup(
-      '6 Google Sheet đồng bộ chính (Mở Sheet · Mở Apps Script dán code · Bật Trigger)',
-      SHEET_SYNC_REGISTRY_V6816.filter((s) => s.no <= 6),
+      '7 Google Sheet đồng bộ chính (Mở Sheet · Mở Apps Script dán code · Bật Trigger)',
+      SHEET_SYNC_REGISTRY_V6816.filter((s) => s.key !== 'template_export'),
       false
     );
     renderGroup(
-      '2 File mẫu tham chiếu bố cục (Khóa chặn đồng bộ ngược — Không dán Apps Script)',
-      SHEET_SYNC_REGISTRY_V6816.filter((s) => s.no > 6),
+      '1 File mẫu tham chiếu bố cục (Khóa chặn đồng bộ ngược — Không dán Apps Script)',
+      SHEET_SYNC_REGISTRY_V6816.filter((s) => s.key === 'template_export'),
       true
     );
 

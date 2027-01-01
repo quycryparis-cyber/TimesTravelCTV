@@ -104,8 +104,44 @@ const RECONCILE_MAU4_SCOPED_CSS = `
 .ops-rec-pc-mf-badge.is-danger { background:#FCE8E6; color:#991B1B; border:1px solid #FCA5A5; }
 .ops-rec-pc-mf-badge.is-lavender { background:#EDE9FE; color:#5B21B6; border:1px solid #DDD6FE; }
 .ops-rec-cap-warn { background:#FEF2F2; border:1px solid #FCA5A5; border-left:4px solid #DC2626; color:#991B1B; border-radius:8px; padding:8px 10px; font-size:12.5px; font-weight:700; margin-top:6px; }
+.ops-b26-wrap { display:flex; flex-direction:column; gap:12px; font-family:Arial, sans-serif; }
+.ops-b26-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+.ops-b26-title { margin:0; font-size:17px; font-weight:700; color:#113B2B; }
+.ops-b26-readonly { display:inline-flex; align-items:center; padding:5px 10px; border-radius:8px; background:#F1F5F9; border:1px solid #CBD5E1; color:#334155; font-size:12.5px; font-weight:700; }
+.ops-b26-kpis { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:10px; }
+.ops-b26-kpi { background:#FFFFFF; border:1px solid #DCE5E2; border-radius:10px; padding:10px 12px; display:flex; flex-direction:column; gap:4px; min-width:0; }
+.ops-b26-kpi-lbl { font-size:12px; color:#5C6B66; font-weight:700; }
+.ops-b26-kpi-val { font-size:16px; color:#182420; font-weight:700; font-variant-numeric:tabular-nums; word-break:break-word; }
+.ops-b26-kpi-val.is-in { color:#0F513D; }
+.ops-b26-kpi-val.is-out { color:#991B1B; }
+.ops-b26-kpi-val.is-net { color:#1A56DB; }
+.ops-b26-filters { display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:8px; background:#FFFFFF; border:1px solid #DCE5E2; border-radius:10px; padding:10px; }
+.ops-b26-badge { display:inline-flex; align-items:center; padding:2px 8px; border-radius:999px; font-size:11.5px; font-weight:700; line-height:1.35; border:1px solid transparent; white-space:nowrap; }
+.ops-b26-badge.is-pure { background:#E8F0FE; color:#1D4ED8; border-color:#BFDBFE; }
+.ops-b26-badge.is-mixed { background:#FEF3C7; color:#92400E; border-color:#FDE68A; }
+.ops-b26-badge.is-mint { background:#E6F4EA; color:#0F513D; border-color:#B7DEC9; }
+.ops-b26-badge.is-lavender { background:#EDE9FE; color:#5B21B6; border-color:#DDD6FE; }
+.ops-b26-badge.is-peach { background:#FFF7ED; color:#9A3412; border-color:#FDBA74; }
+.ops-b26-badge.is-danger { background:#FCE8E6; color:#991B1B; border-color:#FCA5A5; }
+.ops-b26-row-btn { appearance:none; border:1px solid #93C5FD; background:#EFF6FF; color:#1D4ED8; border-radius:7px; padding:4px 8px; font-family:Arial, sans-serif; font-size:12px; font-weight:700; cursor:pointer; white-space:nowrap; }
+.ops-b26-row-btn:hover { background:#DBEAFE; }
+.ops-b26-row-btn:disabled { opacity:0.55; cursor:not-allowed; }
+.ops-b26-split-grid { display:flex; flex-direction:column; gap:2px; font-size:12px; font-variant-numeric:tabular-nums; }
+.ops-b26-desktop-only { display:block; }
+.ops-b26-mobile-only { display:none; }
+.ops-b26-modal-preview { padding:8px 10px; border-radius:8px; background:#E8F0FE; border:1px solid #BFDBFE; color:#1E3A8A; font-size:12.5px; font-weight:700; }
+.ops-b26-modal-preview.is-err { background:#FEF2F2; border-color:#FCA5A5; color:#991B1B; }
+@media (max-width: 1024px) {
+  .ops-b26-kpis { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+  .ops-b26-filters { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 768px) {
   .ops-pc-mau4-grid { grid-template-columns:1fr; }
+  .ops-b26-desktop-only { display:none; }
+  .ops-b26-mobile-only { display:flex; flex-direction:column; gap:10px; }
+  .ops-b26-filters { grid-template-columns:1fr; }
+  #tt-ops-root .ops-vch-tab-group[data-voucher-tabs="4"] { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+  #tt-ops-root .ops-vch-tab-group[data-voucher-tabs="4"] .ops-vch-tab-pill { padding:7px 4px; font-size:12px; }
 }
 `;
 
@@ -610,7 +646,14 @@ export function normalizeLegacyDirectorDebtLabel(rawLabel) {
 }
 
 export function parseMultiCodeAllocationLocal(rawText, amountVnd = 0, opts = {}) {
-  const totalAmount = Math.max(0, Math.round(Number(amountVnd) || 0));
+  const rawTotalAmount = Math.max(0, Math.round(Number(amountVnd) || 0));
+  const booking2026Slice = Math.max(
+    0,
+    Math.min(rawTotalAmount, Math.round(Number(opts?.booking2026AmountVnd) || 0))
+  );
+  const totalAmount = rawTotalAmount > 0 && booking2026Slice > 0
+    ? Math.max(0, rawTotalAmount - booking2026Slice)
+    : rawTotalAmount;
   const direction = String(opts?.direction || '').trim().toUpperCase();
   const raw = String(rawText || '').trim();
   if (!raw) {
@@ -626,6 +669,8 @@ export function parseMultiCodeAllocationLocal(rawText, amountVnd = 0, opts = {})
       allocations: [],
       allocatedTotal: 0,
       surplusToPendingVnd: totalAmount,
+      booking2026AmountVnd: booking2026Slice,
+      allocatable2027Vnd: totalAmount,
       errors: ['Chưa nhập mã đơn phân bổ.'],
       rowColor: 'white'
     };
@@ -703,8 +748,11 @@ export function parseMultiCodeAllocationLocal(rawText, amountVnd = 0, opts = {})
   let capWarningText = '';
   if (exceedsAmountCap) {
     errorCode = 'ALLOCATION_EXCEEDS_AMOUNT';
-    capWarningText = `Cảnh báo vượt số tiền nhận (ALLOCATION_EXCEEDS_AMOUNT): Tổng phân bổ (${formatVnd(allocatedTotal)}) vượt quá số tiền giao dịch ngân hàng (${formatVnd(totalAmount)}) là ${formatVnd(excessVnd)}. Không được phân bổ vượt số tiền thực nhận.`;
-    errors.push(`Tổng phân bổ (${formatVnd(allocatedTotal)}) vượt quá số tiền giao dịch (${formatVnd(totalAmount)}).`);
+    const b26Note = booking2026Slice > 0
+      ? ` (đã trừ phần Booking 2026: ${formatVnd(booking2026Slice)})`
+      : '';
+    capWarningText = `Cảnh báo vượt số tiền nhận (ALLOCATION_EXCEEDS_AMOUNT): Tổng phân bổ (${formatVnd(allocatedTotal)}) vượt quá số tiền có thể phân bổ 2027 (${formatVnd(totalAmount)})${b26Note} là ${formatVnd(excessVnd)}. Không được phân bổ vượt số tiền thực nhận.`;
+    errors.push(`Tổng phân bổ (${formatVnd(allocatedTotal)}) vượt quá số tiền có thể phân bổ 2027 (${formatVnd(totalAmount)})${b26Note}.`);
   }
   const surplusToPendingVnd = totalAmount > 0 ? Math.max(0, totalAmount - allocatedTotal) : 0;
   const ok = errors.length === 0 && allocations.length > 0 && (totalAmount === 0 || allocatedTotal <= totalAmount);
@@ -721,6 +769,8 @@ export function parseMultiCodeAllocationLocal(rawText, amountVnd = 0, opts = {})
     allocations,
     allocatedTotal,
     surplusToPendingVnd,
+    booking2026AmountVnd: booking2026Slice,
+    allocatable2027Vnd: totalAmount,
     errors,
     rowColor
   };
@@ -1517,6 +1567,200 @@ function canActorSeeActualPaid(actor = {}) {
   ].includes(role);
 }
 
+export const BOOKING_2026_SYNC_STATE_META = Object.freeze({
+  SYNCED: Object.freeze({ label: 'Đã đồng bộ Sheet', badgeCls: 'is-mint' }),
+  PENDING_SHEET_WRITEBACK: Object.freeze({ label: 'Chờ ghi Sheet', badgeCls: 'is-lavender' }),
+  CONFLICT_PENDING_VERIFY: Object.freeze({ label: 'Xung đột — Chờ xác minh', badgeCls: 'is-danger' }),
+  SHEET_GATE_OFF: Object.freeze({ label: 'Tạm giữ trên Web (chưa bật ghi Sheet)', badgeCls: 'is-peach' })
+});
+
+export function canActorViewBooking2026(actor = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona) {
+    return persona === 'founder' || persona === 'super_admin' || persona === 'accountant' || persona === 'accountant_general';
+  }
+  const staffId = String(actor.staffId || '').trim().toUpperCase();
+  if (staffId === 'NV006' || staffId === 'NV007') return false;
+  if (actor.isTaxAccountant === true || actor.isPaymentAccountant === true) return false;
+  const sub = String(actor.accountingSubrole || '').trim().toLowerCase();
+  if (sub === 'accountant_tax' || sub === 'accountant_payment') return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (['sales', 'ctv', 'manager', 'ops_manager', 'ceo', 'accountant_tax', 'ops_vat_only', 'vat_accountant', 'accountant_payment', 'ops_payment_only', 'payment_accountant'].includes(role)) {
+    return false;
+  }
+  if (actor.isCeo === true && actor.isSuperAdmin !== true && actor.isFounderViewer !== true && actor.isFounder !== true) {
+    return false;
+  }
+  const isFounder = Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.isFounder === true
+    || role === 'founder'
+    || role === 'super_admin'
+  );
+  if (isFounder) return true;
+  const email = String(actor.email || '').trim().toLowerCase();
+  if (
+    staffId === 'NV005'
+    || actor.isGeneralAccountant === true
+    || sub === 'accountant_general'
+    || email === LAN_ANH_INTERNAL_ACCOUNTANT_EMAIL
+    || actor.isStrictAccountant === true
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function canActorEditBooking2026(actor = {}) {
+  if (!canActorViewBooking2026(actor)) return false;
+  if (!canActorMutateFinanceVouchers(actor)) return false;
+  const staffId = String(actor.staffId || '').trim().toUpperCase();
+  if (staffId === 'NV006' || staffId === 'NV007') return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true || actor.isFounder === true || role === 'founder' || role === 'super_admin') {
+    return false;
+  }
+  return true;
+}
+
+export function resolveBooking2026State(row = {}) {
+  const r = row && typeof row === 'object' ? row : {};
+  const amount = Math.max(0, Math.round(Number(r.amount ?? r.amountVnd ?? 0) || 0));
+  const rawClass = String(r.booking2026Classification || '').trim().toUpperCase();
+  let classification = 'NONE_2027';
+  if (rawClass === 'PURE_2026' || r.isPureBooking2026 === true || (r.isBooking2026 === true && r.isMixedBooking2026 !== true && rawClass !== 'MIXED_2026_2027' && Number(r.allocatable2027Vnd ?? -1) <= 0)) {
+    classification = 'PURE_2026';
+  } else if (rawClass === 'MIXED_2026_2027' || r.isMixedBooking2026 === true || (Number(r.booking2026AmountVnd || 0) > 0 && (amount === 0 || Number(r.booking2026AmountVnd || 0) < amount))) {
+    classification = 'MIXED_2026_2027';
+  }
+  const isPureBooking2026 = classification === 'PURE_2026';
+  const isMixedBooking2026 = classification === 'MIXED_2026_2027';
+  const isBooking2026 = isPureBooking2026 || isMixedBooking2026;
+  const booking2026AmountVnd = isPureBooking2026
+    ? amount
+    : (isMixedBooking2026 ? Math.min(amount || Number(r.booking2026AmountVnd || 0), Math.max(0, Math.round(Number(r.booking2026AmountVnd || 0) || 0))) : 0);
+  const allocatable2027Vnd = isPureBooking2026
+    ? 0
+    : (isMixedBooking2026
+        ? Math.max(0, amount - booking2026AmountVnd)
+        : amount);
+  const syncStateRaw = String(r.booking2026SyncState || '').trim().toUpperCase();
+  const syncState = BOOKING_2026_SYNC_STATE_META[syncStateRaw] ? syncStateRaw : 'SHEET_GATE_OFF';
+  return {
+    classification,
+    isBooking2026,
+    isPureBooking2026,
+    isMixedBooking2026,
+    amount,
+    booking2026AmountVnd,
+    allocatable2027Vnd,
+    orderRef: String(r.booking2026OrderRef || '').trim(),
+    note: String(r.booking2026Note || '').trim(),
+    reason: String(r.booking2026Reason || '').trim(),
+    version: Math.max(0, Math.floor(Number(r.booking2026Version) || 0)),
+    syncState,
+    updatedBy: String(r.booking2026UpdatedBy || '').trim(),
+    updatedAt: String(r.booking2026UpdatedAt || '').trim()
+  };
+}
+
+function computeBooking2026Summary(items = []) {
+  let pureCount = 0;
+  let mixedCount = 0;
+  let totalInVnd = 0;
+  let totalOutVnd = 0;
+  let bankPreservedTotalInVnd = 0;
+  let bankPreservedTotalOutVnd = 0;
+  for (const raw of (Array.isArray(items) ? items : [])) {
+    const st = resolveBooking2026State(raw);
+    if (!st.isBooking2026) continue;
+    if (st.isPureBooking2026) pureCount += 1;
+    if (st.isMixedBooking2026) mixedCount += 1;
+    const dir = normalizeDirection(raw?.direction, st.amount);
+    if (dir === 'OUT') {
+      totalOutVnd += st.booking2026AmountVnd;
+      bankPreservedTotalOutVnd += st.amount;
+    } else {
+      totalInVnd += st.booking2026AmountVnd;
+      bankPreservedTotalInVnd += st.amount;
+    }
+  }
+  return {
+    totalCount: pureCount + mixedCount,
+    pureCount,
+    mixedCount,
+    totalInVnd,
+    totalOutVnd,
+    netVnd: totalInVnd - totalOutVnd,
+    bankPreservedTotalInVnd,
+    bankPreservedTotalOutVnd
+  };
+}
+
+export function buildBooking2026XlsxSpec(items = []) {
+  const list = Array.isArray(items) ? items : [];
+  const columns = [
+    { key: 'gdCode', header: 'Mã giao dịch', width: 16 },
+    { key: 'txDate', header: 'Ngày sao kê', type: 'date', width: 13 },
+    { key: 'sourceLabel', header: 'Tài khoản nguồn', width: 16 },
+    { key: 'directionLabel', header: 'Chiều', width: 10 },
+    { key: 'classificationLabel', header: 'Loại Booking 2026', width: 18 },
+    { key: 'totalAmount', header: 'Tổng sao kê (VND)', type: 'number', width: 18 },
+    { key: 'booking2026Amount', header: 'Phần 2026 (VND)', type: 'number', width: 18 },
+    { key: 'allocatable2027Amount', header: 'Phần 2027 còn phân bổ (VND)', type: 'number', width: 20 },
+    { key: 'orderRef', header: 'Mã đơn cũ / Chứng từ', width: 20 },
+    { key: 'note', header: 'Ghi chú', width: 30, wrapText: true },
+    { key: 'syncLabel', header: 'Trạng thái đồng bộ Sheet', width: 26 },
+    { key: 'updatedBy', header: 'Người cập nhật', width: 22 },
+    { key: 'updatedAt', header: 'Thời điểm cập nhật', width: 18 }
+  ];
+  let sumTotal = 0;
+  let sum2026 = 0;
+  let sum2027 = 0;
+  const rows = list.map((it) => {
+    const st = resolveBooking2026State(it);
+    const dir = normalizeDirection(it?.direction, st.amount);
+    const srcMeta = resolveBankSourceMetaUi(it);
+    const syncMeta = BOOKING_2026_SYNC_STATE_META[st.syncState] || BOOKING_2026_SYNC_STATE_META.SHEET_GATE_OFF;
+    const totalNum = coerceAccountingNumberCell(st.amount) ?? 0;
+    const b26Num = coerceAccountingNumberCell(st.booking2026AmountVnd) ?? 0;
+    const a27Num = coerceAccountingNumberCell(st.allocatable2027Vnd) ?? 0;
+    sumTotal += totalNum;
+    sum2026 += b26Num;
+    sum2027 += a27Num;
+    return {
+      gdCode: String(it?.gdCode || it?.txRef || it?.txId || ''),
+      txDate: String(it?.txDate || ''),
+      sourceLabel: srcMeta.label,
+      directionLabel: dir === 'OUT' ? 'Chi' : 'Thu',
+      classificationLabel: st.isPureBooking2026 ? 'Thuần 100% 2026' : (st.isMixedBooking2026 ? 'Hỗn hợp 2026 + 2027' : '2027'),
+      totalAmount: totalNum,
+      booking2026Amount: b26Num,
+      allocatable2027Amount: a27Num,
+      orderRef: st.orderRef,
+      note: st.note || String(it?.description || ''),
+      syncLabel: syncMeta.label,
+      updatedBy: st.updatedBy,
+      updatedAt: st.updatedAt ? formatDateTimeShortVi(st.updatedAt) : ''
+    };
+  });
+  const dataStartRow = 3;
+  const dataEndRow = Math.max(dataStartRow, dataStartRow + rows.length - 1);
+  return {
+    sheetName: 'Doi_Soat_2026',
+    columns,
+    rows,
+    summaryTopRow: {
+      gdCode: `TỔNG (${rows.length} dòng)`,
+      totalAmount: rows.length > 0 ? { formula: `SUM(F${dataStartRow}:F${dataEndRow})`, value: sumTotal } : 0,
+      booking2026Amount: rows.length > 0 ? { formula: `SUM(G${dataStartRow}:G${dataEndRow})`, value: sum2026 } : 0,
+      allocatable2027Amount: rows.length > 0 ? { formula: `SUM(H${dataStartRow}:H${dataEndRow})`, value: sum2027 } : 0
+    }
+  };
+}
+
 function splitDelimitedLine(line, delimiter) {
   if (delimiter === '\t') return line.split('\t').map((c) => c.trim());
   const out = [];
@@ -1966,13 +2210,14 @@ const RECONCILE_BRANCH_OPTIONS = Object.freeze([
 ]);
 
 const VALID_THUCHI_TABS = new Set([
-  'PTC', 'PT', 'PC', 'RECONCILE_2027', 'UNALLOCATED', 'CQ', 'FUND_LEDGER', 'REVIEW_QUEUE', 'IMPORT_SHEET', 'QR_STAFF_POINTS'
+  'PTC', 'BOOKING_2026', 'PT', 'PC', 'RECONCILE_2027', 'UNALLOCATED', 'CQ', 'FUND_LEDGER', 'REVIEW_QUEUE', 'IMPORT_SHEET', 'QR_STAFF_POINTS'
 ]);
 
 const THUCHI_TAB_ALIASES = Object.freeze({
   PENDING_RECEIPT: 'PTC',
   RECEIPT: 'PT',
-  PAYMENT: 'PC'
+  PAYMENT: 'PC',
+  DOI_SOAT_2026: 'BOOKING_2026'
 });
 
 function normalizeReconcileBranchCode(raw) {
@@ -1999,7 +2244,7 @@ function formatReconcileBranchLabel(code) {
   return found ? found.label : (norm || 'Tất cả văn phòng');
 }
 
-function resolveInitialThuChiTab(params = {}, canSeeActualPaid = true) {
+function resolveInitialThuChiTab(params = {}, canSeeActualPaid = true, canViewBooking2026 = false) {
   const p = params && typeof params === 'object' ? params : {};
   const pickValid = (val) => {
     const u = String(val || '').trim().toUpperCase();
@@ -2013,6 +2258,7 @@ function resolveInitialThuChiTab(params = {}, canSeeActualPaid = true) {
     || dirFallback
     || (p.qrAutoOnly === true || String(p.voucherFilter || '').toLowerCase() === 'qr_auto_receipt' ? 'PT' : 'PTC');
   if (!canSeeActualPaid && resolved === 'PC') return 'PTC';
+  if (!canViewBooking2026 && resolved === 'BOOKING_2026') return 'PTC';
   return resolved;
 }
 
@@ -2099,6 +2345,8 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
   const canMutate = canActorMutateFinanceVouchers(ctx.actor);
   const canSeeActualPaid = canActorSeeActualPaid(ctx.actor);
+  const canViewBooking2026 = canActorViewBooking2026(ctx.actor);
+  const canEditBooking2026 = canActorEditBooking2026(ctx.actor);
   const activeEnv = String(ctx.bootstrap?.config?.activeDataEnv || 'pilot').trim().toLowerCase();
   const actorStaffId = String(ctx.actor?.staffId || '').trim().toUpperCase();
   const canCreateOutsideVoucher = Boolean(
@@ -2137,7 +2385,32 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
   // Thu/Chi primary tabs: 'PTC' (pending_receipt) | 'PT' (receipt) | 'PC' (payment) + extended tools
   // Accepts params.tab, params.voucherType AND fallback params.direction ('in' -> 'PT', 'out' -> 'PC')
-  let thuchiTab = resolveInitialThuChiTab(params, canSeeActualPaid);
+  let thuchiTab = resolveInitialThuChiTab(params, canSeeActualPaid, canViewBooking2026);
+
+  let booking2026State = {
+    loading: false,
+    loadedOnce: false,
+    error: '',
+    forbidden: false,
+    items: [],
+    summary: {
+      totalCount: 0,
+      pureCount: 0,
+      mixedCount: 0,
+      totalInVnd: 0,
+      totalOutVnd: 0,
+      netVnd: 0,
+      bankPreservedTotalInVnd: 0,
+      bankPreservedTotalOutVnd: 0
+    },
+    apiCountHint: null,
+    canEdit: canEditBooking2026,
+    monthFilter: '',
+    sourceFilter: 'ALL',
+    directionFilter: 'ALL',
+    modeFilter: 'ALL',
+    search: ''
+  };
 
   // v6.8.36 Reconcile 2027 Mục 23.1 workspace state (Server pagination + Multi-code preview + Closed-period adjustments)
   let serverPageState = {
@@ -2263,6 +2536,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   // Issue #8: Unified page-size state (10 default | 50 | 100 | Toàn bộ progressive) per filterable list
   const pageStates = {
     PTC: createOpsPageSizeState({ defaultSize: '10', batchSize: 100 }),
+    BOOKING_2026: createOpsPageSizeState({ defaultSize: '10', batchSize: 100 }),
     PT: createOpsPageSizeState({ defaultSize: '10', batchSize: 100 }),
     PC: createOpsPageSizeState({ defaultSize: '10', batchSize: 100 }),
     CQ: createOpsPageSizeState({ defaultSize: '10', batchSize: 100 }),
@@ -2474,9 +2748,16 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   function normalizeTx(raw) {
     const amount = Math.max(0, Math.round(Number(raw?.amount) || 0));
     const allocatedAmount = Math.max(0, Math.round(Number(raw?.allocatedAmount) || 0));
-    const remainingAmount = raw?.remainingAmount !== undefined
+    const b26 = resolveBooking2026State({ ...raw, amount });
+    const max2027Remaining = b26.isPureBooking2026
+      ? 0
+      : Math.max(0, b26.allocatable2027Vnd - allocatedAmount);
+    const rawRemaining = raw?.remainingAmount !== undefined
       ? Math.max(0, Math.round(Number(raw.remainingAmount) || 0))
-      : Math.max(0, amount - allocatedAmount);
+      : max2027Remaining;
+    const remainingAmount = b26.isPureBooking2026
+      ? 0
+      : (b26.isMixedBooking2026 ? Math.min(rawRemaining, max2027Remaining) : rawRemaining);
     return {
       ...raw,
       txId: String(raw?.txId || raw?.id || ''),
@@ -2485,6 +2766,19 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       amount,
       allocatedAmount,
       remainingAmount,
+      booking2026Classification: b26.classification,
+      isBooking2026: b26.isBooking2026,
+      isPureBooking2026: b26.isPureBooking2026,
+      isMixedBooking2026: b26.isMixedBooking2026,
+      booking2026AmountVnd: b26.booking2026AmountVnd,
+      allocatable2027Vnd: b26.allocatable2027Vnd,
+      booking2026OrderRef: b26.orderRef,
+      booking2026Note: b26.note,
+      booking2026Reason: b26.reason,
+      booking2026Version: b26.version,
+      booking2026SyncState: b26.syncState,
+      booking2026UpdatedBy: b26.updatedBy,
+      booking2026UpdatedAt: b26.updatedAt,
       accountGroup: String(raw?.accountGroup || 'COMPANY_ACCOUNT').toUpperCase(),
       bankAccount: String(raw?.bankAccount || 'TK công ty'),
       txRef: String(raw?.txRef || raw?.reference || raw?.gdCode || raw?.txId || ''),
@@ -2555,6 +2849,9 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         ? txRes.transactions
         : (Array.isArray(txRes?.items) ? txRes.items : []);
       transactions = rawTxList.map(normalizeTx);
+      if (canViewBooking2026 && Number.isFinite(Number(txRes?.booking2026Count))) {
+        booking2026State.apiCountHint = Math.max(0, Math.floor(Number(txRes.booking2026Count)));
+      }
       const apiCapRows = Number(txRes?.reconcile2027Capacity?.currentRows ?? 0);
       reconcile2027RowCount = Math.max(transactions.length, Number.isFinite(apiCapRows) ? apiCapRows : 0);
 
@@ -2678,8 +2975,11 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         oneToNTargets = [];
       }
       if (!selectedTxId) {
-        const firstOpen = transactions.find((t) => t.remainingAmount > 0);
+        const firstOpen = transactions.find((t) => t.remainingAmount > 0 && !t.isPureBooking2026);
         if (firstOpen) selectedTxId = firstOpen.txId;
+      }
+      if (canViewBooking2026) {
+        await loadBooking2026Data({ silent: true, skipRender: true });
       }
     } catch (err) {
       if (destroyed) return;
@@ -2688,6 +2988,962 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       loading = false;
       if (!destroyed) render();
     }
+  }
+
+  function getBooking2026TabCount() {
+    if (!canViewBooking2026) return 0;
+    if (booking2026State.forbidden) return 0;
+    if (booking2026State.loadedOnce) return Number(booking2026State.summary?.totalCount ?? booking2026State.items.length) || 0;
+    if (Number.isFinite(booking2026State.apiCountHint) && booking2026State.apiCountHint !== null) return booking2026State.apiCountHint;
+    return transactions.filter((t) => t.isBooking2026).length;
+  }
+
+  function resolveLinkedBankTxForPtc(v) {
+    const refId = String(v?.linkedBankTxId || v?.reconciledBankTxId || v?.bankTxId || '').trim();
+    if (!refId) return null;
+    const upper = refId.toUpperCase();
+    const matched = transactions.find((t) => (
+      String(t.txId || '').toUpperCase() === upper
+      || String(t.gdCode || '').toUpperCase() === upper
+      || String(t.txRef || '').toUpperCase() === upper
+    ));
+    if (matched) return matched;
+    return normalizeTx({
+      txId: refId,
+      gdCode: refId,
+      txRef: v?.bankRef || refId,
+      txDate: v?.statementDate || v?.voucherDate || v?.txDate || '',
+      direction: 'IN',
+      amount: Math.max(0, Math.round(Number(v?.amount) || 0)),
+      allocatedAmount: 0,
+      accountGroup: v?.accountGroup || 'COMPANY_ACCOUNT',
+      fundAccountGroup: resolveUiFundAccountGroup(v),
+      description: v?.reason || '',
+      booking2026Classification: v?.booking2026Classification,
+      isBooking2026: v?.isBooking2026,
+      isPureBooking2026: v?.isPureBooking2026,
+      isMixedBooking2026: v?.isMixedBooking2026,
+      booking2026AmountVnd: v?.booking2026AmountVnd,
+      allocatable2027Vnd: v?.allocatable2027Vnd,
+      booking2026OrderRef: v?.booking2026OrderRef,
+      booking2026Note: v?.booking2026Note,
+      booking2026Version: v?.booking2026Version,
+      booking2026SyncState: v?.booking2026SyncState
+    });
+  }
+
+  function syncLocalBooking2026Tx(txId, patchObj = {}) {
+    const targetId = String(txId || '').trim().toUpperCase();
+    if (!targetId) return;
+    const applyPatch = (row) => {
+      const idA = String(row?.txId || '').trim().toUpperCase();
+      const idB = String(row?.gdCode || '').trim().toUpperCase();
+      if (idA !== targetId && idB !== targetId) return row;
+      return normalizeTx({ ...row, ...patchObj });
+    };
+    transactions = transactions.map(applyPatch);
+    if (Array.isArray(serverPageState.rows) && serverPageState.rows.length > 0) {
+      serverPageState.rows = serverPageState.rows.map(applyPatch);
+    }
+    const nextB26 = transactions.filter((t) => t.isBooking2026);
+    booking2026State.items = nextB26;
+    booking2026State.summary = computeBooking2026Summary(nextB26);
+  }
+
+  async function loadBooking2026Data({ silent = false, skipRender = false } = {}) {
+    if (!canViewBooking2026) return;
+    if (!silent) {
+      booking2026State.loading = true;
+      booking2026State.error = '';
+      if (!skipRender && !destroyed && thuchiTab === 'BOOKING_2026') render();
+    }
+    try {
+      if (ctx.client && typeof ctx.client.listBooking2026 === 'function') {
+        const res = await ctx.client.listBooking2026({ dataEnv: activeEnv });
+        if (destroyed) return;
+        const items = Array.isArray(res?.items)
+          ? res.items.map(normalizeTx)
+          : (Array.isArray(res?.transactions) ? res.transactions.map(normalizeTx) : []);
+        const summary = res?.summary && typeof res.summary === 'object'
+          ? {
+              totalCount: Math.max(0, Math.round(Number(res.summary.totalCount ?? items.length) || 0)),
+              pureCount: Math.max(0, Math.round(Number(res.summary.pureCount) || 0)),
+              mixedCount: Math.max(0, Math.round(Number(res.summary.mixedCount) || 0)),
+              totalInVnd: Math.max(0, Math.round(Number(res.summary.totalInVnd) || 0)),
+              totalOutVnd: Math.max(0, Math.round(Number(res.summary.totalOutVnd) || 0)),
+              netVnd: Math.round(Number(res.summary.netVnd ?? ((Number(res.summary.totalInVnd) || 0) - (Number(res.summary.totalOutVnd) || 0))) || 0),
+              bankPreservedTotalInVnd: Math.max(0, Math.round(Number(res.summary.bankPreservedTotalInVnd) || 0)),
+              bankPreservedTotalOutVnd: Math.max(0, Math.round(Number(res.summary.bankPreservedTotalOutVnd) || 0))
+            }
+          : computeBooking2026Summary(items);
+        booking2026State.items = items;
+        booking2026State.summary = summary;
+        booking2026State.canEdit = canEditBooking2026 && res?.canEdit !== false;
+        booking2026State.forbidden = false;
+        booking2026State.error = '';
+        booking2026State.loadedOnce = true;
+        booking2026State.loading = false;
+      } else {
+        const localItems = transactions.filter((t) => t.isBooking2026);
+        booking2026State.items = localItems;
+        booking2026State.summary = computeBooking2026Summary(localItems);
+        booking2026State.canEdit = canEditBooking2026;
+        booking2026State.forbidden = false;
+        booking2026State.error = '';
+        booking2026State.loadedOnce = true;
+        booking2026State.loading = false;
+      }
+    } catch (err) {
+      if (destroyed) return;
+      const errStatus = Number(err?.status || err?.statusCode || 0);
+      const errCode = String(err?.code || err?.error || err?.payload?.errorCode || '').toUpperCase();
+      if (errStatus === 403 || errCode === 'BOOKING_2026_FORBIDDEN') {
+        booking2026State.items = [];
+        booking2026State.summary = computeBooking2026Summary([]);
+        booking2026State.forbidden = true;
+        booking2026State.error = 'Tài khoản không có quyền xem danh sách Đối soát 2026.';
+      } else {
+        // Fallback to local transactions only when API is unavailable (non-403)
+        const localItems = transactions.filter((t) => t.isBooking2026);
+        booking2026State.items = localItems;
+        booking2026State.summary = computeBooking2026Summary(localItems);
+        booking2026State.error = silent ? '' : (err?.message || 'Chưa tải được dữ liệu Đối soát 2026 từ máy chủ.');
+      }
+      booking2026State.loadedOnce = true;
+      booking2026State.loading = false;
+    }
+    if (!skipRender && !destroyed && thuchiTab === 'BOOKING_2026') render();
+  }
+
+  function createBooking2026BadgeEl(row, { compact = false } = {}) {
+    if (!canViewBooking2026) return null;
+    const st = resolveBooking2026State(row);
+    if (!st.isBooking2026 && st.syncState !== 'CONFLICT_PENDING_VERIFY') return null;
+    const cls = st.syncState === 'CONFLICT_PENDING_VERIFY'
+      ? 'is-danger'
+      : (st.isPureBooking2026 ? 'is-pure' : 'is-mixed');
+    const txt = st.syncState === 'CONFLICT_PENDING_VERIFY'
+      ? 'Booking 2026 · Xung đột'
+      : (st.isPureBooking2026
+          ? (compact ? 'Thuần 2026' : 'Thuần 100% Booking 2026')
+          : (compact
+              ? `Hỗn hợp 2026: ${formatVnd(st.booking2026AmountVnd)}`
+              : `Hỗn hợp 2026 (${formatVnd(st.booking2026AmountVnd)}) · 2027 còn ${formatVnd(st.allocatable2027Vnd)}`));
+    const badge = el(doc, 'span', `ops-b26-badge ${cls}`, txt);
+    badge.setAttribute('data-booking-2026-badge', st.classification);
+    return badge;
+  }
+
+  function createBooking2026ButtonEl(row, { label = 'Booking 2026', onAfterSave = null } = {}) {
+    if (!canEditBooking2026) return null;
+    const txKey = String(row?.txId || row?.bankTxId || row?.gdCode || '').trim();
+    if (!txKey) return null;
+    const btn = el(doc, 'button', 'ops-b26-row-btn', label);
+    btn.type = 'button';
+    btn.disabled = busy;
+    btn.setAttribute('data-action', 'open-booking-2026-modal');
+    btn.setAttribute('data-tx-id', txKey);
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openClassifyBooking2026Modal(row, { onAfterSave });
+    });
+    return btn;
+  }
+
+  function openClassifyBooking2026Modal(targetRow, { onAfterSave = null } = {}) {
+    if (!canEditBooking2026) {
+      toast('Chỉ Lan Anh (KTTH) được phân loại hoặc bỏ đánh dấu Booking 2026.', 'warn');
+      return;
+    }
+    const rawTarget = targetRow && typeof targetRow === 'object' ? targetRow : {};
+    const row = normalizeTx({
+      ...rawTarget,
+      txId: String(rawTarget.txId || rawTarget.bankTxId || rawTarget.linkedBankTxId || rawTarget.reconciledBankTxId || rawTarget.id || '')
+    });
+    if (!row.txId) {
+      toast('Không tìm thấy mã giao dịch ngân hàng (txId) để phân loại Booking 2026.', 'warn');
+      return;
+    }
+    const curState = resolveBooking2026State(row);
+    const txAmount = curState.amount;
+    const allocated2027 = Math.max(0, Math.round(Number(row.allocatedAmount ?? row.allocated2027Vnd ?? 0) || 0));
+    const has2027Voucher = Boolean(
+      row.webVoucherCode
+      || row.voucherNo
+      || row.linkedVoucherNo
+      || (Array.isArray(row.allocations) && row.allocations.length > 0)
+      || allocated2027 > 0
+    );
+
+    closeModal();
+    const backdrop = el(doc, 'div', 'ops-modal-backdrop');
+    backdrop.setAttribute('data-booking-2026-modal-backdrop', 'true');
+    activeModalBackdrop = backdrop;
+
+    const modal = el(doc, 'div', 'ops-modal');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', 'Phân loại Booking 2026');
+    modal.setAttribute('data-booking-2026-modal', row.txId);
+
+    const head = el(doc, 'div', 'ops-modal-head');
+    head.appendChild(el(doc, 'h3', 'ops-modal-title', 'Phân loại Booking 2026'));
+    const xBtn = el(doc, 'button', 'ops-modal-close', '\u00d7');
+    xBtn.type = 'button';
+    xBtn.setAttribute('aria-label', 'Đóng');
+    xBtn.addEventListener('click', closeModal);
+    head.appendChild(xBtn);
+
+    const infoBox = el(doc, 'div', 'ops-alert ops-alert-blue');
+    infoBox.style.marginBottom = '0';
+    const srcMeta = resolveBankSourceMetaUi(row);
+    const dirLabel = row.direction === 'OUT' ? 'Chi (Báo Nợ)' : 'Thu (Báo Có)';
+    const curLabel = curState.isPureBooking2026
+      ? 'Thuần 100% Booking 2026'
+      : (curState.isMixedBooking2026 ? `Hỗn hợp (2026: ${formatVnd(curState.booking2026AmountVnd)})` : 'Giao dịch 2027');
+    infoBox.append(
+      el(doc, 'strong', '', `${row.gdCode || row.txId} · ${formatDateVi(row.txDate)} · ${srcMeta.label} · ${dirLabel}`),
+      el(doc, 'div', 'ops-help', `Tổng sao kê: ${formatVnd(txAmount)}${allocated2027 > 0 ? ` · Đã phân bổ 2027: ${formatVnd(allocated2027)}` : ''} · Hiện tại: ${curLabel} (v${curState.version})`)
+    );
+    if (row.description) {
+      infoBox.appendChild(el(doc, 'div', 'ops-help', `Nội dung: ${row.description}`));
+    }
+
+    const form = el(doc, 'form', 'ops-form-stack');
+    let selectedMode = curState.isBooking2026 ? curState.classification : (has2027Voucher ? 'MIXED_2026_2027' : 'PURE_2026');
+    let mixedAmtVal = curState.isMixedBooking2026
+      ? curState.booking2026AmountVnd
+      : 0;
+    let pureConfirmed = selectedMode === 'PURE_2026' && !has2027Voucher;
+
+    const radioWrap = el(doc, 'div', 'ops-form-stack');
+    const radioDefs = [
+      {
+        mode: 'PURE_2026',
+        title: 'Thuần 100% Booking 2026',
+        desc: 'Toàn bộ giao dịch là Booking 2026. Dòng được chuyển khỏi Chờ đối soát 2027 sang Đối soát 2026, vẫn giữ nguyên trong sao kê 2027 để khớp số dư.',
+        disabled: has2027Voucher
+      },
+      {
+        mode: 'MIXED_2026_2027',
+        title: 'Hỗn hợp 2026 + 2027',
+        desc: 'Tách riêng số tiền Booking 2026 (nhỏ hơn tổng sao kê). Phần 2027 còn lại tiếp tục nằm trong Chờ đối soát 2027.',
+        disabled: txAmount <= 1
+      },
+      {
+        mode: 'NONE_2027',
+        title: 'Bỏ đánh dấu / Trả về Chờ đối soát 2027',
+        desc: 'Bắt buộc nhập lý do bỏ đánh dấu để lưu vết kiểm toán.',
+        disabled: !curState.isBooking2026
+      }
+    ];
+
+    const radioInputs = [];
+    for (const def of radioDefs) {
+      const lbl = el(doc, 'label', 'ops-inline-panel');
+      lbl.style.cursor = def.disabled ? 'not-allowed' : 'pointer';
+      if (def.disabled) lbl.style.opacity = '0.65';
+      const topLine = el(doc, 'div', 'ops-fin-inline-flex');
+      const rInp = doc.createElement('input');
+      rInp.type = 'radio';
+      rInp.name = 'b26-classify-mode';
+      rInp.value = def.mode;
+      rInp.disabled = def.disabled;
+      rInp.checked = selectedMode === def.mode && !def.disabled;
+      rInp.setAttribute('data-b26-mode-radio', def.mode);
+      topLine.append(rInp, el(doc, 'strong', '', def.title));
+      lbl.append(topLine, el(doc, 'div', 'ops-help', def.desc));
+      radioInputs.push(rInp);
+      radioWrap.appendChild(lbl);
+    }
+
+    const pureLockWarn = has2027Voucher
+      ? el(doc, 'div', 'ops-alert ops-alert-red', 'Không thể đánh dấu Thuần 100% Booking 2026 vì giao dịch này đã có phiếu hoặc phân bổ 2027. Hãy chọn Hỗn hợp 2026 + 2027 hoặc đảo phân bổ trước.')
+      : null;
+
+    const pureCheckRow = el(doc, 'label', 'ops-fin-inline-flex');
+    pureCheckRow.style.gap = '6px';
+    pureCheckRow.style.cursor = 'pointer';
+    const pureCheckbox = doc.createElement('input');
+    pureCheckbox.type = 'checkbox';
+    pureCheckbox.checked = pureConfirmed;
+    pureCheckbox.disabled = has2027Voucher;
+    pureCheckbox.setAttribute('data-field', 'b26-pure-confirm');
+    pureCheckbox.addEventListener('change', () => { pureConfirmed = pureCheckbox.checked; });
+    pureCheckRow.append(
+      pureCheckbox,
+      el(doc, 'span', 'ops-help', 'Xác nhận 100% giao dịch thuộc Booking 2026 (không lập PT/PC/hoa hồng 2027)')
+    );
+
+    // Mixed amount input + live preview
+    const mixedWrap = el(doc, 'div', 'ops-form-stack');
+    mixedWrap.setAttribute('data-b26-mixed-fields', 'true');
+    const mixedField = el(doc, 'label', 'ops-field');
+    mixedField.appendChild(el(doc, 'span', 'ops-label', 'Số tiền Booking 2026 (VND) *'));
+    const mixedInp = doc.createElement('input');
+    mixedInp.type = 'text';
+    mixedInp.inputMode = 'numeric';
+    mixedInp.className = 'ops-input';
+    mixedInp.placeholder = `VD: ${txAmount > 2 ? formatVndNumberDots(Math.floor(txAmount / 2)) : '1.000.000'}`;
+    mixedInp.value = mixedAmtVal > 0 ? formatVndNumberDots(mixedAmtVal) : '';
+    mixedInp.setAttribute('data-field', 'b26-mixed-amount');
+    const mixedErrEl = el(doc, 'div', 'ops-fin-vnd-err');
+    mixedErrEl.hidden = true;
+    const mixedPreview = el(doc, 'div', 'ops-b26-modal-preview', '');
+    mixedPreview.setAttribute('data-b26-mixed-preview', 'true');
+    mixedField.append(mixedInp, mixedErrEl);
+    mixedWrap.append(mixedField, mixedPreview);
+
+    const updateMixedPreview = () => {
+      const part2027 = txAmount - mixedAmtVal;
+      const maxFor2026 = Math.max(0, txAmount - allocated2027);
+      if (mixedAmtVal <= 0) {
+        mixedPreview.className = 'ops-b26-modal-preview is-err';
+        mixedPreview.textContent = 'Nhập số tiền Booking 2026 lớn hơn 0 và nhỏ hơn tổng sao kê.';
+        return;
+      }
+      if (mixedAmtVal >= txAmount) {
+        mixedPreview.className = 'ops-b26-modal-preview is-err';
+        mixedPreview.textContent = `Số tiền 2026 phải nhỏ hơn tổng sao kê (${formatVnd(txAmount)}). Nếu toàn bộ là 2026, hãy chọn Thuần 100%.`;
+        return;
+      }
+      if (allocated2027 > 0 && mixedAmtVal > maxFor2026) {
+        mixedPreview.className = 'ops-b26-modal-preview is-err';
+        mixedPreview.textContent = `Vượt trần cho phép: đã phân bổ 2027 là ${formatVnd(allocated2027)}, phần 2026 tối đa chỉ còn ${formatVnd(maxFor2026)}.`;
+        return;
+      }
+      mixedPreview.className = 'ops-b26-modal-preview';
+      mixedPreview.textContent = `Phần 2026: ${formatVnd(mixedAmtVal)} | Phần 2027 còn phân bổ = ${formatVnd(txAmount)} - ${formatVnd(mixedAmtVal)} = ${formatVnd(part2027)}`;
+    };
+    bindVndMoneyInput(mixedInp, {
+      allowEmpty: true,
+      errorEl: mixedErrEl,
+      onValidChange: (val, { isEmpty }) => {
+        mixedAmtVal = !isEmpty && Number.isFinite(val) && val > 0 ? val : 0;
+        updateMixedPreview();
+      },
+      onError: () => {
+        mixedAmtVal = 0;
+        updateMixedPreview();
+      }
+    });
+
+    const refField = el(doc, 'label', 'ops-field');
+    refField.appendChild(el(doc, 'span', 'ops-label', 'Mã đơn cũ / Chứng từ tham chiếu'));
+    const refInp = doc.createElement('input');
+    refInp.type = 'text';
+    refInp.className = 'ops-input';
+    refInp.placeholder = 'VD: HD2026-089 / TIMESBK2026-102';
+    refInp.value = curState.orderRef;
+    refInp.setAttribute('data-field', 'b26-order-ref');
+    refField.appendChild(refInp);
+
+    const noteField = el(doc, 'label', 'ops-field');
+    noteField.appendChild(el(doc, 'span', 'ops-label', 'Ghi chú'));
+    const noteArea = doc.createElement('textarea');
+    noteArea.className = 'ops-textarea';
+    noteArea.rows = 2;
+    noteArea.placeholder = 'Ghi chú đối chiếu chứng từ 2026 (nếu có)';
+    noteArea.value = curState.note;
+    noteArea.setAttribute('data-field', 'b26-note');
+    noteField.appendChild(noteArea);
+
+    const reasonField = el(doc, 'label', 'ops-field');
+    reasonField.appendChild(el(doc, 'span', 'ops-label', 'Lý do bỏ đánh dấu / thay đổi *'));
+    const reasonInp = doc.createElement('input');
+    reasonInp.type = 'text';
+    reasonInp.className = 'ops-input';
+    reasonInp.placeholder = 'VD: Nhầm giao dịch đơn 2027, chuyển lại Chờ đối soát';
+    reasonInp.setAttribute('data-field', 'b26-reason');
+    reasonField.appendChild(reasonInp);
+
+    const errBox = el(doc, 'div', 'ops-alert ops-alert-red');
+    errBox.hidden = true;
+    errBox.setAttribute('data-b26-modal-error', 'true');
+
+    const conflictBox = el(doc, 'div', 'ops-alert ops-alert-red');
+    conflictBox.hidden = true;
+    conflictBox.setAttribute('data-b26-conflict-box', 'true');
+
+    const syncModeVisibility = () => {
+      pureCheckRow.hidden = selectedMode !== 'PURE_2026';
+      mixedWrap.hidden = selectedMode !== 'MIXED_2026_2027';
+      refField.hidden = selectedMode === 'NONE_2027';
+      noteField.hidden = selectedMode === 'NONE_2027';
+      const needsReason = curState.isBooking2026 && (selectedMode === 'NONE_2027' || selectedMode !== curState.classification);
+      reasonField.hidden = !needsReason;
+      if (selectedMode === 'MIXED_2026_2027') updateMixedPreview();
+    };
+    for (const rInp of radioInputs) {
+      rInp.addEventListener('change', () => {
+        if (!rInp.checked) return;
+        selectedMode = rInp.value;
+        if (selectedMode === 'PURE_2026' && !has2027Voucher) {
+          pureConfirmed = true;
+          pureCheckbox.checked = true;
+        }
+        errBox.hidden = true;
+        conflictBox.hidden = true;
+        syncModeVisibility();
+      });
+    }
+    syncModeVisibility();
+
+    const actRow = el(doc, 'div', 'ops-fin-modal-actions');
+    const cancelBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Hủy');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeModal);
+
+    const submitBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Lưu phân loại Booking 2026');
+    submitBtn.type = 'submit';
+    submitBtn.setAttribute('data-action', 'submit-booking-2026');
+    actRow.append(cancelBtn, submitBtn);
+
+    form.append(
+      infoBox,
+      ...(pureLockWarn ? [pureLockWarn] : []),
+      radioWrap,
+      pureCheckRow,
+      mixedWrap,
+      refField,
+      noteField,
+      reasonField,
+      errBox,
+      conflictBox,
+      actRow
+    );
+
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      errBox.hidden = true;
+      conflictBox.hidden = true;
+
+      if (selectedMode === 'PURE_2026') {
+        if (has2027Voucher) {
+          errBox.textContent = 'Giao dịch đã có phiếu / phân bổ 2027 nên không thể chuyển sang Thuần 100% Booking 2026.';
+          errBox.hidden = false;
+          return;
+        }
+        if (!pureCheckbox.checked) {
+          errBox.textContent = 'Vui lòng tick ô xác nhận 100% giao dịch thuộc Booking 2026.';
+          errBox.hidden = false;
+          return;
+        }
+      }
+      if (selectedMode === 'MIXED_2026_2027') {
+        if (mixedAmtVal <= 0 || mixedAmtVal >= txAmount) {
+          errBox.textContent = `Số tiền Booking 2026 phải > 0 và < tổng sao kê (${formatVnd(txAmount)}).`;
+          errBox.hidden = false;
+          return;
+        }
+        if (allocated2027 > 0 && mixedAmtVal > txAmount - allocated2027) {
+          errBox.textContent = `Phần Booking 2026 không được vượt ${formatVnd(txAmount - allocated2027)} (do đã phân bổ 2027: ${formatVnd(allocated2027)}).`;
+          errBox.hidden = false;
+          return;
+        }
+      }
+      const reducingExisting = curState.isBooking2026
+        && selectedMode === 'MIXED_2026_2027'
+        && mixedAmtVal < curState.booking2026AmountVnd;
+      const reasonVal = reasonInp.value.trim();
+      if ((selectedMode === 'NONE_2027' || (curState.isBooking2026 && selectedMode !== curState.classification) || reducingExisting) && reasonVal.length < 3) {
+        reasonField.hidden = false;
+        errBox.textContent = 'Vui lòng nhập lý do bỏ đánh dấu hoặc điều chỉnh (tối thiểu 3 ký tự).';
+        errBox.hidden = false;
+        return;
+      }
+
+      if (!ctx.client || typeof ctx.client.classifyBooking2026 !== 'function') {
+        errBox.textContent = 'Chưa kết nối API phân loại Booking 2026 (classifyBooking2026).';
+        errBox.hidden = false;
+        return;
+      }
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Đang lưu...';
+      try {
+        const payload = {
+          txId: row.txId,
+          mode: selectedMode,
+          ...(selectedMode === 'MIXED_2026_2027' ? { booking2026AmountVnd: mixedAmtVal } : {}),
+          ...(selectedMode !== 'NONE_2027' ? { orderRef: refInp.value.trim(), note: noteArea.value.trim() } : {}),
+          ...(reasonVal ? { reason: reasonVal } : {}),
+          expectedVersion: curState.version,
+          dataEnv: activeEnv
+        };
+        const res = await ctx.client.classifyBooking2026(payload);
+        const nextTxPatch = res?.transaction && typeof res.transaction === 'object'
+          ? res.transaction
+          : {
+              booking2026Classification: selectedMode,
+              isBooking2026: selectedMode !== 'NONE_2027',
+              isPureBooking2026: selectedMode === 'PURE_2026',
+              isMixedBooking2026: selectedMode === 'MIXED_2026_2027',
+              booking2026AmountVnd: selectedMode === 'PURE_2026' ? txAmount : (selectedMode === 'MIXED_2026_2027' ? mixedAmtVal : 0),
+              allocatable2027Vnd: selectedMode === 'PURE_2026' ? 0 : (selectedMode === 'MIXED_2026_2027' ? Math.max(0, txAmount - mixedAmtVal) : txAmount),
+              booking2026OrderRef: selectedMode === 'NONE_2027' ? '' : refInp.value.trim(),
+              booking2026Note: selectedMode === 'NONE_2027' ? '' : noteArea.value.trim(),
+              booking2026Reason: reasonVal,
+              booking2026Version: Number(res?.booking2026Version ?? (curState.version + 1)),
+              booking2026SyncState: String(res?.booking2026SyncState || 'SHEET_GATE_OFF')
+            };
+        syncLocalBooking2026Tx(row.txId, nextTxPatch);
+        const syncLbl = (BOOKING_2026_SYNC_STATE_META[nextTxPatch.booking2026SyncState] || BOOKING_2026_SYNC_STATE_META.SHEET_GATE_OFF).label;
+        closeModal();
+        const modeMsg = selectedMode === 'PURE_2026'
+          ? 'Đã chuyển giao dịch sang Đối soát 2026 (Thuần 100%).'
+          : (selectedMode === 'MIXED_2026_2027'
+              ? `Đã tách Booking 2026 (${formatVnd(mixedAmtVal)}); phần 2027 (${formatVnd(txAmount - mixedAmtVal)}) vẫn ở Chờ đối soát.`
+              : 'Đã bỏ đánh dấu và trả giao dịch về Chờ đối soát 2027.');
+        toast(`${modeMsg} Trạng thái Sheet: ${syncLbl}.`, 'success');
+        if (typeof onAfterSave === 'function') onAfterSave(nextTxPatch);
+        await loadAllData();
+        if (!destroyed && thuchiTab === 'RECONCILE_2027') await loadServerPaginatedReconcile(serverPageState.page);
+        if (!destroyed) render();
+      } catch (err) {
+        const status = Number(err?.status || err?.statusCode || 0);
+        const errCode = String(err?.code || err?.error || err?.payload?.errorCode || '').toUpperCase();
+        const msg = String(err?.message || 'Lỗi máy chủ');
+        if (status === 409 && (errCode === 'BOOKING_2026_CONFLICT' || /BOOKING_2026_CONFLICT/i.test(msg))) {
+          syncLocalBooking2026Tx(row.txId, { booking2026SyncState: 'CONFLICT_PENDING_VERIFY' });
+          conflictBox.replaceChildren(
+            el(doc, 'div', '', 'Xung đột dữ liệu (409 — Chờ xác minh): giao dịch vừa được sửa trên Google Sheet hoặc bởi phiên khác. Dữ liệu được giữ nguyên trạng thái Chờ xác minh để tránh ghi đè.'),
+            (() => {
+              const refreshRow = el(doc, 'div', 'ops-fin-inline-flex');
+              refreshRow.style.marginTop = '8px';
+              const rfBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Làm mới dữ liệu');
+              rfBtn.type = 'button';
+              rfBtn.setAttribute('data-action', 'refresh-after-b26-conflict');
+              rfBtn.addEventListener('click', async () => {
+                closeModal();
+                await loadAllData();
+                if (!destroyed && thuchiTab === 'RECONCILE_2027') await loadServerPaginatedReconcile(serverPageState.page);
+                if (!destroyed) render();
+              });
+              refreshRow.appendChild(rfBtn);
+              return refreshRow;
+            })()
+          );
+          conflictBox.hidden = false;
+        } else {
+          errBox.textContent = msg;
+          errBox.hidden = false;
+        }
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Lưu phân loại Booking 2026';
+      }
+    });
+
+    modal.append(head, form);
+    backdrop.appendChild(modal);
+    rootEl.appendChild(backdrop);
+  }
+
+  function buildBooking2026Panel() {
+    const wrap = el(doc, 'div', 'ops-b26-wrap');
+    wrap.setAttribute('data-booking-2026-panel', 'true');
+    if (!canViewBooking2026) return wrap;
+
+    const head = el(doc, 'div', 'ops-b26-head');
+    const headLeft = el(doc, 'div', 'ops-fin-inline-flex');
+    headLeft.style.flexWrap = 'wrap';
+    headLeft.style.gap = '8px';
+    headLeft.appendChild(el(doc, 'h2', 'ops-b26-title', 'Đối soát 2026'));
+    if (!canEditBooking2026) {
+      const roNote = el(
+        doc,
+        'span',
+        'ops-b26-readonly',
+        'Chỉ Lan Anh (KTTH) được phân loại hoặc bỏ đánh dấu Booking 2026'
+      );
+      roNote.setAttribute('data-booking-2026-readonly-note', 'true');
+      headLeft.appendChild(roNote);
+    }
+
+    const headRight = el(doc, 'div', 'ops-fin-inline-flex');
+    headRight.style.flexWrap = 'wrap';
+    headRight.style.gap = '8px';
+
+    const refreshBtn = el(
+      doc,
+      'button',
+      'ops-btn ops-btn-outline ops-btn-sm',
+      booking2026State.loading ? 'Đang tải...' : 'Làm mới'
+    );
+    refreshBtn.type = 'button';
+    refreshBtn.disabled = booking2026State.loading;
+    refreshBtn.setAttribute('data-action', 'refresh-booking-2026');
+    refreshBtn.addEventListener('click', () => loadBooking2026Data());
+
+    const allItems = Array.isArray(booking2026State.items) ? booking2026State.items : [];
+    const qB26 = booking2026State.search.trim().toLowerCase();
+    const filteredItems = allItems.filter((item) => {
+      const st = resolveBooking2026State(item);
+      if (booking2026State.monthFilter) {
+        const ym = String(item?.txDate || item?.createdAt || '').slice(0, 7);
+        if (ym !== booking2026State.monthFilter) return false;
+      }
+      if (booking2026State.sourceFilter !== 'ALL' && resolveUiFundAccountGroup(item) !== booking2026State.sourceFilter) {
+        return false;
+      }
+      if (booking2026State.directionFilter !== 'ALL') {
+        const dir = normalizeDirection(item?.direction, st.amount);
+        if (dir !== booking2026State.directionFilter) return false;
+      }
+      if (booking2026State.modeFilter !== 'ALL' && st.classification !== booking2026State.modeFilter) {
+        return false;
+      }
+      if (qB26) {
+        const hay = `${st.orderRef} ${item?.gdCode || ''} ${item?.txRef || ''} ${item?.txId || ''} ${item?.bankPayerName || ''} ${item?.partyName || ''} ${st.note} ${item?.description || ''}`.toLowerCase();
+        if (!hay.includes(qB26)) return false;
+      }
+      return true;
+    });
+
+    const exportBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Xuất danh sách 2026');
+    exportBtn.type = 'button';
+    exportBtn.disabled = filteredItems.length === 0;
+    exportBtn.setAttribute('data-action', 'export-booking-2026');
+    exportBtn.addEventListener('click', () => {
+      if (!filteredItems.length) return;
+      const spec = buildBooking2026XlsxSpec(filteredItems);
+      const bytes = buildOpsWorkbookXlsx({
+        sheets: [{
+          name: spec.sheetName,
+          columns: spec.columns,
+          rows: spec.rows,
+          summaryTopRow: spec.summaryTopRow
+        }],
+        canViewFinancialColumns: true,
+        canViewActualPaid: canSeeActualPaid
+      });
+      triggerXlsxDownload(bytes, `TimesTravel_DoiSoat2026_${todayIso().replace(/-/g, '')}.xlsx`);
+      toast(`Đã xuất danh sách 2026 (${filteredItems.length} dòng).`, 'success');
+    });
+
+    headRight.append(refreshBtn, exportBtn);
+    head.append(headLeft, headRight);
+    wrap.appendChild(head);
+
+    if (booking2026State.error) {
+      wrap.appendChild(el(doc, 'div', 'ops-alert ops-alert-red', booking2026State.error));
+    }
+
+    // KPI Cards
+    const summary = booking2026State.summary || computeBooking2026Summary(allItems);
+    const kpiGrid = el(doc, 'div', 'ops-b26-kpis');
+    kpiGrid.setAttribute('data-booking-2026-kpis', 'true');
+    const addKpi = (lbl, val, cls = '', key = '') => {
+      const card = el(doc, 'div', 'ops-b26-kpi');
+      if (key) card.setAttribute('data-b26-kpi', key);
+      card.append(
+        el(doc, 'span', 'ops-b26-kpi-lbl', lbl),
+        el(doc, 'strong', `ops-b26-kpi-val${cls ? ` ${cls}` : ''}`, val)
+      );
+      kpiGrid.appendChild(card);
+    };
+    addKpi('Tổng thu 2026', formatVnd(summary.totalInVnd), 'is-in', 'total-in');
+    addKpi('Tổng chi 2026', formatVnd(summary.totalOutVnd), 'is-out', 'total-out');
+    addKpi('Ròng 2026', formatVnd(summary.netVnd, { showPlus: summary.netVnd > 0 }), 'is-net', 'net');
+    addKpi('Giao dịch thuần / hỗn hợp', `${summary.pureCount} thuần / ${summary.mixedCount} hỗn hợp`, '', 'counts');
+    wrap.appendChild(kpiGrid);
+
+    // Bank-continuity note
+    const continuity = el(doc, 'div', 'ops-fin-mint-note');
+    continuity.setAttribute('data-booking-2026-continuity-note', 'true');
+    continuity.append(
+      el(doc, 'div', 'ops-fin-mint-note-title', 'Bảo toàn sao kê 2027 (không tạo PT/PC/hoa hồng 2027 cho phần 2026)'),
+      el(
+        doc,
+        'div',
+        'ops-fin-mint-note-desc',
+        `Sao kê 2027 vẫn giữ nguyên 100% dòng tiền thực để khớp số dư tài khoản (Thu sao kê bảo toàn: ${formatVnd(summary.bankPreservedTotalInVnd)} · Chi sao kê bảo toàn: ${formatVnd(summary.bankPreservedTotalOutVnd)}). Không tạo phiếu PT/PC/hoa hồng 2027 cho phần Booking 2026.`
+      )
+    );
+    wrap.appendChild(continuity);
+
+    // Filters bar
+    const fBar = el(doc, 'div', 'ops-b26-filters');
+    fBar.setAttribute('data-booking-2026-filters', 'true');
+
+    const moSel = doc.createElement('select');
+    moSel.className = 'ops-select';
+    moSel.setAttribute('aria-label', 'Lọc tháng Booking 2026');
+    moSel.setAttribute('data-b26-filter', 'month');
+    const b26Months = new Set([todayIso().slice(0, 7)]);
+    if (booking2026State.monthFilter) b26Months.add(booking2026State.monthFilter);
+    for (const it of allItems) {
+      const ym = String(it?.txDate || it?.createdAt || '').slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(ym)) b26Months.add(ym);
+    }
+    const moAll = doc.createElement('option');
+    moAll.value = '';
+    moAll.textContent = 'Tất cả tháng';
+    moSel.appendChild(moAll);
+    for (const ym of Array.from(b26Months).sort((a, b) => b.localeCompare(a))) {
+      const [y, m] = ym.split('-');
+      const o = doc.createElement('option');
+      o.value = ym;
+      o.textContent = `Tháng ${m}/${y}`;
+      if (booking2026State.monthFilter === ym) o.selected = true;
+      moSel.appendChild(o);
+    }
+    moSel.addEventListener('change', () => {
+      booking2026State.monthFilter = moSel.value;
+      pageStates.BOOKING_2026.resetVisibleLimit();
+      render();
+    });
+
+    const srcSel = doc.createElement('select');
+    srcSel.className = 'ops-select';
+    srcSel.setAttribute('aria-label', 'Lọc tài khoản nguồn');
+    srcSel.setAttribute('data-b26-filter', 'source');
+    populateGroupedAccountSelect(doc, srcSel, {
+      selectedValue: booking2026State.sourceFilter,
+      includeAll: true,
+      includeOffset: false
+    });
+    srcSel.addEventListener('change', () => {
+      booking2026State.sourceFilter = srcSel.value;
+      pageStates.BOOKING_2026.resetVisibleLimit();
+      render();
+    });
+
+    const dirSel = doc.createElement('select');
+    dirSel.className = 'ops-select';
+    dirSel.setAttribute('aria-label', 'Lọc chiều thu chi');
+    dirSel.setAttribute('data-b26-filter', 'direction');
+    [
+      { value: 'ALL', label: 'Tất cả chiều' },
+      { value: 'IN', label: 'Thu' },
+      { value: 'OUT', label: 'Chi' }
+    ].forEach((opt) => {
+      const o = doc.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      if (booking2026State.directionFilter === opt.value) o.selected = true;
+      dirSel.appendChild(o);
+    });
+    dirSel.addEventListener('change', () => {
+      booking2026State.directionFilter = dirSel.value;
+      pageStates.BOOKING_2026.resetVisibleLimit();
+      render();
+    });
+
+    const modeSel = doc.createElement('select');
+    modeSel.className = 'ops-select';
+    modeSel.setAttribute('aria-label', 'Lọc loại Booking 2026');
+    modeSel.setAttribute('data-b26-filter', 'mode');
+    [
+      { value: 'ALL', label: 'Tất cả loại' },
+      { value: 'PURE_2026', label: 'Thuần 2026' },
+      { value: 'MIXED_2026_2027', label: 'Hỗn hợp' }
+    ].forEach((opt) => {
+      const o = doc.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      if (booking2026State.modeFilter === opt.value) o.selected = true;
+      modeSel.appendChild(o);
+    });
+    modeSel.addEventListener('change', () => {
+      booking2026State.modeFilter = modeSel.value;
+      pageStates.BOOKING_2026.resetVisibleLimit();
+      render();
+    });
+
+    const sInp = doc.createElement('input');
+    sInp.type = 'search';
+    sInp.className = 'ops-input';
+    sInp.value = booking2026State.search;
+    sInp.placeholder = 'Tìm mã đơn cũ, bút toán, đối tác, ghi chú...';
+    sInp.setAttribute('data-b26-filter', 'search');
+    sInp.addEventListener('input', () => {
+      booking2026State.search = sInp.value;
+      pageStates.BOOKING_2026.resetVisibleLimit();
+      render();
+    });
+
+    fBar.append(moSel, srcSel, dirSel, modeSel, sInp);
+    wrap.appendChild(fBar);
+
+    const sliced = pageStates.BOOKING_2026.slice(filteredItems);
+    wrap.appendChild(
+      renderOpsPageSizeBar({
+        doc,
+        totalCount: sliced.totalCount,
+        shownCount: sliced.shownCount,
+        unitLabel: 'giao dịch',
+        pageSize: sliced.pageSize,
+        options: RECONCILE_PAGE_SIZE_OPTIONS,
+        extraClass: 'ops-fin-page-size-bar',
+        onPageSizeChange: (nextSize) => {
+          pageStates.BOOKING_2026.setPageSize(nextSize);
+          render();
+        }
+      })
+    );
+
+    // Desktop Table
+    const desktopWrap = el(doc, 'div', 'ops-b26-desktop-only');
+    const tblCard = el(doc, 'div', 'ops-vch-table-card');
+    const tbl = el(doc, 'table', 'ops-vch-table');
+    tbl.setAttribute('data-booking-2026-table', 'true');
+    const thead = doc.createElement('thead');
+    const hr = doc.createElement('tr');
+    ['GD / Ngày', 'Nguồn & Chiều', 'Loại & Số tiền (VND)', 'Mã đơn cũ / Ghi chú', 'Đồng bộ Sheet', 'Cập nhật bởi / lúc', 'Thao tác'].forEach((h) => {
+      hr.appendChild(el(doc, 'th', '', h));
+    });
+    thead.appendChild(hr);
+    tbl.appendChild(thead);
+
+    const tbody = doc.createElement('tbody');
+    if (!sliced.items.length) {
+      const trE = doc.createElement('tr');
+      const tdE = el(doc, 'td', 'ops-vch-empty-cell', booking2026State.loading ? 'Đang tải danh sách Booking 2026...' : 'Chưa có giao dịch Booking 2026 nào khớp bộ lọc.');
+      tdE.colSpan = 7;
+      trE.appendChild(tdE);
+      tbody.appendChild(trE);
+    } else {
+      for (const item of sliced.items) {
+        const st = resolveBooking2026State(item);
+        const dir = normalizeDirection(item?.direction, st.amount);
+        const syncMeta = BOOKING_2026_SYNC_STATE_META[st.syncState] || BOOKING_2026_SYNC_STATE_META.SHEET_GATE_OFF;
+        const tr = doc.createElement('tr');
+        tr.setAttribute('data-booking-2026-row', item.txId || item.gdCode || '');
+        tr.setAttribute('data-b26-classification', st.classification);
+
+        const td1 = doc.createElement('td');
+        td1.append(
+          el(doc, 'div', 'ops-vch-cell-bold', item.gdCode || item.txRef || item.txId || '—'),
+          el(doc, 'div', 'ops-vch-cell-sub', formatDateVi(item.txDate))
+        );
+
+        const td2 = doc.createElement('td');
+        td2.append(
+          createBankSourceBadgeEl(item),
+          el(doc, 'div', 'ops-vch-cell-sub', dir === 'OUT' ? 'Chi (Báo Nợ)' : 'Thu (Báo Có)')
+        );
+
+        const td3 = doc.createElement('td');
+        const split = el(doc, 'div', 'ops-b26-split-grid');
+        split.appendChild(
+          el(
+            doc,
+            'span',
+            `ops-b26-badge ${st.isPureBooking2026 ? 'is-pure' : 'is-mixed'}`,
+            st.isPureBooking2026 ? 'Thuần 2026' : 'Hỗn hợp 2026 + 2027'
+          )
+        );
+        if (st.isMixedBooking2026) {
+          split.append(
+            el(doc, 'div', '', `Tổng sao kê: ${formatVnd(st.amount)}`),
+            el(doc, 'div', '', `Phần 2026: ${formatVnd(st.booking2026AmountVnd)}`),
+            el(doc, 'div', '', `Phần 2027: ${formatVnd(st.allocatable2027Vnd)}`)
+          );
+        } else {
+          split.appendChild(el(doc, 'strong', '', formatVnd(st.booking2026AmountVnd)));
+        }
+        td3.appendChild(split);
+
+        const td4 = doc.createElement('td');
+        td4.append(
+          el(doc, 'div', 'ops-vch-cell-bold', st.orderRef || '—'),
+          el(doc, 'div', 'ops-vch-cell-sub', st.note || item.description || '—')
+        );
+
+        const td5 = doc.createElement('td');
+        const syncBadge = el(doc, 'span', `ops-b26-badge ${syncMeta.badgeCls}`, syncMeta.label);
+        syncBadge.setAttribute('data-b26-sync-state', st.syncState);
+        td5.appendChild(syncBadge);
+
+        const td6 = doc.createElement('td');
+        td6.append(
+          el(doc, 'div', 'ops-vch-cell-bold', st.updatedBy || '—'),
+          el(doc, 'div', 'ops-vch-cell-sub', st.updatedAt ? formatDateTimeShortVi(st.updatedAt) : '—')
+        );
+
+        const td7 = doc.createElement('td');
+        if (canEditBooking2026) {
+          const editBtn = createBooking2026ButtonEl(item, { label: 'Sửa / Bỏ đánh dấu' });
+          if (editBtn) td7.appendChild(editBtn);
+        } else {
+          td7.appendChild(el(doc, 'span', 'ops-vch-cell-sub', 'Chỉ xem'));
+        }
+
+        tr.append(td1, td2, td3, td4, td5, td6, td7);
+        tbody.appendChild(tr);
+      }
+    }
+    tbl.appendChild(tbody);
+    tblCard.appendChild(tbl);
+    desktopWrap.appendChild(tblCard);
+    wrap.appendChild(desktopWrap);
+
+    // Mobile Cards
+    const mobWrap = el(doc, 'div', 'ops-b26-mobile-only');
+    if (!sliced.items.length) {
+      mobWrap.appendChild(el(doc, 'div', 'ops-card ops-fin-empty', 'Chưa có giao dịch Booking 2026 nào khớp bộ lọc.'));
+    } else {
+      for (const item of sliced.items) {
+        const st = resolveBooking2026State(item);
+        const dir = normalizeDirection(item?.direction, st.amount);
+        const syncMeta = BOOKING_2026_SYNC_STATE_META[st.syncState] || BOOKING_2026_SYNC_STATE_META.SHEET_GATE_OFF;
+        const card = el(doc, 'article', 'ops-fin-m-card');
+        card.setAttribute('data-booking-2026-card', item.txId || item.gdCode || '');
+
+        const top = el(doc, 'div', 'ops-fin-m-card-top');
+        top.style.flexWrap = 'wrap';
+        top.style.gap = '6px';
+        top.append(
+          el(doc, 'span', `ops-b26-badge ${st.isPureBooking2026 ? 'is-pure' : 'is-mixed'}`, st.isPureBooking2026 ? 'Thuần 2026' : 'Hỗn hợp'),
+          el(doc, 'strong', 'ops-fin-m-amount', formatVnd(st.booking2026AmountVnd))
+        );
+        const codeRow = el(doc, 'div', 'ops-fin-m-code-row');
+        codeRow.append(
+          el(doc, 'strong', 'ops-fin-m-code', item.gdCode || item.txRef || item.txId || 'GD'),
+          createBankSourceBadgeEl(item),
+          el(doc, 'span', 'ops-help', `${formatDateVi(item.txDate)} · ${dir === 'OUT' ? 'Chi' : 'Thu'}`)
+        );
+        card.append(top, codeRow);
+        if (st.isMixedBooking2026) {
+          card.appendChild(
+            el(doc, 'div', 'ops-fin-ptc-partial-bar', `Tổng sao kê ${formatVnd(st.amount)} · Phần 2026 ${formatVnd(st.booking2026AmountVnd)} · Phần 2027 ${formatVnd(st.allocatable2027Vnd)}`)
+          );
+        }
+        if (st.orderRef || st.note || item.description) {
+          card.appendChild(el(doc, 'div', 'ops-fin-m-meta', `${st.orderRef ? `Đơn cũ: ${st.orderRef}` : ''}${st.orderRef && (st.note || item.description) ? ' · ' : ''}${st.note || item.description || ''}`));
+        }
+        const foot = el(doc, 'div', 'ops-fin-m-card-foot');
+        foot.style.flexWrap = 'wrap';
+        foot.style.gap = '6px';
+        foot.appendChild(el(doc, 'span', `ops-b26-badge ${syncMeta.badgeCls}`, syncMeta.label));
+        if (canEditBooking2026) {
+          const editBtn = createBooking2026ButtonEl(item, { label: 'Sửa / Bỏ đánh dấu' });
+          if (editBtn) foot.appendChild(editBtn);
+        } else {
+          foot.appendChild(el(doc, 'span', 'ops-help', 'Chỉ xem'));
+        }
+        card.appendChild(foot);
+        mobWrap.appendChild(card);
+      }
+    }
+    wrap.appendChild(mobWrap);
+
+    if (sliced.isProgressiveAll && sliced.hasMore) {
+      const moreBtn = renderOpsLoadMoreButton({
+        doc,
+        remainingCount: sliced.remainingCount,
+        batchSize: 100,
+        unitLabel: 'giao dịch',
+        onLoadMore: () => {
+          pageStates.BOOKING_2026.loadMore();
+          render();
+        }
+      });
+      if (moreBtn) wrap.appendChild(moreBtn);
+    }
+
+    return wrap;
   }
 
   async function runAutoDrainLoop(initialRemaining = 0) {
@@ -4451,7 +5707,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     head.append(titleWrap, modeTabs);
     card.appendChild(head);
 
-    const openTxs = transactions.filter((t) => t.remainingAmount > 0);
+    const openTxs = transactions.filter((t) => t.remainingAmount > 0 && !t.isPureBooking2026);
     const unlockedOrders = orders.filter((o) => o && o.status !== 'cancelled' && o.isDeleted !== true);
 
     if (allocMode === '1_TO_N') {
@@ -4487,6 +5743,17 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
       const usedAmt = oneToNTargets.reduce((s, t) => s + Math.max(0, Number(t.amount) || 0), 0);
       const afterAmt = selectedTx.remainingAmount - usedAmt;
+      const selB26Badge = createBooking2026BadgeEl(selectedTx);
+      const selB26Btn = createBooking2026ButtonEl(selectedTx);
+      if (selB26Badge || selB26Btn) {
+        const b26Bar = el(doc, 'div', 'ops-fin-inline-flex');
+        b26Bar.style.flexWrap = 'wrap';
+        b26Bar.style.gap = '6px';
+        b26Bar.style.marginTop = '8px';
+        if (selB26Badge) b26Bar.appendChild(selB26Badge);
+        if (selB26Btn) b26Bar.appendChild(selB26Btn);
+        card.appendChild(b26Bar);
+      }
 
       const summaryStrip = el(doc, 'div', `ops-alert ${afterAmt < 0 ? 'ops-alert-red' : 'ops-alert-blue'}`);
       summaryStrip.setAttribute('data-allocation-cap-warning', 'true');
@@ -4715,6 +5982,17 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           el(doc, 'strong', '', `${tx.gdCode || tx.txRef} · Dư ${formatVnd(tx.remainingAmount)}`),
           el(doc, 'div', 'ops-help', `${formatDateVi(tx.txDate)} · ${tx.description}`)
         );
+        const txB26Badge = createBooking2026BadgeEl(tx, { compact: true });
+        const txB26Btn = createBooking2026ButtonEl(tx);
+        if (txB26Badge || txB26Btn) {
+          const b26Row = el(doc, 'div', 'ops-fin-inline-flex');
+          b26Row.style.flexWrap = 'wrap';
+          b26Row.style.gap = '6px';
+          b26Row.style.marginTop = '4px';
+          if (txB26Badge) b26Row.appendChild(txB26Badge);
+          if (txB26Btn) b26Row.appendChild(txB26Btn);
+          info.appendChild(b26Row);
+        }
         const inpWrap = el(doc, 'div', '');
         const amtInp = doc.createElement('input');
         amtInp.type = 'text';
@@ -6045,6 +7323,11 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
             tdSrc.appendChild(mfBadge);
           }
         }
+        const recB26Badge = createBooking2026BadgeEl(row, { compact: true });
+        if (recB26Badge) {
+          recB26Badge.style.marginTop = '4px';
+          tdSrc.appendChild(recB26Badge);
+        }
         tr.appendChild(tdSrc);
         tr.appendChild(el(doc, 'td', 'is-num', formatVnd(row.amount || 0)));
 
@@ -6329,6 +7612,12 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           }
         });
         tdSync.appendChild(syncBtn);
+        const recB26Btn = createBooking2026ButtonEl(row);
+        if (recB26Btn) {
+          recB26Btn.style.marginTop = '6px';
+          recB26Btn.style.display = 'inline-block';
+          tdSync.appendChild(recB26Btn);
+        }
         tr.appendChild(tdSync);
         tbody.appendChild(tr);
       }
@@ -7133,6 +8422,8 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         if (er.detail) pill.title = er.detail;
         errBadgesRow.appendChild(pill);
       }
+      const rqB26Badge = createBooking2026BadgeEl(item, { compact: true });
+      if (rqB26Badge) errBadgesRow.appendChild(rqB26Badge);
       box.appendChild(errBadgesRow);
 
       const txRefDisplay = String(item.bankTxRef || item.txRef || '').trim() || 'Thiếu mã bút toán (trống cột J/F)';
@@ -7229,8 +8520,17 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         });
 
         btnGroup.append(resolveBtn, dismissBtn);
+        const rqB26Btn = createBooking2026ButtonEl(item);
+        if (rqB26Btn) btnGroup.appendChild(rqB26Btn);
         actRow.append(codeInp, btnGroup);
         box.appendChild(actRow);
+      } else {
+        const rqB26BtnOnly = createBooking2026ButtonEl(item);
+        if (rqB26BtnOnly) {
+          const b26ActRow = el(doc, 'div', 'ops-fin-m-card-foot');
+          b26ActRow.appendChild(rqB26BtnOnly);
+          box.appendChild(b26ActRow);
+        }
       }
       list.appendChild(box);
     }
@@ -7868,7 +9168,8 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       vouchers.filter((v) => {
         const vt = normalizeVoucherType(v);
         const st = String(v?.status || '').trim().toLowerCase();
-        if (st === 'approved' || st === 'voided' || st === 'cancelled' || st === 'deleted') return false;
+        if (st === 'approved' || st === 'voided' || st === 'cancelled' || st === 'deleted' || st === 'classified_booking_2026') return false;
+        if (v?.isPureBooking2026 === true || v?.booking2026Classification === 'PURE_2026') return false;
         if (vt === 'PTC') return true;
         if (vt === 'PT' && isPendingOrUnverifiedVoucher(v)) return true;
         return false;
@@ -7919,7 +9220,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         )
       : [];
     const unallocTxs = dedupeByKey(
-      transactions.filter((t) => t.remainingAmount > 0 && (canSeeActualPaid || t.direction === 'IN')).filter(matchesCommonFilters),
+      transactions.filter((t) => t.remainingAmount > 0 && !t.isPureBooking2026 && (canSeeActualPaid || t.direction === 'IN')).filter(matchesCommonFilters),
       (t) => t?.txId || t?.gdCode || t?.txRef
     );
     const totalUnallocAmt = unallocTxs.reduce((s, t) => s + t.remainingAmount, 0);
@@ -8026,16 +9327,20 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     const row1Left = el(doc, 'div', 'ops-vch-row1-left');
     row1Left.appendChild(el(doc, 'h1', 'ops-vch-title', 'Thu / Chi'));
 
+    const booking2026TabCount = getBooking2026TabCount();
     const segBar = el(doc, 'div', 'ops-vch-tab-group');
     segBar.setAttribute('role', 'tablist');
-    segBar.setAttribute('data-voucher-tabs', '3');
     const primaryTabs = [
-      { key: 'PTC', tabKey: 'pending_receipt', label: 'Phiếu thu chờ', count: ptcFeedAll.length },
-      { key: 'PT', tabKey: 'receipt', label: 'Phiếu thu', count: allPtList.length }
+      { key: 'PTC', tabKey: 'pending_receipt', label: 'Phiếu thu chờ', count: ptcFeedAll.length }
     ];
+    if (canViewBooking2026) {
+      primaryTabs.push({ key: 'BOOKING_2026', tabKey: 'booking_2026', label: 'Đối soát 2026', count: booking2026TabCount });
+    }
+    primaryTabs.push({ key: 'PT', tabKey: 'receipt', label: 'Phiếu thu', count: allPtList.length });
     if (canSeeActualPaid) {
       primaryTabs.push({ key: 'PC', tabKey: 'payment', label: 'Phiếu chi', count: pcListBase.length });
     }
+    segBar.setAttribute('data-voucher-tabs', String(primaryTabs.length));
     for (const t of primaryTabs) {
       const btn = el(doc, 'button', `ops-vch-tab-pill${thuchiTab === t.key ? ' is-active' : ''}`);
       btn.type = 'button';
@@ -8044,6 +9349,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       btn.setAttribute('data-thuchi-tab', t.key);
       btn.setAttribute('data-voucher-tab', t.tabKey);
       btn.setAttribute('data-voucher-tab-count', String(t.count));
+      if (t.key === 'BOOKING_2026') btn.setAttribute('data-booking-2026-tab', 'true');
       btn.append(
         el(doc, 'span', 'ops-vch-tab-lbl', t.label),
         el(doc, 'span', 'ops-vch-tab-cnt', String(t.count))
@@ -8051,6 +9357,10 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       btn.addEventListener('click', () => {
         setThuchiTab(t.key);
         resetAllVisibleLimits();
+        if (t.key === 'BOOKING_2026' && canViewBooking2026 && !booking2026State.loadedOnce) {
+          loadBooking2026Data();
+          return;
+        }
         render();
       });
       segBar.appendChild(btn);
@@ -8134,12 +9444,14 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     guideBtn.setAttribute('aria-expanded', reconcile2027GuideOpen ? 'true' : 'false');
     row1Right.appendChild(guideBtn);
 
-    const exportXlsxBtn = el(doc, 'button', 'ops-vch-btn-excel', 'Xuất Excel');
-    exportXlsxBtn.type = 'button';
-    exportXlsxBtn.disabled = activeExportList.length === 0;
-    exportXlsxBtn.setAttribute('data-action', 'export-vouchers-xlsx');
-    exportXlsxBtn.addEventListener('click', handleExportActiveTabXlsx);
-    row1Right.appendChild(exportXlsxBtn);
+    if (thuchiTab !== 'BOOKING_2026') {
+      const exportXlsxBtn = el(doc, 'button', 'ops-vch-btn-excel', 'Xuất Excel');
+      exportXlsxBtn.type = 'button';
+      exportXlsxBtn.disabled = activeExportList.length === 0;
+      exportXlsxBtn.setAttribute('data-action', 'export-vouchers-xlsx');
+      exportXlsxBtn.addEventListener('click', handleExportActiveTabXlsx);
+      row1Right.appendChild(exportXlsxBtn);
+    }
 
     row1.append(row1Left, row1Right);
     compactHeader.appendChild(row1);
@@ -8149,6 +9461,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     const recSt = computeReconcile2027BannerState(effectiveRecRows);
     const extraTabs = [
       { key: 'RECONCILE_2027', label: 'Đối soát 2027' },
+      ...(canViewBooking2026 ? [{ key: 'BOOKING_2026', label: `Đối soát 2026 (${booking2026TabCount})` }] : []),
       { key: 'UNALLOCATED', label: `Chưa phân bổ GD (${unallocTxs.length})` },
       { key: 'QR_STAFF_POINTS', label: `Điểm QR nhân sự (${qrStaffPointsData.totals?.qrPointsTotal || 0})` }
     ];
@@ -8313,6 +9626,8 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         thuchiTab = et.key;
         if (et.key === 'RECONCILE_2027' && !serverPageState.loadedOnce) {
           loadServerPaginatedReconcile(1);
+        } else if (et.key === 'BOOKING_2026' && canViewBooking2026 && !booking2026State.loadedOnce) {
+          loadBooking2026Data();
         } else {
           render();
         }
@@ -8410,6 +9725,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     compactHeader.appendChild(row2Wrap);
 
     // ROW 3: Single Horizontal Compact Filter Bar (02-Thu-chi-desktop-gon.png: Month ~150px | Account | Status | Search | Bộ lọc overlay popover)
+    if (thuchiTab !== 'BOOKING_2026') {
     const row3 = el(doc, 'div', 'ops-vch-row3');
     row3.setAttribute('data-vch-header-row', '3');
 
@@ -8793,6 +10109,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       }
       compactHeader.appendChild(activeStrip);
     }
+    }
 
     container.appendChild(compactHeader);
 
@@ -8988,6 +10305,12 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
             const td7 = doc.createElement('td');
             td7.appendChild(el(doc, 'span', `ops-vch-status-pill ${statusCls}`, statusText));
+            const ptcLinkedTx = resolveLinkedBankTxForPtc(v);
+            const ptcB26Badge = ptcLinkedTx ? createBooking2026BadgeEl(ptcLinkedTx, { compact: true }) : null;
+            if (ptcB26Badge) {
+              ptcB26Badge.style.marginTop = '4px';
+              td7.appendChild(ptcB26Badge);
+            }
 
             const td8 = doc.createElement('td', 'ops-vch-cell-actions');
             const actWrap = el(doc, 'div', 'ops-vch-act-wrap');
@@ -8999,6 +10322,10 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
               actWrap.appendChild(actBtn);
             } else {
               actWrap.appendChild(el(doc, 'span', 'ops-vch-cell-sub', 'Chỉ xem'));
+            }
+            if (ptcLinkedTx) {
+              const ptcB26Btn = createBooking2026ButtonEl(ptcLinkedTx);
+              if (ptcB26Btn) actWrap.appendChild(ptcB26Btn);
             }
             const moreBtn = el(doc, 'button', 'ops-vch-dots-btn', '...');
             moreBtn.type = 'button';
@@ -9071,6 +10398,11 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
             const td7 = doc.createElement('td');
             td7.appendChild(el(doc, 'span', 'ops-vch-status-pill is-rose', 'Tiền thừa chờ'));
+            const gdB26Badge = createBooking2026BadgeEl(tx, { compact: true });
+            if (gdB26Badge) {
+              gdB26Badge.style.marginTop = '4px';
+              td7.appendChild(gdB26Badge);
+            }
 
             const td8 = doc.createElement('td', 'ops-vch-cell-actions');
             const actWrap = el(doc, 'div', 'ops-vch-act-wrap');
@@ -9087,6 +10419,8 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
             } else {
               actWrap.appendChild(el(doc, 'span', 'ops-vch-cell-sub', 'Chỉ xem'));
             }
+            const gdB26Btn = createBooking2026ButtonEl(tx);
+            if (gdB26Btn) actWrap.appendChild(gdB26Btn);
             const moreBtn = el(doc, 'button', 'ops-vch-dots-btn', '...');
             moreBtn.type = 'button';
             moreBtn.setAttribute('aria-label', 'Thao tác khác');
@@ -9198,19 +10532,33 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           }
 
           const foot = el(doc, 'div', 'ops-fin-m-card-foot');
+          foot.style.flexWrap = 'wrap';
+          foot.style.gap = '6px';
           const hasUnc = Boolean(v.hasUnc || v.uncFileId || v.uncAttached);
           const uncWrap = el(doc, 'span', `ops-fin-dot-label ${hasUnc ? 'is-emerald' : 'is-muted'}`);
           uncWrap.append(el(doc, 'span', 'ops-fin-dot'), el(doc, 'span', '', hasUnc ? 'Đã có UNC' : 'Chưa có UNC'));
           foot.appendChild(uncWrap);
 
+          const ptcMobLinkedTx = resolveLinkedBankTxForPtc(v);
+          const ptcMobB26Badge = ptcMobLinkedTx ? createBooking2026BadgeEl(ptcMobLinkedTx, { compact: true }) : null;
+          if (ptcMobB26Badge) card.appendChild(ptcMobB26Badge);
+
+          const ptcMobBtns = el(doc, 'div', 'ops-fin-inline-flex');
+          ptcMobBtns.style.flexWrap = 'wrap';
+          ptcMobBtns.style.gap = '6px';
           if (canMutate) {
             const btn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Chuyển sang đơn hàng');
             btn.type = 'button';
             btn.disabled = busy || ptcRem <= 0;
             btn.setAttribute('data-action', 'convert-ptc-to-order');
             btn.addEventListener('click', () => openConvertPtcToOrderModal(v));
-            foot.appendChild(btn);
+            ptcMobBtns.appendChild(btn);
           }
+          if (ptcMobLinkedTx) {
+            const ptcMobB26Btn = createBooking2026ButtonEl(ptcMobLinkedTx);
+            if (ptcMobB26Btn) ptcMobBtns.appendChild(ptcMobB26Btn);
+          }
+          if (ptcMobBtns.childNodes.length) foot.appendChild(ptcMobBtns);
 
           card.appendChild(foot);
           cardsWrap.appendChild(card);
@@ -9232,7 +10580,14 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           const meta = el(doc, 'div', 'ops-fin-m-meta', `${accLbl} \u00b7 Tiền đã xác nhận${tx.description ? ` \u00b7 ${tx.description}` : ''}`);
 
           const foot = el(doc, 'div', 'ops-fin-m-card-foot');
+          foot.style.flexWrap = 'wrap';
+          foot.style.gap = '6px';
           foot.appendChild(el(doc, 'span', 'ops-fin-m-foot-note', 'Chưa trừ công nợ đơn'));
+          const gdMobB26Badge = createBooking2026BadgeEl(tx, { compact: true });
+          if (gdMobB26Badge) card.appendChild(gdMobB26Badge);
+          const gdMobBtns = el(doc, 'div', 'ops-fin-inline-flex');
+          gdMobBtns.style.flexWrap = 'wrap';
+          gdMobBtns.style.gap = '6px';
           if (canMutate) {
             const btn = el(doc, 'button', 'ops-btn ops-fin-btn-outline-terracotta ops-btn-sm', 'Phân bổ');
             btn.type = 'button';
@@ -9243,8 +10598,11 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
               thuchiTab = 'UNALLOCATED';
               render();
             });
-            foot.appendChild(btn);
+            gdMobBtns.appendChild(btn);
           }
+          const gdMobB26Btn = createBooking2026ButtonEl(tx);
+          if (gdMobB26Btn) gdMobBtns.appendChild(gdMobB26Btn);
+          if (gdMobBtns.childNodes.length) foot.appendChild(gdMobBtns);
           card.append(top, codeRow, meta, foot);
           cardsWrap.appendChild(card);
         }
@@ -10052,6 +11410,8 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       }
     } else if (thuchiTab === 'RECONCILE_2027') {
       container.appendChild(buildReconcile2027WorkspacePanel());
+    } else if (thuchiTab === 'BOOKING_2026') {
+      if (canViewBooking2026) container.appendChild(buildBooking2026Panel());
     } else if (thuchiTab === 'FUND_LEDGER') {
       container.appendChild(buildFundLedgersPanel());
     } else if (thuchiTab === 'REVIEW_QUEUE') {
@@ -10656,6 +12016,9 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   await loadAllData();
   if (!destroyed && thuchiTab === 'RECONCILE_2027' && !serverPageState.loadedOnce) {
     await loadServerPaginatedReconcile(1);
+  }
+  if (!destroyed && thuchiTab === 'BOOKING_2026' && canViewBooking2026 && !booking2026State.loadedOnce) {
+    await loadBooking2026Data();
   }
   if (!destroyed && initialPtcVoucherNo && canMutate) {
     const targetPtc = vouchers.find((v) => String(v?.voucherNo || '').toUpperCase() === initialPtcVoucherNo && v.status !== 'approved' && v.status !== 'voided');
