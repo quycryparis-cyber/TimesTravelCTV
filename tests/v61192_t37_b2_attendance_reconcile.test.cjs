@@ -1067,3 +1067,25 @@ test('T37-B2 [TC05] Static Hygiene, Final-Batch-Only Lock & OpsAttendanceView Co
   const verJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'version.json'), 'utf8'));
   assert.equal(verJson.version, '6.11.91', 'version.json MUST remain 6.11.91 during intermediate Batch 2/4');
 });
+
+test('T37-B2 [TC06] OFF_DAY OT-only save accepts echoed OFF code & UI strips OFF before POST', async () => {
+  const core = await importEsm('functions', '_lib', 'opsAttendanceCore.js');
+  const apiSrc = fs.readFileSync(path.join(REPO_ROOT, 'functions', 'api', 'ops-attendance.js'), 'utf8');
+  const viewSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'views', 'ops', 'OpsAttendanceView.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(REPO_ROOT, 'assets', 'ops-attendance.css'), 'utf8');
+
+  // UI strips 'OFF' -> '' before sending save_daily_batch
+  assert.ok(viewSrc.includes("d.code === 'OFF' ? '' : d.code"), 'handleSaveBatch must omit/strip OFF code for OFF_DAY OT-only saves');
+  // Backend accepts echoed 'OFF' on OFF_DAY when OT prop is provided
+  assert.ok(apiSrc.includes("rawCodeStr.toUpperCase() !== 'OFF'"), 'save_daily_batch must accept echoed OFF code for OT-only saves on OFF_DAY');
+  // Pure core resolves OFF_DAY OT-only mismatch request when expectedOvertime matches & returns false for unspecified requests
+  const otReq = { status: 'OPEN', staffId: 'NV007', date: '2026-12-06', expectedCode: '', expectedOvertime: 0.5 };
+  assert.equal(core.doesCellSaveResolveMismatchRequest(otReq, { staffId: 'NV007', date: '2026-12-06', code: '', overtime: 0.5 }), true);
+  assert.equal(core.doesCellSaveResolveMismatchRequest(otReq, { staffId: 'NV007', date: '2026-12-06', code: '', overtime: 0 }), false);
+  const unspecReq = { status: 'OPEN', staffId: 'NV007', date: '2026-12-08', expectedCode: '', expectedOvertime: null };
+  assert.equal(core.doesCellSaveResolveMismatchRequest(unspecReq, { staffId: 'NV007', date: '2026-12-08', code: 'X', overtime: 0 }), false);
+  // CSS .ops-att-cell-ot-dot has no duplicate font-size declarations
+  const dotMatch = cssSrc.match(/\.ops-att-cell-ot-dot\s*\{([^}]*)\}/);
+  assert.ok(dotMatch, '.ops-att-cell-ot-dot rule must exist');
+  assert.equal((dotMatch[1].match(/font-size\s*:/g) || []).length, 1, 'No duplicate font-size in .ops-att-cell-ot-dot');
+});

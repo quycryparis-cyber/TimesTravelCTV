@@ -1291,13 +1291,10 @@
   color: #FFFFFF;
   white-space: nowrap;
   font-size: 9px;
-  padding: 1px 4px;
-  line-height: 1.2;
-  font-size: 8.5px;
   font-weight: 700;
-  padding: 0 3px;
+  padding: 1px 4px;
   border-radius: 999px;
-  line-height: 1.3;
+  line-height: 1.2;
 }
 
 #tt-ops-root .ops-att-req-tag {

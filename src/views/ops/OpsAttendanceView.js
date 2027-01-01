@@ -1850,7 +1850,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     const changes = Array.from(targetState.dirtyMap.values()).map((d) => ({
       staffId: d.staffId,
       date: d.date,
-      code: d.code,
+      code: d.code === 'OFF' ? '' : d.code,
       overtime: d.overtime,
       overtimeReason: d.overtime > 0 ? d.overtimeReason : '',
       note: d.note,

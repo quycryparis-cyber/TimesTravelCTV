@@ -2069,8 +2069,8 @@ async function handleSaveDailyBatchAction(ctx, body, corsHeaders) {
           const rawCodeStr = ch.hasCodeProp ? String(ch.rawCode ?? '').trim() : '';
 
           if (dayInfo.kind === 'OFF_DAY') {
-            // Reject any regular code edit on scheduled OFF_DAY; allow overtime-only edits with valid reason
-            if (rawCodeStr !== '' || !ch.hasOtProp) {
+            // Reject any regular code edit on scheduled OFF_DAY; allow overtime-only edits (empty or echoed 'OFF') with valid reason
+            if ((rawCodeStr !== '' && rawCodeStr.toUpperCase() !== 'OFF') || !ch.hasOtProp) {
               throw Object.assign(
                 new Error(`Ngày ${ch.date} là ngày nghỉ theo lịch, không thể chỉnh mã công thường.`),
                 { status: 400, code: ATTENDANCE_ERROR_CODES.OFF_DAY_NOT_EDITABLE }
