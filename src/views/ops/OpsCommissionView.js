@@ -21,6 +21,7 @@ import {
   renderOpsPageSizeBar,
   renderOpsLoadMoreButton
 } from '../../utils/OpsPaginationBar.js';
+import { resolveCommissionTabGuide } from '../../utils/OpsWorkspaceGuideData.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const V6110_STYLE_ID = 'ops-comm-v6110-styles';
@@ -3325,19 +3326,49 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
 
   /* ==================== SHARED HEADER, HELP BOX & SERVER PAGINATION BAR ==================== */
   function renderHelpBox() {
+    const guide = resolveCommissionTabGuide(activeMainTab, actor);
     const box = el(doc, 'section', 'ops-comm-help-box');
     box.setAttribute('data-comm-help-inline', 'true');
-    box.appendChild(el(doc, 'strong', '', 'Cách tính KPI & Hoa hồng 2027'));
+    box.setAttribute('data-comm-help-tab', guide.tabKey);
+    box.setAttribute('data-comm-help-role', guide.roleKey);
+
+    const head = el(doc, 'div', 'ops-comm-help-head');
+    head.append(
+      el(doc, 'strong', '', guide.title),
+      el(doc, 'span', 'ops-comm-help-role', guide.roleLabel)
+    );
+    box.appendChild(head);
+
+    if (guide.intro) {
+      box.appendChild(el(doc, 'p', 'ops-comm-help-intro', guide.intro));
+    }
+
     const ul = doc.createElement('ul');
-    [
-      'LN đủ điều kiện: chỉ tính các đơn đã hoàn tất dịch vụ, thu đủ tiền khách và có đầy đủ giá NET (đơn thiếu NET chờ cập nhật).',
-      'Mốc KPI 2027: áp dụng riêng theo từng nhân sự đã chốt quy chế (vùng đệm 95%, mốc 100%, bậc 20%/25% toàn phần kèm truy lĩnh chênh bậc chống tính trùng).',
-      'Thưởng hướng dẫn (Mentor – Mentee): tính khi Mentee đạt LN đủ điều kiện lớn hơn 6.000.000đ/tháng (Năm 1: 10%, Năm 2: 5%).',
-      'Thưởng điểm QR Tingee: hiển thị thành 1 dòng riêng (100 điểm = 100.000đ), KHÔNG áp khấu trừ giữ lại 5% cuối năm.',
-      'Nhân sự chưa chốt công thức hiển thị trạng thái "Chờ công thức" (không tự gán 0đ). Duyệt đơn ≠ Chốt hoa hồng ≠ Đã chi.'
-    ].forEach((t) => ul.appendChild(el(doc, 'li', '', t)));
+    (guide.bullets || []).forEach((t) => ul.appendChild(el(doc, 'li', '', t)));
     box.appendChild(ul);
+
+    if (guide.note) {
+      box.appendChild(el(doc, 'p', 'ops-comm-help-note', guide.note));
+    }
     return box;
+  }
+
+  function toggleHelpGuideInPlace() {
+    helpGuideOpen = !helpGuideOpen;
+    root.querySelectorAll('[data-action="toggle-comm-help"], [data-action="toggle-comm-help-mobile"]').forEach((btn) => {
+      btn.setAttribute('aria-expanded', helpGuideOpen ? 'true' : 'false');
+    });
+    const existing = root.querySelector('[data-comm-help-inline="true"]');
+    if (existing) existing.remove();
+    if (helpGuideOpen) {
+      const header = root.querySelector('[data-comm-compact-header="true"]');
+      const helpBox = renderHelpBox();
+      if (header && header.parentNode) {
+        header.parentNode.insertBefore(helpBox, header.nextSibling);
+      } else {
+        root.appendChild(helpBox);
+      }
+    }
   }
 
   function renderServerPaginationBar({
@@ -3872,8 +3903,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     mobHelpBtn.setAttribute('aria-label', 'Hướng dẫn cách tính KPI và Hoa hồng 2027');
     mobHelpBtn.setAttribute('aria-expanded', helpGuideOpen ? 'true' : 'false');
     mobHelpBtn.addEventListener('click', () => {
-      helpGuideOpen = !helpGuideOpen;
-      render();
+      toggleHelpGuideInPlace();
     });
     filterRow.appendChild(mobHelpBtn);
 
@@ -6752,8 +6782,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     helpBtn.setAttribute('aria-label', 'Hướng dẫn cách tính KPI và Hoa hồng 2027');
     helpBtn.setAttribute('aria-expanded', helpGuideOpen ? 'true' : 'false');
     helpBtn.addEventListener('click', () => {
-      helpGuideOpen = !helpGuideOpen;
-      render();
+      toggleHelpGuideInPlace();
     });
     hActions.appendChild(helpBtn);
 

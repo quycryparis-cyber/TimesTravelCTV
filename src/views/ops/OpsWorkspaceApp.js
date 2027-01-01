@@ -24,6 +24,7 @@ import {
   resolveHotelRoomTypeOptions
 } from '../../utils/OpsClient.js';
 import { isTaxAccountantActorUi } from '../../utils/OpsVatShared.js';
+import { resolveScreenGuide } from '../../utils/OpsWorkspaceGuideData.js';
 import { renderOpsQuickOrderView } from './OpsQuickOrderView.js';
 import { renderOpsDetailedOrderView } from './OpsDetailedOrderView.js';
 import { renderOpsEmailPreviewView } from './OpsEmailPreviewView.js';
@@ -3701,57 +3702,169 @@ export async function openOpsWorkspace({
     return true;
   }
 
+  let activeRoleGuideCleanup = null;
+
   function openOpsRoleGuideModal() {
+    if (typeof activeRoleGuideCleanup === 'function') {
+      try { activeRoleGuideCleanup({ restoreFocus: false }); } catch {}
+      activeRoleGuideCleanup = null;
+    }
     const existing = rootEl.querySelector('[data-ops-role-guide-modal="1"]');
     if (existing) existing.remove();
+
+    const prevFocus = doc && doc.activeElement && typeof doc.activeElement.focus === 'function'
+      ? doc.activeElement
+      : null;
+
+    const liveCommTab = (currentRoute === 'finance' || currentRoute === 'commissions' || currentRoute === 'kpi' || currentRoute === 'payroll')
+      ? String(viewHost.querySelector?.('[data-active-main-tab]')?.getAttribute('data-active-main-tab') || '').trim().toLowerCase()
+      : '';
+    const guideParams = {
+      ...currentRouteParams,
+      financeSubTab: liveCommTab === 'payroll'
+        ? 'payroll'
+        : (liveCommTab === 'kpi' ? 'kpi' : (liveCommTab === 'commission' ? 'commissions' : activeFinanceSubTab))
+    };
     const key = resolveRoleGuideKey(effectiveActor);
-    const guide = OPS_ROLE_GUIDES_V696[key] || OPS_ROLE_GUIDES_V696.founder_manager;
+    const guide = resolveScreenGuide(currentRoute, guideParams, effectiveActor);
+
     const backdrop = doc.createElement('div');
     backdrop.className = 'ops-modal-backdrop';
     backdrop.setAttribute('data-ops-role-guide-modal', '1');
-    const closeGuide = () => backdrop.remove();
+
+    let closed = false;
+    const onKeyDown = (ev) => {
+      if (ev && ev.key === 'Escape') {
+        if (typeof ev.preventDefault === 'function') ev.preventDefault();
+        closeGuide();
+      }
+    };
+
+    const closeGuide = (opts = {}) => {
+      if (closed) return;
+      closed = true;
+      try { doc.removeEventListener('keydown', onKeyDown); } catch {}
+      if (activeRoleGuideCleanup === closeGuide) activeRoleGuideCleanup = null;
+      backdrop.remove();
+      if (opts.restoreFocus !== false && prevFocus && typeof prevFocus.focus === 'function') {
+        try { prevFocus.focus(); } catch {}
+      }
+    };
+    activeRoleGuideCleanup = closeGuide;
+
     backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) closeGuide(); });
+    doc.addEventListener('keydown', onKeyDown);
 
     const modal = doc.createElement('div');
     modal.className = 'ops-modal ops-guide-modal';
     modal.setAttribute('role', 'dialog');
-    modal.setAttribute('aria-label', `Hướng dẫn Khu làm việc · ${guide.roleLabel}`);
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', `Hướng dẫn · Mục ${guide.itemNumber} · ${guide.title}`);
+    modal.setAttribute('data-ops-guide-item', String(guide.itemNumber || ''));
+    modal.setAttribute('data-ops-guide-role', String(guide.roleKey || ''));
 
     const head = doc.createElement('div');
-    head.className = 'ops-modal-head';
+    head.className = 'ops-modal-head ops-guide-head';
+    const titleWrap = doc.createElement('div');
+    titleWrap.className = 'ops-guide-title-wrap';
     const title = doc.createElement('h3');
     title.className = 'ops-modal-title';
-    title.textContent = `Hướng dẫn Khu làm việc · ${guide.roleLabel}`;
+    title.textContent = `Hướng dẫn · Mục ${guide.itemNumber} · ${guide.title}`;
+    const roleBadge = doc.createElement('span');
+    roleBadge.className = 'ops-guide-role-badge';
+    roleBadge.textContent = guide.roleLabel;
+    titleWrap.append(title, roleBadge);
+
     const closeBtn = doc.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'ops-modal-close';
     closeBtn.setAttribute('aria-label', 'Đóng');
     closeBtn.textContent = '\u00d7';
-    closeBtn.addEventListener('click', closeGuide);
-    head.append(title, closeBtn);
+    closeBtn.addEventListener('click', () => closeGuide());
+    head.append(titleWrap, closeBtn);
 
-    const intro = doc.createElement('p');
-    intro.className = 'ops-guide-intro';
-    intro.textContent = guide.intro;
+    const makeSection = (headingText, items, ordered = false, extraCls = '') => {
+      const sec = doc.createElement('div');
+      sec.className = `ops-guide-sec${extraCls ? ` ${extraCls}` : ''}`;
+      const h = doc.createElement('div');
+      h.className = 'ops-guide-sec-title';
+      h.textContent = headingText;
+      sec.appendChild(h);
+      if (typeof items === 'string') {
+        const p = doc.createElement('p');
+        p.className = 'ops-guide-intro';
+        p.textContent = items;
+        sec.appendChild(p);
+      } else {
+        const listEl = doc.createElement(ordered ? 'ol' : 'ul');
+        listEl.className = ordered ? 'ops-guide-steps' : 'ops-guide-list';
+        for (const text of (items || [])) {
+          const li = doc.createElement('li');
+          li.textContent = text;
+          listEl.appendChild(li);
+        }
+        sec.appendChild(listEl);
+      }
+      return sec;
+    };
 
-    const list = doc.createElement('ol');
-    list.className = 'ops-guide-steps';
-    for (const stepText of guide.steps) {
-      const li = doc.createElement('li');
-      li.textContent = stepText;
-      list.appendChild(li);
+    const makeDetailsBlock = (summaryText, item) => {
+      const details = doc.createElement('details');
+      details.className = 'ops-guide-details';
+      details.setAttribute('data-ops-guide-extra', String(item.num || ''));
+      const summary = doc.createElement('summary');
+      summary.textContent = summaryText;
+      details.appendChild(summary);
+      details.appendChild(makeSection('Mục đích', item.purpose));
+      if (Array.isArray(item.controls) && item.controls.length) {
+        details.appendChild(makeSection('Ô / nút cần biết', item.controls));
+      }
+      if (Array.isArray(item.actions) && item.actions.length) {
+        details.appendChild(makeSection('Thao tác', item.actions, true));
+      }
+      if (Array.isArray(item.notes) && item.notes.length) {
+        details.appendChild(makeSection('Lưu ý', item.notes));
+      }
+      return details;
+    };
+
+    modal.append(head);
+    modal.appendChild(makeSection('Mục đích', guide.purpose));
+    if (Array.isArray(guide.controls) && guide.controls.length) {
+      modal.appendChild(makeSection('Ô / nút cần biết', guide.controls));
+    }
+    if (Array.isArray(guide.actions) && guide.actions.length) {
+      modal.appendChild(makeSection('Thao tác', guide.actions, true));
+    }
+    if (Array.isArray(guide.notes) && guide.notes.length) {
+      modal.appendChild(makeSection('Lưu ý nghiệp vụ & quyền hạn', guide.notes, false, 'is-notes'));
+    }
+    if (guide.quickOverview) {
+      modal.appendChild(makeDetailsBlock('Mục 01 · Tổng quan Khu làm việc', guide.quickOverview));
+    }
+    if (guide.troubleshooting) {
+      modal.appendChild(makeDetailsBlock('Mục 22 · Khi gặp lỗi, mất kết nối hoặc thiếu chức năng', guide.troubleshooting));
     }
 
+    const actionsBar = doc.createElement('div');
+    actionsBar.className = 'ops-guide-actions';
     const doneBtn = doc.createElement('button');
     doneBtn.type = 'button';
     doneBtn.className = 'ops-btn ops-btn-primary';
     doneBtn.textContent = 'Đã hiểu';
-    doneBtn.addEventListener('click', closeGuide);
+    doneBtn.addEventListener('click', () => closeGuide());
+    actionsBar.appendChild(doneBtn);
 
-    modal.append(head, intro, list, doneBtn);
+    modal.appendChild(actionsBar);
     backdrop.appendChild(modal);
     rootEl.appendChild(backdrop);
-    return { close: closeGuide, roleKey: key, roleLabel: guide.roleLabel };
+    return {
+      close: closeGuide,
+      roleKey: key,
+      detailedRoleKey: guide.roleKey,
+      roleLabel: guide.roleLabel,
+      itemNumber: guide.itemNumber
+    };
   }
 
   function syncManagementMenu() {
