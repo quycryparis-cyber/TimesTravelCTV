@@ -2315,6 +2315,9 @@ export function createBenchmarkHub(host, opts) {
     detailLoading: false
   };
   let slideTimer = null;
+  let sliderUserInteracted = false;
+  let sliderAutoplayTicked = false;
+  let lastShowCtvTet = false;
   let detailRenderSeq = 0;
   let lastLeftScrollTop = 0;
   const detachImg = [];
@@ -2871,13 +2874,21 @@ export function createBenchmarkHub(host, opts) {
     const baseSlides = (design.heroSlides || []).filter(Boolean);
     const showCtvTet = isCtvTetThemeActive();
     const showGuestPromo = isGuestCodePromoSlideEnabled();
+    if (showCtvTet && !lastShowCtvTet) {
+      sliderUserInteracted = false;
+      sliderAutoplayTicked = false;
+      state.slideIndex = 0;
+    }
+    lastShowCtvTet = showCtvTet;
     const slides = [
       ...(showCtvTet ? [{ __ctvTet2027Slide: true, id: CTV_TET_SLIDE_ID }] : []),
       ...(showGuestPromo ? [{ __guestPromoSlide: true, id: 'guest-member-promo' }] : []),
       ...baseSlides
     ];
     if (design.heroEnabled === false || !slides.length) return null;
-    if (!Number.isInteger(state.slideIndex) || state.slideIndex < 0 || state.slideIndex >= slides.length) {
+    if (showCtvTet && !sliderUserInteracted && !sliderAutoplayTicked) {
+      state.slideIndex = 0;
+    } else if (!Number.isInteger(state.slideIndex) || state.slideIndex < 0 || state.slideIndex >= slides.length) {
       state.slideIndex = 0;
     }
 
@@ -3011,15 +3022,15 @@ export function createBenchmarkHub(host, opts) {
       const syncDots = () => {
         dots.replaceChildren();
         slides.forEach((_, i) => {
-          const d = btn('', () => { state.slideIndex = i; drawSlide(); syncDots(); }, i === state.slideIndex ? 'tt-dot active' : 'tt-dot');
+          const d = btn('', () => { sliderUserInteracted = true; state.slideIndex = i; drawSlide(); syncDots(); }, i === state.slideIndex ? 'tt-dot active' : 'tt-dot');
           d.setAttribute('aria-label', 'Slide ' + (i + 1));
           dots.append(d);
         });
       };
       syncDots();
       wrap.append(
-        btn('‹', () => { state.slideIndex = (state.slideIndex - 1 + slides.length) % slides.length; drawSlide(); syncDots(); }, 'tt-slide-arrow prev'),
-        btn('›', () => { state.slideIndex = (state.slideIndex + 1) % slides.length; drawSlide(); syncDots(); }, 'tt-slide-arrow next'),
+        btn('‹', () => { sliderUserInteracted = true; state.slideIndex = (state.slideIndex - 1 + slides.length) % slides.length; drawSlide(); syncDots(); }, 'tt-slide-arrow prev'),
+        btn('›', () => { sliderUserInteracted = true; state.slideIndex = (state.slideIndex + 1) % slides.length; drawSlide(); syncDots(); }, 'tt-slide-arrow next'),
         dots
       );
       stopSlider();
@@ -3027,6 +3038,7 @@ export function createBenchmarkHub(host, opts) {
       if (ms >= 2000) {
         slideTimer = setInterval(() => {
           if (document.visibilityState !== 'visible' || state.selectedId) return;
+          sliderAutoplayTicked = true;
           state.slideIndex = (state.slideIndex + 1) % slides.length;
           drawSlide(); syncDots();
         }, ms);
@@ -9245,10 +9257,12 @@ export function createBenchmarkHub(host, opts) {
         allotmentFundCount = allotmentCount;
         allotmentLoaded = true;
       }
-      state.slideIndex = preservedSlideIndex;
+      state.slideIndex = (isCtvTetThemeActive() && !sliderUserInteracted && !sliderAutoplayTicked) ? 0 : preservedSlideIndex;
       draw();
     },
     refreshTetSlide() {
+      sliderUserInteracted = false;
+      sliderAutoplayTicked = false;
       state.slideIndex = 0;
       draw();
     },

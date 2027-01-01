@@ -2216,30 +2216,29 @@ function syncBellPaymentAndPushControls(isOpsEligible){
   bar=document.createElement('div');
   bar.id='tt-bell-t29-bar';
   bar.className='tt-bell-t29-bar';
-  bar.style.cssText='display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid #e5e7eb;flex-wrap:wrap;';
   const tabAll=document.createElement('button');
   tabAll.type='button';
   tabAll.id='tt-bell-tab-all';
-  tabAll.className='action soft';
+  tabAll.className='action soft tt-bell-bar-btn tt-bell-tab-btn';
   tabAll.dataset.bellGroup='all';
+  tabAll.setAttribute('aria-pressed','true');
   tabAll.textContent='Tất cả';
-  tabAll.style.cssText='padding:3px 8px;font-size:12px;';
   const tabPay=document.createElement('button');
   tabPay.type='button';
   tabPay.id='tt-bell-tab-payment';
-  tabPay.className='action soft';
+  tabPay.className='action soft tt-bell-bar-btn tt-bell-tab-btn';
   tabPay.dataset.bellGroup='payment';
+  tabPay.setAttribute('aria-pressed','false');
   tabPay.textContent='Thanh toán';
-  tabPay.style.cssText='padding:3px 8px;font-size:12px;';
   const pushBtn=document.createElement('button');
   pushBtn.type='button';
   pushBtn.id='tt-bell-push-btn';
-  pushBtn.className='action soft';
+  pushBtn.className='action soft tt-bell-bar-btn tt-bell-push-btn';
   pushBtn.textContent='Bật thông báo';
-  pushBtn.style.cssText='margin-left:auto;padding:3px 8px;font-size:12px;';
   const statusLine=document.createElement('div');
   statusLine.id='tt-bell-push-status';
-  statusLine.style.cssText='width:100%;font-size:11px;color:#4b5563;display:none;';
+  statusLine.className='tt-bell-push-status';
+  statusLine.style.display='none';
   const loadGroupList=async(grp)=>{
    bellActiveGroup=grp;
    tabAll.setAttribute('aria-pressed',grp==='all'?'true':'false');
@@ -2314,7 +2313,11 @@ function syncBellPaymentAndPushControls(isOpsEligible){
    pushBtn.disabled=true;
    statusLine.style.display='block';
    const r=await triggerPush('tt-bell-push-status');
-   if(r?.ok)pushBtn.textContent='Đã bật thông báo';
+   if(r?.ok){
+    pushBtn.textContent='Đã bật thông báo';
+    pushBtn.setAttribute('data-push-enabled','1');
+    pushBtn.classList.add('is-push-enabled');
+   }
    pushBtn.disabled=false;
   };
   bar.append(tabAll,tabPay,pushBtn,statusLine);

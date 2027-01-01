@@ -27,7 +27,7 @@ const settle = (ms = 40) => new Promise((r) => setTimeout(r, ms));
 const STRICT_EMOJI_RE = /\p{Extended_Pictographic}|[\u{1F300}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u;
 const CDN_RE = /https?:\/\/(?:cdn\.|unpkg\.|cdnjs\.|fonts\.googleapis\.com|fonts\.gstatic\.com)/i;
 const LEGACY_DOMAIN_RE = new RegExp('github\\.io', 'i');
-const DEV_JARGON_RE = /\b(?:localStorage|sessionStorage|API|JSON|endpoint|payload|schema|webhook|backend|frontend|DOM|regex)\b/i;
+const DEV_JARGON_RE = /\b(?:localStorage|sessionStorage|API|JSON|endpoint|payload|schema|webhook|backend|frontend|DOM|regex|Playwright|Firestore|debug|mock|smoke|deploy|script|IT viewer)\b|kiểm thử/i;
 
 const ROLE_ACTORS = Object.freeze({
   sales: { email: 'sales.a@timestravel.vn', staffId: 'NV021', staffRole: 'sales', isSales: true },
@@ -82,6 +82,10 @@ test('v6.11.90 [1/6] All 22 items exist in KLV_GUIDE_ITEMS_22 & KLV_GUIDE_COVERA
   }
   const m20 = mod.KLV_GUIDE_COVERAGE_MATRIX.find((x) => x.num === '20');
   assert.equal(m20.status, 'HAS_Q_BTN_TABBED');
+  for (const num of ['07', '08', '10', '16', '17']) {
+    const row = mod.KLV_GUIDE_COVERAGE_MATRIX.find((x) => x.num === num);
+    assert.equal(row.status, 'HAS_GUIDE_BTN', `Matrix item ${num} must be HAS_GUIDE_BTN`);
+  }
 });
 
 test('v6.11.90 [2/6] All 7 roles resolve distinctly with strict permission hygiene', async () => {
@@ -233,6 +237,7 @@ test('v6.11.90 [4/6] OpsWorkspaceApp.js modal maps screens accurately, closes vi
   const mod = await importEsm('src', 'utils', 'OpsWorkspaceGuideData.js');
   assert.equal(mod.resolveScreenGuide('quick-order', {}, ROLE_ACTORS.sales).itemNumber, '07');
   assert.equal(mod.resolveScreenGuide('create-order', {}, ROLE_ACTORS.sales).itemNumber, '08');
+  assert.equal(mod.resolveScreenGuide('detailed-order', {}, ROLE_ACTORS.sales).itemNumber, '08');
   assert.equal(mod.resolveScreenGuide('customers', {}, ROLE_ACTORS.sales).itemNumber, '09');
   assert.equal(mod.resolveScreenGuide('orders', {}, ROLE_ACTORS.sales).itemNumber, '10');
   assert.equal(mod.resolveScreenGuide('orders', { subTab: 'ctv_requests' }, ROLE_ACTORS.sales).itemNumber, '06');
@@ -368,7 +373,7 @@ test('v6.11.90 [6/6] Hygiene: zero Unicode Emoji, zero external CDN, zero legacy
     for (const tab of ['kpi', 'payroll', 'commission']) {
       allUserTexts.push(collectGuideText(mod.resolveCommissionTabGuide(tab, actor)));
     }
-    for (const route of ['dashboard', 'gmail-connect', 'quick-order', 'create-order', 'customers', 'orders', 'order-detail', 'email-preview', 'invoices', 'suppliers', 'finance', 'loyalty']) {
+    for (const route of ['dashboard', 'gmail-connect', 'quick-order', 'create-order', 'detailed-order', 'customers', 'orders', 'order-detail', 'email-preview', 'invoices', 'suppliers', 'finance', 'loyalty']) {
       allUserTexts.push(collectGuideText(mod.resolveScreenGuide(route, {}, actor)));
     }
     allUserTexts.push(...mod.resolveReconcileGuideRoleNotes(actor).notes);
@@ -378,4 +383,169 @@ test('v6.11.90 [6/6] Hygiene: zero Unicode Emoji, zero external CDN, zero legacy
   assert.equal(CDN_RE.test(combined), false, 'No external CDN in rendered guide text');
   assert.equal(LEGACY_DOMAIN_RE.test(combined), false, 'No legacy domain in rendered guide text');
   assert.equal(DEV_JARGON_RE.test(combined), false, `Found disallowed dev jargon in guide text: ${combined.match(DEV_JARGON_RE)?.[0]}`);
+});
+
+test('v6.11.91 [7/7] All 4+1 "?" guide triggers placed on exact existing rows, invoke openRoleGuide(), and preserve form state', async () => {
+  // 1. Nhà cung cấp: [ ? ] [ + Tạo NCC ] inside .tt-sup-head-actions-v2
+  {
+    const { renderOpsSuppliersView } = await importEsm('src', 'views', 'ops', 'OpsSuppliersView.js');
+    const env = makeDomEnv(390);
+    let guideCalls = 0;
+    const cleanup = await renderOpsSuppliersView(env.host, {
+      doc: env.doc,
+      rootEl: env.root,
+      actor: ROLE_ACTORS.founder,
+      openRoleGuide: () => { guideCalls += 1; },
+      client: {
+        listSuppliers: async () => ({ ok: true, suppliers: [], summary: {} }),
+        listSupplierDirectory: async () => ({ ok: true, items: [], summary: {} }),
+        listSupplierFunds: async () => ({ ok: true, items: [] })
+      }
+    }, {});
+    await settle(40);
+    const btns = Array.from(env.host.querySelectorAll('.tt-sup-head-actions-v2 button'));
+    assert.equal(btns.length, 2, 'Suppliers header right must contain [?] then [+ Tạo NCC]');
+    assert.equal(btns[0].textContent.trim(), '?');
+    assert.equal(btns[0].getAttribute('data-guide-trigger'), 'suppliers');
+    assert.equal(btns[0].getAttribute('aria-label'), 'Hướng dẫn màn Nhà cung cấp');
+    assert.equal(btns[1].getAttribute('data-sup-action'), 'create');
+    btns[0].click();
+    assert.equal(guideCalls, 1);
+    if (typeof cleanup === 'function') cleanup();
+    else if (typeof env.host.__ttSuppliersCleanup === 'function') env.host.__ttSuppliersCleanup();
+    await env.win.happyDOM.close();
+  }
+
+  // 2. Danh sách đơn: ? | Làm mới | + Tạo đơn inside .tt-ol-head-actions
+  {
+    const { renderOpsOrderListView } = await importEsm('src', 'views', 'ops', 'OpsOrderListView.js');
+    const env = makeDomEnv(390);
+    let guideCalls = 0;
+    const cleanup = await renderOpsOrderListView(env.host, {
+      doc: env.doc,
+      rootEl: env.root,
+      actor: ROLE_ACTORS.founder,
+      openRoleGuide: () => { guideCalls += 1; },
+      onOpenDetailedOrder: () => {},
+      client: {
+        listOrders: async () => ({ ok: true, orders: [], total: 0 }),
+        listUnifiedCtvRequests: async () => ({ ok: true, items: [], counts: { actionableCount: 0 } })
+      }
+    }, {});
+    await settle(40);
+    const btns = Array.from(env.host.querySelectorAll('.tt-ol-head-actions button'));
+    assert.equal(btns.length, 3, 'Order List header right must contain ? | Làm mới | + Tạo đơn');
+    assert.equal(btns[0].textContent.trim(), '?');
+    assert.equal(btns[0].getAttribute('data-guide-trigger'), 'orders');
+    assert.equal(btns[0].getAttribute('aria-label'), 'Hướng dẫn màn Danh sách đơn');
+    assert.equal(btns[1].getAttribute('aria-label'), 'Tải lại danh sách đơn');
+    assert.equal(btns[2].getAttribute('data-action'), 'open-create-order');
+    btns[0].click();
+    assert.equal(guideCalls, 1);
+    if (typeof cleanup === 'function') cleanup();
+    else if (cleanup && typeof cleanup.cleanup === 'function') cleanup.cleanup();
+    else if (typeof env.host.__ttOrderListCleanup === 'function') env.host.__ttOrderListCleanup();
+    await env.win.happyDOM.close();
+  }
+
+  // 3. Tạo nhanh: [Ngày đặt] [* Thông tin bắt buộc] [?] inside .ops-v58-topbar-right, preserves input state
+  {
+    const { renderOpsQuickOrderView } = await importEsm('src', 'views', 'ops', 'OpsQuickOrderView.js');
+    const env = makeDomEnv(1280);
+    let guideCalls = 0;
+    const cleanup = renderOpsQuickOrderView(env.host, {
+      doc: env.doc,
+      rootEl: env.root,
+      actor: ROLE_ACTORS.sales,
+      openRoleGuide: () => { guideCalls += 1; },
+      client: { searchCustomers: async () => ({ ok: true, customers: [] }) },
+      catalogHotels: []
+    }, {});
+    await settle(30);
+    const topRight = env.host.querySelector('.ops-v58-topbar-right');
+    assert.ok(topRight);
+    const children = Array.from(topRight.children);
+    assert.equal(children[1].getAttribute('data-required-legend'), 'true');
+    assert.equal(children[1].textContent.trim(), '* Thông tin bắt buộc');
+    assert.equal(children[2].tagName, 'BUTTON');
+    assert.equal(children[2].textContent.trim(), '?');
+    assert.equal(children[2].getAttribute('data-guide-trigger'), 'quick-order');
+    assert.equal(children[2].getAttribute('aria-label'), 'Hướng dẫn màn Tạo đơn nhanh');
+    const guestInput = env.host.querySelector('input[data-field="guestRepName"]');
+    assert.ok(guestInput);
+    guestInput.value = 'Nguyen Van Test';
+    children[2].click();
+    assert.equal(guideCalls, 1);
+    assert.equal(env.host.querySelector('input[data-field="guestRepName"]'), guestInput);
+    assert.equal(guestInput.value, 'Nguyen Van Test');
+    if (typeof cleanup === 'function') cleanup();
+    await env.win.happyDOM.close();
+  }
+
+  // 4. Tạo chi tiết: Desktop * Thông tin bắt buộc + [?] and Mobile header-right + [?], preserves input state
+  {
+    const { renderOpsDetailedOrderView } = await importEsm('src', 'views', 'ops', 'OpsDetailedOrderView.js');
+    const env = makeDomEnv(1280);
+    let guideCalls = 0;
+    const cleanup = renderOpsDetailedOrderView(env.host, {
+      doc: env.doc,
+      rootEl: env.root,
+      actor: ROLE_ACTORS.sales,
+      openRoleGuide: () => { guideCalls += 1; },
+      client: { searchCustomers: async () => ({ ok: true, customers: [] }) },
+      catalogHotels: []
+    }, {});
+    await settle(30);
+    const reqWrap = env.host.querySelector('.ops-do-order-name-req-wrap');
+    assert.ok(reqWrap, 'Desktop * Thông tin bắt buộc wrapper must exist');
+    assert.equal(reqWrap.querySelector('.ops-do-order-name-req').textContent.trim(), '* Thông tin bắt buộc');
+    const deskBtn = reqWrap.querySelector('.ops-do-help-btn-desktop');
+    assert.ok(deskBtn && deskBtn.textContent.trim() === '?');
+    assert.equal(deskBtn.getAttribute('data-guide-trigger'), 'create-order');
+    assert.equal(deskBtn.getAttribute('aria-label'), 'Hướng dẫn màn Tạo đơn chi tiết');
+    const mobBtn = env.host.querySelector('.ops-do-header-right .ops-do-help-btn-mobile');
+    assert.ok(mobBtn && mobBtn.textContent.trim() === '?');
+    assert.equal(mobBtn.getAttribute('aria-label'), 'Hướng dẫn màn Tạo đơn chi tiết');
+    const orderNameInput = env.host.querySelector('input[data-field="orderName"]');
+    assert.ok(orderNameInput);
+    orderNameInput.value = 'Don Chi Tiet Nhap Thu';
+    deskBtn.click();
+    mobBtn.click();
+    assert.equal(guideCalls, 2);
+    assert.equal(env.host.querySelector('input[data-field="orderName"]'), orderNameInput);
+    assert.equal(orderNameInput.value, 'Don Chi Tiet Nhap Thu');
+    if (typeof cleanup === 'function') cleanup();
+    await env.win.happyDOM.close();
+  }
+
+  // 5. Tài chính: [?] right beside Việc cần xử lý on Desktop & Mobile
+  {
+    const { mountOpsFinanceHubView } = await importEsm('src', 'views', 'ops', 'OpsFinanceHubView.js');
+    const env = makeDomEnv(1280);
+    let guideCalls = 0;
+    const cleanup = await mountOpsFinanceHubView(env.host, {
+      doc: env.doc,
+      rootEl: env.root,
+      actor: ROLE_ACTORS.founder,
+      openRoleGuide: () => { guideCalls += 1; },
+      bootstrap: { config: { activeDataEnv: 'live', financeLiveConfig: {} } },
+      client: {
+        getFinanceHubSummary: async () => ({ ok: true, summary: { counts: { recheckOrdersCount: 1 } } }),
+        getUnifiedSummaryReport: async () => ({ ok: true, hasData: false, groups: [] })
+      }
+    }, { section: 'hub' });
+    await settle(50);
+    const deskGrp = env.host.querySelector('.ops-ov-tasks-pill-grp-desktop');
+    const mobGrp = env.host.querySelector('.ops-ov-tasks-pill-grp-mobile');
+    assert.ok(deskGrp && mobGrp);
+    const deskHelp = deskGrp.querySelector('.ops-ov-help-btn-desktop');
+    const mobHelp = mobGrp.querySelector('.ops-ov-help-btn-mobile');
+    assert.ok(deskHelp && deskHelp.textContent.trim() === '?' && deskHelp.getAttribute('aria-label') === 'Hướng dẫn màn Tài chính');
+    assert.ok(mobHelp && mobHelp.textContent.trim() === '?' && mobHelp.getAttribute('aria-label') === 'Hướng dẫn màn Tài chính');
+    deskHelp.click();
+    mobHelp.click();
+    assert.equal(guideCalls, 2);
+    cleanup();
+    await env.win.happyDOM.close();
+  }
 });

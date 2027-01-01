@@ -7223,6 +7223,21 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       return btn;
     };
 
+    // Helper: Compact circular "?" help trigger calling ctx.openRoleGuide() without losing state
+    const buildGuideHelpBtn = (extraCls = '') => {
+      const btn = el(doc, 'button', `ops-ov-help-btn${extraCls ? ` ${extraCls}` : ''}`, '?');
+      btn.type = 'button';
+      btn.setAttribute('data-action', 'open-role-guide');
+      btn.setAttribute('data-guide-trigger', 'finance');
+      btn.setAttribute('aria-label', 'Hướng dẫn màn Tài chính');
+      btn.setAttribute('title', 'Hướng dẫn màn Tài chính');
+      btn.addEventListener('click', (ev) => {
+        if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+        if (typeof ctx.openRoleGuide === 'function') ctx.openRoleGuide();
+      });
+      return btn;
+    };
+
     const buildTasksExpandableDrawer = (taskItems = []) => {
       if (!tasksExpanded || !taskItems.length) return null;
       const panel = el(doc, 'section', 'ops-ov-tasks-drawer');
@@ -7240,7 +7255,8 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
       const list = el(doc, 'div', 'ops-ov-tasks-drawer-list');
       for (const item of taskItems) {
-        const row = el(doc, 'button', 'ops-fin-m1-task-row');
+        const hasPending = item.count !== null && item.count !== undefined && Number(item.count) > 0;
+        const row = el(doc, 'button', `ops-fin-m1-task-row${hasPending ? ' is-has-pending' : ''}`);
         row.type = 'button';
         row.setAttribute('data-hub-task', item.key);
         const leftTxt = el(doc, 'span', 'ops-fin-m1-task-lbl', item.label);
@@ -7252,12 +7268,14 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           const pill = el(
             doc,
             'span',
-            `ops-fin-m1-task-badge${item.count > 0 ? ' is-active' : ''}`,
+            `ops-fin-m1-task-badge${hasPending ? ' is-active' : ''}`,
             String(item.count)
           );
           rightWrap.appendChild(pill);
         }
-        rightWrap.appendChild(createHubIconSvg(doc, 'chevron'));
+        const chevSvg = createHubIconSvg(doc, 'chevron');
+        chevSvg.setAttribute('class', 'ops-fin-m1-task-chev');
+        rightWrap.appendChild(chevSvg);
         row.append(leftTxt, rightWrap);
         row.addEventListener('click', item.onClick);
         list.appendChild(row);
@@ -7266,10 +7284,12 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       return panel;
     };
 
-    // Helper: Compact tasks pill + expandable list for role dashboards (Tax / AGM / KTT)
+    // Helper: Compact tasks pill + "?" guide button + expandable list for role dashboards (Tax / AGM / KTT)
     const buildTasksPill = ({ countText, taskItems = [] }) => {
       const tasksWrap = el(doc, 'div', 'ops-ov-tasks-wrap is-compact');
-      tasksWrap.appendChild(buildCompactTasksPillBtn(countText));
+      const pillRow = el(doc, 'div', 'ops-ov-tasks-pill-grp');
+      pillRow.append(buildCompactTasksPillBtn(countText), buildGuideHelpBtn());
+      tasksWrap.appendChild(pillRow);
       const drawer = buildTasksExpandableDrawer(taskItems);
       if (drawer) tasksWrap.appendChild(drawer);
       return tasksWrap;
@@ -8092,7 +8112,12 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     if (!isLiveEnv) {
       hubRightGrp.appendChild(el(doc, 'span', 'ops-ov-env-pill is-pilot', envLabel));
     }
-    hubRightGrp.appendChild(buildCompactTasksPillBtn(tasksCountLabel, 'ops-ov-tasks-pill-desktop'));
+    const deskTaskGrp = el(doc, 'span', 'ops-ov-tasks-pill-grp ops-ov-tasks-pill-grp-desktop');
+    deskTaskGrp.append(
+      buildCompactTasksPillBtn(tasksCountLabel, 'ops-ov-tasks-pill-desktop'),
+      buildGuideHelpBtn('ops-ov-help-btn-desktop')
+    );
+    hubRightGrp.appendChild(deskTaskGrp);
     const deskRefreshBtn = el(doc, 'button', 'ops-fin-unified-pill ops-ov-refresh-desktop', 'Làm mới');
     deskRefreshBtn.type = 'button';
     deskRefreshBtn.disabled = loadingSummary;
@@ -8150,9 +8175,14 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     // Row 2: PHÂN HỆ TÀI CHÍNH heading row (+ Mobile right-aligned "{N} việc cần xử lý ›" pill)
     const secHeadRow = el(doc, 'div', 'ops-ov-sec-head-row');
     secHeadRow.setAttribute('data-overview-subsystems-head', 'true');
+    const mobTaskGrp = el(doc, 'span', 'ops-ov-tasks-pill-grp ops-ov-tasks-pill-grp-mobile');
+    mobTaskGrp.append(
+      buildCompactTasksPillBtn(tasksCountLabel, 'ops-ov-tasks-pill-mobile'),
+      buildGuideHelpBtn('ops-ov-help-btn-mobile')
+    );
     secHeadRow.append(
       el(doc, 'div', 'ops-ov-sec-kicker', 'PHÂN HỆ TÀI CHÍNH'),
-      buildCompactTasksPillBtn(tasksCountLabel, 'ops-ov-tasks-pill-mobile')
+      mobTaskGrp
     );
     wrap.appendChild(secHeadRow);
 

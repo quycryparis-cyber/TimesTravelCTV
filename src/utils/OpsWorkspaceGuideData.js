@@ -634,17 +634,17 @@ export const KLV_GUIDE_COVERAGE_MATRIX = Object.freeze([
   Object.freeze({ num: '04', title: 'Chuông và thông báo điện thoại', route: 'dashboard', existingTrigger: 'Ghi chú cài App trong menu Quản lý (chưa có nút ? riêng)', status: 'NO_Q_BTN_YET' }),
   Object.freeze({ num: '05', title: 'Cổng CTV – tra giá, báo giá & mã báo giá', route: 'portal', existingTrigger: 'Ngoài Khu làm việc (chưa có nút ? riêng)', status: 'NO_Q_BTN_YET' }),
   Object.freeze({ num: '06', title: 'Yêu cầu CTV – từng tab, cột và thao tác', route: 'orders?subTab=ctv_requests', existingTrigger: 'Nút ? voucher (data-ctv-voucher-help-btn) + đủ Mục 06 qua menu open-ops-role-guide', status: 'PARTIAL_Q_VOUCHER_ONLY' }),
-  Object.freeze({ num: '07', title: 'Tạo nhanh – giải thích tất cả nhóm ô', route: 'quick-order', existingTrigger: 'Chưa có nút ? riêng trên form; xem qua menu open-ops-role-guide', status: 'NO_Q_BTN_YET' }),
-  Object.freeze({ num: '08', title: 'Tạo đơn chi tiết – thêm nhiều dịch vụ', route: 'create-order', existingTrigger: 'Chưa có nút ? riêng trên form; xem qua menu open-ops-role-guide', status: 'NO_Q_BTN_YET' }),
-  Object.freeze({ num: '09', title: 'Khách hàng – CRM', route: 'customers', existingTrigger: 'Chưa có nút ? riêng trên màn; xem qua menu open-ops-role-guide', status: 'NO_Q_BTN_YET' }),
-  Object.freeze({ num: '10', title: 'Danh sách đơn hàng – từng tab và bộ lọc', route: 'orders', existingTrigger: 'Chưa có nút ? riêng trên màn; xem qua menu open-ops-role-guide', status: 'NO_Q_BTN_YET' }),
+  Object.freeze({ num: '07', title: 'Tạo nhanh – giải thích tất cả nhóm ô', route: 'quick-order', existingTrigger: 'Nút ? bên phải dòng * Thông tin bắt buộc & menu Hướng dẫn', status: 'HAS_GUIDE_BTN' }),
+  Object.freeze({ num: '08', title: 'Tạo đơn chi tiết – thêm nhiều dịch vụ', route: 'create-order', existingTrigger: 'Nút ? bên phải dòng * Thông tin bắt buộc & menu Hướng dẫn', status: 'HAS_GUIDE_BTN' }),
+  Object.freeze({ num: '09', title: 'Khách hàng – CRM', route: 'customers', existingTrigger: 'Xem qua menu Hướng dẫn Khu làm việc', status: 'NO_Q_BTN_YET' }),
+  Object.freeze({ num: '10', title: 'Danh sách đơn hàng – từng tab và bộ lọc', route: 'orders', existingTrigger: 'Nút ? bên trái nút Làm mới trên thanh tiêu đề & menu Hướng dẫn', status: 'HAS_GUIDE_BTN' }),
   Object.freeze({ num: '11', title: 'Chi tiết đơn – sửa, hủy, bình luận, khóa/mở', route: 'order-detail', existingTrigger: 'Nút ? ưu đãi CTV (data-ops-offer-help-btn) + đủ Mục 11 qua menu open-ops-role-guide', status: 'PARTIAL_Q_VOUCHER_ONLY' }),
   Object.freeze({ num: '12', title: 'Email nhà cung cấp – gửi và lấy CODE', route: 'email-preview', existingTrigger: 'Chưa có nút ? riêng; xem qua menu open-ops-role-guide', status: 'NO_Q_BTN_YET' }),
   Object.freeze({ num: '13', title: 'Gửi email khách/CTV – gửi CODE và thanh toán', route: 'email-preview (customer)', existingTrigger: 'Chưa có nút ? riêng; xem qua menu open-ops-role-guide', status: 'NO_Q_BTN_YET' }),
   Object.freeze({ num: '14', title: 'Tạo QR, nhận tiền và phiếu thu', route: 'finance?subTab=reconcile', existingTrigger: 'Nút Hướng dẫn trên Đối soát (toggle-reconcile-2027-guide) & menu open-ops-role-guide', status: 'HAS_GUIDE_BTN' }),
   Object.freeze({ num: '15', title: 'VAT – yêu cầu và xử lý hóa đơn', route: 'invoices', existingTrigger: 'Chưa có nút ? riêng; xem qua menu open-ops-role-guide', status: 'NO_Q_BTN_YET' }),
-  Object.freeze({ num: '16', title: 'Nhà cung cấp – từng tab, ô và chức năng', route: 'suppliers', existingTrigger: 'Chưa có nút ? riêng; xem qua menu open-ops-role-guide', status: 'NO_Q_BTN_YET' }),
-  Object.freeze({ num: '17', title: 'Tài chính – Tổng quan và từng phân hệ theo quyền', route: 'finance', existingTrigger: 'Nút Hướng dẫn trên Đối soát (toggle-reconcile-2027-guide) & menu open-ops-role-guide', status: 'HAS_GUIDE_BTN' }),
+  Object.freeze({ num: '16', title: 'Nhà cung cấp – từng tab, ô và chức năng', route: 'suppliers', existingTrigger: 'Nút ? bên cạnh + Tạo NCC trên thanh tiêu đề & menu Hướng dẫn', status: 'HAS_GUIDE_BTN' }),
+  Object.freeze({ num: '17', title: 'Tài chính – Tổng quan và từng phân hệ theo quyền', route: 'finance', existingTrigger: 'Nút ? bên cạnh Việc cần xử lý & nút Hướng dẫn trên Đối soát', status: 'HAS_GUIDE_BTN' }),
   Object.freeze({ num: '18', title: 'Công nợ – Phải thu khách', route: 'finance?section=debt', existingTrigger: 'Chưa có nút ? riêng; xem qua menu open-ops-role-guide', status: 'NO_Q_BTN_YET' }),
   Object.freeze({ num: '19', title: 'Đề nghị chi – khi được cấp quyền', route: 'finance?section=payment', existingTrigger: 'Chưa có nút ? riêng; xem qua menu open-ops-role-guide', status: 'NO_Q_BTN_YET' }),
   Object.freeze({ num: '20', title: 'KPI | Lương & Bảo hiểm | Hoa hồng – ba hướng dẫn riêng', route: 'finance?subTab=commissions', existingTrigger: 'Nút ? Desktop & Mobile (toggle-comm-help / toggle-comm-help-mobile) tách 3 tab', status: 'HAS_Q_BTN_TABBED' }),
@@ -1061,7 +1061,7 @@ export function resolveScreenGuide(route, routeParams = {}, actor = {}) {
     itemNum = '03';
   } else if (r === 'quick-order') {
     itemNum = '07';
-  } else if (r === 'create-order') {
+  } else if (r === 'create-order' || r === 'detailed-order') {
     itemNum = '08';
   } else if (r === 'customers') {
     itemNum = '09';

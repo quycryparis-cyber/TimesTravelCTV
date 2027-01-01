@@ -1487,8 +1487,9 @@ function ensureDetailedV10Styles(doc) {
   st.textContent = [
     '.ops-do-wrap .ops-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}',
     '.ops-req-star{color:#C81E4B;font-weight:700}',
-    '.ops-do-header-right{display:inline-flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end}',
+    '.ops-do-header-right{display:inline-flex;align-items:center;gap:6px;flex-wrap:nowrap;justify-content:flex-end;flex-shrink:0}',
     '.ops-do-req-legend{font-size:12px;color:#64748B;font-weight:500;white-space:nowrap}',
+    '.ops-do-order-name-req-wrap{display:none;align-items:center;gap:8px;white-space:nowrap}',
     '.ops-do-v10-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:center;gap:4px;background:#ECEAE4;padding:4px;border-radius:12px}',
     '.ops-do-v10-tab{border:0;background:transparent;color:#475569;font-size:13.5px;font-weight:700;padding:8px 12px;border-radius:9px;cursor:pointer;white-space:nowrap;min-height:38px}',
     '.ops-do-v10-tab.is-active{background:#0F5E4D;color:#FFFFFF;box-shadow:0 1px 3px rgba(15,94,77,.22)}',
@@ -1674,7 +1675,9 @@ function ensureDetailedDesktopT30Styles(doc) {
     '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-card>.ops-do-guest-editor,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-pax-wrap,.ops-do-wrap.ops-detailed-wrap [data-guest-pax-section="true"],.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row>.ops-do-guest-row1,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row>.ops-do-guest-row2,.ops-do-wrap.ops-detailed-wrap .ops-do-guest-desktop-row .ops-do-guest-pax-row{display:contents!important}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-order-name-field{grid-column:1 / -1;grid-row:1;order:0;display:grid!important;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:14px;padding:4px 0;border-bottom:1px solid #ECEAE4}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-order-name-field .ops-label{margin:0;font-size:13px;font-weight:700;color:#475569;white-space:nowrap}',
+    '.ops-do-wrap.ops-detailed-wrap .ops-do-order-name-req-wrap{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-order-name-req{display:inline-flex;font-size:12px;font-weight:700;color:#9B1D3D;white-space:nowrap}',
+    '.ops-do-help-btn-mobile{display:none!important}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-summary-row{grid-column:1 / -1;grid-row:2;gap:10px;align-items:center;margin:0}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-title{color:#134E3A;font-size:15.5px}',
     '.ops-do-wrap.ops-detailed-wrap .ops-do-guest-card [data-action="quick-create-customer"]{color:#9B1D3D;font-size:13px;font-weight:700;padding:2px 4px}',
@@ -3845,10 +3848,28 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     resetSubmissionKey();
   });
   orderNameWrap.append(orderNameInputRef, clearOrderNameBtn);
+  const createDetailedGuideBtn = (extraCls = '') => {
+    const btn = doc.createElement('button');
+    btn.type = 'button';
+    btn.className = `ops-do-help-btn${extraCls ? ` ${extraCls}` : ''}`;
+    btn.textContent = '?';
+    btn.setAttribute('data-action', 'open-role-guide');
+    btn.setAttribute('data-guide-trigger', 'create-order');
+    btn.setAttribute('aria-label', 'Hướng dẫn màn Tạo đơn chi tiết');
+    btn.setAttribute('title', 'Hướng dẫn màn Tạo đơn chi tiết');
+    btn.addEventListener('click', (ev) => {
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      if (typeof ctx.openRoleGuide === 'function') ctx.openRoleGuide();
+    });
+    return btn;
+  };
+  const orderNameReqWrap = doc.createElement('span');
+  orderNameReqWrap.className = 'ops-do-order-name-req-wrap';
   const orderNameReqSpan = doc.createElement('span');
   orderNameReqSpan.className = 'ops-do-order-name-req';
   orderNameReqSpan.textContent = '* Thông tin bắt buộc';
-  orderNameField.append(orderNameLbl, orderNameWrap, orderNameReqSpan);
+  orderNameReqWrap.append(orderNameReqSpan, createDetailedGuideBtn('ops-do-help-btn-desktop'));
+  orderNameField.append(orderNameLbl, orderNameWrap, orderNameReqWrap);
 
   // Optional internal note
   const noteField = doc.createElement('div');
@@ -4721,7 +4742,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   reqLegendStar.className = 'ops-req-star';
   reqLegendStar.textContent = '*';
   reqLegend.append(reqLegendStar, doc.createTextNode(' Bắt buộc'));
-  headerRightWrap.append(bookingDateField, reqLegend);
+  headerRightWrap.append(bookingDateField, reqLegend, createDetailedGuideBtn('ops-do-help-btn-mobile'));
   headerTopRow.appendChild(headerRightWrap);
   syncBookingDateUi();
   renderDetailedSavedBox();

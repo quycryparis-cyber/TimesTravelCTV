@@ -321,7 +321,50 @@ function resolveActorStaffId(actor, requestedStaffId = '') {
   return emailLocal ? `STAFF_${emailLocal.toUpperCase()}` : '';
 }
 
-async function loadStaffEmailSignatureRecord({ env, saToken, staffId, fetcher }) {
+function escapeSigText(raw) {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function buildDefaultPersonalSignatureHtml({ staffDoc = null, actor = null } = {}) {
+  const name = sanitizeOpsText(staffDoc?.name || actor?.name || '', 120).trim();
+  const roleLabel = sanitizeOpsText(
+    staffDoc?.publicTitle || staffDoc?.title || actor?.publicTitle || actor?.title || '',
+    120
+  ).trim();
+  const email = normalizeValidEmail(staffDoc?.email || staffDoc?.loginEmail || actor?.email || '');
+  const phone = sanitizeOpsText(staffDoc?.phone || staffDoc?.hotline || actor?.phone || '', 40).trim();
+  if (!name && !email && !phone) return '';
+
+  const lines = [
+    '<div style="font-family: Arial, Helvetica, sans-serif; font-size: 14px; color: #0f172a; line-height: 1.5;">'
+  ];
+  if (name) {
+    lines.push(
+      `<div><strong style="color: #9e1b43;">${escapeSigText(name)}</strong>${roleLabel ? ` · <span>${escapeSigText(roleLabel)}</span>` : ''}</div>`
+    );
+  }
+  lines.push('<div><strong>CÔNG TY TNHH TIMES TRAVEL VIỆT NAM</strong></div>');
+  if (email || phone) {
+    const contactParts = [];
+    if (email) {
+      contactParts.push(`Email: <a href="mailto:${escapeSigText(email)}" style="color: #9e1b43; text-decoration: underline;">${escapeSigText(email)}</a>`);
+    }
+    if (phone) {
+      contactParts.push(`Điện thoại: ${escapeSigText(phone)}`);
+    }
+    lines.push(`<div>${contactParts.join(' · ')}</div>`);
+  }
+  lines.push('<div>Website: <a href="https://timestravel.vn" target="_blank" rel="noopener noreferrer" style="color: #9e1b43; text-decoration: underline;">https://timestravel.vn</a></div>');
+  lines.push('</div>');
+  return sanitizeEmailSignatureHtml(lines.join(''));
+}
+
+async function loadStaffEmailSignatureRecord({ env, saToken, staffId, actor = null, fetcher }) {
   const cleanStaffId = String(staffId || '').trim();
   const [staffDoc, cfgDoc] = await Promise.all([
     cleanStaffId ? fsGetDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, cleanStaffId, fetcher).catch(() => null) : Promise.resolve(null),
@@ -348,23 +391,29 @@ async function loadStaffEmailSignatureRecord({ env, saToken, staffId, fetcher })
         previewUrl: `/api/media-img?k=${encodeURIComponent(String(img.r2Key))}&v=${encodeURIComponent(String(rawSig?.updatedAt || '1'))}`
       }))
     : [];
-  const signature = rawSig
-    ? {
-      enabled: rawSig.enabled !== false,
-      html: sanitizeEmailSignatureHtml(rawSig.html || ''),
-      plainText: sanitizeOpsText(rawSig.plainText || stripHtmlToPlainText(rawSig.html || ''), 1200),
-      images: normalizedImages,
-      updatedAt: String(rawSig.updatedAt || ''),
-      updatedBy: String(rawSig.updatedBy || '')
-    }
-    : {
-      enabled: false,
-      html: '',
-      plainText: '',
-      images: [],
-      updatedAt: '',
-      updatedBy: ''
-    };
+  // Default ON for untouched staff accounts and legacy rows without explicit opt-out.
+  // Only disable when explicitlyDisabled === true (user unchecked & saved).
+  const explicitlyDisabled = rawSig?.explicitlyDisabled === true;
+  const enabled = !explicitlyDisabled;
+  const savedCleanHtml = rawSig ? sanitizeEmailSignatureHtml(rawSig.html || '') : '';
+  const shouldUseFallback = enabled && !savedCleanHtml;
+  const fallbackHtml = shouldUseFallback
+    ? buildDefaultPersonalSignatureHtml({ staffDoc: staffDoc?.data || null, actor })
+    : '';
+  const effectiveHtml = savedCleanHtml || fallbackHtml;
+  const effectivePlainText = rawSig && savedCleanHtml
+    ? sanitizeOpsText(rawSig.plainText || stripHtmlToPlainText(savedCleanHtml), 1200)
+    : sanitizeOpsText(stripHtmlToPlainText(effectiveHtml), 1200);
+  const signature = {
+    enabled,
+    explicitlyDisabled,
+    html: effectiveHtml,
+    plainText: effectivePlainText,
+    images: rawSig ? normalizedImages : [],
+    updatedAt: String(rawSig?.updatedAt || ''),
+    updatedBy: String(rawSig?.updatedBy || ''),
+    isDefaultFallback: Boolean(shouldUseFallback && fallbackHtml)
+  };
   return { staffId: cleanStaffId, staffDoc: staffDoc?.data || null, signature, companyTemplate };
 }
 
@@ -408,7 +457,7 @@ async function loadR2SignatureInlineImages(env, signatureImages = []) {
 async function composeEmailWithSalesSignature({ env, saToken, actor, bodyText = '', bodyHtml = '', extraInlineImages = [], fetcher }) {
   const staffId = resolveActorStaffId(actor);
   const loaded = staffId
-    ? await loadStaffEmailSignatureRecord({ env, saToken, staffId, fetcher }).catch(() => null)
+    ? await loadStaffEmailSignatureRecord({ env, saToken, staffId, actor, fetcher }).catch(() => null)
     : null;
   const sig = loaded?.signature || null;
   const baseHtml = bodyHtml && String(bodyHtml).trim() ? String(bodyHtml) : bytesToSimpleHtml(bodyText);
@@ -1057,7 +1106,7 @@ async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fe
   const built = adaptBookingEmailForRoomInquiry(builtRaw, order, emailPurpose);
   const missingConfirmFields = validateBookingFieldsForConfirm(order, targetItem);
   const staffId = resolveActorStaffId(actor);
-  const sigRec = staffId ? await loadStaffEmailSignatureRecord({ env, saToken, staffId, fetcher }).catch(() => null) : null;
+  const sigRec = staffId ? await loadStaffEmailSignatureRecord({ env, saToken, staffId, actor, fetcher }).catch(() => null) : null;
 
   let lastSenderRecipient = null;
   if (canonicalSupplierCode) {
@@ -1109,6 +1158,7 @@ async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fe
     hasSalesSignature: Boolean(sigRec?.signature?.enabled && sigRec?.signature?.html),
     salesSignatureHtml: sigRec?.signature?.enabled ? sigRec.signature.html : '',
     salesSignatureImages: sigRec?.signature?.enabled ? (sigRec.signature.images || []) : [],
+    tetHeaderIncluded: true,
     templateApproved: built.templateApproved,
     guestRepName: built.guestRepName,
     preferredMailboxEmail: mailboxPreview.preferredMailboxEmail,
@@ -6762,7 +6812,7 @@ async function handlePreviewCustomerEmail({ env, saToken, actor, config, body, f
 
   const [mailboxes, sigRec, preferred, hotelMeta] = await Promise.all([
     listAuthorizedMailboxes(env, saToken, actor, fetcher),
-    loadStaffEmailSignatureRecord({ env, saToken, staffId: resolveActorStaffId(actor), fetcher }).catch(() => null),
+    loadStaffEmailSignatureRecord({ env, saToken, staffId: resolveActorStaffId(actor), actor, fetcher }).catch(() => null),
     resolveActorPreferredSenderMailbox(env, saToken, actor, fetcher),
     hydrateHotelPublicMetaForCustomerEmail({ env, saToken, order, items, targetItem, fetcher })
   ]);
@@ -6827,6 +6877,7 @@ async function handlePreviewCustomerEmail({ env, saToken, actor, config, body, f
     hasSalesSignature: Boolean(sigRec?.signature?.enabled && sigRec?.signature?.html),
     salesSignatureHtml: sigRec?.signature?.enabled ? sigRec.signature.html : '',
     salesSignatureImages: sigRec?.signature?.enabled ? (sigRec.signature.images || []) : [],
+    tetHeaderIncluded: true,
     preferredMailboxEmail: mailboxPreview.preferredMailboxEmail,
     senderMailboxes: mailboxPreview.senderMailboxes,
     gmailSendMode: config.gmailSendMode
@@ -7307,7 +7358,14 @@ async function handleGetEmailSignature({ env, saToken, actor, body, fetcher, cor
   if (!authz.ok) {
     return jsonResponse({ ok: false, error: authz.error, reason: authz.reason, message: authz.message }, authz.status, corsHeaders);
   }
-  const loaded = await loadStaffEmailSignatureRecord({ env, saToken, staffId: authz.targetStaffId, fetcher });
+  const isSelf = authz.targetStaffId === resolveActorStaffId(actor);
+  const loaded = await loadStaffEmailSignatureRecord({
+    env,
+    saToken,
+    staffId: authz.targetStaffId,
+    actor: isSelf ? actor : null,
+    fetcher
+  });
   const canEditCompanyTemplate = Boolean(actor.isSuperAdmin || actor.isAdmin || actor.isFounder || actor.isFounderViewer);
   return jsonResponse({
     ok: true,
@@ -7347,6 +7405,7 @@ async function handleSaveEmailSignature({ env, saToken, actor, body, fetcher, co
   const cleanHtml = cleanMeta.html;
   const plainText = sanitizeOpsText(body.plainText || stripHtmlToPlainText(cleanHtml), 1200);
   const enabled = body.enabled !== false;
+  const explicitlyDisabled = !enabled;
 
   const rawImages = Array.isArray(body.images) ? body.images : [];
   if (rawImages.length > 2) {
@@ -7379,6 +7438,7 @@ async function handleSaveEmailSignature({ env, saToken, actor, body, fetcher, co
   const nowIso = new Date().toISOString();
   const payloadToSave = {
     enabled,
+    explicitlyDisabled,
     html: cleanHtml,
     plainText,
     images: cleanImages,

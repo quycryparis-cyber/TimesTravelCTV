@@ -807,8 +807,9 @@ const V10_STYLE_TEXT = `
 .ops-qv10-shell.ops-v58-quick .ops-v58-topbar-right {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: 6px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
 }
 .ops-qv10-shell.ops-v58-quick .ops-v58-req-legend {
   color: #B91C1C;
@@ -2434,7 +2435,17 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   const topbarRight = mkEl('div', 'ops-v58-topbar-right');
   const reqLegend = mkEl('span', 'ops-v58-req-legend', '* Thông tin bắt buộc');
   reqLegend.setAttribute('data-required-legend', 'true');
-  topbarRight.append(bookingDateBadge, reqLegend);
+  const guideBtn = mkEl('button', 'ops-qv10-help-btn', '?');
+  guideBtn.type = 'button';
+  guideBtn.setAttribute('data-action', 'open-role-guide');
+  guideBtn.setAttribute('data-guide-trigger', 'quick-order');
+  guideBtn.setAttribute('aria-label', 'Hướng dẫn màn Tạo đơn nhanh');
+  guideBtn.setAttribute('title', 'Hướng dẫn màn Tạo đơn nhanh');
+  guideBtn.addEventListener('click', (ev) => {
+    if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    if (typeof ctx.openRoleGuide === 'function') ctx.openRoleGuide();
+  });
+  topbarRight.append(bookingDateBadge, reqLegend, guideBtn);
   topbar.append(titleGroup, topbarRight, bdCompatBox);
 
   const card = mkEl('div', 'ops-card');

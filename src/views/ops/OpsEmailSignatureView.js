@@ -800,6 +800,8 @@ export function mountOpsEmailSignatureView(hostEl, ctx, params = {}) {
         images: state.images
       });
       if (destroyed) return;
+      state.enabled = res?.signature?.explicitlyDisabled === true ? false : (res?.signature?.enabled !== false);
+      enableChk.checked = state.enabled;
       state.html = res?.signature?.html ?? cleanHtml;
       if (Array.isArray(res?.signature?.images)) state.images = res.signature.images;
       editorEl.innerHTML = sanitizeSignatureHtmlClient(state.html);
@@ -891,10 +893,11 @@ export function mountOpsEmailSignatureView(hostEl, ctx, params = {}) {
         if (res?.staffId) state.staffId = res.staffId;
         state.companyTemplate = res?.companyTemplate || null;
         if (res?.signature) {
-          state.enabled = res.signature.enabled !== false;
+          state.enabled = res.signature.explicitlyDisabled === true ? false : true;
           state.html = res.signature.html || defaultSignatureHtmlForActor(actor);
           state.images = Array.isArray(res.signature.images) ? res.signature.images : [];
         } else {
+          state.enabled = true;
           state.html = defaultSignatureHtmlForActor(actor);
         }
       } else {

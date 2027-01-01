@@ -4264,3 +4264,48 @@
     font-size: 11.5px;
   }
 }
+
+/* v6.11.91 Item #3: Compact circular "?" help trigger for Nhà cung cấp & Danh sách đơn */
+.tt-ol-help-btn {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid #CBD5E1;
+  background: #FFFFFF;
+  color: #113B2B;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.tt-ol-help-btn:hover,
+.tt-ol-help-btn:focus-visible {
+  background: #FDF2F4;
+  border-color: #9F1239;
+  color: #9F1239;
+  outline: none;
+}
+
+.tt-sup-root .tt-sup-head-actions-v2 {
+  flex-wrap: nowrap;
+}
+
+@media (max-width: 430px) {
+  .tt-ol-help-btn {
+    width: 30px;
+    height: 30px;
+    min-width: 30px;
+    min-height: 30px;
+    font-size: 13px;
+  }
+}

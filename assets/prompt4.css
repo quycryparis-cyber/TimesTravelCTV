@@ -5694,6 +5694,67 @@ body.tt-quiet-luxury .tt-slide.tt-slide-hyatt .tt-slide-overlay,
   margin-bottom:.42rem;
 }
 .tt-hdr-mark-read{flex-shrink:0}
+#tt-hdr-noti-pop #tt-bell-t29-bar,
+.tt-hdr-noti-pop .tt-bell-t29-bar{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  padding:6px 2px 8px;
+  margin-bottom:6px;
+  border-bottom:1px solid #E2E8F0;
+  flex-wrap:wrap;
+}
+#tt-hdr-noti-pop #tt-bell-t29-bar button.action.soft,
+body.tt-quiet-luxury .mast.tt-mast-ql .mast-right #tt-hdr-noti-pop #tt-bell-t29-bar button.action.soft{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  min-height:28px;
+  padding:4px 10px;
+  border-radius:8px;
+  font-size:12px;
+  font-weight:700 !important;
+  line-height:1.2;
+  white-space:nowrap;
+  background:#F8FAFC !important;
+  color:#133C31 !important;
+  border:1.5px solid #64748B !important;
+  box-shadow:none;
+}
+#tt-hdr-noti-pop #tt-bell-t29-bar button.action.soft:hover,
+body.tt-quiet-luxury .mast.tt-mast-ql .mast-right #tt-hdr-noti-pop #tt-bell-t29-bar button.action.soft:hover{
+  background:#E2E8F0 !important;
+  color:#0F172A !important;
+  border-color:#133C31 !important;
+}
+#tt-hdr-noti-pop #tt-bell-t29-bar button.tt-bell-tab-btn[aria-pressed="true"],
+body.tt-quiet-luxury .mast.tt-mast-ql .mast-right #tt-hdr-noti-pop #tt-bell-t29-bar button.tt-bell-tab-btn[aria-pressed="true"]{
+  background:#133C31 !important;
+  color:#FFFFFF !important;
+  border-color:#133C31 !important;
+}
+#tt-hdr-noti-pop #tt-bell-t29-bar #tt-bell-push-btn,
+body.tt-quiet-luxury .mast.tt-mast-ql .mast-right #tt-hdr-noti-pop #tt-bell-t29-bar #tt-bell-push-btn{
+  margin-left:auto;
+  background:#FFFFFF !important;
+  color:#133C31 !important;
+  border:1.5px solid #133C31 !important;
+}
+#tt-hdr-noti-pop #tt-bell-t29-bar #tt-bell-push-btn.is-push-enabled,
+#tt-hdr-noti-pop #tt-bell-t29-bar #tt-bell-push-btn[data-push-enabled="1"],
+body.tt-quiet-luxury .mast.tt-mast-ql .mast-right #tt-hdr-noti-pop #tt-bell-t29-bar #tt-bell-push-btn.is-push-enabled,
+body.tt-quiet-luxury .mast.tt-mast-ql .mast-right #tt-hdr-noti-pop #tt-bell-t29-bar #tt-bell-push-btn[data-push-enabled="1"]{
+  background:#ECFDF5 !important;
+  color:#065F46 !important;
+  border:1.5px solid #10B981 !important;
+}
+#tt-hdr-noti-pop #tt-bell-t29-bar #tt-bell-push-status,
+.tt-hdr-noti-pop .tt-bell-push-status{
+  width:100%;
+  font-size:11.5px;
+  color:#334155 !important;
+  line-height:1.35;
+}
 .tt-hdr-noti-list{
   display:flex;
   flex-direction:column;

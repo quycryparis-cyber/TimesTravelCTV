@@ -3593,6 +3593,17 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   head.appendChild(headLeft);
 
   const headActions = el(doc, 'div', 'tt-sup-head-actions-v2');
+  const guideBtn = el(doc, 'button', 'tt-ol-help-btn', '?');
+  guideBtn.type = 'button';
+  guideBtn.setAttribute('data-action', 'open-role-guide');
+  guideBtn.setAttribute('data-guide-trigger', 'suppliers');
+  guideBtn.setAttribute('aria-label', 'Hướng dẫn màn Nhà cung cấp');
+  guideBtn.setAttribute('title', 'Hướng dẫn màn Nhà cung cấp');
+  guideBtn.addEventListener('click', (ev) => {
+    if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    if (typeof ctx.openRoleGuide === 'function') ctx.openRoleGuide();
+  });
+  headActions.appendChild(guideBtn);
   if (canCreateSupplier) {
     const createBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-sup-add-btn', '+ Tạo NCC');
     createBtn.type = 'button';

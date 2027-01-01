@@ -396,12 +396,12 @@ export const OPS_FINANCE_4ZONE_DEEP_LINKS = Object.freeze({
 });
 
 export const MANAGEMENT_MENU_SPECS = Object.freeze([
-  { route: 'allotment-rooming', label: 'Quỹ Ôm & Rooming' },
+  { route: 'allotment-rooming', label: 'Quỹ ôm' },
   { route: 'kpi', label: 'Thiết lập KPI tháng' },
-  { route: 'go-live', label: 'Cài đặt & Go-Live' },
   { route: 'staff', label: 'Nhân viên' },
   { route: 'customers', label: 'Khách hàng' },
   { route: 'loyalty', label: 'Điểm & Hạng CTV' },
+  { route: 'go-live', label: 'Cài đặt & Go-Live' },
   { route: 'email-signature', label: 'Chữ ký email', group: 'Cài đặt cá nhân' },
   { route: 'gmail-connect', label: 'Kết nối Gmail & Hướng dẫn', group: 'Cài đặt cá nhân' }
 ]);
@@ -1560,6 +1560,67 @@ function createNavIconSvg(doc, kind) {
   return svg;
 }
 
+function createManageIconSvg(doc, kind) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = doc.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 20 20');
+  svg.setAttribute('width', kind === 'chevron-right' ? '14' : '16');
+  svg.setAttribute('height', kind === 'chevron-right' ? '14' : '16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', kind === 'close' ? '1.9' : '1.65');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const addPath = (d) => {
+    const p = doc.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  };
+
+  if (kind === 'allotment-rooming') {
+    addPath('M3 5.5A1.5 1.5 0 0 1 4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z');
+    addPath('M5.5 8h3v2.5h-3zM11.5 8h3v2.5h-3zM5.5 13h9');
+  } else if (kind === 'kpi') {
+    addPath('M3.5 4.5v11a1 1 0 0 0 1 1h12');
+    addPath('M6.5 12.5l3-3 2.5 2.5 4.5-5');
+  } else if (kind === 'staff') {
+    addPath('M8 9.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z');
+    addPath('M3.5 15.5a4.5 4.5 0 0 1 9 0');
+    addPath('M13 5.5a2 2 0 0 1 0 3.9');
+    addPath('M14.2 11a4 4 0 0 1 2.8 3.8');
+  } else if (kind === 'customers') {
+    addPath('M10 9.5a3 3 0 1 0 0-6 3 3 0 0 0 0 6z');
+    addPath('M4.5 16a5.5 5.5 0 0 1 11 0');
+  } else if (kind === 'loyalty') {
+    addPath('M10 3.2l2.1 4.2 4.6.7-3.35 3.25.8 4.6-4.15-2.2-4.15 2.2.8-4.6L3.3 8.1l4.6-.7z');
+  } else if (kind === 'go-live') {
+    addPath('M10 12.6a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2z');
+    addPath('M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4');
+  } else if (kind === 'email-signature') {
+    addPath('M4 15.8h12');
+    addPath('M12.8 4.2a1.45 1.45 0 0 1 2.05 2.05l-6.9 6.9-3 .7.7-3z');
+  } else if (kind === 'gmail-connect') {
+    addPath('M3 5.5A1.5 1.5 0 0 1 4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z');
+    addPath('M3.5 6l6.5 4.8L16.5 6');
+  } else if (kind === 'push') {
+    addPath('M15 7a5 5 0 0 0-10 0c0 5-2 6.5-2 6.5h14s-2-1.5-2-6.5');
+    addPath('M11.6 16.3a1.8 1.8 0 0 1-3.2 0');
+  } else if (kind === 'tet') {
+    addPath('M10 2.8l1.65 5.55L17.2 10l-5.55 1.65L10 17.2l-1.65-5.55L2.8 10l5.55-1.65z');
+  } else if (kind === 'help') {
+    addPath('M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14z');
+    addPath('M8.1 7.8a2 2 0 1 1 2.9 1.8c-.6.3-1 .8-1 1.4v.4');
+    addPath('M10 13.8h.01');
+  } else if (kind === 'chevron-right') {
+    addPath('M7.5 5l5 5-5 5');
+  } else if (kind === 'close') {
+    addPath('M5.5 5.5l9 9M14.5 5.5l-9 9');
+  }
+  return svg;
+}
+
 function normalizeNotificationList(raw) {
   const arr = Array.isArray(raw?.notifications)
     ? raw.notifications
@@ -2208,23 +2269,41 @@ export async function openOpsWorkspace({
   notiOverdueBanner.style.gap = '8px';
   notiOverdueBanner.hidden = true;
 
-  // M35.10: Web Push opt-in lives inside "Quản lý -> Thông báo điện thoại" (for BOTH Sales & Quản trị),
-  // NEVER as a wide chip on the topbar. Preserves [data-ops-push-btn="1"] and [data-ops-push-note="1"] contracts.
+  // M35.10: Web Push opt-in lives inside "Quản lý -> Cài đặt cá nhân -> Thông báo điện thoại"
+  // Collapsed by default to show only [icon] Thông báo điện thoại [status pill] [>]; click expands details.
   const managePushBox = doc.createElement('div');
-  managePushBox.className = 'ops-manage-push-box';
+  managePushBox.className = 'ops-manage-push-box ops-manage-expand-box';
   managePushBox.setAttribute('data-ops-manage-push', '1');
   managePushBox.setAttribute('data-push-state', 'default');
 
-  const managePushHead = doc.createElement('div');
-  managePushHead.className = 'ops-manage-push-head';
+  const managePushHead = doc.createElement('button');
+  managePushHead.type = 'button';
+  managePushHead.className = 'ops-manage-row ops-manage-row-toggle ops-manage-push-head';
+  managePushHead.setAttribute('data-ops-push-toggle', '1');
+  managePushHead.setAttribute('aria-expanded', 'false');
+  managePushHead.setAttribute('aria-controls', 'ops-manage-push-drawer');
+  const managePushIconBox = doc.createElement('span');
+  managePushIconBox.className = 'ops-manage-icon-box';
+  managePushIconBox.setAttribute('aria-hidden', 'true');
+  managePushIconBox.appendChild(createManageIconSvg(doc, 'push'));
   const managePushTitle = doc.createElement('span');
-  managePushTitle.className = 'ops-manage-push-title';
+  managePushTitle.className = 'ops-manage-row-label ops-manage-push-title';
   managePushTitle.textContent = 'Thông báo điện thoại';
   const managePushStatusBadge = doc.createElement('span');
   managePushStatusBadge.className = 'ops-manage-push-status is-off';
   managePushStatusBadge.setAttribute('data-ops-push-status-badge', '1');
   managePushStatusBadge.textContent = 'Chưa bật';
-  managePushHead.append(managePushTitle, managePushStatusBadge);
+  const managePushChevron = doc.createElement('span');
+  managePushChevron.className = 'ops-manage-row-chevron';
+  managePushChevron.setAttribute('aria-hidden', 'true');
+  managePushChevron.appendChild(createManageIconSvg(doc, 'chevron-right'));
+  managePushHead.append(managePushIconBox, managePushTitle, managePushStatusBadge, managePushChevron);
+
+  const managePushDrawer = doc.createElement('div');
+  managePushDrawer.id = 'ops-manage-push-drawer';
+  managePushDrawer.className = 'ops-manage-expand-body ops-manage-push-drawer';
+  managePushDrawer.setAttribute('data-ops-push-drawer', '1');
+  managePushDrawer.hidden = true;
 
   const managePushActionBtn = doc.createElement('button');
   managePushActionBtn.type = 'button';
@@ -2276,7 +2355,8 @@ export async function openOpsWorkspace({
   managePushGuideBody.append(guideWarn, guideIos, guideAndroid);
   managePushGuide.append(managePushGuideSummary, managePushGuideBody);
 
-  managePushBox.append(managePushHead, managePushActionBtn, managePushTestBtn, managePushNote, managePushGuide);
+  managePushDrawer.append(managePushActionBtn, managePushTestBtn, managePushNote, managePushGuide);
+  managePushBox.append(managePushHead, managePushDrawer);
 
   const notiList = doc.createElement('div');
   notiList.className = 'ops-noti-list';
@@ -2358,20 +2438,39 @@ export async function openOpsWorkspace({
   topbar.append(tetTopbarDecor, topbarLeft, desktopNav, topbarRight);
 
   // M24 (v6.11.77): Tết Đinh Mùi 2027 theme & animation controls inside "Quản lý -> Cài đặt cá nhân"
+  // Collapsed by default to show only [icon] Giao diện Tết 2027 [status pill] [>]; click expands actions.
   const manageTetBox = doc.createElement('div');
-  manageTetBox.className = 'ops-manage-tet-box';
+  manageTetBox.className = 'ops-manage-tet-box ops-manage-expand-box';
   manageTetBox.setAttribute('data-ops-manage-tet', '1');
 
-  const manageTetHead = doc.createElement('div');
-  manageTetHead.className = 'ops-manage-tet-head';
+  const manageTetHead = doc.createElement('button');
+  manageTetHead.type = 'button';
+  manageTetHead.className = 'ops-manage-row ops-manage-row-toggle ops-manage-tet-head';
+  manageTetHead.setAttribute('data-ops-tet-toggle', '1');
+  manageTetHead.setAttribute('aria-expanded', 'false');
+  manageTetHead.setAttribute('aria-controls', 'ops-manage-tet-drawer');
+  const manageTetIconBox = doc.createElement('span');
+  manageTetIconBox.className = 'ops-manage-icon-box';
+  manageTetIconBox.setAttribute('aria-hidden', 'true');
+  manageTetIconBox.appendChild(createManageIconSvg(doc, 'tet'));
   const manageTetTitle = doc.createElement('span');
-  manageTetTitle.className = 'ops-manage-tet-title';
+  manageTetTitle.className = 'ops-manage-row-label ops-manage-tet-title';
   manageTetTitle.textContent = 'Giao diện Tết 2027';
   const manageTetStatusBadge = doc.createElement('span');
   manageTetStatusBadge.className = 'ops-manage-tet-status is-on';
   manageTetStatusBadge.setAttribute('data-tet-status-badge', '1');
   manageTetStatusBadge.textContent = 'Đang bật';
-  manageTetHead.append(manageTetTitle, manageTetStatusBadge);
+  const manageTetChevron = doc.createElement('span');
+  manageTetChevron.className = 'ops-manage-row-chevron';
+  manageTetChevron.setAttribute('aria-hidden', 'true');
+  manageTetChevron.appendChild(createManageIconSvg(doc, 'chevron-right'));
+  manageTetHead.append(manageTetIconBox, manageTetTitle, manageTetStatusBadge, manageTetChevron);
+
+  const manageTetDrawer = doc.createElement('div');
+  manageTetDrawer.id = 'ops-manage-tet-drawer';
+  manageTetDrawer.className = 'ops-manage-expand-body ops-manage-tet-drawer';
+  manageTetDrawer.setAttribute('data-ops-tet-drawer', '1');
+  manageTetDrawer.hidden = true;
 
   const manageTetActions = doc.createElement('div');
   manageTetActions.className = 'ops-manage-tet-actions';
@@ -2391,7 +2490,37 @@ export async function openOpsWorkspace({
   manageTetToggleBtn.textContent = 'Tắt giao diện Tết';
 
   manageTetActions.append(manageTetPauseBtn, manageTetToggleBtn);
-  manageTetBox.append(manageTetHead, manageTetActions);
+  manageTetDrawer.appendChild(manageTetActions);
+  manageTetBox.append(manageTetHead, manageTetDrawer);
+
+  function setPushDrawerExpanded(expanded) {
+    const open = Boolean(expanded);
+    managePushDrawer.hidden = !open;
+    managePushHead.setAttribute('aria-expanded', String(open));
+    managePushBox.classList.toggle('is-expanded', open);
+  }
+
+  function setTetDrawerExpanded(expanded) {
+    const open = Boolean(expanded);
+    manageTetDrawer.hidden = !open;
+    manageTetHead.setAttribute('aria-expanded', String(open));
+    manageTetBox.classList.toggle('is-expanded', open);
+  }
+
+  function collapseManageDrawers() {
+    setPushDrawerExpanded(false);
+    setTetDrawerExpanded(false);
+  }
+
+  managePushHead.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    setPushDrawerExpanded(managePushDrawer.hidden);
+  });
+
+  manageTetHead.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    setTetDrawerExpanded(manageTetDrawer.hidden);
+  });
 
   // 2. Pilot / Preview Banner (hidden in pre-2027 LIVE mode where compact pill replaces it)
   const pilotBanner = doc.createElement('div');
@@ -2614,6 +2743,7 @@ export async function openOpsWorkspace({
       managePop.hidden = true;
       manageBtn.setAttribute('aria-expanded', 'false');
     }
+    collapseManageDrawers();
     closeLivePillPopovers();
   }
 
@@ -3198,6 +3328,7 @@ export async function openOpsWorkspace({
     if (pushUiState.state === 'in_app_blocked' || pushUiState.state === 'ios_old') {
       managePop.hidden = false;
       manageBtn.setAttribute('aria-expanded', 'true');
+      setPushDrawerExpanded(true);
       managePushGuide.open = true;
       showToast(pushUiState.message || OPS_IOS_PUSH_GUIDE_VI, 'warn', { durationMs: 7000 });
       return;
@@ -3205,6 +3336,7 @@ export async function openOpsWorkspace({
     if (pushUiState.state === 'ios_guide') {
       managePop.hidden = false;
       manageBtn.setAttribute('aria-expanded', 'true');
+      setPushDrawerExpanded(true);
       managePushGuide.open = true;
       showToast(OPS_IOS_PUSH_GUIDE_VI, 'info', { durationMs: 6500 });
       return;
@@ -3606,6 +3738,9 @@ export async function openOpsWorkspace({
     ev.stopPropagation();
     const nextOpen = managePop.hidden;
     closeTopPopovers();
+    if (nextOpen) {
+      collapseManageDrawers();
+    }
     managePop.hidden = !nextOpen;
     manageBtn.setAttribute('aria-expanded', String(nextOpen));
   });
@@ -3867,6 +4002,25 @@ export async function openOpsWorkspace({
     };
   }
 
+  function buildManageRowContent(iconKind, labelText, { showChevron = true } = {}) {
+    const iconBox = doc.createElement('span');
+    iconBox.className = 'ops-manage-icon-box';
+    iconBox.setAttribute('aria-hidden', 'true');
+    iconBox.appendChild(createManageIconSvg(doc, iconKind));
+    const lbl = doc.createElement('span');
+    lbl.className = 'ops-manage-row-label';
+    lbl.textContent = labelText;
+    const nodes = [iconBox, lbl];
+    if (showChevron) {
+      const chev = doc.createElement('span');
+      chev.className = 'ops-manage-row-chevron';
+      chev.setAttribute('aria-hidden', 'true');
+      chev.appendChild(createManageIconSvg(doc, 'chevron-right'));
+      nodes.push(chev);
+    }
+    return nodes;
+  }
+
   function syncManagementMenu() {
     managePop.innerHTML = '';
     manageLbl.textContent = resolveHeaderRolePillLabel(effectiveActor);
@@ -3878,62 +4032,106 @@ export async function openOpsWorkspace({
     if (manageWrap.hidden) {
       managePop.hidden = true;
       manageBtn.setAttribute('aria-expanded', 'false');
+      collapseManageDrawers();
       return;
     }
-    let lastGroup = '';
-    for (const spec of allowedItems) {
-      if (spec.group && spec.group !== lastGroup) {
-        lastGroup = spec.group;
-        const grpLbl = doc.createElement('div');
-        grpLbl.className = 'ops-manage-group-lbl';
-        grpLbl.setAttribute('data-manage-group', spec.group);
-        grpLbl.textContent = spec.group;
-        managePop.appendChild(grpLbl);
-      }
+    if (managePop.hidden) {
+      collapseManageDrawers();
+    }
+
+    const panelHead = doc.createElement('div');
+    panelHead.className = 'ops-manage-panel-head';
+    const panelTitle = doc.createElement('span');
+    panelTitle.className = 'ops-manage-panel-title';
+    panelTitle.textContent = 'QUẢN LÝ';
+    const closeMenuBtn = doc.createElement('button');
+    closeMenuBtn.type = 'button';
+    closeMenuBtn.className = 'ops-manage-close-btn';
+    closeMenuBtn.setAttribute('data-action', 'close-manage-menu');
+    closeMenuBtn.setAttribute('aria-label', 'Đóng menu Quản lý');
+    closeMenuBtn.appendChild(createManageIconSvg(doc, 'close'));
+    closeMenuBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      closeTopPopovers();
+    });
+    panelHead.append(panelTitle, closeMenuBtn);
+    managePop.appendChild(panelHead);
+
+    const bizItems = allowedItems.filter((spec) => !spec.group);
+    const personalItems = allowedItems.filter((spec) => spec.group === 'Cài đặt cá nhân');
+
+    const createRouteMenuItem = (spec, variantClass) => {
       const itemBtn = doc.createElement('button');
       itemBtn.type = 'button';
       itemBtn.setAttribute('role', 'menuitem');
-      itemBtn.className = `ops-manage-item${currentRoute === spec.route ? ' is-active' : ''}`;
+      itemBtn.className = `ops-manage-item ${variantClass}${currentRoute === spec.route ? ' is-active' : ''}`;
       itemBtn.setAttribute('data-nav-route', spec.route);
       itemBtn.setAttribute('data-manage-item', spec.route);
       itemBtn.setAttribute('data-manage-route', spec.route);
       if (spec.route === 'staff') {
         itemBtn.setAttribute('data-ops-admin-staff', 'true');
       }
-      itemBtn.textContent = spec.label;
+      itemBtn.append(...buildManageRowContent(spec.route, spec.label, { showChevron: true }));
       itemBtn.addEventListener('click', () => {
         closeTopPopovers();
         navigate(spec.route, {});
       });
-      managePop.appendChild(itemBtn);
-    }
-    if (!isCtvPersona) {
-      if (lastGroup !== 'Cài đặt cá nhân') {
-        const personalGrp = doc.createElement('div');
-        personalGrp.className = 'ops-manage-group-lbl';
-        personalGrp.setAttribute('data-manage-group', 'Cài đặt cá nhân');
-        personalGrp.textContent = 'Cài đặt cá nhân';
-        managePop.appendChild(personalGrp);
-      }
-      managePop.appendChild(managePushBox);
-      renderPushUiState();
-      managePop.appendChild(manageTetBox);
-      syncTetUiControls();
+      return itemBtn;
+    };
 
+    if (bizItems.length > 0) {
+      const bizSec = doc.createElement('div');
+      bizSec.className = 'ops-manage-section ops-manage-section--biz';
+      const bizGrp = doc.createElement('div');
+      bizGrp.className = 'ops-manage-group-lbl';
+      bizGrp.setAttribute('data-manage-group', 'Nghiệp vụ');
+      bizGrp.textContent = 'Nghiệp vụ';
+      const bizGrid = doc.createElement('div');
+      bizGrid.className = 'ops-manage-biz-grid';
+      for (const spec of bizItems) {
+        bizGrid.appendChild(createRouteMenuItem(spec, 'ops-manage-biz-card'));
+      }
+      bizSec.append(bizGrp, bizGrid);
+      managePop.appendChild(bizSec);
+    }
+
+    if (!isCtvPersona) {
+      const personalSec = doc.createElement('div');
+      personalSec.className = 'ops-manage-section ops-manage-section--personal';
+      const personalGrp = doc.createElement('div');
+      personalGrp.className = 'ops-manage-group-lbl';
+      personalGrp.setAttribute('data-manage-group', 'Cài đặt cá nhân');
+      personalGrp.textContent = 'Cài đặt cá nhân';
+      const personalList = doc.createElement('div');
+      personalList.className = 'ops-manage-row-list';
+      for (const spec of personalItems) {
+        personalList.appendChild(createRouteMenuItem(spec, 'ops-manage-row'));
+      }
+      personalList.appendChild(managePushBox);
+      renderPushUiState();
+      personalList.appendChild(manageTetBox);
+      syncTetUiControls();
+      personalSec.append(personalGrp, personalList);
+      managePop.appendChild(personalSec);
+
+      const helpSec = doc.createElement('div');
+      helpSec.className = 'ops-manage-section ops-manage-section--help';
       const guideGrp = doc.createElement('div');
       guideGrp.className = 'ops-manage-group-lbl';
-      guideGrp.textContent = 'Trợ giúp theo vai trò';
+      guideGrp.setAttribute('data-manage-group', 'Trợ giúp');
+      guideGrp.textContent = 'Trợ giúp';
       const guideBtn = doc.createElement('button');
       guideBtn.type = 'button';
       guideBtn.setAttribute('role', 'menuitem');
-      guideBtn.className = 'ops-manage-item';
+      guideBtn.className = 'ops-manage-item ops-manage-row';
       guideBtn.setAttribute('data-action', 'open-ops-role-guide');
-      guideBtn.textContent = 'Hướng dẫn Khu làm việc';
+      guideBtn.append(...buildManageRowContent('help', 'Hướng dẫn Khu làm việc', { showChevron: true }));
       guideBtn.addEventListener('click', () => {
         closeTopPopovers();
         openOpsRoleGuideModal();
       });
-      managePop.append(guideGrp, guideBtn);
+      helpSec.append(guideGrp, guideBtn);
+      managePop.appendChild(helpSec);
     }
     manageBtn.classList.toggle('is-active', MANAGEMENT_ROUTE_SET.has(currentRoute));
   }
@@ -5024,6 +5222,7 @@ export async function openOpsWorkspace({
     if (!managePop.hidden && !target?.closest?.('.ops-manage-wrap')) {
       managePop.hidden = true;
       manageBtn.setAttribute('aria-expanded', 'false');
+      collapseManageDrawers();
     }
     if (!target?.closest?.('.ops-live-pill-wrap')) {
       closeLivePillPopovers();

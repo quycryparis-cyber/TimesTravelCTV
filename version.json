@@ -1,7 +1,7 @@
 {
-  "version": "6.11.90",
-  "releasedAt": "2027-01-01T03:30:00Z",
-  "build": "v6.11.90-pro-1",
-  "notes": "v6.11.90 (Thẻ 36 Lần 3): Bật mặc định Live giao diện Tết Đinh Mùi 2027 trên Cổng CTV (giữ nguyên bố cục/chức năng .89 đã duyệt, giữ công tắc tắt riêng cho quản trị và người dùng, cách ly /KLV & catalog.html); tích hợp hướng dẫn Khu làm việc 22 mục cá nhân hóa theo màn hình & 7 vai trò vào các nút ? / Hướng dẫn đang có (0 thêm nút/hàng/đổi bố cục, tách riêng 3 hướng dẫn KPI | Lương & Bảo hiểm | Hoa hồng, mở/đóng không mất dữ liệu đang nhập).",
-  "updatedAt": "2027-01-01T10:30:00+07:00"
+  "version": "6.11.91",
+  "releasedAt": "2027-01-01T06:22:00Z",
+  "build": "v6.11.91-pro-1",
+  "notes": "v6.11.91 (Thẻ 36 Lần 4): (1) Banner Tết CTV thay đúng mẫu dê sừng kim cương viền vàng mới cho cả Desktop (2340x722) & Mobile (1604x981), xóa hẳn banner đèn lồng cũ, luôn là slide đầu khi mở web, pháo hoa tia vàng dài bung rồi tan dần trên banner & nền, kim cương sừng dê lấp lánh tại chỗ cả 2 thiết bị; (2) Header Tết 3 luồng email & tích mặc định ô sử dụng chữ ký cho toàn bộ nhân viên hiện tại + tài khoản mới (có test Sales chưa từng bật); (3) Bổ sung đủ 4 nút ? hướng dẫn đúng vị trí (NCC, Danh sách đơn, Tạo nhanh/Tạo chi tiết, Tài chính), 0 ghi chú IT; (4) Sửa chữ trắng trên nền trắng mục Tài chính -> Việc cần xử lý (rõ cả 6 mục, số đếm & mũi tên); (5) Thu gọn Menu Quản lý theo mẫu đã duyệt Desktop/Mobile, đổi Quỹ ôm, thu gọn mặc định Thông báo điện thoại & Giao diện Tết (giữ Chấm công/Lịch trực ở Thẻ 37 riêng); (6) Sửa 3 nút Bảng thông báo CTV tương phản rõ; (7) Thêm Note mặc định email booking khách sạn.",
+  "updatedAt": "2027-01-01T13:22:00+07:00"
 }

@@ -4348,6 +4348,17 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   head.appendChild(headMain);
 
   const headActions = el(doc, 'div', 'tt-ol-head-actions');
+  const guideBtn = el(doc, 'button', 'tt-ol-help-btn', '?');
+  guideBtn.type = 'button';
+  guideBtn.setAttribute('data-action', 'open-role-guide');
+  guideBtn.setAttribute('data-guide-trigger', 'orders');
+  guideBtn.setAttribute('aria-label', 'Hướng dẫn màn Danh sách đơn');
+  guideBtn.setAttribute('title', 'Hướng dẫn màn Danh sách đơn');
+  guideBtn.addEventListener('click', (ev) => {
+    if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    if (typeof ctx.openRoleGuide === 'function') ctx.openRoleGuide();
+  });
+  headActions.appendChild(guideBtn);
   const refreshBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm tt-ol-btn-reload');
   refreshBtn.type = 'button';
   refreshBtn.setAttribute('aria-label', 'Tải lại danh sách đơn');

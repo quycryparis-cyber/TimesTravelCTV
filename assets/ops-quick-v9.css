@@ -1061,3 +1061,55 @@
     padding: 4px 16px;
   }
 }
+
+/* v6.11.91 Item #3: Compact circular "?" help trigger on Tạo nhanh & Tạo chi tiết */
+.ops-qv10-shell.ops-v58-quick .ops-v58-topbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+.ops-qv10-help-btn,
+.ops-do-help-btn {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid #CBD5E1;
+  background: #FFFFFF;
+  color: #113B2B;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.ops-qv10-help-btn:hover,
+.ops-qv10-help-btn:focus-visible,
+.ops-do-help-btn:hover,
+.ops-do-help-btn:focus-visible {
+  background: #FDF2F4;
+  border-color: #9F1239;
+  color: #9F1239;
+  outline: none;
+}
+
+@media (max-width: 430px) {
+  .ops-qv10-shell.ops-v58-quick .ops-v58-topbar-right {
+    gap: 5px;
+  }
+
+  .ops-qv10-shell.ops-v58-quick .ops-v58-req-legend {
+    font-size: 11.5px;
+  }
+}

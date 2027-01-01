@@ -187,11 +187,32 @@ test('v6.11.79 [TC01] Tổng quan Tài chính: 1-row nav, compact "{N} việc c�
   // Clicking compact pill toggles expandable tasks drawer
   deskTaskPill.click();
   await tick(20);
-  assert.ok(host.querySelector('[data-finance-tasks-drawer="true"]'), 'Clicking compact tasks pill must expand task list');
+  const drawerEl = host.querySelector('[data-finance-tasks-drawer="true"]');
+  assert.ok(drawerEl, 'Clicking compact tasks pill must expand task list');
+  const taskRows = Array.from(drawerEl.querySelectorAll('.ops-fin-m1-task-row'));
+  assert.equal(taskRows.length, 6, 'Tasks drawer must render all 6 task rows');
+  const recheckRow = drawerEl.querySelector('[data-hub-task="recheck"]');
+  const commissionRow = drawerEl.querySelector('[data-hub-task="commission"]');
+  assert.equal(recheckRow.classList.contains('is-has-pending'), true, 'Pending row (count > 0) must carry .is-has-pending');
+  assert.equal(recheckRow.querySelector('.ops-fin-m1-task-badge').classList.contains('is-active'), true);
+  assert.equal(commissionRow.classList.contains('is-has-pending'), false, 'Zero-count row must NOT carry .is-has-pending');
+  assert.equal(commissionRow.querySelector('.ops-fin-m1-task-badge').textContent.trim(), '0');
+  for (const r of taskRows) {
+    assert.ok(r.querySelector('.ops-fin-m1-task-chev'), 'Every task row must render a chevron SVG with .ops-fin-m1-task-chev');
+  }
+  const finCss = readRepo('assets/ops-finance.css');
+  assert.ok(finCss.includes('#tt-ops-root .ops-ov-tasks-drawer .ops-fin-m1-task-row'), 'CSS must override light-surface task row');
+  assert.ok(finCss.includes('#tt-ops-root.tt-tet-2027 .ops-ov-tasks-drawer .ops-fin-m1-task-row'), 'CSS must protect task row under Tet theme');
+  assert.ok(finCss.includes('color: #1E293B;') && finCss.includes('background: #F8FAFC;'), 'Normal task row must have dark text on soft light background');
+  assert.ok(finCss.includes('background: #FFF7ED;') && finCss.includes('color: #7C2D12;'), 'Pending task row must use warm high-contrast highlight');
+  assert.ok(finCss.includes('background: #E2E8F0;') && finCss.includes('color: #334155;'), 'Zero badge must have dark readable text');
+  assert.ok(finCss.includes('background: #C2410C;') && finCss.includes('color: #FFFFFF;'), 'Active badge must have bold contrast');
+  assert.ok(host.querySelector('.ops-ov-tasks-pill-grp-desktop .ops-ov-help-btn-desktop'), 'Desktop ? guide button must sit beside tasks pill');
+  assert.ok(host.querySelector('.ops-ov-tasks-pill-grp-mobile .ops-ov-help-btn-mobile'), 'Mobile ? guide button must sit beside tasks pill');
 
   // Desktop quick actions separated into mobile-only container (.ops-ov-mobile-quick-row hidden on >=1024px in CSS)
   assert.ok(host.querySelector('[data-overview-mobile-quick-actions="true"]'));
-  assert.ok(readRepo('assets/ops-finance.css').includes('.ops-ov-mobile-quick-row'), 'CSS must hide duplicate mobile quick actions on desktop');
+  assert.ok(finCss.includes('.ops-ov-mobile-quick-row'), 'CSS must hide duplicate mobile quick actions on desktop');
 
   // ZERO LIVE env pills in Live mode!
   assert.equal(host.querySelector('.ops-fin-mobile-env-pill'), null, 'Mobile LIVE pill MUST NOT render in Live mode');

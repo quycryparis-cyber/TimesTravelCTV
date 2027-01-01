@@ -36,27 +36,69 @@ export const CTV_TET_FIREWORK_PALETTE = Object.freeze([
   '#DFB654'
 ]);
 
+export const CTV_TET_HERO_DESKTOP_URL = './assets/tet-2027-hero-desktop.webp?v=v6.11.91';
+export const CTV_TET_HERO_MOBILE_URL = './assets/tet-2027-hero-mobile.webp?v=v6.11.91';
+
 /**
  * Exact % (x, y) coordinates & staggered twinkle schedule of the 12 sparkling
  * diamond gems on the Year-of-the-Goat (Đinh Mùi 2027) desktop banner horns.
- * Extracted via Python 70-frame diff analysis of `CTV-De-dinh-kim-cuong-lap-lanh-tai-cho.gif`
- * (1400x468, aligned 1:1 with `CTV-Desktop-Tet-2027-de-dinh-kim-cuong.png` 2169x725).
- * Strictly Desktop-only (> 768px) — Mobile displays the lantern hero artwork.
+ * Extracted from `CTV-Tet-2027-Desktop-Kim-Cuong-Phao-Hoa-Tia-Dai.gif`
+ * (1140x352, aligned 1:1 with `2340x722` Desktop PNG -> `1600x494` WebP).
  */
 export const CTV_TET_DIAMOND_SPARKLES = Object.freeze([
-  Object.freeze({ id: 'g1', x: 80.64, y: 15.71, size: 'lg', delay: 0.36, duration: 4.6, peakFrame: 6 }),
-  Object.freeze({ id: 'g2', x: 86.79, y: 21.47, size: 'sm', delay: 0.66, duration: 4.4, peakFrame: 11 }),
-  Object.freeze({ id: 'g3', x: 79.14, y: 19.34, size: 'md', delay: 0.96, duration: 4.7, peakFrame: 16 }),
-  Object.freeze({ id: 'g4', x: 83.86, y: 18.80, size: 'md', delay: 1.44, duration: 4.5, peakFrame: 24 }),
-  Object.freeze({ id: 'g5', x: 87.43, y: 26.18, size: 'lg', delay: 2.04, duration: 4.8, peakFrame: 34 }),
-  Object.freeze({ id: 'g6', x: 82.29, y: 14.32, size: 'sm', delay: 2.16, duration: 4.3, peakFrame: 36 }),
-  Object.freeze({ id: 'g7', x: 81.21, y: 21.69, size: 'sm', delay: 2.52, duration: 4.5, peakFrame: 42 }),
-  Object.freeze({ id: 'g8', x: 85.14, y: 18.91, size: 'md', delay: 2.94, duration: 4.6, peakFrame: 49 }),
-  Object.freeze({ id: 'g9', x: 87.57, y: 29.49, size: 'md', delay: 3.36, duration: 4.7, peakFrame: 56 }),
-  Object.freeze({ id: 'g10', x: 83.64, y: 13.89, size: 'lg', delay: 3.54, duration: 4.5, peakFrame: 59 }),
-  Object.freeze({ id: 'g11', x: 80.07, y: 24.79, size: 'sm', delay: 3.78, duration: 4.4, peakFrame: 63 }),
-  Object.freeze({ id: 'g12', x: 87.07, y: 32.59, size: 'sm', delay: 3.96, duration: 4.6, peakFrame: 66 })
+  Object.freeze({ id: 'g1', x: 87.46, y: 16.19, size: 'lg', delay: 0.54, duration: 4.5, peakFrame: 9 }),
+  Object.freeze({ id: 'g2', x: 87.46, y: 36.93, size: 'md', delay: 4.18, duration: 4.8, peakFrame: 70 }),
+  Object.freeze({ id: 'g3', x: 85.70, y: 12.78, size: 'lg', delay: 2.52, duration: 4.5, peakFrame: 40 }),
+  Object.freeze({ id: 'g4', x: 84.82, y: 22.16, size: 'md', delay: 1.14, duration: 4.4, peakFrame: 19 }),
+  Object.freeze({ id: 'g5', x: 81.84, y: 18.75, size: 'sm', delay: 3.12, duration: 4.4, peakFrame: 50 }),
+  Object.freeze({ id: 'g6', x: 84.56, y: 16.48, size: 'sm', delay: 1.28, duration: 4.7, peakFrame: 19 }),
+  Object.freeze({ id: 'g7', x: 80.44, y: 21.31, size: 'sm', delay: 1.92, duration: 4.4, peakFrame: 30 }),
+  Object.freeze({ id: 'g8', x: 87.37, y: 25.57, size: 'md', delay: 0.68, duration: 4.6, peakFrame: 9 }),
+  Object.freeze({ id: 'g9', x: 81.93, y: 24.15, size: 'sm', delay: 1.74, duration: 4.5, peakFrame: 29 }),
+  Object.freeze({ id: 'g10', x: 88.33, y: 32.67, size: 'sm', delay: 2.94, duration: 4.7, peakFrame: 49 }),
+  Object.freeze({ id: 'g11', x: 86.32, y: 19.89, size: 'lg', delay: 2.34, duration: 4.6, peakFrame: 39 }),
+  Object.freeze({ id: 'g12', x: 81.84, y: 13.07, size: 'sm', delay: 3.30, duration: 4.6, peakFrame: 51 })
 ]);
+
+/**
+ * Exact % (x, y) coordinates & staggered twinkle schedule of the 14 sparkling
+ * diamond gems on the Year-of-the-Goat (Đinh Mùi 2027) mobile banner horns.
+ * Extracted from `CTV-Tet-2027-Mobile-Kim-Cuong-Phao-Hoa-Tia-Dai.gif`
+ * (820x502, aligned 1:1 with `1604x981` Mobile PNG -> `1080x661` WebP).
+ */
+export const CTV_TET_MOBILE_DIAMOND_SPARKLES = Object.freeze([
+  Object.freeze({ id: 'm1', x: 80.00, y: 16.14, size: 'lg', delay: 2.40, duration: 4.5, peakFrame: 40 }),
+  Object.freeze({ id: 'm2', x: 84.15, y: 20.32, size: 'md', delay: 1.74, duration: 4.5, peakFrame: 29 }),
+  Object.freeze({ id: 'm3', x: 81.46, y: 19.32, size: 'sm', delay: 3.76, duration: 4.4, peakFrame: 61 }),
+  Object.freeze({ id: 'm4', x: 78.54, y: 19.12, size: 'md', delay: 1.12, duration: 4.6, peakFrame: 19 }),
+  Object.freeze({ id: 'm5', x: 74.27, y: 21.51, size: 'sm', delay: 3.24, duration: 4.5, peakFrame: 51 }),
+  Object.freeze({ id: 'm6', x: 82.32, y: 25.30, size: 'md', delay: 0.48, duration: 4.4, peakFrame: 8 }),
+  Object.freeze({ id: 'm7', x: 71.95, y: 23.51, size: 'sm', delay: 1.92, duration: 4.6, peakFrame: 30 }),
+  Object.freeze({ id: 'm8', x: 80.61, y: 23.71, size: 'lg', delay: 3.60, duration: 4.8, peakFrame: 60 }),
+  Object.freeze({ id: 'm9', x: 76.95, y: 24.30, size: 'sm', delay: 1.26, duration: 4.4, peakFrame: 19 }),
+  Object.freeze({ id: 'm10', x: 75.12, y: 25.90, size: 'sm', delay: 4.20, duration: 4.6, peakFrame: 70 }),
+  Object.freeze({ id: 'm11', x: 85.37, y: 29.88, size: 'md', delay: 2.94, duration: 4.7, peakFrame: 49 }),
+  Object.freeze({ id: 'm12', x: 70.12, y: 22.71, size: 'sm', delay: 0.62, duration: 4.5, peakFrame: 9 }),
+  Object.freeze({ id: 'm13', x: 73.54, y: 27.89, size: 'sm', delay: 3.08, duration: 4.4, peakFrame: 50 }),
+  Object.freeze({ id: 'm14', x: 76.95, y: 20.92, size: 'lg', delay: 1.40, duration: 4.7, peakFrame: 19 })
+]);
+
+/**
+ * Curated long golden firework burst origins inside the empty ruby sky regions
+ * of the hero banner (clear of serif headline copy & left/right slider arrows).
+ */
+export const CTV_TET_BANNER_FIREWORKS = Object.freeze({
+  desktop: Object.freeze([
+    Object.freeze({ id: 'dfw1', cx: 155, cy: 62, radius: 46, rays: 14, delay: 0.2, duration: 3.9 }),
+    Object.freeze({ id: 'dfw2', cx: 562, cy: 70, radius: 44, rays: 12, delay: 1.45, duration: 4.2 }),
+    Object.freeze({ id: 'dfw3', cx: 142, cy: 232, radius: 40, rays: 12, delay: 2.65, duration: 4.0 })
+  ]),
+  mobile: Object.freeze([
+    Object.freeze({ id: 'mfw1', cx: 108, cy: 106, radius: 74, rays: 14, delay: 0.25, duration: 3.9 }),
+    Object.freeze({ id: 'mfw2', cx: 548, cy: 112, radius: 72, rays: 12, delay: 1.5, duration: 4.2 }),
+    Object.freeze({ id: 'mfw3', cx: 152, cy: 462, radius: 70, rays: 12, delay: 2.7, duration: 4.0 })
+  ])
+});
 
 const MAX_CONCURRENT_BURSTS = 2;
 const MIN_FRAME_MS = 32;
@@ -590,8 +632,84 @@ export function buildCtvDiamondSparkleStarSvg() {
 }
 
 /**
- * Builds the Desktop-only (> 768px) diamond sparkle overlay containing 12 in-place
- * 4-point stars pinned directly to the extracted horn diamond coordinates.
+ * Renders pure vector SVG long golden firework rays that burst outward and fade
+ * gracefully inside empty ruby sky areas (ZERO round dots, ZERO external CDN).
+ */
+function buildBannerFireworkSvgMarkup(bursts, viewW, viewH, variant) {
+  const gradPrefix = variant === 'mobile' ? 'ttCtvTetBfwMob' : 'ttCtvTetBfwDesk';
+  const groups = bursts.map((b, bIdx) => {
+    const lines = [];
+    for (let i = 0; i < b.rays; i += 1) {
+      const angle = (Math.PI * 2 * i) / b.rays + (bIdx * 0.19) + (i % 2 === 0 ? -0.05 : 0.06);
+      const isLong = i % 2 === 0;
+      const innerR = (isLong ? 0.16 : 0.24) * b.radius;
+      const outerR = (isLong ? 1.0 : 0.66) * b.radius;
+      const x1 = (b.cx + Math.cos(angle) * innerR).toFixed(2);
+      const y1 = (b.cy + Math.sin(angle) * innerR).toFixed(2);
+      const x2 = (b.cx + Math.cos(angle) * outerR).toFixed(2);
+      const y2 = (b.cy + Math.sin(angle) * outerR).toFixed(2);
+      const stroke = isLong
+        ? CTV_TET_FIREWORK_PALETTE[i % CTV_TET_FIREWORK_PALETTE.length]
+        : '#FFF3C4';
+      const sw = variant === 'mobile' ? (isLong ? '2.4' : '1.45') : (isLong ? '1.65' : '1.05');
+      const delayOffset = Number((b.delay + (i % 3) * 0.08).toFixed(2));
+      const rayClass = isLong
+        ? 'tt-ctv-tet-banner-ray tt-ctv-tet-banner-ray--long'
+        : 'tt-ctv-tet-banner-ray tt-ctv-tet-banner-ray--mid';
+      lines.push(
+        `<line class="${rayClass}" pathLength="100" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round" style="--tt-bfw-delay:${delayOffset}s;--tt-bfw-dur:${b.duration}s"/>`
+      );
+    }
+    return `<g class="tt-ctv-tet-banner-burst" data-burst-id="${b.id}" data-grad="${gradPrefix}">${lines.join('')}</g>`;
+  }).join('');
+
+  return `<svg class="tt-ctv-tet-banner-fw-svg tt-ctv-tet-banner-fw-svg--${variant}" viewBox="0 0 ${viewW} ${viewH}" preserveAspectRatio="none" fill="none" aria-hidden="true">${groups}</svg>`;
+}
+
+/**
+ * Builds the hero banner long golden firework rays overlay (Desktop + Mobile SVG layers).
+ */
+export function buildCtvBannerFireworkLayer(doc) {
+  const d = resolveDoc(doc);
+  if (!d) return null;
+
+  const layer = d.createElement('div');
+  layer.className = 'tt-ctv-tet-banner-fireworks';
+  layer.setAttribute('data-ctv-tet-layer', 'banner-fireworks');
+  layer.setAttribute('aria-hidden', 'true');
+  layer.innerHTML = [
+    buildBannerFireworkSvgMarkup(CTV_TET_BANNER_FIREWORKS.desktop, 1000, 308, 'desktop'),
+    buildBannerFireworkSvgMarkup(CTV_TET_BANNER_FIREWORKS.mobile, 1000, 612, 'mobile')
+  ].join('');
+  return layer;
+}
+
+function appendDiamondSparkleGroup(doc, container, gems, variant, starSvg) {
+  const group = doc.createElement('div');
+  group.className = `tt-ctv-tet-diamond-group tt-ctv-tet-diamond-group--${variant}`;
+  group.setAttribute('data-diamond-variant', variant);
+  group.setAttribute('aria-hidden', 'true');
+
+  for (const gem of gems) {
+    const star = doc.createElement('span');
+    star.className = `tt-ctv-tet-diamond-star tt-ctv-tet-diamond-star--${gem.size}`;
+    star.setAttribute('data-gem-id', gem.id);
+    star.setAttribute('data-gem-x', String(gem.x));
+    star.setAttribute('data-gem-y', String(gem.y));
+    star.setAttribute('aria-hidden', 'true');
+    star.style.left = `${gem.x}%`;
+    star.style.top = `${gem.y}%`;
+    star.style.setProperty('--tt-sparkle-delay', `${gem.delay}s`);
+    star.style.setProperty('--tt-sparkle-dur', `${gem.duration}s`);
+    star.innerHTML = starSvg;
+    group.appendChild(star);
+  }
+  container.appendChild(group);
+}
+
+/**
+ * Builds the diamond sparkle overlay containing BOTH Desktop (12 gems) and Mobile (14 gems)
+ * coordinate groups pinned directly to the extracted horn diamond positions.
  */
 export function buildCtvDiamondSparkleLayer(doc) {
   const d = resolveDoc(doc);
@@ -603,28 +721,17 @@ export function buildCtvDiamondSparkleLayer(doc) {
   layer.setAttribute('aria-hidden', 'true');
 
   const starSvg = buildCtvDiamondSparkleStarSvg();
-  for (const gem of CTV_TET_DIAMOND_SPARKLES) {
-    const star = d.createElement('span');
-    star.className = `tt-ctv-tet-diamond-star tt-ctv-tet-diamond-star--${gem.size}`;
-    star.setAttribute('data-gem-id', gem.id);
-    star.setAttribute('data-gem-x', String(gem.x));
-    star.setAttribute('data-gem-y', String(gem.y));
-    star.setAttribute('aria-hidden', 'true');
-    star.style.left = `${gem.x}%`;
-    star.style.top = `${gem.y}%`;
-    star.style.setProperty('--tt-sparkle-delay', `${gem.delay}s`);
-    star.style.setProperty('--tt-sparkle-dur', `${gem.duration}s`);
-    star.innerHTML = starSvg;
-    layer.appendChild(star);
-  }
+  appendDiamondSparkleGroup(d, layer, CTV_TET_DIAMOND_SPARKLES, 'desktop', starSvg);
+  appendDiamondSparkleGroup(d, layer, CTV_TET_MOBILE_DIAMOND_SPARKLES, 'mobile', starSvg);
   return layer;
 }
 
 /**
  * Renders the Tết Đinh Mùi 2027 hero carousel slide element for `BenchmarkHub.js`.
- * - Desktop (> 768px): Diamond-encrusted Goat banner (`tet-2027-hero-desktop.webp`, 1600x535, 2169:725)
- *   with 12 in-place 4-point diamond horn sparkles.
- * - Mobile (<= 768px): Lantern banner (`tet-2027-hero-mobile.webp`, 662x276) shown in full without cropping.
+ * - Desktop (> 768px): Diamond-encrusted Goat banner (`tet-2027-hero-desktop.webp`, 1600x494, 2340:722)
+ *   with 12 in-place 4-point diamond horn sparkles + long golden sky firework rays.
+ * - Mobile (<= 768px): Diamond-encrusted Goat banner (`tet-2027-hero-mobile.webp`, 1080x661, 1604:981)
+ *   with 14 in-place 4-point diamond horn sparkles + long golden sky firework rays.
  */
 export function renderCtvTetHeroSlide({ doc } = {}) {
   const d = resolveDoc(doc);
@@ -642,17 +749,20 @@ export function renderCtvTetHeroSlide({ doc } = {}) {
   pic.className = 'tt-ctv-tet-hero-pic';
   const mobSrc = d.createElement('source');
   mobSrc.media = '(max-width: 768px)';
-  mobSrc.srcset = './assets/tet-2027-hero-mobile.webp';
+  mobSrc.srcset = CTV_TET_HERO_MOBILE_URL;
   const heroImg = d.createElement('img');
   heroImg.className = 'tt-ctv-tet-hero-img';
-  heroImg.src = './assets/tet-2027-hero-desktop.webp';
+  heroImg.src = CTV_TET_HERO_DESKTOP_URL;
   heroImg.alt = `${CTV_TET_COPY.eyebrow} — ${CTV_TET_COPY.headline} · ${CTV_TET_COPY.subheadline}`;
   heroImg.width = 1600;
-  heroImg.height = 535;
+  heroImg.height = 494;
   heroImg.decoding = 'async';
   heroImg.setAttribute('draggable', 'false');
   pic.append(mobSrc, heroImg);
   bgWrap.appendChild(pic);
+
+  const bannerFireworkLayer = buildCtvBannerFireworkLayer(d);
+  if (bannerFireworkLayer) bgWrap.appendChild(bannerFireworkLayer);
 
   const sparkleLayer = buildCtvDiamondSparkleLayer(d);
   if (sparkleLayer) bgWrap.appendChild(sparkleLayer);
@@ -723,7 +833,7 @@ export function createCtvEdgeFireworkBurst(options = {}) {
   const particleCount = Math.max(16, Math.min(26, rawCount));
 
   const minDim = Math.min(viewportWidth, viewportHeight);
-  const baseSpeed = Math.max(58, Math.min(138, minDim * 0.16));
+  const baseSpeed = Math.max(76, Math.min(176, minDim * 0.21));
   const peakOpacity = Number((
     DEFAULT_PEAK_OPACITY_MIN + rng() * (DEFAULT_PEAK_OPACITY_MAX - DEFAULT_PEAK_OPACITY_MIN)
   ).toFixed(3));
@@ -732,8 +842,8 @@ export function createCtvEdgeFireworkBurst(options = {}) {
   for (let i = 0; i < particleCount; i += 1) {
     const baseAngle = (Math.PI * 2 * i) / particleCount;
     const angle = baseAngle + (rng() - 0.5) * 0.12;
-    const speed = baseSpeed * (0.62 + rng() * 0.56);
-    const maxLife = Number((1.15 + rng() * 0.65).toFixed(3));
+    const speed = baseSpeed * (0.68 + rng() * 0.62);
+    const maxLife = Number((1.45 + rng() * 0.70).toFixed(3));
     const color = palette[i % palette.length];
 
     particles.push({
@@ -887,46 +997,66 @@ function createCtvFireworksCanvasEngine(canvas, win) {
     if (!ctx) return;
     ctx.clearRect(0, 0, viewW, viewH);
 
-    // Long slender golden starburst rays (chùm tia mảnh, dài, lan ra rồi mờ dần — ZERO round dots!)
+    // Long sharp tapered golden firework rays (chùm tia vàng dài bung rồi tan dần — ZERO round dots!)
     for (const burst of bursts) {
       for (const p of burst.particles) {
         if (p.alpha <= 0.008) continue;
-        const maxLife = Math.max(0.05, Number(p.maxLife) || 1.35);
+        const maxLife = Math.max(0.05, Number(p.maxLife) || 1.65);
         const progress = Math.min(1, (Number(p.life) || 0) / maxLife);
         const dx = p.x - p.originX;
         const dy = p.y - p.originY;
         const dist = Math.hypot(dx, dy);
         if (dist < 1.5) continue;
 
-        // Tail follows smoothly behind tip so each ray forms a long slender golden streak
-        const tailFrac = Math.min(0.76, Math.max(0.08, progress * 0.66));
+        // Delayed tail chases tip so each ray stretches long before fading cleanly
+        const tailFrac = progress < 0.55
+          ? Math.pow(progress / 0.55, 2.0) * 0.24
+          : 0.24 + Math.pow((progress - 0.55) / 0.45, 1.35) * 0.62;
         const tailX = p.originX + dx * tailFrac;
         const tailY = p.originY + dy * tailFrac;
+        const segLen = Math.hypot(p.x - tailX, p.y - tailY);
+        if (segLen < 1) continue;
+
+        const nx = -(p.y - tailY) / segLen;
+        const ny = (p.x - tailX) / segLen;
+        const tipHalfW = Math.max(0.6, Math.min(1.55, (Number(p.radius) || 1.15) * (1 - progress * 0.3)));
 
         ctx.save();
-        ctx.lineCap = 'round';
-        ctx.lineWidth = Math.max(0.75, Math.min(1.45, (Number(p.radius) || 1.0) * (1 - progress * 0.35)));
         if (typeof ctx.createLinearGradient === 'function') {
           const grad = ctx.createLinearGradient(tailX, tailY, p.x, p.y);
           grad.addColorStop(0, 'rgba(212, 175, 55, 0)');
-          grad.addColorStop(0.55, p.color);
-          grad.addColorStop(1, '#FFF3C4');
+          grad.addColorStop(0.38, p.color);
+          grad.addColorStop(0.84, '#F9E5A3');
+          grad.addColorStop(1, '#FFFBE6');
+          ctx.fillStyle = grad;
           ctx.strokeStyle = grad;
         } else {
+          ctx.fillStyle = p.color;
           ctx.strokeStyle = p.color;
         }
         ctx.globalAlpha = p.alpha;
+        // Sharp tapered needle streak from razor tail to luminous tip
         ctx.beginPath();
         ctx.moveTo(tailX, tailY);
+        ctx.lineTo(p.x + nx * tipHalfW, p.y + ny * tipHalfW);
+        ctx.lineTo(p.x - nx * tipHalfW, p.y - ny * tipHalfW);
+        ctx.closePath();
+        ctx.fill();
+
+        // Crisp slender highlight core down the leading stretch of the ray
+        ctx.lineCap = 'round';
+        ctx.lineWidth = Math.max(0.7, tipHalfW * 0.9);
+        ctx.beginPath();
+        ctx.moveTo(tailX + (p.x - tailX) * 0.25, tailY + (p.y - tailY) * 0.25);
         ctx.lineTo(p.x, p.y);
         ctx.stroke();
 
-        // Subtle inner secondary slender golden ray for rich starburst depth (0 round dots)
-        if (progress < 0.72) {
-          const innerStart = 0.06 + progress * 0.28;
-          const innerEnd = 0.38 + progress * 0.28;
-          ctx.globalAlpha = p.alpha * 0.52;
-          ctx.lineWidth = 0.65;
+        // Delicate inner companion ray for lush elongated starburst depth (0 round dots)
+        if (progress < 0.78) {
+          const innerStart = 0.04 + progress * 0.26;
+          const innerEnd = 0.44 + progress * 0.32;
+          ctx.globalAlpha = p.alpha * 0.56;
+          ctx.lineWidth = 0.7;
           ctx.strokeStyle = p.color;
           ctx.beginPath();
           ctx.moveTo(p.originX + dx * innerStart, p.originY + dy * innerStart);

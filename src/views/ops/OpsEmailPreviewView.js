@@ -667,11 +667,15 @@ function stripAccountingNoteObject(obj) {
   return clone;
 }
 
+const DEFAULT_HOTEL_BOOKING_NOTE_TEXT = 'Nhờ khách sạn hỗ trợ chọn phòng sạch sẽ, view đẹp, tầng cao và xếp gần nhau. Khách sạn hỗ trợ check-in sớm khi có phòng trống.';
+const DEFAULT_HOTEL_BOOKING_NOTE_LINE = `- Note: ${DEFAULT_HOTEL_BOOKING_NOTE_TEXT}`;
+
 function buildFallbackBodyIfMissing(preview, orderCode) {
   const leakedNote = String(preview?.order?.accountingNote || preview?.accountingNote || '').trim();
   const existing = stripAccountingNoteFromEmailPreview(String(preview?.bodyText || ''), leakedNote);
   if (existing.trim()) return existing;
   const item = preview?.item || {};
+  const serviceType = String(item.serviceType || 'hotel').toLowerCase();
   const guestName = String(preview?.guestRepName || preview?.order?.guestRepName || 'KHÁCH ĐẠI DIỆN').trim();
   const supplierName = String(item.supplierName || preview?.supplierName || 'KHÁCH SẠN').trim();
   const roomLines = Array.isArray(item.roomLines) && item.roomLines.length
@@ -698,6 +702,10 @@ function buildFallbackBodyIfMissing(preview, orderCode) {
     ? `${totalPax} (${[adults ? `${adults} NL` : '', children ? `${children} TE` : '', infants ? `${infants} EB` : ''].filter(Boolean).join(', ')})`
     : 'Theo danh sách';
   const childAgesFmt = children > 0 ? formatChildAgesForEmail(item.childAgesText ?? item.childAges ?? '') : '';
+  const fmtIsoShort = (iso) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || '').trim());
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
+  };
   const lines = [
     'Dear Team,',
     '',
@@ -709,6 +717,21 @@ function buildFallbackBodyIfMissing(preview, orderCode) {
     `- Số lượng phòng: ${totalRooms} · Số đêm: ${nights} · Số lượng khách: ${paxText}`
   ];
   if (childAgesFmt) lines.push(`- Tuổi trẻ em: ${childAgesFmt}`);
+  const ciShort = fmtIsoShort(item.checkIn || preview?.order?.checkIn);
+  const coShort = fmtIsoShort(item.checkOut || preview?.order?.checkOut);
+  if (ciShort || coShort) {
+    lines.push(`- Ngày check in: ${ciShort || '—'} · Ngày check out: ${coShort || '—'}`);
+  }
+  const customFallbackNote = stripAccountingNoteFromEmailPreview(
+    String(preview?.customNote || item.supplierNote || ''),
+    leakedNote
+  ).trim();
+  if (serviceType === 'hotel' && !customFallbackNote.includes(DEFAULT_HOTEL_BOOKING_NOTE_TEXT)) {
+    lines.push(DEFAULT_HOTEL_BOOKING_NOTE_LINE);
+  }
+  if (customFallbackNote) {
+    lines.push('', '#Note', customFallbackNote);
+  }
   lines.push('', 'Nhờ khách sạn kiểm tra và xác nhận sớm!', 'Trân trọng.');
   return lines.join('\n');
 }
@@ -2273,12 +2296,15 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
           if (respCode && respCode !== orderCode.toUpperCase()) return;
           if (cRes.to && !custToInput.value) custToInput.value = String(cRes.to).trim().toLowerCase();
           if (cRes.salesSignatureHtml || cRes.hasSalesSignature !== undefined) {
+            const cSigDisabled = cRes.hasSalesSignature === false;
             populateSalesSignatureNotice(doc, custSigNote, {
               hasSignature: Boolean(cRes.hasSalesSignature),
-              signatureHtml: cRes.salesSignatureHtml || preview.salesSignatureHtml || '',
-              signatureImages: Array.isArray(cRes.salesSignatureImages)
-                ? cRes.salesSignatureImages
-                : (Array.isArray(preview.salesSignatureImages) ? preview.salesSignatureImages : []),
+              signatureHtml: cSigDisabled ? '' : (cRes.salesSignatureHtml || preview.salesSignatureHtml || ''),
+              signatureImages: cSigDisabled
+                ? []
+                : (Array.isArray(cRes.salesSignatureImages)
+                  ? cRes.salesSignatureImages
+                  : (Array.isArray(preview.salesSignatureImages) ? preview.salesSignatureImages : [])),
               configuredCaption: 'Chữ ký Sales tự gắn theo cấu hình riêng (đính kèm ảnh logo & mã QR PNG CID trực tiếp từ máy chủ).',
               emptyCaption: 'Chữ ký Sales tự gắn theo cấu hình riêng (chưa thiết lập — cấu hình tại Menu → Cài đặt cá nhân → Chữ ký email).'
             });

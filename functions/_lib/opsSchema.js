@@ -1176,6 +1176,9 @@ export function enforceMandatoryCc(ccList = []) {
   return out;
 }
 
+export const DEFAULT_HOTEL_BOOKING_NOTE_TEXT = 'Nhờ khách sạn hỗ trợ chọn phòng sạch sẽ, view đẹp, tầng cao và xếp gần nhau. Khách sạn hỗ trợ check-in sớm khi có phòng trống.';
+export const DEFAULT_HOTEL_BOOKING_NOTE_LINE = `- Note: ${DEFAULT_HOTEL_BOOKING_NOTE_TEXT}`;
+
 /**
  * Build booking email subject & body strictly per chị Linh's 19/12/2026 final spec + Image 02.
  * - Uses internal order code instead of "TIMES TRAVEL", separated by "|", NO "QUỸ ÔM"
@@ -1244,6 +1247,9 @@ export function buildBookingEmailPayload({ order = {}, item = {}, urgent = false
     lines.push(`- Tuổi trẻ em: ${childAgesFormatted}`);
   }
   lines.push(`- Ngày check in: ${formatShortViDate(item.checkIn, true)} · Ngày check out: ${formatShortViDate(item.checkOut, true)}`);
+  if (serviceType === 'hotel' && !noteText.includes(DEFAULT_HOTEL_BOOKING_NOTE_TEXT)) {
+    lines.push(DEFAULT_HOTEL_BOOKING_NOTE_LINE);
+  }
   const voucherEmailLine = buildSupplierVoucherEmailLine(item.supplierVouchers || item.attachedSupplierVouchers || []);
   if (voucherEmailLine) {
     lines.push(`- ${voucherEmailLine}`);

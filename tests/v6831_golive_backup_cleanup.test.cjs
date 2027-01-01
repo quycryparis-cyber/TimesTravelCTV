@@ -843,7 +843,7 @@ test('v6.8.31 [TC05] OpsWorkspaceApp wires Quỹ Ôm & Rooming lazy route with g
 
   // Clean /KLV nav item & lazy dynamic import for OpsAllotmentRoomingView.js
   assert.ok(wsSrc.includes("route: 'allotment-rooming'"), 'OpsWorkspaceApp must register allotment-rooming route');
-  assert.ok(wsSrc.includes("label: 'Quỹ Ôm & Rooming'"), 'OpsWorkspaceApp must label nav item Quỹ Ôm & Rooming');
+  assert.ok(wsSrc.includes("label: 'Quỹ ôm'"), 'OpsWorkspaceApp must label nav item Quỹ ôm');
   assert.match(wsSrc, /import\(['"]\.\/OpsAllotmentRoomingView\.js['"]\)/, 'Must lazy-load OpsAllotmentRoomingView.js dynamically');
   assert.doesNotMatch(wsSrc, /^import\s+.*OpsAllotmentRoomingView/m, 'Must NOT statically import OpsAllotmentRoomingView');
   assert.ok(wsSrc.includes('data-allotment-rooming-fallback'), 'Must render graceful fallback when OpsAllotmentRoomingView is unavailable');

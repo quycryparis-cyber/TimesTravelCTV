@@ -4547,6 +4547,112 @@
   gap: 6px;
 }
 
+/* v6.11.91 Item #4: High-contrast light-surface task rows inside white .ops-ov-tasks-drawer (both default & Tet theme) */
+#tt-ops-root .ops-ov-tasks-drawer .ops-fin-m1-task-row,
+#tt-ops-root.tt-tet-2027 .ops-ov-tasks-drawer .ops-fin-m1-task-row {
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  color: #1E293B;
+  font-weight: 600;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+#tt-ops-root .ops-ov-tasks-drawer .ops-fin-m1-task-row:hover,
+#tt-ops-root.tt-tet-2027 .ops-ov-tasks-drawer .ops-fin-m1-task-row:hover {
+  background: #F1F5F9;
+  border-color: #CBD5E1;
+  color: #0F172A;
+}
+
+#tt-ops-root .ops-ov-tasks-drawer .ops-fin-m1-task-row.is-has-pending,
+#tt-ops-root.tt-tet-2027 .ops-ov-tasks-drawer .ops-fin-m1-task-row.is-has-pending {
+  background: #FFF7ED;
+  border-color: #FDBA74;
+  color: #7C2D12;
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-ov-tasks-drawer .ops-fin-m1-task-row.is-has-pending:hover,
+#tt-ops-root.tt-tet-2027 .ops-ov-tasks-drawer .ops-fin-m1-task-row.is-has-pending:hover {
+  background: #FFEDD5;
+  border-color: #FB923C;
+}
+
+#tt-ops-root .ops-ov-tasks-drawer .ops-fin-m1-task-lbl {
+  color: inherit;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#tt-ops-root .ops-ov-tasks-drawer .ops-fin-m1-task-meta {
+  color: #475569;
+  font-weight: 600;
+}
+
+#tt-ops-root .ops-ov-tasks-drawer .ops-fin-m1-task-badge {
+  background: #E2E8F0;
+  color: #334155;
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-ov-tasks-drawer .ops-fin-m1-task-badge.is-active {
+  background: #C2410C;
+  color: #FFFFFF;
+  font-weight: 800;
+}
+
+#tt-ops-root .ops-ov-tasks-drawer .ops-fin-m1-task-chev,
+#tt-ops-root .ops-ov-tasks-drawer .ops-fin-m1-task-right svg {
+  color: #475569;
+  stroke: currentColor;
+  fill: none;
+  flex-shrink: 0;
+}
+
+#tt-ops-root .ops-ov-tasks-drawer .ops-fin-m1-task-row.is-has-pending .ops-fin-m1-task-chev,
+#tt-ops-root .ops-ov-tasks-drawer .ops-fin-m1-task-row.is-has-pending .ops-fin-m1-task-right svg {
+  color: #C2410C;
+}
+
+/* v6.11.91 Item #3: Compact circular "?" help trigger next to Việc cần xử lý */
+#tt-ops-root .ops-ov-tasks-pill-grp {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+}
+
+#tt-ops-root .ops-ov-help-btn {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid #CBD5E1;
+  background: #FFFFFF;
+  color: #113B2B;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+#tt-ops-root .ops-ov-help-btn:hover,
+#tt-ops-root .ops-ov-help-btn:focus-visible {
+  background: #FDF2F4;
+  border-color: #9F1239;
+  color: #9F1239;
+  outline: none;
+}
+
 #tt-ops-root .ops-ov-mobile-quick-row {
   display: block;
 }
@@ -5221,6 +5327,14 @@
     font-size: 12px;
   }
 
+  #tt-ops-root .ops-ov-help-btn {
+    width: 30px;
+    height: 30px;
+    min-width: 30px;
+    min-height: 30px;
+    font-size: 13px;
+  }
+
   #tt-ops-root .ops-ov-zone-card,
   #tt-ops-root .ops-tax70-card {
     padding: 10px 10px;
@@ -5271,7 +5385,8 @@
   }
 
   #tt-ops-root .ops-ov-mobile-quick-row,
-  #tt-ops-root .ops-ov-tasks-pill-mobile {
+  #tt-ops-root .ops-ov-tasks-pill-mobile,
+  #tt-ops-root .ops-ov-tasks-pill-grp-mobile {
     display: none;
   }
 
