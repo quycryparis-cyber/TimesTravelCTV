@@ -2368,7 +2368,68 @@ export class OpsClient {
       body: { action: 'save_duty_schedule', ...p }
     });
   }
-  // Batch 2 ready helpers for /api/ops-attendance
+  // Batch 2 live APIs (KT37.01 & KT37.03) for /api/ops-attendance
+  getDailyAttendance(params = {}) {
+    const p = typeof params === 'string'
+      ? { date: params }
+      : (params && typeof params === 'object' ? { ...params } : {});
+    return this._request('/api/ops-attendance', {
+      method: 'GET',
+      query: { action: 'daily', ...p }
+    });
+  }
+  getMonthlyAttendance(params = {}) {
+    const p = typeof params === 'string'
+      ? { ym: params }
+      : (params && typeof params === 'object' ? { ...params } : {});
+    return this._request('/api/ops-attendance', {
+      method: 'GET',
+      query: { action: 'monthly', ...p }
+    });
+  }
+  getMyAttendance(params = {}) {
+    const p = typeof params === 'string'
+      ? { ym: params }
+      : (params && typeof params === 'object' ? { ...params } : {});
+    return this._request('/api/ops-attendance', {
+      method: 'GET',
+      query: { action: 'my_attendance', ...p }
+    });
+  }
+  getLeaveLedger(params = {}) {
+    const p = (typeof params === 'number' || typeof params === 'string')
+      ? { year: params }
+      : (params && typeof params === 'object' ? { ...params } : {});
+    return this._request('/api/ops-attendance', {
+      method: 'GET',
+      query: { action: 'leave_ledger', ...p }
+    });
+  }
+  saveLeaveStartDate(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-attendance', {
+      method: 'POST',
+      body: { action: 'save_leave_start_date', ...p }
+    });
+  }
+  getAttendanceReconcile(params = {}) {
+    const p = typeof params === 'string'
+      ? { ym: params }
+      : (params && typeof params === 'object' ? { ...params } : {});
+    return this._request('/api/ops-attendance', {
+      method: 'GET',
+      query: { action: 'reconcile', ...p }
+    });
+  }
+  exportMonthlyAttendanceCsv(params = {}) {
+    const p = typeof params === 'string'
+      ? { ym: params }
+      : (params && typeof params === 'object' ? { ...params } : {});
+    return this._request('/api/ops-attendance', {
+      method: 'GET',
+      query: { action: 'export_monthly', ...p }
+    });
+  }
   saveDailyAttendanceBatch(payload = {}) {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/ops-attendance', {
