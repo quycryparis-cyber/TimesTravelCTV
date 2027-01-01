@@ -18,6 +18,7 @@
  *   - save_leave_start_date    : ACID update of calendar-year leaveStartDate (CF=true only, Q3=A entitlement)
  *   - save_leave_adjustment    : ACID positive/negative integer leave adjustment (CF=true only, never modifies P/K docs)
  *   - flag_mismatch            : Create OPEN manual mismatch request pointing to VP marker (CD=true only, never modifies cells)
+ *   - resolve_mismatch_manual  : Manually resolve an OPEN mismatch request (strictly CD=true, requires resolutionNote >= 2 chars)
  *   - close_company_attendance : ACID permanent lock (7B) + immutable closure snapshot + idempotent draft payroll skeleton (CE=true)
  *   - reopen_attendance / unlock_attendance : ALWAYS 403 ATTENDANCE_PERMANENTLY_LOCKED (even isSuperAdmin)
  *
@@ -75,7 +76,8 @@ import {
   computeStaffMonthSummary,
   computeCalendarYearLeaveEntitlement,
   computeLeaveBalance,
-  doesCellSaveResolveMismatchRequest,
+  checkMismatchAutoResolution,
+  checkPeriodCloseEligibility,
   evaluateStaffReconciliationRow,
   buildCompanyAttendanceClosureSnapshot,
   buildDraftPayrollRunSkeletonFromClosure,
@@ -117,6 +119,18 @@ function attJson(payload, status = 200, corsHeaders = {}, extraHeaders = {}) {
     ...(extraHeaders || {}),
     'Cache-Control': NO_STORE_CACHE_CONTROL
   });
+}
+
+function toAttendanceReadError(err, resourceLabel) {
+  const upstreamStatus = Number(err?.status) || 0;
+  return Object.assign(
+    new Error(`Không thể đọc dữ liệu ${resourceLabel} từ Firestore. Vui lòng thử lại sau.`),
+    {
+      status: 503,
+      code: 'ATTENDANCE_DATA_READ_FAILED',
+      ...(upstreamStatus ? { upstreamStatus } : {})
+    }
+  );
 }
 
 function getTodayVnIso() {
@@ -298,7 +312,24 @@ function resolveReadOfficeScope(actor, requestedOfficeRaw) {
   }
   const lockedOffice = resolveActorLockedOfficeForRead(actor);
   if (!lockedOffice) {
-    return { ok: false, allowedOfficeFilter: false, selectedOffice: '' };
+    return {
+      ok: false,
+      allowedOfficeFilter: false,
+      selectedOffice: '',
+      message: 'Tài khoản chưa được gắn văn phòng để xem chấm công.'
+    };
+  }
+  const cleanReq = String(requestedOfficeRaw || '').trim();
+  if (cleanReq) {
+    const normReq = cleanReq.toLowerCase() === 'all' ? 'ALL' : normalizeAttendanceOfficeCode(cleanReq);
+    if (!normReq || normReq !== lockedOffice) {
+      return {
+        ok: false,
+        allowedOfficeFilter: false,
+        selectedOffice: '',
+        message: `Bạn chỉ được xem chấm công thuộc văn phòng ${lockedOffice} (không có quyền xem ${cleanReq}).`
+      };
+    }
   }
   return { ok: true, allowedOfficeFilter: false, selectedOffice: lockedOffice };
 }
@@ -417,7 +448,8 @@ function buildDutySchedulePayload(dataEnv, ym, scheduleEntry, closureEntry) {
       closedByEmail: String(closureData.closedByEmail || ''),
       closedByStaffId: String(closureData.closedByStaffId || ''),
       totalCountedStaff: Number(closureData.totalCountedStaff) || 0,
-      permanentNoUnlock: closureData.permanentNoUnlock === true
+      permanentNoUnlock: closureData.permanentNoUnlock === true,
+      isEarlyPilotClose: closureData.isEarlyPilotClose === true
     }
   };
 }
@@ -433,7 +465,8 @@ function buildMonthClosureSummary(closureEntry) {
     closedByEmail: String(d.closedByEmail || ''),
     closedByStaffId: String(d.closedByStaffId || ''),
     totalCountedStaff: Number(d.totalCountedStaff) || 0,
-    permanentNoUnlock: locked ? true : false
+    permanentNoUnlock: locked ? true : false,
+    isEarlyPilotClose: locked ? d.isEarlyPilotClose === true : false
   };
 }
 
@@ -511,8 +544,12 @@ function sortStaffList(list) {
 }
 
 async function loadDeduplicatedStaffProfiles(env, saToken, dataEnv, fetcher) {
-  const docs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, { pageSize: 250, maxDocs: 2000 }, fetcher)
-    .catch(() => []);
+  let docs;
+  try {
+    docs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, { pageSize: 250, maxDocs: 2000 }, fetcher);
+  } catch (err) {
+    throw toAttendanceReadError(err, 'hồ sơ nhân sự');
+  }
   const byStaffId = new Map();
   for (const d of docs) {
     const raw = d?.data || {};
@@ -549,8 +586,12 @@ function resolveTargetMarkersByOffice(allStaff) {
 }
 
 async function loadAttendanceMonthsMap(env, saToken, dataEnv, fetcher) {
-  const docs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.ATTENDANCE_MONTHS, { pageSize: 250, maxDocs: 2000 }, fetcher)
-    .catch(() => []);
+  let docs;
+  try {
+    docs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.ATTENDANCE_MONTHS, { pageSize: 250, maxDocs: 2000 }, fetcher);
+  } catch (err) {
+    throw toAttendanceReadError(err, 'bảng công tháng');
+  }
   const byYmAndStaff = new Map();
   const byStaffAndYear = new Map();
   for (const d of docs) {
@@ -571,8 +612,12 @@ async function loadAttendanceMonthsMap(env, saToken, dataEnv, fetcher) {
 }
 
 async function loadDutySchedulesByYmMap(env, saToken, dataEnv, fetcher) {
-  const docs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.DUTY_SCHEDULES, { pageSize: 250, maxDocs: 500 }, fetcher)
-    .catch(() => []);
+  let docs;
+  try {
+    docs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.DUTY_SCHEDULES, { pageSize: 250, maxDocs: 500 }, fetcher);
+  } catch (err) {
+    throw toAttendanceReadError(err, 'lịch trực');
+  }
   const byYm = new Map();
   for (const d of docs) {
     const raw = d?.data || {};
@@ -586,8 +631,12 @@ async function loadDutySchedulesByYmMap(env, saToken, dataEnv, fetcher) {
 }
 
 async function loadAttendanceRequestsForYm(env, saToken, dataEnv, ym, fetcher) {
-  const docs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.ATTENDANCE_REQUESTS, { pageSize: 250, maxDocs: 2000 }, fetcher)
-    .catch(() => []);
+  let docs;
+  try {
+    docs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.ATTENDANCE_REQUESTS, { pageSize: 250, maxDocs: 2000 }, fetcher);
+  } catch (err) {
+    throw toAttendanceReadError(err, 'yêu cầu đối soát công');
+  }
   const out = [];
   for (const d of docs) {
     const raw = d?.data || {};
@@ -608,8 +657,12 @@ async function loadAttendanceRequestsForYm(env, saToken, dataEnv, ym, fetcher) {
 }
 
 async function loadLeaveLedgersForYearMap(env, saToken, dataEnv, year, fetcher) {
-  const docs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.LEAVE_LEDGERS, { pageSize: 250, maxDocs: 2000 }, fetcher)
-    .catch(() => []);
+  let docs;
+  try {
+    docs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.LEAVE_LEDGERS, { pageSize: 250, maxDocs: 2000 }, fetcher);
+  } catch (err) {
+    throw toAttendanceReadError(err, 'sổ phép năm');
+  }
   const byStaffId = new Map();
   for (const d of docs) {
     const raw = d?.data || {};
@@ -635,15 +688,8 @@ async function readDutyAndClosureDocs(env, saToken, dataEnv, ym, fetcher) {
     const dutySnap = map.get(dutyDocName) || { exists: false, data: null };
     const closureSnap = map.get(closureDocName) || { exists: false, data: null };
     return { dutySnap, closureSnap };
-  } catch {
-    const [dutyDoc, closureDoc] = await Promise.all([
-      fsGetDoc(env, saToken, OPS_COLLECTIONS.DUTY_SCHEDULES, dutyDocId, fetcher).catch(() => null),
-      fsGetDoc(env, saToken, OPS_COLLECTIONS.ATTENDANCE_CLOSURES, closureDocId, fetcher).catch(() => null)
-    ]);
-    return {
-      dutySnap: dutyDoc ? { exists: true, data: dutyDoc.data } : { exists: false, data: null },
-      closureSnap: closureDoc ? { exists: true, data: closureDoc.data } : { exists: false, data: null }
-    };
+  } catch (err) {
+    throw toAttendanceReadError(err, 'lịch trực và trạng thái chốt công');
   }
 }
 
@@ -901,7 +947,12 @@ async function resolveAuthenticatedAttendanceContext(request, env, fetcher, cors
   const dataEnv = sysCfg.activeDataEnv === 'live' ? 'live' : 'pilot';
   let liveGateSource = sysCfg;
   if (dataEnv === 'live' && typeof sysCfg.attendanceEnabledLive !== 'boolean') {
-    const rawCfgDoc = await fsGetDoc(env, auth.saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+    let rawCfgDoc;
+    try {
+      rawCfgDoc = await fsGetDoc(env, auth.saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher);
+    } catch (err) {
+      throw toAttendanceReadError(err, 'cấu hình hệ thống');
+    }
     if (rawCfgDoc?.data && typeof rawCfgDoc.data === 'object') {
       liveGateSource = { ...sysCfg, ...rawCfgDoc.data };
     }
@@ -1021,7 +1072,7 @@ async function handleDailyGetAction(ctx, url, corsHeaders) {
     return attJson({
       ok: false,
       error: ATTENDANCE_ERROR_CODES.FORBIDDEN,
-      message: 'Tài khoản chưa được gắn văn phòng để xem chấm công.'
+      message: scope.message || 'Tài khoản chưa được gắn văn phòng để xem chấm công.'
     }, 403, corsHeaders);
   }
 
@@ -1204,7 +1255,7 @@ async function handleMonthlyGetAction(ctx, url, corsHeaders) {
     return attJson({
       ok: false,
       error: ATTENDANCE_ERROR_CODES.FORBIDDEN,
-      message: 'Tài khoản chưa được gắn văn phòng để xem bảng công tháng.'
+      message: scope.message || 'Tài khoản chưa được gắn văn phòng để xem bảng công tháng.'
     }, 403, corsHeaders);
   }
 
@@ -1295,9 +1346,8 @@ async function handleMonthlyGetAction(ctx, url, corsHeaders) {
   }, 200, corsHeaders);
 }
 
-async function handleMyAttendanceGetAction(ctx, url, corsHeaders) {
+async function handleMyAttendanceGetAction(ctx, url, corsHeaders, body = null) {
   const { env, fetcher, actor, saToken, dataEnv } = ctx;
-  // STRICTLY ignore any staffId / office query params; use ONLY actor.staffId & actor.attendanceOffice
   const actorOffice = getActorOfficeCg(actor);
   if (!ATTENDANCE_OFFICES.includes(actorOffice)) {
     return attJson({
@@ -1307,11 +1357,6 @@ async function handleMyAttendanceGetAction(ctx, url, corsHeaders) {
     }, 403, corsHeaders);
   }
 
-  const ym = String(url.searchParams.get('ym') || '').trim() || getDefaultYearMonth();
-  if (!isValidYearMonth(ym)) {
-    return attJson({ ok: false, error: 'INVALID_YM', message: 'Định dạng tháng không hợp lệ (cần YYYY-MM).' }, 400, corsHeaders);
-  }
-
   const selfStaffId = String(actor?.staffId || '').trim().toUpperCase();
   if (!selfStaffId) {
     return attJson({
@@ -1319,6 +1364,20 @@ async function handleMyAttendanceGetAction(ctx, url, corsHeaders) {
       error: ATTENDANCE_ERROR_CODES.FORBIDDEN,
       message: 'Không xác định được mã nhân sự cho tài khoản này.'
     }, 403, corsHeaders);
+  }
+
+  const rawRequestedStaffId = String(url?.searchParams?.get('staffId') ?? body?.staffId ?? '').trim().toUpperCase();
+  if (rawRequestedStaffId && rawRequestedStaffId !== selfStaffId) {
+    return attJson({
+      ok: false,
+      error: ATTENDANCE_ERROR_CODES.FORBIDDEN,
+      message: 'Bạn chỉ được xem bảng công cá nhân của chính mình.'
+    }, 403, corsHeaders);
+  }
+
+  const ym = String(url?.searchParams?.get('ym') ?? body?.ym ?? '').trim() || getDefaultYearMonth();
+  if (!isValidYearMonth(ym)) {
+    return attJson({ ok: false, error: 'INVALID_YM', message: 'Định dạng tháng không hợp lệ (cần YYYY-MM).' }, 400, corsHeaders);
   }
 
   const todayVnIso = getTodayVnIso();
@@ -1551,9 +1610,20 @@ async function handleReconcileGetAction(ctx, url, corsHeaders) {
     openRequests: openRequestsAll.length
   };
 
+  const eligibility = checkPeriodCloseEligibility(ym, todayVnIso, dataEnv, {
+    allowEarlyPilotClose: dataEnv === 'pilot' && url.searchParams.get('allowEarlyPilotClose') !== 'false'
+  });
+
   const blockedReasons = [];
   if (monthLocked) {
     blockedReasons.push('Tháng này đã chốt công toàn công ty (khóa vĩnh viễn).');
+  }
+  if (!eligibility.eligible) {
+    blockedReasons.push(
+      eligibility.reason === 'FUTURE_PERIOD_NOT_ALLOWED'
+        ? `Không thể chốt công cho kỳ tương lai ${ym}.`
+        : `Chưa hết kỳ chấm công ${ym} (chỉ được chốt Live từ ngày ${eligibility.lastDayIso} trở đi).`
+    );
   }
   if (!dutyScheduleExists) {
     blockedReasons.push('Chưa lưu Lịch trực tháng này.');
@@ -1589,6 +1659,7 @@ async function handleReconcileGetAction(ctx, url, corsHeaders) {
   const canCloseNow = Boolean(
     canCloseFlag
     && !monthLocked
+    && eligibility.eligible
     && dutyScheduleExists
     && allReconcileRows.length > 0
     && companyCounts.unmatched === 0
@@ -1604,6 +1675,7 @@ async function handleReconcileGetAction(ctx, url, corsHeaders) {
     dutyScheduleExists,
     monthLocked,
     monthClosure,
+    eligibility,
     selectedOffice,
     canReconcileAttendance: !isReadOnlyPersona && canReconcileAttendanceStrict(actor),
     canCloseCompanyAttendance: canCloseFlag,
@@ -1635,7 +1707,7 @@ async function handleExportMonthlyGetAction(ctx, url, corsHeaders) {
     return attJson({
       ok: false,
       error: ATTENDANCE_ERROR_CODES.FORBIDDEN,
-      message: 'Tài khoản chưa được gắn văn phòng để xuất bảng công.'
+      message: scope.message || 'Tài khoản chưa được gắn văn phòng để xuất bảng công.'
     }, 403, corsHeaders);
   }
 
@@ -1934,7 +2006,13 @@ async function handleSaveDailyBatchAction(ctx, body, corsHeaders) {
       }
 
       const dutyEntry = snap.get(dutyDocName);
-      const dutyNorm = normalizeDutyScheduleInput(ym, dutyEntry?.exists ? dutyEntry.data : {});
+      if (!dutyEntry?.exists || !dutyEntry.data) {
+        throw Object.assign(
+          new Error(`Chưa lưu Lịch trực tháng ${ym}. Vui lòng lưu Lịch trực trước khi chấm công.`),
+          { status: 409, code: ATTENDANCE_ERROR_CODES.DUTY_SCHEDULE_MISSING }
+        );
+      }
+      const dutyNorm = normalizeDutyScheduleInput(ym, dutyEntry.data);
       const nowIso = new Date().toISOString();
       const actorEmail = String(actor.email || '').trim().toLowerCase();
       const actorName = sanitizeOpsText(actor.name || actor.email || '', 80);
@@ -2049,6 +2127,7 @@ async function handleSaveDailyBatchAction(ctx, body, corsHeaders) {
               updatedByStaffId: actorStaffId
             });
             finalCellStateByPair.set(`${staffId}__${ch.date}`, {
+              date: ch.date,
               code: '',
               overtime: nextCell.overtime
             });
@@ -2128,6 +2207,7 @@ async function handleSaveDailyBatchAction(ctx, body, corsHeaders) {
             updatedByStaffId: actorStaffId
           });
           finalCellStateByPair.set(`${staffId}__${ch.date}`, {
+            date: ch.date,
             code: nextCell.code,
             overtime: nextCell.overtime
           });
@@ -2267,16 +2347,25 @@ async function handleSaveDailyBatchAction(ctx, body, corsHeaders) {
         const freshReq = freshReqEntry.data;
         if (String(freshReq.status || '').trim().toUpperCase() !== 'OPEN') continue;
 
-        const pairKey = `${String(freshReq.staffId || '').trim().toUpperCase()}__${String(freshReq.date || '').trim()}`;
+        const pairKey = `${String(freshReq.staffId || '').trim().toUpperCase()}__${String(freshReq.targetDate || freshReq.date || '').trim()}`;
         const savedState = finalCellStateByPair.get(pairKey);
         if (!savedState) continue;
 
-        if (doesCellSaveResolveMismatchRequest(freshReq, {
-          staffId: freshReq.staffId,
-          date: freshReq.date,
-          code: savedState.code,
-          overtime: savedState.overtime
-        })) {
+        const reqForCheck = {
+          ...freshReq,
+          targetDate: freshReq.targetDate || freshReq.date
+        };
+        const cellCodeValid = Boolean(normalizeAttendanceCode(savedState.code));
+        const resolution = checkMismatchAutoResolution(reqForCheck, savedState.date, savedState.code, cellCodeValid);
+        let shouldResolve = resolution.shouldResolve;
+        if (shouldResolve && freshReq.expectedOvertime !== undefined && freshReq.expectedOvertime !== null && String(freshReq.expectedOvertime).trim() !== '') {
+          const expOt = normalizeAttendanceOvertime(freshReq.expectedOvertime);
+          const savedOt = normalizeAttendanceOvertime(savedState.overtime);
+          if (!ATTENDANCE_OVERTIME_VALUES.includes(expOt) || savedOt !== expOt) {
+            shouldResolve = false;
+          }
+        }
+        if (shouldResolve) {
           tx.set(OPS_COLLECTIONS.ATTENDANCE_REQUESTS, reqInfo.docId, {
             ...freshReq,
             status: 'RESOLVED',
@@ -2654,16 +2743,21 @@ async function handleFlagMismatchAction(ctx, body, corsHeaders) {
     return attJson({ ok: false, error: 'MISMATCH_REASON_REQUIRED', message: 'Vui lòng nhập lý do cần chỉnh sửa.' }, 400, corsHeaders);
   }
 
-  let expectedCode = '';
+  let expectedCode = 'VERIFY_ONLY';
   const rawExpCode = body?.expectedCode;
   if (rawExpCode !== undefined && rawExpCode !== null && String(rawExpCode).trim() !== '') {
-    expectedCode = normalizeAttendanceCode(rawExpCode);
-    if (!expectedCode) {
-      return attJson({
-        ok: false,
-        error: 'INVALID_ATTENDANCE_CODE',
-        message: 'Mã công đích không hợp lệ (chỉ nhận X, X/2, K, P, NL).'
-      }, 400, corsHeaders);
+    const trimmedExp = String(rawExpCode).trim().toUpperCase();
+    if (trimmedExp === 'VERIFY_ONLY') {
+      expectedCode = 'VERIFY_ONLY';
+    } else {
+      expectedCode = normalizeAttendanceCode(rawExpCode);
+      if (!expectedCode) {
+        return attJson({
+          ok: false,
+          error: 'INVALID_ATTENDANCE_CODE',
+          message: 'Mã công đích không hợp lệ (chỉ nhận X, X/2, K, P, NL hoặc VERIFY_ONLY).'
+        }, 400, corsHeaders);
+      }
     }
   }
 
@@ -2724,6 +2818,7 @@ async function handleFlagMismatchAction(ctx, body, corsHeaders) {
         staffName: targetStaff.name,
         attendanceOffice: targetStaff.attendanceOffice,
         date,
+        targetDate: date,
         reason,
         expectedCode,
         expectedOvertime: hasExpectedOt ? expectedOvertime : null,
@@ -2770,6 +2865,140 @@ async function handleFlagMismatchAction(ctx, body, corsHeaders) {
   }
 }
 
+async function handleResolveMismatchManualAction(ctx, body, corsHeaders) {
+  const { env, fetcher, actor, saToken, dataEnv } = ctx;
+  if (isPilotPersonaReadOnly(actor) || !canReconcileAttendanceStrict(actor)) {
+    return attJson({
+      ok: false,
+      error: ATTENDANCE_ERROR_CODES.FORBIDDEN,
+      message: 'Chỉ người có quyền đối soát công (cột CD) mới được xác nhận thủ công yêu cầu chưa khớp.'
+    }, 403, corsHeaders);
+  }
+
+  const ym = String(body?.ym || '').trim();
+  if (!isValidYearMonth(ym)) {
+    return attJson({ ok: false, error: 'INVALID_YM', message: 'Định dạng tháng không hợp lệ (cần YYYY-MM).' }, 400, corsHeaders);
+  }
+  const rawReqId = String(body?.reqId || '').trim();
+  if (!rawReqId) {
+    return attJson({ ok: false, error: 'REQ_ID_REQUIRED', message: 'Thiếu mã yêu cầu đối soát.' }, 400, corsHeaders);
+  }
+  const resolutionNote = sanitizeOpsText(body?.resolutionNote || '', 400);
+  if (resolutionNote.length < 2) {
+    return attJson({
+      ok: false,
+      error: 'RESOLUTION_NOTE_REQUIRED',
+      message: 'Vui lòng nhập ghi chú xác nhận xử lý (tối thiểu 2 ký tự).'
+    }, 400, corsHeaders);
+  }
+
+  const expectedPrefix = `${dataEnv}__${ym}__`;
+  const normalizedReqId = rawReqId.startsWith(expectedPrefix)
+    ? cleanOpsDocId(rawReqId.slice(expectedPrefix.length), 48)
+    : cleanOpsDocId(rawReqId, 48);
+  if (!normalizedReqId) {
+    return attJson({ ok: false, error: 'REQ_ID_REQUIRED', message: 'Mã yêu cầu đối soát không hợp lệ.' }, 400, corsHeaders);
+  }
+
+  const docId = buildAttendanceRequestDocId(dataEnv, ym, normalizedReqId);
+  const closureDocId = buildAttendanceClosureDocId(dataEnv, ym);
+  const closureDocName = fsDocName(env, OPS_COLLECTIONS.ATTENDANCE_CLOSURES, closureDocId);
+  const reqDocName = fsDocName(env, OPS_COLLECTIONS.ATTENDANCE_REQUESTS, docId);
+
+  try {
+    const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+      const snap = await tx.batchGet([closureDocName, reqDocName]);
+      if (isAttendanceMonthClosed(snap.get(closureDocName))) {
+        throw Object.assign(
+          new Error('Tháng này đã chốt công toàn công ty nên không thể xử lý yêu cầu đối soát.'),
+          { status: 409, code: ATTENDANCE_ERROR_CODES.MONTH_LOCKED }
+        );
+      }
+
+      const reqEntry = snap.get(reqDocName);
+      if (!reqEntry?.exists || !reqEntry.data) {
+        throw Object.assign(
+          new Error(`Không tìm thấy yêu cầu đối soát ${normalizedReqId}.`),
+          { status: 404, code: 'MISMATCH_REQUEST_NOT_FOUND' }
+        );
+      }
+
+      const freshReq = reqEntry.data;
+      if (!matchesDataEnv(freshReq, docId, dataEnv) || parseYmFromDoc(freshReq, docId, dataEnv) !== ym) {
+        throw Object.assign(
+          new Error(`Không tìm thấy yêu cầu đối soát ${normalizedReqId} trong kỳ ${ym}.`),
+          { status: 404, code: 'MISMATCH_REQUEST_NOT_FOUND' }
+        );
+      }
+      if (String(freshReq.status || '').trim().toUpperCase() !== 'OPEN') {
+        throw Object.assign(
+          new Error('Yêu cầu đối soát này đã được xử lý trước đó.'),
+          { status: 409, code: 'MISMATCH_REQUEST_ALREADY_RESOLVED' }
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const actorEmail = String(actor.email || '').trim().toLowerCase();
+      const actorName = sanitizeOpsText(actor.name || actor.email || '', 80);
+      const actorStaffId = String(actor.staffId || '').trim().toUpperCase();
+      const nextHistory = [
+        ...(Array.isArray(freshReq.history) ? freshReq.history : []),
+        {
+          at: nowIso,
+          action: 'resolve_mismatch_manual',
+          fromStatus: 'OPEN',
+          toStatus: 'RESOLVED',
+          resolutionNote,
+          byEmail: actorEmail,
+          byName: actorName,
+          byStaffId: actorStaffId
+        }
+      ];
+
+      const nextReqDoc = {
+        ...freshReq,
+        status: 'RESOLVED',
+        resolvedByManual: true,
+        resolutionNote,
+        resolvedAt: nowIso,
+        resolvedByEmail: actorEmail,
+        resolvedByName: actorName,
+        resolvedByStaffId: actorStaffId,
+        history: nextHistory,
+        version: (Number(freshReq.version) || 0) + 1
+      };
+
+      tx.set(OPS_COLLECTIONS.ATTENDANCE_REQUESTS, docId, nextReqDoc);
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: 'resolve_mismatch_manual',
+        entityType: 'attendance_request',
+        entityId: docId,
+        dataEnv,
+        detail: {
+          ym,
+          reqId: freshReq.reqId || normalizedReqId,
+          staffId: freshReq.staffId || '',
+          date: freshReq.date || freshReq.targetDate || '',
+          expectedCode: freshReq.expectedCode || '',
+          resolutionNote
+        }
+      });
+
+      return { request: nextReqDoc };
+    }, { fetcher });
+
+    return attJson({ ok: true, dataEnv, ym, request: txOut.request }, 200, corsHeaders);
+  } catch (err) {
+    const status = Number(err?.status) || 500;
+    return attJson({
+      ok: false,
+      error: String(err?.code || 'RESOLVE_MISMATCH_MANUAL_FAILED'),
+      message: err?.message || 'Không thể xác nhận thủ công yêu cầu đối soát.'
+    }, status >= 400 && status < 600 ? status : 500, corsHeaders);
+  }
+}
+
 async function handleCloseCompanyAttendanceAction(ctx, body, corsHeaders) {
   const { env, fetcher, actor, saToken, dataEnv } = ctx;
   if (isPilotPersonaReadOnly(actor) || !canCloseAttendanceStrict(actor)) {
@@ -2786,13 +3015,30 @@ async function handleCloseCompanyAttendanceAction(ctx, body, corsHeaders) {
   }
   const year = Number(ym.slice(0, 4));
   const todayVnIso = getTodayVnIso();
+  const eligibility = checkPeriodCloseEligibility(ym, todayVnIso, dataEnv, {
+    allowEarlyPilotClose: dataEnv === 'pilot' && body?.allowEarlyPilotClose !== false
+  });
+  if (!eligibility.eligible) {
+    const message = eligibility.reason === 'FUTURE_PERIOD_NOT_ALLOWED'
+      ? `Không thể chốt công cho kỳ tương lai ${ym}.`
+      : `Chưa hết kỳ chấm công ${ym} (chỉ được chốt Live từ ngày ${eligibility.lastDayIso} trở đi).`;
+    return attJson({
+      ok: false,
+      error: eligibility.reason || 'PERIOD_NOT_ENDED',
+      message,
+      eligibility
+    }, 400, corsHeaders);
+  }
 
   const [staffBundle, monthsBundle, monthRequests, dutyByYmMap, payrollRuleDocs] = await Promise.all([
     loadDeduplicatedStaffProfiles(env, saToken, dataEnv, fetcher),
     loadAttendanceMonthsMap(env, saToken, dataEnv, fetcher),
     loadAttendanceRequestsForYm(env, saToken, dataEnv, ym, fetcher),
     loadDutySchedulesByYmMap(env, saToken, dataEnv, fetcher),
-    fsDrainCollection(env, saToken, OPS_COLLECTIONS.PAYROLL_RULES, { pageSize: 250, maxDocs: 1000 }, fetcher).catch(() => [])
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.PAYROLL_RULES, { pageSize: 250, maxDocs: 1000 }, fetcher)
+      .catch((err) => {
+        throw toAttendanceReadError(err, 'quy tắc bảng lương');
+      })
   ]);
 
   const existingPayrollRulesById = {};
@@ -2924,6 +3170,7 @@ async function handleCloseCompanyAttendanceAction(ctx, body, corsHeaders) {
         reconciliationRows,
         closedAt
       });
+      closure.isEarlyPilotClose = Boolean(eligibility.isEarlyPilotClose);
 
       tx.set(OPS_COLLECTIONS.ATTENDANCE_CLOSURES, closureDocId, closure);
 
@@ -2949,6 +3196,7 @@ async function handleCloseCompanyAttendanceAction(ctx, body, corsHeaders) {
           ym,
           totalCountedStaff: closure.totalCountedStaff,
           countByOffice: closure.countByOffice,
+          isEarlyPilotClose: closure.isEarlyPilotClose,
           payrollRunId,
           payrollRunCreated
         }
@@ -3009,28 +3257,28 @@ export async function onRequestGet(context) {
     const fullCtx = { ...ctx, env, fetcher };
 
     if (action === 'bootstrap') {
-      return handleBootstrapAction(fullCtx, ym, corsHeaders);
+      return await handleBootstrapAction(fullCtx, ym, corsHeaders);
     }
     if (action === 'duty_schedule') {
-      return handleDutyScheduleGetAction(fullCtx, ym, corsHeaders);
+      return await handleDutyScheduleGetAction(fullCtx, ym, corsHeaders);
     }
     if (action === 'daily') {
-      return handleDailyGetAction(fullCtx, url, corsHeaders);
+      return await handleDailyGetAction(fullCtx, url, corsHeaders);
     }
     if (action === 'monthly') {
-      return handleMonthlyGetAction(fullCtx, url, corsHeaders);
+      return await handleMonthlyGetAction(fullCtx, url, corsHeaders);
     }
     if (action === 'my_attendance') {
-      return handleMyAttendanceGetAction(fullCtx, url, corsHeaders);
+      return await handleMyAttendanceGetAction(fullCtx, url, corsHeaders);
     }
     if (action === 'leave_ledger') {
-      return handleLeaveLedgerGetAction(fullCtx, url, corsHeaders);
+      return await handleLeaveLedgerGetAction(fullCtx, url, corsHeaders);
     }
     if (action === 'reconcile') {
-      return handleReconcileGetAction(fullCtx, url, corsHeaders);
+      return await handleReconcileGetAction(fullCtx, url, corsHeaders);
     }
     if (action === 'export_monthly') {
-      return handleExportMonthlyGetAction(fullCtx, url, corsHeaders);
+      return await handleExportMonthlyGetAction(fullCtx, url, corsHeaders);
     }
     return attJson({
       ok: false,
@@ -3079,29 +3327,32 @@ export async function onRequestPost(context) {
 
     if (action === 'bootstrap') {
       const ym = String(body.ym || '').trim() || getDefaultYearMonth();
-      return handleBootstrapAction(fullCtx, ym, corsHeaders);
+      return await handleBootstrapAction(fullCtx, ym, corsHeaders);
     }
     if (action === 'duty_schedule') {
       const ym = String(body.ym || '').trim() || getDefaultYearMonth();
-      return handleDutyScheduleGetAction(fullCtx, ym, corsHeaders);
+      return await handleDutyScheduleGetAction(fullCtx, ym, corsHeaders);
     }
     if (action === 'save_duty_schedule') {
-      return handleSaveDutyScheduleAction(fullCtx, body, corsHeaders);
+      return await handleSaveDutyScheduleAction(fullCtx, body, corsHeaders);
     }
     if (action === 'save_daily_batch') {
-      return handleSaveDailyBatchAction(fullCtx, body, corsHeaders);
+      return await handleSaveDailyBatchAction(fullCtx, body, corsHeaders);
     }
     if (action === 'save_leave_start_date') {
-      return handleSaveLeaveStartDateAction(fullCtx, body, corsHeaders);
+      return await handleSaveLeaveStartDateAction(fullCtx, body, corsHeaders);
     }
     if (action === 'save_leave_adjustment') {
-      return handleSaveLeaveAdjustmentAction(fullCtx, body, corsHeaders);
+      return await handleSaveLeaveAdjustmentAction(fullCtx, body, corsHeaders);
     }
     if (action === 'flag_mismatch') {
-      return handleFlagMismatchAction(fullCtx, body, corsHeaders);
+      return await handleFlagMismatchAction(fullCtx, body, corsHeaders);
+    }
+    if (action === 'resolve_mismatch_manual') {
+      return await handleResolveMismatchManualAction(fullCtx, body, corsHeaders);
     }
     if (action === 'close_company_attendance') {
-      return handleCloseCompanyAttendanceAction(fullCtx, body, corsHeaders);
+      return await handleCloseCompanyAttendanceAction(fullCtx, body, corsHeaders);
     }
 
     return attJson({

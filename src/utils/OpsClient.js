@@ -2451,6 +2451,13 @@ export class OpsClient {
       body: { action: 'flag_mismatch', ...p }
     });
   }
+  resolveAttendanceMismatchManual(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-attendance', {
+      method: 'POST',
+      body: { action: 'resolve_mismatch_manual', ...p }
+    });
+  }
   closeCompanyAttendance(payload = {}) {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/ops-attendance', {
