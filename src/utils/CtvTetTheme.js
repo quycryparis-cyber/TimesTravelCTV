@@ -2,15 +2,18 @@
  * Times Travel CTV — Tết Đinh Mùi 2027 Theme Controller (Section IV / M37.01–M37.04)
  * Strictly scoped to CTV Portal (`body.tt-ctv-tet-2027`) — ZERO touch on `#tt-ops-root`, KLV, or `catalog.html`.
  *
- * Activation & Default-OFF Live Safety:
- * - Active ONLY when URL query has `?tet_preview=1` OR `config.ctvTet2027ThemeEnabled === true`
- *   AND user local override `localStorage['tt_ctv_tet_2027_enabled'] !== '0'`.
- * - When neither `?tet_preview=1` nor `config.ctvTet2027ThemeEnabled === true` is set (default Live):
- *   `isCtvTetThemeActive()` returns `false` -> ZERO CSS classes, ZERO Tết slides, ZERO fireworks,
- *   ZERO injected DOM controls (100% original green CTV Portal).
+ * Activation & Live Default-ON (with Admin Kill-Switch & User Toggle):
+ * - Default-ON on CTV Portal (`CTV_TET_LIVE_DEFAULT_ENABLED = true`) after Founder approval of `.89`.
+ * - Explicitly disabled when URL query has `?tet_preview=0` / `?tet_preview=false`,
+ *   OR admin kill-switch sets `config.ctvTet2027ThemeEnabled === false` (unless overridden by `?tet_preview=1`),
+ *   OR user local override sets `localStorage['tt_ctv_tet_2027_enabled'] === '0'` / `'false'`.
+ * - NEVER activates on KLV (`/KLV`, `data-entry="klv"`) or `catalog.html`.
+ * - When disabled, `isCtvTetThemeActive()` returns `false` -> ZERO CSS classes, ZERO Tết slides,
+ *   ZERO fireworks, and restores `#133C31` theme-color.
  * - Zero Unicode Emoji, Zero external CDN, Pure Vanilla ESM.
  */
 
+export const CTV_TET_LIVE_DEFAULT_ENABLED = true;
 export const CTV_TET_THEME_CLASS = 'tt-ctv-tet-2027';
 export const CTV_TET_PAUSED_CLASS = 'tt-ctv-tet-paused';
 export const CTV_TET_SLIDE_ID = 'ctv-tet-2027';
@@ -64,7 +67,8 @@ const internalState = {
   doc: null,
   win: null,
   previewQuery: false,
-  configEnabled: false,
+  previewDisabled: false,
+  configEnabled: CTV_TET_LIVE_DEFAULT_ENABLED,
   userEnabled: true,
   userPaused: false,
   reducedMotion: false,
@@ -111,7 +115,7 @@ function resolveWin(doc, winOverride) {
 }
 
 /**
- * Checks whether the URL search string activates Tết preview (`?tet_preview=1`).
+ * Checks whether the URL search string activates Tết preview (`?tet_preview=1` / `true`).
  */
 export function isTetPreviewQuery(searchStr) {
   try {
@@ -122,6 +126,23 @@ export function isTetPreviewQuery(searchStr) {
     const sp = new URLSearchParams(String(raw || ''));
     const val = String(sp.get('tet_preview') || '').trim().toLowerCase();
     return val === '1' || val === 'true';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Checks whether the URL search string explicitly disables Tết theme (`?tet_preview=0` / `false`).
+ */
+export function isTetPreviewDisabledQuery(searchStr) {
+  try {
+    let raw = searchStr;
+    if (raw === undefined || raw === null) {
+      raw = typeof globalThis !== 'undefined' && globalThis.location ? globalThis.location.search : '';
+    }
+    const sp = new URLSearchParams(String(raw || ''));
+    const val = String(sp.get('tet_preview') || '').trim().toLowerCase();
+    return val === '0' || val === 'false';
   } catch {
     return false;
   }
@@ -174,8 +195,9 @@ function loadPersistedPreferences(win) {
 
 /**
  * Pure & runtime-aware activation check.
- * Default-OFF on Live: returns `false` unless `?tet_preview=1` OR `config.ctvTet2027ThemeEnabled === true`
- * AND `tt_ctv_tet_2027_enabled !== '0'`.
+ * Default-ON on CTV Portal (`CTV_TET_LIVE_DEFAULT_ENABLED = true`) unless `?tet_preview=0`/`false`,
+ * explicit admin kill-switch `config.ctvTet2027ThemeEnabled === false` (without `?tet_preview=1`),
+ * OR `tt_ctv_tet_2027_enabled === '0'`/`'false'`.
  */
 export function isCtvTetThemeActive(overrideOpts) {
   if (overrideOpts && typeof overrideOpts === 'object') {
@@ -185,11 +207,19 @@ export function isCtvTetThemeActive(overrideOpts) {
     const search = overrideOpts.search !== undefined
       ? overrideOpts.search
       : (loc?.search ?? '');
+    if (isTetPreviewDisabledQuery(search)) return false;
     const preview = isTetPreviewQuery(search);
-    const cfgEnabled = Boolean(
+    const hasExplicitCfgFalse = (
+      overrideOpts.config?.ctvTet2027ThemeEnabled === false
+      || overrideOpts.ctvTet2027ThemeEnabled === false
+    );
+    const hasExplicitCfgTrue = (
       overrideOpts.config?.ctvTet2027ThemeEnabled === true
       || overrideOpts.ctvTet2027ThemeEnabled === true
     );
+    const cfgEnabled = hasExplicitCfgFalse
+      ? false
+      : (hasExplicitCfgTrue ? true : CTV_TET_LIVE_DEFAULT_ENABLED);
     if (!preview && !cfgEnabled) return false;
     const localVal = overrideOpts.localOverride !== undefined
       ? String(overrideOpts.localOverride ?? '')
@@ -199,16 +229,19 @@ export function isCtvTetThemeActive(overrideOpts) {
   }
 
   if (!internalState.initialized) {
-    // Safe fallback before initCtvTetTheme() runs: check URL preview query & portal guard only
+    // Safe fallback before initCtvTetTheme() runs: check portal guard, URL disable flag & Live default
     const doc = resolveDoc();
     const win = resolveWin(doc);
     if (!isCtvPortalPage(doc, win?.location)) return false;
-    if (!isTetPreviewQuery(win?.location?.search || '')) return false;
+    const search = win?.location?.search || '';
+    if (isTetPreviewDisabledQuery(search)) return false;
+    if (!CTV_TET_LIVE_DEFAULT_ENABLED && !isTetPreviewQuery(search)) return false;
     const saved = safeReadStorage(CTV_TET_LS_ENABLED, win);
     return saved !== '0' && saved !== 'false';
   }
 
   if (!isCtvPortalPage(internalState.doc, internalState.win?.location)) return false;
+  if (internalState.previewDisabled) return false;
   const eligible = Boolean(internalState.previewQuery || internalState.configEnabled);
   if (!eligible) return false;
   return Boolean(internalState.userEnabled);
@@ -220,6 +253,7 @@ export function isCtvTetThemeActive(overrideOpts) {
 export function getCtvTetState() {
   const eligible = Boolean(
     isCtvPortalPage(internalState.doc, internalState.win?.location)
+    && !internalState.previewDisabled
     && (internalState.previewQuery || internalState.configEnabled)
   );
   const active = Boolean(eligible && internalState.userEnabled);
@@ -234,6 +268,7 @@ export function getCtvTetState() {
     eligible,
     active,
     previewQuery: internalState.previewQuery,
+    previewDisabled: internalState.previewDisabled,
     configEnabled: internalState.configEnabled,
     userEnabled: internalState.userEnabled,
     paused,
@@ -1139,7 +1174,7 @@ function mountOrRemoveDrawerControls(doc, st) {
   if (!doc) return;
   const existing = doc.getElementById('tt-ctv-tet-drawer-section');
 
-  // Strict Default-OFF Live safety: show drawer controls ONLY when eligible (?tet_preview=1 or config flag)
+  // Show drawer controls ONLY when eligible (Live default-ON, ?tet_preview=1, or config enabled)
   if (!st.eligible) {
     if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
     return;
@@ -1288,7 +1323,13 @@ export function toggleCtvTetPaused(forceState) {
 export function syncCtvTetConfig(designConfig = {}) {
   const prevActive = getCtvTetState().active;
   const prevEligible = getCtvTetState().eligible;
-  internalState.configEnabled = Boolean(designConfig && designConfig.ctvTet2027ThemeEnabled === true);
+  if (designConfig && designConfig.ctvTet2027ThemeEnabled === false) {
+    internalState.configEnabled = false;
+  } else if (designConfig && designConfig.ctvTet2027ThemeEnabled === true) {
+    internalState.configEnabled = true;
+  } else {
+    internalState.configEnabled = CTV_TET_LIVE_DEFAULT_ENABLED;
+  }
   if (internalState.doc) {
     loadPersistedPreferences(internalState.win);
     const nextState = getCtvTetState();
@@ -1331,7 +1372,8 @@ export function destroyCtvTetTheme() {
   internalState.doc = null;
   internalState.win = null;
   internalState.previewQuery = false;
-  internalState.configEnabled = false;
+  internalState.previewDisabled = false;
+  internalState.configEnabled = CTV_TET_LIVE_DEFAULT_ENABLED;
   internalState.userEnabled = true;
   internalState.userPaused = false;
   internalState.reducedMotion = false;
@@ -1343,8 +1385,9 @@ export function destroyCtvTetTheme() {
 
 /**
  * Initializes the CTV Portal Tết Đinh Mùi 2027 Theme controller.
- * Safe to call on boot: when neither `?tet_preview=1` nor `config.ctvTet2027ThemeEnabled === true`
- * is present, applies ZERO classes and injects ZERO DOM elements.
+ * Default-ON on CTV Portal (`CTV_TET_LIVE_DEFAULT_ENABLED = true`), and cleanly yields ZERO classes
+ * / ZERO injected DOM when `?tet_preview=0`/`false`, admin kill-switch `config.ctvTet2027ThemeEnabled === false`,
+ * or user local override `tt_ctv_tet_2027_enabled === '0'` is set.
  */
 export function initCtvTetTheme(options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
@@ -1370,10 +1413,18 @@ export function initCtvTetTheme(options = {}) {
   internalState.win = win;
   const search = opts.search !== undefined ? opts.search : (win?.location?.search || '');
   internalState.previewQuery = isTetPreviewQuery(search);
-  internalState.configEnabled = Boolean(
+  internalState.previewDisabled = isTetPreviewDisabledQuery(search);
+  const explicitCfgFalse = (
+    opts.config?.ctvTet2027ThemeEnabled === false
+    || opts.ctvTet2027ThemeEnabled === false
+  );
+  const explicitCfgTrue = (
     opts.config?.ctvTet2027ThemeEnabled === true
     || opts.ctvTet2027ThemeEnabled === true
   );
+  internalState.configEnabled = explicitCfgFalse
+    ? false
+    : (explicitCfgTrue ? true : CTV_TET_LIVE_DEFAULT_ENABLED);
   internalState.onChange = typeof opts.onChange === 'function' ? opts.onChange : null;
 
   loadPersistedPreferences(win);
@@ -1382,7 +1433,7 @@ export function initCtvTetTheme(options = {}) {
   internalState.documentHidden = detectDocumentHidden(doc);
   internalState.initialized = true;
 
-  // Apply (no-op when default-OFF on Live!)
+  // Apply (renders Live Tết by default unless disabled via query/kill-switch/local toggle)
   applyThemeToDom('init');
 
   // Auto-pause on document visibilitychange

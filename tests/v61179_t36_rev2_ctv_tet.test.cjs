@@ -33,33 +33,112 @@ function buildCtvPortalDom(url = 'https://ctv.timestravel.vn/') {
   return { win, doc };
 }
 
-test('M37 [1/6]: Default-OFF Live safety — ZERO classes, ZERO blossoms, ZERO fireworks, ZERO controls without ?tet_preview=1 or config flag', async () => {
+test('M37 [1/6]: Live default-ON (CTV_TET_LIVE_DEFAULT_ENABLED = true) + clean kill-switch (?tet_preview=0/false, config=false, localStorage=0) restores #133C31', async () => {
   const mod = await import(repoFileUrl('src/utils/CtvTetTheme.js'));
-  const { win, doc } = buildCtvPortalDom('https://ctv.timestravel.vn/');
+  assert.equal(mod.CTV_TET_LIVE_DEFAULT_ENABLED, true, 'CTV Tết 2027 must default ON for Live');
+  assert.equal(mod.isTetPreviewDisabledQuery('?tet_preview=0'), true);
+  assert.equal(mod.isTetPreviewDisabledQuery('?tet_preview=false'), true);
+  assert.equal(mod.isTetPreviewDisabledQuery('?tet_preview=1'), false);
+  assert.equal(mod.isTetPreviewDisabledQuery(''), false);
 
+  // 1) Default Live on CTV Portal with empty config: {} -> ACTIVE by default
+  const liveEnv = buildCtvPortalDom('https://ctv.timestravel.vn/');
+  liveEnv.win.requestAnimationFrame = () => 1;
+  liveEnv.win.cancelAnimationFrame = () => {};
   try {
-    const ctrl = mod.initCtvTetTheme({ doc, win, config: {} });
+    const ctrl = mod.initCtvTetTheme({ doc: liveEnv.doc, win: liveEnv.win, config: {} });
     assert.equal(ctrl.ok, true);
-    assert.equal(mod.isCtvTetThemeActive(), false, 'Default Live must be OFF');
-    assert.equal(ctrl.isActive(), false);
-    assert.equal(doc.body.classList.contains(mod.CTV_TET_THEME_CLASS), false, 'body must NOT have tt-ctv-tet-2027 on default Live');
-    assert.equal(doc.body.classList.contains(mod.CTV_TET_PAUSED_CLASS), false);
-    assert.equal(doc.querySelector('[data-ctv-tet-layer="header-blossoms"]'), null, 'ZERO header blossoms on default Live');
-    assert.equal(doc.querySelector('.tt-ctv-tet-fireworks-canvas'), null, 'ZERO fireworks canvas on default Live');
-    assert.equal(doc.getElementById('tt-ctv-tet-footer-bar'), null, 'ZERO footer pause bar on default Live');
-    assert.equal(doc.getElementById('tt-ctv-tet-drawer-section'), null, 'ZERO drawer controls on default Live');
-    assert.equal(doc.querySelector('meta[name="theme-color"]').getAttribute('content'), '#133C31', 'Original emerald theme-color preserved');
+    assert.equal(mod.isCtvTetThemeActive(), true, 'Default Live must be ON');
+    assert.equal(ctrl.isActive(), true);
+    assert.equal(liveEnv.doc.body.classList.contains(mod.CTV_TET_THEME_CLASS), true, 'body must have tt-ctv-tet-2027 on default Live');
+    assert.ok(liveEnv.doc.querySelector('[data-ctv-tet-layer="header-blossoms"]'), 'Header blossoms mount on default Live');
+    assert.ok(liveEnv.doc.querySelector('.tt-ctv-tet-fireworks-canvas'), 'Fireworks canvas mounts on default Live');
+    assert.ok(liveEnv.doc.getElementById('tt-ctv-tet-footer-bar'), 'Footer pause bar mounts on default Live');
+    assert.ok(liveEnv.doc.getElementById('tt-ctv-tet-drawer-section'), 'Drawer toggle controls mount on default Live');
+    assert.equal(liveEnv.doc.querySelector('meta[name="theme-color"]').getAttribute('content'), '#7D142C', 'Ruby theme-color applied on default Live');
 
-    // Pure override check
+    // Pure override checks
+    assert.equal(mod.isCtvTetThemeActive({ search: '', config: {} }), true);
+    assert.equal(mod.isCtvTetThemeActive({ search: '', config: { ctvTet2027ThemeEnabled: true } }), true);
     assert.equal(mod.isCtvTetThemeActive({ search: '', config: { ctvTet2027ThemeEnabled: false } }), false);
+    assert.equal(mod.isCtvTetThemeActive({ search: '', ctvTet2027ThemeEnabled: false }), false);
     assert.equal(mod.isCtvTetThemeActive({ search: '?tet_preview=0', config: {} }), false);
+    assert.equal(mod.isCtvTetThemeActive({ search: '?tet_preview=false', config: { ctvTet2027ThemeEnabled: true } }), false);
+    assert.equal(mod.isCtvTetThemeActive({ search: '', config: {}, localOverride: '0' }), false);
   } finally {
     mod.destroyCtvTetTheme();
-    win.close();
+    liveEnv.win.close();
+  }
+
+  // 2) Explicit admin kill-switch config: { ctvTet2027ThemeEnabled: false } -> ZERO Tết DOM & #133C31 preserved
+  const cfgKillEnv = buildCtvPortalDom('https://ctv.timestravel.vn/');
+  try {
+    const ctrl = mod.initCtvTetTheme({ doc: cfgKillEnv.doc, win: cfgKillEnv.win, config: { ctvTet2027ThemeEnabled: false } });
+    assert.equal(ctrl.ok, true);
+    assert.equal(mod.isCtvTetThemeActive(), false);
+    assert.equal(cfgKillEnv.doc.body.classList.contains(mod.CTV_TET_THEME_CLASS), false);
+    assert.equal(cfgKillEnv.doc.querySelector('[data-ctv-tet-layer="header-blossoms"]'), null);
+    assert.equal(cfgKillEnv.doc.querySelector('.tt-ctv-tet-fireworks-canvas'), null);
+    assert.equal(cfgKillEnv.doc.getElementById('tt-ctv-tet-footer-bar'), null);
+    assert.equal(cfgKillEnv.doc.getElementById('tt-ctv-tet-drawer-section'), null);
+    assert.equal(cfgKillEnv.doc.querySelector('meta[name="theme-color"]').getAttribute('content'), '#133C31');
+  } finally {
+    mod.destroyCtvTetTheme();
+    cfgKillEnv.win.close();
+  }
+
+  // 3) Direct ctvTet2027ThemeEnabled: false option -> OFF & #133C31 preserved
+  const optKillEnv = buildCtvPortalDom('https://ctv.timestravel.vn/');
+  try {
+    mod.initCtvTetTheme({ doc: optKillEnv.doc, win: optKillEnv.win, ctvTet2027ThemeEnabled: false });
+    assert.equal(mod.isCtvTetThemeActive(), false);
+    assert.equal(optKillEnv.doc.body.classList.contains(mod.CTV_TET_THEME_CLASS), false);
+    assert.equal(optKillEnv.doc.querySelector('[data-ctv-tet-layer="header-blossoms"]'), null);
+    assert.equal(optKillEnv.doc.querySelector('.tt-ctv-tet-fireworks-canvas'), null);
+    assert.equal(optKillEnv.doc.getElementById('tt-ctv-tet-footer-bar'), null);
+    assert.equal(optKillEnv.doc.querySelector('meta[name="theme-color"]').getAttribute('content'), '#133C31');
+  } finally {
+    mod.destroyCtvTetTheme();
+    optKillEnv.win.close();
+  }
+
+  // 4) URL ?tet_preview=0 -> OFF & #133C31 preserved
+  const queryKillEnv = buildCtvPortalDom('https://ctv.timestravel.vn/?tet_preview=0');
+  try {
+    mod.initCtvTetTheme({ doc: queryKillEnv.doc, win: queryKillEnv.win, config: { ctvTet2027ThemeEnabled: true } });
+    assert.equal(mod.isCtvTetThemeActive(), false);
+    assert.equal(queryKillEnv.doc.body.classList.contains(mod.CTV_TET_THEME_CLASS), false);
+    assert.equal(queryKillEnv.doc.querySelector('[data-ctv-tet-layer="header-blossoms"]'), null);
+    assert.equal(queryKillEnv.doc.querySelector('.tt-ctv-tet-fireworks-canvas'), null);
+    assert.equal(queryKillEnv.doc.getElementById('tt-ctv-tet-footer-bar'), null);
+    assert.equal(queryKillEnv.doc.getElementById('tt-ctv-tet-drawer-section'), null);
+    assert.equal(queryKillEnv.doc.querySelector('meta[name="theme-color"]').getAttribute('content'), '#133C31');
+  } finally {
+    mod.destroyCtvTetTheme();
+    queryKillEnv.win.close();
+  }
+
+  // 5) localStorage['tt_ctv_tet_2027_enabled'] === '0' -> user toggle OFF keeps #133C31 while drawer button remains accessible
+  const lsOffEnv = buildCtvPortalDom('https://ctv.timestravel.vn/');
+  try {
+    lsOffEnv.win.localStorage.setItem(mod.CTV_TET_LS_ENABLED, '0');
+    mod.initCtvTetTheme({ doc: lsOffEnv.doc, win: lsOffEnv.win, config: {} });
+    assert.equal(mod.isCtvTetThemeActive(), false);
+    assert.equal(lsOffEnv.doc.body.classList.contains(mod.CTV_TET_THEME_CLASS), false);
+    assert.equal(lsOffEnv.doc.querySelector('[data-ctv-tet-layer="header-blossoms"]'), null);
+    assert.equal(lsOffEnv.doc.querySelector('.tt-ctv-tet-fireworks-canvas'), null);
+    assert.equal(lsOffEnv.doc.getElementById('tt-ctv-tet-footer-bar'), null);
+    assert.equal(lsOffEnv.doc.querySelector('meta[name="theme-color"]').getAttribute('content'), '#133C31');
+    const drawerBtn = lsOffEnv.doc.querySelector('#tt-ctv-tet-drawer-section [data-ctv-tet-action="toggle-theme"]');
+    assert.ok(drawerBtn, 'Drawer toggle button stays accessible when eligible so user can turn Tết back ON');
+    assert.equal(drawerBtn.textContent, 'Bật giao diện Tết 2027');
+  } finally {
+    mod.destroyCtvTetTheme();
+    lsOffEnv.win.close();
   }
 });
 
-test('M37 [2/6]: ?tet_preview=1 & config.ctvTet2027ThemeEnabled activation + localStorage override & instant clean toggle-off restore', async () => {
+test('M37 [2/6]: syncCtvTetConfig({}) keeps Live ON, false turns OFF, true turns back ON + user toggle OFF/ON restores cleanly', async () => {
   const mod = await import(repoFileUrl('src/utils/CtvTetTheme.js'));
   const { win, doc } = buildCtvPortalDom('https://ctv.timestravel.vn/?tet_preview=1');
 
@@ -140,14 +219,40 @@ test('M37 [2/6]: ?tet_preview=1 & config.ctvTet2027ThemeEnabled activation + loc
     win.close();
   }
 
-  // Also test config.ctvTet2027ThemeEnabled === true without ?tet_preview=1
+  // Also test syncCtvTetConfig({}) keeps Live ON, false kills Live & restores #133C31, true turns back ON
   const env2 = buildCtvPortalDom('https://ctv.timestravel.vn/');
+  env2.win.requestAnimationFrame = () => 1;
+  env2.win.cancelAnimationFrame = () => {};
   try {
     mod.initCtvTetTheme({ doc: env2.doc, win: env2.win, config: {} });
-    assert.equal(mod.isCtvTetThemeActive(), false);
-    const synced = mod.syncCtvTetConfig({ ctvTet2027ThemeEnabled: true });
-    assert.equal(synced.active, true, 'Admin runtime flag ctvTet2027ThemeEnabled === true must activate theme');
+    assert.equal(mod.isCtvTetThemeActive(), true, 'Live starts ON by default');
     assert.equal(env2.doc.body.classList.contains('tt-ctv-tet-2027'), true);
+    assert.equal(env2.doc.querySelector('meta[name="theme-color"]').getAttribute('content'), '#7D142C');
+
+    // Server hydration without ctvTet2027ThemeEnabled key keeps Live ON
+    const keepOn = mod.syncCtvTetConfig({});
+    assert.equal(keepOn.active, true, 'syncCtvTetConfig({}) must keep Live Tết ON');
+    assert.equal(env2.doc.body.classList.contains('tt-ctv-tet-2027'), true);
+
+    // Explicit kill-switch false turns OFF and unmounts all Tết DOM + restores #133C31
+    const killed = mod.syncCtvTetConfig({ ctvTet2027ThemeEnabled: false });
+    assert.equal(killed.active, false, 'syncCtvTetConfig({ ctvTet2027ThemeEnabled: false }) must turn OFF');
+    assert.equal(killed.eligible, false);
+    assert.equal(env2.doc.body.classList.contains('tt-ctv-tet-2027'), false);
+    assert.equal(env2.doc.querySelector('[data-ctv-tet-layer="header-blossoms"]'), null);
+    assert.equal(env2.doc.querySelector('.tt-ctv-tet-fireworks-canvas'), null);
+    assert.equal(env2.doc.getElementById('tt-ctv-tet-footer-bar'), null);
+    assert.equal(env2.doc.getElementById('tt-ctv-tet-drawer-section'), null);
+    assert.equal(env2.doc.querySelector('meta[name="theme-color"]').getAttribute('content'), '#133C31');
+
+    // Explicit true turns back ON cleanly
+    const synced = mod.syncCtvTetConfig({ ctvTet2027ThemeEnabled: true });
+    assert.equal(synced.active, true, 'Admin runtime flag ctvTet2027ThemeEnabled === true must turn theme back ON');
+    assert.equal(env2.doc.body.classList.contains('tt-ctv-tet-2027'), true);
+    assert.ok(env2.doc.querySelector('[data-ctv-tet-layer="header-blossoms"]'));
+    assert.ok(env2.doc.querySelector('.tt-ctv-tet-fireworks-canvas'));
+    assert.ok(env2.doc.getElementById('tt-ctv-tet-footer-bar'));
+    assert.equal(env2.doc.querySelector('meta[name="theme-color"]').getAttribute('content'), '#7D142C');
   } finally {
     mod.destroyCtvTetTheme();
     env2.win.close();
