@@ -311,8 +311,8 @@ function validateSegmentsLocal(segments) {
   const normalized = [];
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i] || {};
-    const from = String(seg.fromDate || '').trim();
-    const to = String(seg.toDate || '').trim();
+    const from = String(seg.effectiveFrom || seg.fromDate || '').trim();
+    const to = String(seg.effectiveTo || seg.toDate || '').trim();
     const sal = parseNullableVndInput(seg.baseSalaryVnd);
     const rate = parseNullableDecimalInput(seg.probationRate === '' ? '1' : seg.probationRate);
     if (!isIsoDate(from) || !isIsoDate(to)) {
@@ -1333,7 +1333,7 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
           segBox.appendChild(el(doc, 'h4', 'ops-prl-subbox-title', 'Tách giai đoạn lương trong tháng (11A)'));
           line.segmentBreakdown.forEach((sb) => {
             segBox.appendChild(el(doc, 'div', 'ops-prl-field-hint',
-              `${formatIsoDateVi(sb.fromDate)} - ${formatIsoDateVi(sb.toDate)}: ${formatDaysVi(sb.days)} công x ${formatVnd(sb.baseSalaryVnd)} x ${sb.probationRate ?? 1} = ${formatVnd(sb.amountVnd)}`));
+              `${formatIsoDateVi(sb.effectiveFrom || sb.fromDate)} - ${formatIsoDateVi(sb.effectiveTo || sb.toDate)}: ${formatDaysVi(sb.days)} công x ${formatVnd(sb.baseSalaryVnd)} x ${sb.probationRate ?? 1} = ${formatVnd(sb.amountVnd)}`));
           });
           body.appendChild(segBox);
         }
@@ -1509,7 +1509,7 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
       bar.appendChild(syncBtn);
     }
 
-    if (state.dataEnv === 'pilot' && !state.isReadOnly && (state.perms.CI || state.perms.CJ)) {
+    if (state.dataEnv === 'pilot' && !closed && !state.isReadOnly && (state.perms.CI || state.perms.CJ)) {
       const seedBtn = el(doc, 'button', 'ops-prl-btn ops-prl-btn--amber');
       seedBtn.type = 'button';
       seedBtn.disabled = state.busy;
@@ -2144,8 +2144,8 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
     const sid = String(row.staffId || r.staffId || '').trim().toUpperCase();
     const ot = (r.overtimeRates && typeof r.overtimeRates === 'object') ? r.overtimeRates : {};
     const segs = Array.isArray(r.segments) ? r.segments.map((sg) => ({
-      fromDate: String(sg.fromDate || ''),
-      toDate: String(sg.toDate || ''),
+      effectiveFrom: String(sg.effectiveFrom || sg.fromDate || ''),
+      effectiveTo: String(sg.effectiveTo || sg.toDate || ''),
       baseSalaryVnd: nullableVndToInputValue(sg.baseSalaryVnd),
       probationRate: sg.probationRate !== undefined && sg.probationRate !== null ? String(sg.probationRate) : '1',
       note: String(sg.note || '')
@@ -2286,7 +2286,7 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
       addSegBtn.append(makeSvgIcon(doc, 'plus', 12), el(doc, 'span', '', 'Thêm giai đoạn'));
       addSegBtn.addEventListener('click', () => {
         const mb = getMonthBounds(state.ym);
-        d.segments.push({ fromDate: mb.start, toDate: mb.end, baseSalaryVnd: d.baseSalaryVnd || '', probationRate: '1', note: '' });
+        d.segments.push({ effectiveFrom: mb.start, effectiveTo: mb.end, baseSalaryVnd: d.baseSalaryVnd || '', probationRate: '1', note: '' });
         render();
       });
       segHead.appendChild(addSegBtn);
@@ -2327,8 +2327,8 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
           return f;
         };
         rowEl.append(
-          makeSegInp('Từ ngày', 'fromDate', 'date'),
-          makeSegInp('Đến ngày', 'toDate', 'date'),
+          makeSegInp('Từ ngày', 'effectiveFrom', 'date'),
+          makeSegInp('Đến ngày', 'effectiveTo', 'date'),
           makeSegInp('Lương cơ bản', 'baseSalaryVnd', 'text', '6000000'),
           makeSegInp('Tỷ lệ hưởng', 'probationRate', 'text', '1 hoặc 0.85')
         );
@@ -2547,8 +2547,8 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
           if (val !== null) overtimeRates[dt.key] = val;
         }
         const segments = d.segments.map((sg) => ({
-          fromDate: sg.fromDate.trim(),
-          toDate: sg.toDate.trim(),
+          effectiveFrom: String(sg.effectiveFrom || sg.fromDate || '').trim(),
+          effectiveTo: String(sg.effectiveTo || sg.toDate || '').trim(),
           baseSalaryVnd: parseNullableVndInput(sg.baseSalaryVnd),
           probationRate: parseNullableDecimalInput(sg.probationRate || '1') ?? 1,
           note: (sg.note || '').trim()

@@ -1474,7 +1474,9 @@ export function computePayrollLine({
   let netPayM = Math.round(rawNetPayM);
   let isNetPayOverridden = false;
   if (payType === 'fixed' || payType === 'custom') {
-    const netOverride = readNullableManualVnd(monthlyInput?.netPayOverride);
+    const netOverride = readNullableManualVnd(
+      monthlyInput?.netPayOverride ?? monthlyInput?.fixedNetPayOverride
+    );
     if (netOverride !== null) {
       netPayM = netOverride;
       isNetPayOverridden = true;
