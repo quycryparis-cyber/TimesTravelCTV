@@ -1,7 +1,7 @@
 {
-  "version": "6.11.91",
-  "releasedAt": "2027-01-01T06:22:00Z",
-  "build": "v6.11.91-pro-1",
-  "notes": "v6.11.91 (Thẻ 36 Lần 4): (1) Banner Tết CTV thay đúng mẫu dê sừng kim cương viền vàng mới cho cả Desktop (2340x722) & Mobile (1604x981), xóa hẳn banner đèn lồng cũ, luôn là slide đầu khi mở web, pháo hoa tia vàng dài bung rồi tan dần trên banner & nền, kim cương sừng dê lấp lánh tại chỗ cả 2 thiết bị; (2) Header Tết 3 luồng email & tích mặc định ô sử dụng chữ ký cho toàn bộ nhân viên hiện tại + tài khoản mới (có test Sales chưa từng bật); (3) Bổ sung đủ 4 nút ? hướng dẫn đúng vị trí (NCC, Danh sách đơn, Tạo nhanh/Tạo chi tiết, Tài chính), 0 ghi chú IT; (4) Sửa chữ trắng trên nền trắng mục Tài chính -> Việc cần xử lý (rõ cả 6 mục, số đếm & mũi tên); (5) Thu gọn Menu Quản lý theo mẫu đã duyệt Desktop/Mobile, đổi Quỹ ôm, thu gọn mặc định Thông báo điện thoại & Giao diện Tết (giữ Chấm công/Lịch trực ở Thẻ 37 riêng); (6) Sửa 3 nút Bảng thông báo CTV tương phản rõ; (7) Thêm Note mặc định email booking khách sạn.",
-  "updatedAt": "2027-01-01T13:22:00+07:00"
+  "version": "6.11.92",
+  "releasedAt": "2027-01-01T11:16:00Z",
+  "build": "v6.11.92-pro-1",
+  "notes": "v6.11.92 (Thẻ 37 — Trọn bộ 4 Đợt KT37.01–KT37.07): (1) Phân quyền động 85–90 cột từ Sheet PHÂN QUYỀN (CA:CG + sẵn sàng CH:CL, tách độc lập Lịch trực BB khỏi nhóm CTV, đồng bộ NV007 Phương Linh 2 email 1 mã); (2) Lịch trực 3 văn phòng, Lễ/Nghỉ bù/Làm bù toàn công ty & Sao chép ảnh Zalo 1240x700; (3) Sửa 2 lỗi Thẻ 36 (Nút ? Tài chính & Dải liên hệ Cổng CTV không che chuông thông báo) và thay Header Email Tết hoa mai hòa nền ruby; (4) Chấm công ngày/tháng, Làm thêm 0,5/1 công, Sổ Phép năm dương lịch, Đối soát Khớp/Chưa khớp & 1 nút Chốt công khóa vĩnh viễn 7B; (5) Lương, Bảo hiểm nhập tay, Quy tắc tính lương, Phiếu lương cá nhân CL (khóa chặn xem chéo 403), nối Đề nghị chi/Báo cáo 7 nhóm 0 cộng trùng; (6) Đối soát ngân hàng 2027 — Phân loại Booking 2026 hai chiều AN:AO (mục riêng Đối soát 2026, tách dòng thuần & hỗn hợp, loại khỏi doanh thu/lãi/hoa hồng/Quỹ DP 2027 nhưng giữ đủ dòng tiền ngân hàng). Đang bật cổng an toàn Live cho 3 phân hệ mới chờ Founder hoàn tất EXT1–EXT5 trên Sheet/GAS/Cloudflare.",
+  "updatedAt": "2027-01-01T18:16:00+07:00"
 }
