@@ -13,6 +13,7 @@
  */
 
 import { OFFICIAL_COMPANY_PAYMENT_ACCOUNT } from './qrSvgEdge.js';
+import { TET_EMAIL_HEADER_CID, buildTetEmailHeaderHtml } from './opsTetEmailHeader.js';
 
 const VI_WEEKDAYS = Object.freeze([
   'Chủ Nhật',
@@ -892,6 +893,8 @@ export function buildCustomerConfirmationEmail({
     ].join('');
   }
 
+  const tetHeaderHtml = buildTetEmailHeaderHtml({ imageSrc: `cid:${TET_EMAIL_HEADER_CID}` });
+
   const bodyHtml = [
     '<!DOCTYPE html>',
     '<html lang="vi">',
@@ -905,18 +908,11 @@ export function buildCustomerConfirmationEmail({
     '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;background:#F3F4F6;border-collapse:collapse;">',
     '<tr>',
     '<td align="center" class="tt-outer-pad" style="padding:20px 12px;">',
-    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:640px;margin:0 auto;background:#FFFFFF;border-radius:10px;overflow:hidden;border:1px solid #E5E7EB;border-collapse:separate;border-spacing:0;">',
-    // 3px top burgundy bar #9B1D3D
-    '<tr><td style="height:3px;line-height:3px;font-size:0;background:#9B1D3D;">&nbsp;</td></tr>',
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:640px;margin:0 auto;border-collapse:separate;border-spacing:0;">',
+    // Festive Tet Header replacing ONLY the top brand header row
+    `<tr><td style="padding:0;">${tetHeaderHtml}</td></tr>`,
     '<tr>',
-    '<td class="tt-card-pad" style="padding:22px 28px 28px 28px;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;color:#111827;">',
-    // Header
-    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;border-bottom:1px solid #E5E7EB;padding-bottom:14px;margin-bottom:20px;">',
-    '<tr>',
-    '<td valign="middle" style="padding-bottom:14px;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;font-size:15px;font-weight:700;letter-spacing:0.6px;color:#9B1D3D;">TIMES TRAVEL</td>',
-    '<td valign="middle" align="right" style="padding-bottom:14px;text-align:right;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;font-size:12px;color:#6B7280;">timestravel.vn</td>',
-    '</tr>',
-    '</table>',
+    '<td class="tt-card-pad" style="background:#FFFFFF;border:1px solid #E5E7EB;border-top:0;border-radius:0 0 10px 10px;padding:22px 28px 28px 28px;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;color:#111827;">',
     // Headline
     `<h1 style="margin:0 0 14px 0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:24px;line-height:1.25;font-weight:700;color:#134E3A;">${escapeHtml(headline)}</h1>`,
     // Greeting + intro
@@ -1011,6 +1007,8 @@ export function buildCustomerConfirmationEmail({
     paymentIncluded: showPaymentBlock,
     paymentAmount: showPaymentBlock ? paymentAmount : 0,
     qrIncluded: showInlineQr,
+    tetHeaderIncluded: true,
+    tetHeaderCid: TET_EMAIL_HEADER_CID,
     closingWish,
     sanitizedOverrides: ov
   };

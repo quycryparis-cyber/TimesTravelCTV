@@ -436,18 +436,22 @@ export function validateEmailAttachments(attachments = []) {
 function normalizeInlineImages(inlineImages = []) {
   if (!Array.isArray(inlineImages) || inlineImages.length === 0) return [];
   const out = [];
+  const seenCids = new Set();
   for (let i = 0; i < inlineImages.length; i += 1) {
     const item = inlineImages[i];
     if (!item || typeof item !== 'object') continue;
     const rawCid = sanitizeHeaderValue(item.cid || '', 128).replace(/[<>]/g, '').replace(/\s+/g, '');
     if (!rawCid) continue;
+    const cidKey = rawCid.toLowerCase();
+    if (seenCids.has(cidKey)) continue;
     const rawMime = sanitizeHeaderValue(item.mimeType || 'image/png', 64).toLowerCase().split(';')[0].trim();
     const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
     if (!ALLOWED_INLINE_IMAGE_MIMES.has(mimeType)) continue;
 
     let b64 = '';
-    if (typeof item.bytesBase64 === 'string' && item.bytesBase64.trim()) {
-      b64 = item.bytesBase64.replace(/\s+/g, '');
+    const rawB64 = item.bytesBase64 ?? item.contentBase64 ?? item.dataBase64 ?? item.base64;
+    if (typeof rawB64 === 'string' && rawB64.trim()) {
+      b64 = rawB64.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
     } else if (item.bytes instanceof Uint8Array && item.bytes.byteLength > 0) {
       b64 = toStandardBase64(item.bytes);
     } else if (item.bytes instanceof ArrayBuffer && item.bytes.byteLength > 0) {
@@ -458,6 +462,7 @@ function normalizeInlineImages(inlineImages = []) {
     const ext = mimeType === 'image/jpeg' ? 'jpg' : (mimeType === 'image/webp' ? 'webp' : (mimeType === 'image/gif' ? 'gif' : 'png'));
     const fallbackName = `${rawCid.split('@')[0].replace(/[^a-zA-Z0-9._-]/g, '_') || `inline_${i + 1}`}.${ext}`;
     const filename = sanitizeHeaderValue(item.filename || fallbackName, 120).replace(/["\\\/]/g, '_') || fallbackName;
+    seenCids.add(cidKey);
     out.push({
       cid: rawCid,
       mimeType,

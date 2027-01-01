@@ -23,6 +23,31 @@ import {
 import { formatVndDot, formatVndNumberDots, parseStrictVndInput } from '../../utils/CurrencyMarkupInput.js';
 import { sanitizeEmailSignatureHtml } from '../../utils/EmailSignatureSanitizer.js';
 
+const TET_EMAIL_HEADER_PREVIEW_IMG_SRC = './assets/tet-mai-vang-header.png';
+
+/**
+ * Festive Tet header preview HTML matching Header-Tet-Times-Travel.html verbatim,
+ * rendered with local ./assets/tet-mai-vang-header.png for all 3 email preview screens
+ * (01 Gui booking NCC, 02 Phan hoi NCC, 03 Gui khach / Xac nhan dat phong).
+ */
+export function buildTetEmailHeaderPreviewHtml({ imageSrc = TET_EMAIL_HEADER_PREVIEW_IMG_SRC } = {}) {
+  const safeSrc = String(imageSrc || TET_EMAIL_HEADER_PREVIEW_IMG_SRC)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  return `<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" bgcolor="#85172B" style="width:100%;max-width:640px;border-collapse:separate;border-spacing:0;background-color:#85172B;background-image:linear-gradient(115deg,#761426,#9a1f35);border:1px solid #D6AB61;border-top:3px solid #D6AB61;border-radius:8px 8px 0 0;font-family:Arial,Helvetica,sans-serif;"><tr><td valign="middle" style="padding:16px 12px 16px 22px;color:#FFF8E9;"><b style="font-size:22px;line-height:1.1;letter-spacing:.3px;color:#FFF8E9;">TIMES TRAVEL</b><br><span style="font-size:11px;line-height:1.7;color:#F6D992;font-weight:bold;letter-spacing:.7px;">CHÀO XUÂN ĐINH MÙI · 2027</span><br><a href="https://timestravel.vn" style="font-size:11px;color:#FFF3D7;text-decoration:none;">timestravel.vn</a></td><td width="100" align="right" valign="middle" style="width:100px;padding:0 5px 0 0;"><img src="${safeSrc}" width="100" height="53" alt="" style="display:block;width:100px;height:53px;border:0;"/></td></tr></table>`;
+}
+
+function createTetEmailHeaderPreviewBanner(doc, flowKey) {
+  const wrapEl = doc.createElement('div');
+  wrapEl.className = 'ops-tet-header-preview';
+  wrapEl.setAttribute('data-tet-email-header-preview', String(flowKey || 'default'));
+  wrapEl.style.marginBottom = '8px';
+  wrapEl.innerHTML = buildTetEmailHeaderPreviewHtml();
+  return wrapEl;
+}
+
 function isPreviewSigImgReferenced(html, img) {
   if (!html || !img) return false;
   const hay = String(html);
@@ -1508,7 +1533,9 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         onToast: typeof ctx.onToast === 'function' ? ctx.onToast : null
       });
 
-      bodyField.append(bodyHead, checkStrip, bodyEditor, noteHighlight, sigNotice, noQrSupplierNote, supplierAttachmentPicker.rootEl);
+      const supplierTetHeaderBanner = createTetEmailHeaderPreviewBanner(doc, 'booking-ncc');
+
+      bodyField.append(bodyHead, supplierTetHeaderBanner, checkStrip, bodyEditor, noteHighlight, sigNotice, noQrSupplierNote, supplierAttachmentPicker.rootEl);
 
       // 2 Buttons matching Img 02: "Quay lai" & "Gui email"
       const divider = doc.createElement('hr');
@@ -2033,7 +2060,8 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       let customerContentManuallyEdited = false;
       custSubjInput.addEventListener('input', () => { customerContentManuallyEdited = true; });
       custBodyEditor.addEventListener('input', () => { customerContentManuallyEdited = true; });
-      custBodyField.append(custBodyLbl, custBodyEditor);
+      const custTetHeaderBanner = createTetEmailHeaderPreviewBanner(doc, 'customer-tab');
+      custBodyField.append(custBodyLbl, custTetHeaderBanner, custBodyEditor);
 
       const custSigNote = doc.createElement('div');
       custSigNote.className = 'ops-emv9-sig-notice';
@@ -3467,14 +3495,9 @@ export function buildCustomerChotHtmlPreview({
     : '';
 
   const bodyHtml = [
-    '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:640px;margin:0 auto;background:#FFFFFF;border-radius:12px;border:1px solid #EAE4E0;overflow:hidden;font-family:Arial,Helvetica,sans-serif;color:#1F2937;">',
-    '<tr><td style="height:3px;background:#9B1D3D;font-size:0;line-height:0;">&nbsp;</td></tr>',
-    '<tr><td style="padding:20px 24px 24px;">',
-    '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin-bottom:14px;">',
-    '<tr>',
-    '<td style="font-size:15px;font-weight:800;letter-spacing:0.04em;color:#9B1D3D;">TIMES TRAVEL</td>',
-    '<td style="font-size:12px;color:#6B7280;text-align:right;">timestravel.vn</td>',
-    '</tr></table>',
+    '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:640px;margin:0 auto;border-collapse:separate;border-spacing:0;font-family:Arial,Helvetica,sans-serif;color:#1F2937;">',
+    `<tr><td style="padding:0;">${buildTetEmailHeaderPreviewHtml()}</td></tr>`,
+    '<tr><td style="background:#FFFFFF;border:1px solid #EAE4E0;border-top:0;border-radius:0 0 12px 12px;padding:20px 24px 24px;">',
     `<div style="font-size:24px;font-weight:800;color:#134E3A;margin:0 0 10px;">${escapeHtmlAttrAndText(title)}</div>`,
     `<div style="font-size:13.5px;line-height:1.55;color:#374151;margin-bottom:16px;">${escapeHtmlAttrAndText(greetingLine)}<br>${escapeHtmlAttrAndText(introText)}</div>`,
     allHotelBlocksHtml,
@@ -4667,14 +4690,15 @@ export function openSupplierReplyModal(ctx = {}, opts = {}) {
   subjInp.disabled = isReadOnly;
   subjRow.append(subjLbl, subjInp);
 
-  // Body textarea
+  // Body textarea + Tet header preview
+  const replyTetHeaderBanner = createTetEmailHeaderPreviewBanner(doc, 'reply-ncc');
   const bodyInp = doc.createElement('textarea');
   bodyInp.className = 'ops-v69-textarea';
   bodyInp.setAttribute('data-reply-field', 'body');
   bodyInp.rows = 4;
   bodyInp.disabled = isReadOnly;
 
-  replyGrid.append(toRow, ccRow, subjRow, bodyInp);
+  replyGrid.append(toRow, ccRow, subjRow, replyTetHeaderBanner, bodyInp);
   replySec.append(replyHead, replyGrid);
 
   // Attachment picker
