@@ -850,6 +850,64 @@ export async function gmailGetThread(accessToken, threadId, { format = 'full' } 
   return data;
 }
 
+/**
+ * List Gmail messages matching a bounded search query `q` (used as fallback when NCC changes Subject or CCs).
+ */
+export async function gmailListMessages(accessToken, { q = '', maxResults = 15 } = {}, fetcher = fetch) {
+  const params = new URLSearchParams();
+  const cleanQ = String(q || '').trim();
+  if (cleanQ) params.set('q', cleanQ);
+  const cappedMax = Math.max(1, Math.min(50, Math.floor(Number(maxResults) || 15)));
+  params.set('maxResults', String(cappedMax));
+  const url = `${GMAIL_API_BASE}/messages?${params.toString()}`;
+  const res = await fetcher(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${accessToken}` }
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) {
+    throw Object.assign(new Error(`GMAIL_LIST_MESSAGES_FAILED_${res.status}`), {
+      code: res.status === 401 || res.status === 403 ? 'GMAIL_AUTH_REVOKED' : 'GMAIL_LIST_MESSAGES_FAILED',
+      status: res.status || 502
+    });
+  }
+  return {
+    messages: Array.isArray(data.messages)
+      ? data.messages
+        .filter((m) => m && m.id)
+        .map((m) => ({
+          id: String(m.id),
+          threadId: String(m.threadId || '')
+        }))
+      : [],
+    nextPageToken: String(data.nextPageToken || ''),
+    resultSizeEstimate: Number(data.resultSizeEstimate) || 0
+  };
+}
+
+/**
+ * Fetch a single Gmail message by messageId (`format=full` by default).
+ */
+export async function gmailGetMessage(accessToken, messageId, { format = 'full' } = {}, fetcher = fetch) {
+  const cleanId = String(messageId || '').trim();
+  if (!cleanId) {
+    throw Object.assign(new Error('MISSING_MESSAGE_ID'), { code: 'MISSING_MESSAGE_ID', status: 400 });
+  }
+  const url = `${GMAIL_API_BASE}/messages/${encodeURIComponent(cleanId)}?format=${encodeURIComponent(format)}`;
+  const res = await fetcher(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${accessToken}` }
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) {
+    throw Object.assign(new Error(`GMAIL_GET_MESSAGE_FAILED_${res.status}`), {
+      code: res.status === 401 || res.status === 403 ? 'GMAIL_AUTH_REVOKED' : 'GMAIL_GET_MESSAGE_FAILED',
+      status: res.status || 502
+    });
+  }
+  return data;
+}
+
 export const MAX_OCR_STREAM_ATTACHMENT_BYTES = Math.floor(3.5 * 1024 * 1024); // 3.5 MB hard streaming cap
 
 /**

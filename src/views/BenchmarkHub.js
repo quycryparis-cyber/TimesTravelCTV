@@ -1196,44 +1196,188 @@ if (typeof globalThis.document !== 'undefined' && typeof globalThis.document.add
   });
 }
 
-export function matchMobileVoucherPinIndex(hotel) {
-  if (!hotel || typeof hotel !== 'object') return -1;
-  const gid = String(hotel.gid || '').trim();
-  const normName = normalize([hotel.hotelName, hotel.fullHotelName, hotel.tabName].filter(Boolean).join(' '));
-  const normLoc = normalize([hotel.province, hotel.city, hotel.address].filter(Boolean).join(' '));
-  const normAll = `${normName} ${normLoc}`.trim();
-
-  // 1. Bliss Hội An Beach Resort & Wellness (gid=1112921349)
-  if (gid === '1112921349' || /\bbliss\s+hoi\s+an\b/.test(normAll)) return 0;
-
-  // 2. Radisson Blu Resort Phú Quốc (gid=959729455) — strictly exclude Radisson Blu Cam Ranh
-  if (gid === '959729455') return 1;
-  if (
-    !/\b(?:cam\s+ranh|nha\s+trang|khanh\s+hoa)\b/.test(normAll)
-    && /\bradisson\s+blu\b/.test(normName)
-    && /\bphu\s+quoc\b/.test(normAll)
-  ) {
-    return 1;
-  }
-
-  // 3. Wyndham Grand Phú Quốc
-  if (/\bwyndham\s+grand\b/.test(normName) && /\bphu\s+quoc\b/.test(normAll)) return 2;
-
-  // 4. M Village Premier Beach Town Đà Nẵng
-  if (
-    /\bm\s+village\b/.test(normName)
-    && /\bpremier\b/.test(normName)
-    && (/\bbeach\s*town\b/.test(normName) || /\bda\s+nang\b/.test(normAll))
-  ) {
-    return 3;
-  }
-
-  // 5. Sunset Sanato Resort & Villas, Phú Quốc
-  if (/\bsunset\s+sanato\b/.test(normName) && !/\b(?:cam\s+ranh|nha\s+trang|da\s+nang)\b/.test(normLoc)) {
-    return 4;
-  }
-
+// v6.11.98 (Item #16): Retired hardcoded 5 static pins in favor of selectDailyRotatedHomeHotels.
+export function matchMobileVoucherPinIndex() {
   return -1;
+}
+
+const DAILY_ROTATION_AREAS = Object.freeze(['Miền Bắc', 'Miền Trung', 'Miền Nam', 'other']);
+
+function fnv1a32Hub(input) {
+  let h = 0x811c9dc5;
+  const s = String(input || '');
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function dayOrdinalHub(isoDate) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || '').slice(0, 10));
+  if (!m) return 0;
+  const days = Math.floor(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86400000);
+  return Number.isFinite(days) ? Math.abs(days) : 0;
+}
+
+function resolveVnTodayIsoHub(todayIso = '') {
+  const clean = String(todayIso || '').trim().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) return clean;
+  return new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+}
+
+function normalizeAreaBucketHub(hotel) {
+  const a = normalize(hotel?.area || '');
+  if (a === 'mien bac') return 'Miền Bắc';
+  if (a === 'mien trung') return 'Miền Trung';
+  if (a === 'mien nam') return 'Miền Nam';
+  return 'other';
+}
+
+function isEligibleDailyHomeHotel(hotel, effToday, detailCache = null) {
+  if (!hotel || typeof hotel !== 'object') return false;
+  const id = String(hotel.id || '').trim();
+  if (!id) return false;
+  if (hotel.ctvVisible === false || hotel.active === false || hotel.hidden === true || hotel.expired === true) {
+    return false;
+  }
+  const st = String(hotel.status || '').trim().toUpperCase();
+  if (st && (INACTIVE_CTV_FUND_STATUSES.has(st) || st === 'CONTACT_SALES')) {
+    return false;
+  }
+  const pSt = String(hotel.pricingStatus || '').trim().toUpperCase();
+  if (pSt === 'CONTACT_SALES' || pSt === 'PAUSED_ERROR' || pSt === 'EXPIRED') {
+    return false;
+  }
+  const exp = String(hotel.expiresAt || '').trim();
+  if (exp && /^\d{4}-\d{2}-\d{2}/.test(exp) && effToday && effToday > exp.slice(0, 10)) {
+    return false;
+  }
+  const evalPrice = computeUnifiedCardPrice(hotel, effToday, { detailCache });
+  if (!evalPrice || evalPrice.status !== 'ACTIVE' || !(Number(evalPrice.amount) > 0)) {
+    return false;
+  }
+  return true;
+}
+
+function pickDailyRegionDiverseHotels(pool, effToday, count, pickedIds, pickedProvinces) {
+  if (!Array.isArray(pool) || !pool.length || count <= 0) return [];
+  const bucketsMap = new Map(DAILY_ROTATION_AREAS.map((k) => [k, []]));
+  for (const h of pool) {
+    const id = String(h?.id || '').trim();
+    if (!id || pickedIds.has(id)) continue;
+    bucketsMap.get(normalizeAreaBucketHub(h)).push(h);
+  }
+  const buckets = [];
+  for (const areaKey of DAILY_ROTATION_AREAS) {
+    const items = bucketsMap.get(areaKey);
+    if (!items || !items.length) continue;
+    items.sort((a, b) => {
+      const idA = String(a.id || '').trim();
+      const idB = String(b.id || '').trim();
+      const ha = fnv1a32Hub(`${effToday}|${idA}`);
+      const hb = fnv1a32Hub(`${effToday}|${idB}`);
+      if (ha !== hb) return ha - hb;
+      return idA.localeCompare(idB);
+    });
+    buckets.push(items);
+  }
+  if (!buckets.length) return [];
+
+  const startIdx = dayOrdinalHub(effToday) % buckets.length;
+  const out = [];
+  const provKeyOf = (h) => normalize(h?.province || h?.city || '');
+
+  // Pass 1: Round-robin across region buckets preferring distinct provinces
+  while (out.length < count) {
+    let addedInRound = false;
+    for (let offset = 0; offset < buckets.length && out.length < count; offset += 1) {
+      const bucket = buckets[(startIdx + offset) % buckets.length];
+      const match = bucket.find((h) => {
+        const id = String(h.id || '').trim();
+        if (pickedIds.has(id)) return false;
+        const pk = provKeyOf(h);
+        return !pk || !pickedProvinces.has(pk);
+      });
+      if (match) {
+        const id = String(match.id || '').trim();
+        const pk = provKeyOf(match);
+        pickedIds.add(id);
+        if (pk) pickedProvinces.add(pk);
+        out.push(match);
+        addedInRound = true;
+      }
+    }
+    if (!addedInRound) break;
+  }
+
+  // Pass 2: If fewer than count due to shared provinces, fill remaining slots via round-robin
+  while (out.length < count) {
+    let addedInRound = false;
+    for (let offset = 0; offset < buckets.length && out.length < count; offset += 1) {
+      const bucket = buckets[(startIdx + offset) % buckets.length];
+      const match = bucket.find((h) => !pickedIds.has(String(h.id || '').trim()));
+      if (match) {
+        const id = String(match.id || '').trim();
+        const pk = provKeyOf(match);
+        pickedIds.add(id);
+        if (pk) pickedProvinces.add(pk);
+        out.push(match);
+        addedInRound = true;
+      }
+    }
+    if (!addedInRound) break;
+  }
+
+  return out;
+}
+
+export function selectDailyRotatedHomeHotels(hotels = [], {
+  voucherCatalogHotels = null,
+  todayIso = '',
+  limit = MOBILE_HOME_HOTEL_LIMIT,
+  membershipMap = null,
+  detailCache = null
+} = {}) {
+  const cap = Math.max(0, Number.isFinite(Number(limit)) ? Math.floor(Number(limit)) : MOBILE_HOME_HOTEL_LIMIT);
+  if (cap === 0) return [];
+  const effToday = resolveVnTodayIsoHub(todayIso);
+  const allArr = Array.isArray(hotels) ? hotels : [];
+
+  const dedupeEligible = (list) => {
+    const seen = new Set();
+    const res = [];
+    for (const h of (Array.isArray(list) ? list : [])) {
+      if (!isEligibleDailyHomeHotel(h, effToday, detailCache)) continue;
+      const id = String(h.id || '').trim();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      res.push(h);
+    }
+    return res;
+  };
+
+  let tier1 = [];
+  let tier2 = [];
+  if (Array.isArray(voucherCatalogHotels)) {
+    tier1 = dedupeEligible(voucherCatalogHotels);
+    const t1Ids = new Set(tier1.map((h) => String(h.id || '').trim()));
+    tier2 = dedupeEligible(allArr).filter((h) => !t1Ids.has(String(h.id || '').trim()));
+  } else {
+    const eligibleAll = dedupeEligible(allArr);
+    for (const h of eligibleAll) {
+      if (hasPublicFundGroupMembership(h, membershipMap)) tier1.push(h);
+      else tier2.push(h);
+    }
+  }
+
+  const pickedIds = new Set();
+  const pickedProvinces = new Set();
+  const pickedTier1 = pickDailyRegionDiverseHotels(tier1, effToday, cap, pickedIds, pickedProvinces);
+  if (pickedTier1.length >= cap) return pickedTier1.slice(0, cap);
+
+  const pickedTier2 = pickDailyRegionDiverseHotels(tier2, effToday, cap - pickedTier1.length, pickedIds, pickedProvinces);
+  return [...pickedTier1, ...pickedTier2].slice(0, cap);
 }
 
 const PUBLIC_FUND_GROUP_KEYS = Object.freeze(['commit', 'voucher', 'top_account']);
@@ -1683,49 +1827,20 @@ export function normalizeStayInfoItems(stayInfo) {
   return out;
 }
 
-function isEligibleForMobileVoucherPin(hotel, hasSpecialTypesInList, effToday) {
-  if (!hotel || typeof hotel !== 'object') return false;
-  if (hotel.ctvVisible === false || hotel.active === false || hotel.hidden === true || hotel.expired === true) {
-    return false;
-  }
-  const st = String(hotel.status || '').trim().toUpperCase();
-  if (st && ['PAUSED_ERROR', 'DRAFT', 'HIDDEN', 'ARCHIVED', 'DELETED', 'INACTIVE'].includes(st)) {
-    return false;
-  }
-  const exp = String(hotel.expiresAt || '').trim();
-  if (exp && /^\d{4}-\d{2}-\d{2}/.test(exp) && effToday && effToday > exp.slice(0, 10)) {
-    return false;
-  }
-  if (hasSpecialTypesInList) {
-    if (!hasPublicFundGroupMembership(hotel)) return false;
-  }
-  const evalPrice = computeUnifiedCardPrice(hotel, effToday || undefined);
-  if (evalPrice && evalPrice.status === 'EXPIRED') return false;
-  return true;
-}
-
-export function applyMobileVoucherPriority(list = [], { isMobile = false, todayIso = '' } = {}) {
+export function applyMobileVoucherPriority(list = [], { isMobile = false, todayIso = '', limit = MOBILE_HOME_HOTEL_LIMIT, membershipMap = null } = {}) {
   const arr = Array.isArray(list) ? [...list] : [];
   if (!isMobile || arr.length <= 1) return arr;
-  const effToday = todayIso || new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
-  const hasSpecialTypesInList = arr.some((x) => x && Array.isArray(x.specialTypes));
-
-  const pinnedBySlot = [null, null, null, null, null];
-  const pinnedRefSet = new Set();
-
-  for (const h of arr) {
-    if (!isEligibleForMobileVoucherPin(h, hasSpecialTypesInList, effToday)) continue;
-    const rank = matchMobileVoucherPinIndex(h);
-    if (rank >= 0 && rank < 5 && !pinnedBySlot[rank]) {
-      pinnedBySlot[rank] = h;
-      pinnedRefSet.add(h);
-    }
-  }
-
-  const pinned = pinnedBySlot.filter(Boolean);
-  if (!pinned.length) return arr;
-  const rest = arr.filter((h) => !pinnedRefSet.has(h));
-  return [...pinned, ...rest];
+  const effToday = resolveVnTodayIsoHub(todayIso);
+  const rotatedTop = selectDailyRotatedHomeHotels(arr, {
+    voucherCatalogHotels: arr,
+    todayIso: effToday,
+    limit,
+    membershipMap
+  });
+  if (!rotatedTop.length) return arr;
+  const topIds = new Set(rotatedTop.map((h) => String(h.id || '').trim()));
+  const rest = arr.filter((h) => !topIds.has(String(h?.id || '').trim()));
+  return [...rotatedTop, ...rest];
 }
 
 export function mergeEditedHotDeals(originalAllDeals = [], nextHotDeals = []) {
@@ -1749,31 +1864,29 @@ export function classifyHeroSlideTriAn(slideObj) {
   return TRI_AN_SLIDE_RX.test(hay);
 }
 
-export function computeVisibleHotels(hotels = [], { isMobile = false, showAll = false, tab = 'hotels', q = '', province = '', market = 'all', voucherCatalogHotels = null, todayIso = '' } = {}) {
+export function computeVisibleHotels(hotels = [], { isMobile = false, showAll = false, tab = 'hotels', q = '', province = '', market = 'all', voucherCatalogHotels = null, todayIso = '', membershipMap = null, detailCache = null } = {}) {
   const arr = Array.isArray(hotels) ? hotels : [];
   const hasMarketFilter = Boolean(market && market !== 'all');
   const hasFilter = Boolean(String(q || '').trim() || String(province || '').trim() || hasMarketFilter);
   const shouldCap = Boolean(isMobile && !showAll && tab === 'hotels' && !hasFilter && arr.length > MOBILE_HOME_HOTEL_LIMIT);
-  if (shouldCap && Array.isArray(voucherCatalogHotels)) {
-    // Mục 13: Mobile Trang chủ ưu tiên tối đa 5 KS khác nhau thuộc nhóm Voucher/Commit đang hiệu lực (không bù từ ngoài nhóm/hết hạn)
-    const prioritized = applyMobileVoucherPriority(voucherCatalogHotels, { isMobile: true, todayIso });
-    const seenIds = new Set();
-    const topVoucher = [];
-    for (const h of prioritized) {
-      if (!h || !h.id || seenIds.has(h.id)) continue;
-      seenIds.add(h.id);
-      topVoucher.push(h);
-      if (topVoucher.length >= MOBILE_HOME_HOTEL_LIMIT) break;
-    }
+  if (shouldCap) {
+    // v6.11.98 (Item #16): Daily VN-time rotated Top-5 active-priced hotels (Tier 1 Commit/Voucher/Top Account -> backfill Tier 2)
+    const rotated = selectDailyRotatedHomeHotels(arr, {
+      voucherCatalogHotels,
+      todayIso,
+      limit: MOBILE_HOME_HOTEL_LIMIT,
+      membershipMap,
+      detailCache
+    });
     return {
-      visible: topVoucher,
+      visible: rotated,
       capped: true,
       total: arr.length
     };
   }
   return {
-    visible: shouldCap ? arr.slice(0, MOBILE_HOME_HOTEL_LIMIT) : arr,
-    capped: shouldCap,
+    visible: arr,
+    capped: false,
     total: arr.length
   };
 }
@@ -4695,13 +4808,15 @@ export function createBenchmarkHub(host, opts) {
     const areas = ['Miền Bắc', 'Miền Trung', 'Miền Nam'];
     const areaSet = new Set(areas);
     const wrap = el('div', undefined, 'tt-voucher-regions');
-    const pinnedOnMobile = [];
-    if (isMobile) {
-      for (const h of list.slice(0, 5)) {
-        if (matchMobileVoucherPinIndex(h) >= 0) pinnedOnMobile.push(h);
-        else break;
-      }
-    }
+    const pinnedOnMobile = isMobile
+      ? selectDailyRotatedHomeHotels(list, {
+        voucherCatalogHotels: list,
+        todayIso,
+        limit: MOBILE_HOME_HOTEL_LIMIT,
+        membershipMap,
+        detailCache: state.detailCache
+      })
+      : [];
     const pinnedIdSet = new Set(pinnedOnMobile.map((h) => h.id));
     if (pinnedOnMobile.length) {
       const pBox = tagSlot(el('div', undefined, 'p4block tt-vc-region-box tt-vc-priority-box'), 'region-box', 'region-mobile-priority');
@@ -9087,7 +9202,9 @@ export function createBenchmarkHub(host, opts) {
         province: state.province,
         market: 'all',
         voucherCatalogHotels: activeVoucherCatalogForMobileHome,
-        todayIso
+        todayIso,
+        membershipMap: activeMembershipMap,
+        detailCache: state.detailCache
       });
       if (state.tab !== 'landtours' && state.tab !== 'inventory') {
         const metaTxt = isMobileCapped

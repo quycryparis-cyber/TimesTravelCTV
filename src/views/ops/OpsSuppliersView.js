@@ -4603,6 +4603,15 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           renderCommit2027Panel();
         }
       },
+      onSaveOpening2026: async (payload) => {
+        if (!client || typeof client.saveCommit2027OpeningBalance !== 'function') {
+          throw new Error('OpsClient chưa hỗ trợ lưu Số dư 2026.');
+        }
+        const res = await client.saveCommit2027OpeningBalance(payload);
+        toast('Đã lưu Số dư 2026.', 'success');
+        await loadCommit2027Board({ year: Number(state.commitYear) || 2027 });
+        return res;
+      },
       onStateChange: () => renderCommit2027Panel(),
       onToast: toast
     });

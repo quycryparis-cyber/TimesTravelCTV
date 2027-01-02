@@ -2271,14 +2271,14 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
     status: String(params.status || ''),
     trendRange: String(params.trendRange || (initialPeriod === 'last_month' || initialPeriod === 'this_month' ? initialPeriod : 'this_year')),
     topSalesSort: (() => {
-      const raw = String(params.topSalesSort || 'actual_profit').trim().toLowerCase();
+      const raw = String(params.topSalesSort || 'expected_profit').trim().toLowerCase();
       if (raw === 'revenue' || raw === 'doanh_thu') return 'revenue';
-      if (raw === 'expected_profit' || raw === 'expectedprofit' || raw === 'projected_profit' || raw === 'projectedprofit') {
-        return 'expected_profit';
+      if (raw === 'actual_profit' || raw === 'actualprofit' || raw === 'realized_profit' || raw === 'realizedprofit') {
+        return 'actual_profit';
       }
-      return 'actual_profit';
+      return 'expected_profit';
     })(),
-    topCustomersSort: String(params.topCustomersSort || 'revenue'),
+    topCustomersSort: String(params.topCustomersSort || 'orders'),
     cashflowPeriod: String(params.cashflowPeriod || initialSubPeriod),
     salesRankPeriod: String(params.salesRankPeriod || initialSubPeriod)
   };

@@ -430,10 +430,12 @@ test('[7/7] Mobile 390x844 quote bar clearance & Zero Unicode Emoji hygiene acro
     /\.tt-detail-card\s+\.tt-mobile-quote-bar\s*\{[^}]*padding-bottom\s*:\s*calc\(\s*24px\s*\+\s*env\(\s*safe-area-inset-bottom/i,
     'Mobile hotel detail quote bar must add safe bottom padding'
   );
+  // v6.11.98 (Item #17): Floating version pill retired into Menu drawer (.tt-drawer-version) so mobile quote bar stays clean
+  assert.equal(prompt4Css.includes('#tt-app-version-badge'), false, 'Retired floating #tt-app-version-badge rules must be removed from assets/prompt4.css');
   assert.match(
     prompt4Css,
-    /body:has\(\.tt-mobile-quote-bar\)\s+#tt-app-version-badge[\s\S]*?#tt-version-badge[\s\S]*?bottom\s*:\s*calc\(\s*108px/i,
-    'Version badge must clear sticky mobile quote bar cleanly at 390x844'
+    /\.tt-drawer-profile-meta\s+\.tt-drawer-version\s*\{[^}]*font-size\s*:\s*11px/i,
+    'Menu drawer version slot must be styled in assets/prompt4.css'
   );
 
   // Zero Unicode Emoji in newly authored favorites implementation, CSS files, and this test file

@@ -4391,6 +4391,7 @@ body.tt-drawer-open{overflow:hidden;overscroll-behavior:none}
 .tt-drawer-profile-meta{display:grid;min-width:0;flex:1}
 .tt-drawer-profile-meta strong{font-size:.84rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tt-drawer-profile-meta small{font-size:.74rem;color:#114B3C;font-weight:600}
+.tt-drawer-profile-meta .tt-drawer-version{display:block;font-size:11px;color:#5b6762;margin-top:2px;font-weight:400;line-height:1.2;letter-spacing:.01em}
 .tt-drawer-footer-acts{display:flex;gap:.45rem}
 .tt-drawer-footer-acts .tt-drawer-item{flex:1;justify-content:center;text-align:center}
 
@@ -12157,26 +12158,13 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
     min-height:42px;
     line-height:1.25;
   }
-  body:has(.tt-split.has-selection .tt-mobile-quote-bar) .tt-app-version-badge{
-    bottom:calc(108px + env(safe-area-inset-bottom, 0px));
-  }
   .tt-detail-card .tt-mobile-quote-bar{
     padding-bottom:calc(24px + env(safe-area-inset-bottom, 0px));
-  }
-  body:has(.tt-mobile-quote-bar) #tt-app-version-badge,
-  body:has(.tt-mobile-quote-bar) #tt-version-badge,
-  body:has(.tt-mobile-quote-bar) .tt-app-version-badge{
-    bottom:calc(108px + env(safe-area-inset-bottom, 0px))!important;
   }
 }
 @media (max-width: 768px){
   .tt-detail-card .tt-mobile-quote-bar{
     padding-bottom:calc(24px + env(safe-area-inset-bottom, 0px));
-  }
-  body:has(.tt-mobile-quote-bar) #tt-app-version-badge,
-  body:has(.tt-mobile-quote-bar) #tt-version-badge,
-  body:has(.tt-mobile-quote-bar) .tt-app-version-badge{
-    bottom:calc(108px + env(safe-area-inset-bottom, 0px))!important;
   }
 }
 

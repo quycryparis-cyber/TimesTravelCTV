@@ -93,12 +93,10 @@ export const DEFAULT_RESERVE_FUNDS_UI = Object.freeze([
 
 export function normalizeDynamicReserveFundsList(rawItems = []) {
   const byCode = new Map();
-  for (const def of DEFAULT_RESERVE_FUNDS_UI) {
-    byCode.set(def.code, { code: def.code, label: def.label });
-  }
   const src = Array.isArray(rawItems) ? rawItems : [];
   for (const it of src) {
     if (!it || typeof it !== 'object') continue;
+    if (it.archived === true || it.deleted === true) continue;
     const rawCode = String(it.code || it.fundCode || it.reserveFundCode || '').trim().toUpperCase();
     if (!rawCode || !/^DP-[A-Z0-9_-]{2,40}$/.test(rawCode)) continue;
     const label = String(it.label || it.name || byCode.get(rawCode)?.label || rawCode).trim();
@@ -108,8 +106,7 @@ export function normalizeDynamicReserveFundsList(rawItems = []) {
 }
 
 export async function fetchDynamicReserveFunds(client, { year = 2027, month = 6 } = {}) {
-  const fallback = normalizeDynamicReserveFundsList([]);
-  if (!client || typeof client !== 'object') return fallback;
+  if (!client || typeof client !== 'object') return [];
   try {
     let res = null;
     if (typeof client.getReserveFund2027 === 'function') {
@@ -122,7 +119,7 @@ export async function fetchDynamicReserveFunds(client, { year = 2027, month = 6 
       : (Array.isArray(res?.items) ? res.items : []);
     return normalizeDynamicReserveFundsList(items);
   } catch (_) {
-    return fallback;
+    return [];
   }
 }
 
@@ -1044,7 +1041,7 @@ export function buildOutsideVoucherFormHtml({
   voucherType = 'PT',
   accountGroups = OUTSIDE_VOUCHER_ACCOUNT_GROUPS,
   categories = OUTSIDE_VOUCHER_CATEGORIES_30,
-  reserveFunds = DEFAULT_RESERVE_FUNDS_UI,
+  reserveFunds = [],
   voucherDate = getVnTodayIso(),
   selectedAccountGroup = 'COMPANY_BANK',
   prefill = {}
@@ -1291,7 +1288,7 @@ export function openOutsideVoucherModal({
     voucherType: currentType,
     accountGroups: groupsList,
     categories: categoriesList,
-    reserveFunds: Array.isArray(reserveFunds) && reserveFunds.length ? reserveFunds : DEFAULT_RESERVE_FUNDS_UI,
+    reserveFunds: Array.isArray(reserveFunds) ? reserveFunds : [],
     voucherDate: prefill.voucherDate || getVnTodayIso(),
     selectedAccountGroup: prefill.accountGroup || 'COMPANY_BANK',
     prefill
@@ -3805,9 +3802,9 @@ export async function mountOpsCashflowClassifySection(hostEl, ctx = {}) {
         fetchDynamicReserveFunds(client, {})
       ]);
       if (destroyed) return;
-      if (Array.isArray(res?.reserveFunds) && res.reserveFunds.length > 0) {
+      if (Array.isArray(res?.reserveFunds)) {
         dynamicReserveFunds = normalizeDynamicReserveFundsList(res.reserveFunds);
-      } else if (Array.isArray(rfLoaded) && rfLoaded.length > 0) {
+      } else if (Array.isArray(rfLoaded)) {
         dynamicReserveFunds = normalizeDynamicReserveFundsList(rfLoaded);
       }
 

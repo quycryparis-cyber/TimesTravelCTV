@@ -1,5 +1,5 @@
 const APP_ROOT=new URL('../',import.meta.url);
-const APP_VERSION='6.11.97';
+const APP_VERSION='6.11.98';
 const dismissedKey='ctv-pwa-install-pill-dismissed-until';
 const DISMISS_TTL_MS=14*24*3600*1000;
 const ios=/iPad|iPhone|iPod/i.test(navigator.userAgent)||(/Mac/i.test(navigator.platform||'')&&navigator.maxTouchPoints>1);
@@ -495,7 +495,7 @@ if(typeof globalThis!=='undefined'){
     getState:()=>({forceUpdateShown,forceUpdateMinimized,activeForceUpdateVersion})
   };
 }
-export { performHardUpdate, showForceUpdateModal, minimizeForceUpdateModal };
+export { performHardUpdate, showForceUpdateModal, minimizeForceUpdateModal, renderVersionBadge };
 let versionCheckInFlight=false;
 async function checkAppVersion(){
   if(versionCheckInFlight||forceUpdateShown||!/^https?:/i.test(location.protocol))return;
@@ -515,12 +515,24 @@ async function checkAppVersion(){
   finally{versionCheckInFlight=false;}
 }
 function renderVersionBadge(){
-  if(!document.body||document.getElementById('tt-app-version-badge'))return;
-  const badge=element('div','v'+APP_VERSION,'tt-app-version-badge');
-  badge.id='tt-app-version-badge';
-  badge.setAttribute('data-app-version',APP_VERSION);
-  badge.setAttribute('aria-label','Phiên bản hệ thống v'+APP_VERSION);
-  document.body.append(badge);
+  if(typeof document==='undefined')return;
+  // v6.11.98 (Item #17): Remove floating bottom-left badge completely; render version inside Menu drawer slot only.
+  const staleBadge=document.getElementById('tt-app-version-badge');
+  if(staleBadge)staleBadge.remove();
+  const label='Phiên bản v'+APP_VERSION;
+  const slots=new Set();
+  const drawerSlot=document.getElementById('tt-drawer-version');
+  if(drawerSlot)slots.add(drawerSlot);
+  if(typeof document.querySelectorAll==='function'){
+    for(const node of document.querySelectorAll('[data-app-version-slot]')){
+      if(node)slots.add(node);
+    }
+  }
+  for(const slot of slots){
+    slot.textContent=label;
+    slot.setAttribute('data-app-version',APP_VERSION);
+    slot.setAttribute('aria-label','Phiên bản hệ thống v'+APP_VERSION);
+  }
 }
 const onReady=()=>{renderVersionBadge();wireInstallUi();showBanner();checkAppVersion();};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',onReady,{once:true});

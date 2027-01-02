@@ -297,9 +297,9 @@ test('TC04 (Hygiene & Parity): 4/4 version 6.8.13, .tt-app-version-badge z-index
   assert.ok(swJs.includes(`timestravel-ctv-vendor-v${v}`));
   assert.ok(swJs.includes(`'v${v}'`));
 
-  // Version badge visible above #tt-ops-root on /KLV
-  assert.match(pwaCss, /\.tt-app-version-badge[\s\S]*z-index:\s*9999/);
-  assert.match(pwaCss, /pointer-events:\s*none/);
+  // v6.11.98 (Item #17): Version displayed inside Menu drawer slot (.tt-drawer-version); floating badge retired
+  assert.match(pwaCss, /\.tt-drawer-version\s*\{[^}]*font-size:\s*11px/);
+  assert.match(pwaCss, /\.tt-app-version-badge\s*\{\s*display:\s*none\s*!important\s*\}/);
 
   // OpsLoyaltyView lazy-loaded in OpsWorkspaceApp, 0 static import in CTV entrypoint
   assert.match(opsWorkspace, /import\(['"]\.\/OpsLoyaltyView\.js['"]\)/);

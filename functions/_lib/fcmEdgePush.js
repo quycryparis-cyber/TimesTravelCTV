@@ -523,7 +523,7 @@ export function buildTingeePushNotificationDoc({
   const notificationId = buildPushTingeeNotificationId(ptNo, ownerKey);
   const cleanOrder = copy.orderCode;
   const cleanPt = cleanOpsDocId(String(ptNo || '').trim().toUpperCase(), 48);
-  const deepLinkHash = `/#ops/order/${encodeURIComponent(cleanOrder)}`;
+  const deepLinkUrl = `/KLV?order=${encodeURIComponent(cleanOrder)}`;
 
   return {
     notificationId,
@@ -555,8 +555,8 @@ export function buildTingeePushNotificationDoc({
     actorName: sanitizeOpsText(actorName || (resolvedReceiptSource === 'bank_transfer' ? 'Kế toán tổng hợp' : 'QR Tingee'), 80),
     isRead: false,
     readBy: [],
-    linkUrl: deepLinkHash,
-    klvLinkUrl: `/KLV?order=${encodeURIComponent(cleanOrder)}`,
+    linkUrl: deepLinkUrl,
+    klvLinkUrl: deepLinkUrl,
     createdAt: nowIso
   };
 }
@@ -858,7 +858,7 @@ export async function sendTingeePaymentWebPush(
     const fcmAccessToken = await getCachedGoogleSaAccessToken(env, FCM_MESSAGING_SCOPE, fetcher);
     const projectId = getProjectId(env);
     const noticeId = await sha256HexEdge(deliveryId);
-    const deepLinkUrl = `/#ops/order/${encodeURIComponent(copy.orderCode)}`;
+    const deepLinkUrl = `/KLV?order=${encodeURIComponent(copy.orderCode)}`;
     const fcmData = {
       ttPush: '1',
       ttView: 'ops_order',

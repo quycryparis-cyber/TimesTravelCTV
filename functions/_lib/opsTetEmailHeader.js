@@ -1389,10 +1389,12 @@ export function wrapPlainEmailWithTetHeaderHtml(plainText, { imageSrc = `cid:${T
   const normalized = String(plainText ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const bodyHtmlContent = escapeHtmlText(normalized).replace(/\n/g, '<br>');
   return [
-    `<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" data-tt-tet-frame="1" style="width:100%;max-width:640px;border-collapse:separate;border-spacing:0;background-color:#FFFFFF;border:1px solid ${TET_EMAIL_FRAME_BORDER_COLOR};border-radius:8px;overflow:hidden;font-family:Arial,Helvetica,sans-serif;">`,
+    '<div data-tt-tet-outer="1" style="width:100%;max-width:640px;margin:0 auto;padding:0;box-sizing:border-box;">',
+    `<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" data-tt-tet-frame="1" style="width:100%;max-width:640px;table-layout:fixed;border-collapse:separate;border-spacing:0;background-color:#FFFFFF;border:1px solid ${TET_EMAIL_FRAME_BORDER_COLOR};border-radius:8px;overflow:hidden;font-family:Arial,Helvetica,sans-serif;">`,
     `<tr><td bgcolor="#7B1326" style="padding:0;margin:0;line-height:0;font-size:0;background-color:#7B1326;border:0;">${headerHtml}</td></tr>`,
-    `<tr><td data-tt-tet-body="1" style="background-color:#FFFFFF;border:0;padding:20px 22px 22px 22px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.58;color:#111827;">${bodyHtmlContent}${TET_EMAIL_SIGNATURE_SLOT_MARKER}</td></tr>`,
-    '</table>'
+    `<tr><td data-tt-tet-body="1" style="background-color:#FFFFFF;border:0;padding:20px 22px 22px 22px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.58;color:#111827;word-wrap:break-word;overflow-wrap:break-word;"><div data-tt-tet-content="1" style="width:100%;max-width:100%;overflow-x:auto;">${bodyHtmlContent}<div data-tt-tet-sig-clamp="1" style="width:100%;max-width:100%;overflow-x:auto;">${TET_EMAIL_SIGNATURE_SLOT_MARKER}</div></div></td></tr>`,
+    '</table>',
+    '</div>'
   ].join('');
 }
 
@@ -1414,21 +1416,25 @@ export function applyTetGoldFrameBorderToCustomerHtml(html) {
 
 /**
  * Injects the Sales signature block INSIDE the gold-bordered Tet email frame (content + signature unified).
- * Supports both supplier plain-text Tet frames (slot marker) and customer CHOT HTML cards.
+ * Supports both supplier plain-text Tet frames (slot marker) and customer CHOT HTML cards,
+ * clamping wide 2-column signatures so they never overflow the 640px gold frame.
  */
 export function injectSignatureIntoTetFramedHtml(baseHtml, sigBlockHtml = '') {
   const html = String(baseHtml ?? '');
   const sig = String(sigBlockHtml ?? '');
+  const wrappedSig = sig && !html.includes('data-tt-tet-sig-clamp="1"')
+    ? `<div data-tt-tet-sig-clamp="1" style="width:100%;max-width:100%;overflow-x:auto;">${sig}</div>`
+    : sig;
   if (html.includes(TET_EMAIL_SIGNATURE_SLOT_MARKER)) {
-    return html.split(TET_EMAIL_SIGNATURE_SLOT_MARKER).join(sig);
+    return html.split(TET_EMAIL_SIGNATURE_SLOT_MARKER).join(wrappedSig);
   }
-  if (!sig) return html;
+  if (!wrappedSig) return html;
   const customerCardCloseRe = /(<div[^>]*>\s*Đội ngũ Times Travel\s*<\/div>\s*<\/td>\s*<\/tr>\s*<\/table>)(\s*<\/td>\s*<\/tr>\s*<\/table>)/i;
   if (customerCardCloseRe.test(html)) {
-    return html.replace(customerCardCloseRe, `$1${sig}$2`);
+    return html.replace(customerCardCloseRe, `$1${wrappedSig}$2`);
   }
   if (/<\/body>/i.test(html)) {
-    return html.replace(/<\/body>/i, `${sig}</body>`);
+    return html.replace(/<\/body>/i, `${wrappedSig}</body>`);
   }
-  return `${html}${sig}`;
+  return `${html}${wrappedSig}`;
 }

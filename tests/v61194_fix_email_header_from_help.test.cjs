@@ -516,7 +516,7 @@ test('v6.11.94 [TC02] #10B RFC 2822 From Display Name: Gmail SendAs > Staff Prof
   });
   assert.equal(testSigRes.status, 200);
   const fromFallback = extractHeaderValue(envFallback.plat.gmailSent[0].mimeText, 'From');
-  assert.equal(fromFallback, 'op@timestravel.vn', 'When SendAs unavailable & bare "op", omit forged displayName so Gmail preserves native Send-As');
+  assert.equal(fromFallback, 'Op Timestravel <op@timestravel.vn>', 'When SendAs unavailable & bare "op", v6.11.98 Item #11b emits branded fallback "Op Timestravel <op@timestravel.vn>"');
 
   // 4) oauth_callback fetches SendAs displayName & saves it instead of raw email
   const state = await envSendAs.edgeAuth.signHmacToken(

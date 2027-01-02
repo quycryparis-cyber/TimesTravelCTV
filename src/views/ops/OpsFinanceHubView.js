@@ -183,6 +183,9 @@ const RESERVE_FUND_M02_CSS = `
 .ops-rf-drawer-actions { display: flex; align-items: center; gap: 8px; width: 100%; }
 .ops-rf-btn-cancel { flex: 0 0 30%; border: 1px solid #CBD5E1; background: #FFFFFF; color: #111827; border-radius: 9px; padding: 9px 14px; font-size: 13.5px; font-weight: 700; cursor: pointer; }
 .ops-rf-btn-cancel:hover { background: #F8FAFC; }
+.ops-rf-btn-delete { flex: 0 0 auto; border: 1px solid #FECACA; background: #FFF5F5; color: #B91C1C; border-radius: 9px; padding: 9px 12px; font-size: 13.5px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.ops-rf-btn-delete:hover { background: #FEE2E2; border-color: #FCA5A5; }
+.ops-rf-btn-delete:disabled { opacity: 0.6; cursor: not-allowed; }
 .ops-rf-btn-save { flex: 1; border: 0; background: #1B4D3E; color: #FFFFFF; border-radius: 9px; padding: 9px 18px; font-size: 13.5px; font-weight: 700; cursor: pointer; }
 .ops-rf-btn-save:hover { background: #143B2F; }
 .ops-rf-btn-save:disabled, .ops-rf-btn-cancel:disabled { opacity: 0.6; cursor: not-allowed; }
@@ -2645,31 +2648,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     serverCanEdit: null,
     reserveFunds: {
       stale: false,
-      items: DEFAULT_RESERVE_FUND_SEED_UI.map((d) => ({
-        code: d.code,
-        label: d.label,
-        isDefault: true,
-        fromMonth: 1,
-        toMonth: 12,
-        lockedMonths: [],
-        monthlyPlan: new Array(12).fill(null),
-        lockVersion: 1,
-        budgetConfigured: false,
-        annualBudget: null,
-        monthlyAccrual: null,
-        accruedYtd: null,
-        plannedBudget: 0,
-        actualIn: 0,
-        actualOut: 0,
-        actualNetSpend: 0,
-        remainingBudget: null,
-        accrualMinusSpend: null,
-        hasUnbudgetedSpendAlert: false,
-        hasHistory: false,
-        canDelete: false,
-        monthlyBreakdown: [],
-        transactions: []
-      })),
+      items: [],
       totals: {
         totalAnnualBudget: 0,
         totalPlannedBudget: 0,
@@ -4671,7 +4650,9 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       accrualMinusSpend,
       hasUnbudgetedSpendAlert: !budgetConfigured && actualNetSpend > 0,
       hasHistory,
-      canDelete: !isDefault && !hasHistory,
+      archived: it?.archived === true,
+      deleted: it?.deleted === true,
+      canDelete: it?.archived !== true && it?.deleted !== true,
       monthlyBreakdown: Array.isArray(it?.monthlyBreakdown) ? it.monthlyBreakdown : [],
       transactions: txList
     };
@@ -4874,11 +4855,13 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       if (typeof rfRes?.canEdit === 'boolean') {
         reportsReadOnlyState.serverCanEdit = rfRes.canEdit;
       }
+      const hasServerItemsList = Boolean(rfRes && (Array.isArray(rfRes?.summary?.items) || Array.isArray(rfRes?.items)));
       const rfItemsRaw = Array.isArray(rfRes?.summary?.items)
         ? rfRes.summary.items
         : (Array.isArray(rfRes?.items) ? rfRes.items : []);
-      if (rfItemsRaw.length > 0) {
-        const normalizedItems = rfItemsRaw.map((it) => normalizeReserveFundItemForUi(it, selMonth));
+      if (hasServerItemsList) {
+        const activeRawItems = rfItemsRaw.filter((it) => it && typeof it === 'object' && it.archived !== true && it.deleted !== true);
+        const normalizedItems = activeRawItems.map((it) => normalizeReserveFundItemForUi(it, selMonth));
         const serverTotals = rfRes?.summary?.totals || rfRes?.totals || null;
         const calcTotals = recomputeReserveFundTotalsLocal(normalizedItems);
         reportsReadOnlyState.reserveFunds = {
@@ -5128,7 +5111,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           doc,
           'button',
           'ops-rf-history-link',
-          `Xem lịch sử giao dịch (${item.transactions.length}) · Quỹ có lịch sử không thể xóa`
+          `Xem lịch sử giao dịch (${item.transactions.length}) · Xóa quỹ sẽ ẩn khỏi danh sách và giữ nguyên bút toán lịch sử`
         );
         histBtn.type = 'button';
         histBtn.setAttribute('data-action', 'open-reserve-fund-history');
@@ -5164,6 +5147,68 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       totalLine.append(totalLbl, totalVal);
 
       const actBtns = el(doc, 'div', 'ops-rf-drawer-actions');
+      if (mode === 'edit' && item && item.code) {
+        const deleteBtn = el(doc, 'button', 'ops-rf-btn-delete', 'Xóa quỹ');
+        deleteBtn.type = 'button';
+        deleteBtn.disabled = ed.saving;
+        deleteBtn.setAttribute('data-action', 'delete-reserve-fund');
+        deleteBtn.setAttribute('data-fund-code', item.code);
+        deleteBtn.addEventListener('click', async () => {
+          if (ed.saving) return;
+          const hasTxHistory = Boolean(item.hasHistory || (Array.isArray(item.transactions) && item.transactions.length > 0));
+          const confirmMsg = hasTxHistory
+            ? `Bạn có chắc muốn xóa quỹ "${item.label}" (${item.code})? Quỹ đã có lịch sử giao dịch nên hệ thống sẽ ẩn khỏi danh sách hoạt động và GIỮ NGUYÊN toàn bộ dữ liệu/bút toán lịch sử.`
+            : `Bạn có chắc muốn xóa quỹ "${item.label}" (${item.code})? Quỹ sẽ bị xóa khỏi danh sách và không tự tạo lại.`;
+          const confirmFn = doc?.defaultView?.confirm || globalThis?.confirm;
+          if (typeof confirmFn === 'function' && !confirmFn(confirmMsg)) {
+            return;
+          }
+          if (!ctx.client || typeof ctx.client.deleteReserveFund2027 !== 'function') {
+            ed.error = 'Chưa kết nối API xóa quỹ dự phòng (deleteReserveFund2027).';
+            errBox.textContent = ed.error;
+            errBox.hidden = false;
+            return;
+          }
+          ed.saving = true;
+          ed.error = '';
+          deleteBtn.disabled = true;
+          cancelBtn.disabled = true;
+          saveBtn.disabled = true;
+          deleteBtn.textContent = 'Đang xóa...';
+          try {
+            await ctx.client.deleteReserveFund2027({ code: item.code, year: yr });
+            if (destroyed) return;
+            const remainingItems = (reportsReadOnlyState.reserveFunds.items || []).filter((x) => x.code !== item.code);
+            reportsReadOnlyState.reserveFunds = {
+              ...reportsReadOnlyState.reserveFunds,
+              items: remainingItems,
+              totals: recomputeReserveFundTotalsLocal(remainingItems)
+            };
+            closeReserveEditor();
+            await loadReportsReadOnlyData();
+            if (destroyed) return;
+            toast(
+              hasTxHistory
+                ? `Đã ẩn quỹ "${item.label}" và giữ nguyên toàn bộ lịch sử giao dịch.`
+                : `Đã xóa quỹ "${item.label}" thành công.`,
+              'success'
+            );
+            paint();
+          } catch (err) {
+            if (destroyed) return;
+            ed.saving = false;
+            ed.error = err?.message || 'Không thể xóa quỹ dự phòng.';
+            errBox.textContent = ed.error;
+            errBox.hidden = false;
+            deleteBtn.disabled = false;
+            cancelBtn.disabled = false;
+            saveBtn.disabled = false;
+            deleteBtn.textContent = 'Xóa quỹ';
+          }
+        });
+        actBtns.appendChild(deleteBtn);
+      }
+
       const cancelBtn = el(doc, 'button', 'ops-rf-btn-cancel', 'Hủy');
       cancelBtn.type = 'button';
       cancelBtn.disabled = ed.saving;

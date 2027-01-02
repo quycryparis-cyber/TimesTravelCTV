@@ -412,10 +412,10 @@ test('v6.7 [9/15]: Dynamic "Hỏi vé với Sales" modal renders fields, lazy-lo
   assert.equal(sysDraft.childHeight, '', 'Stale childHeight must not leak into system draft');
   assert.equal(sysDraft.productUrl, 'https://ctv.timestravel.vn/#tickets/tk-vinwonders-pq');
 
-  // Re-opening for non-ticket (hotel / null) MUST hide #tt-contact-ticket-fields & restore original titles 100%
+  // Re-opening for non-ticket (hotel / null) MUST hide #tt-contact-ticket-fields & restore default titles 100%
   ctx.mod.openContactModal(null);
   assert.equal(ctx.doc.getElementById('tt-contact-ticket-fields').hidden, true);
-  assert.equal(ctx.doc.getElementById('tt-contact-title').textContent, 'Hỏi phòng với Sale · Liên hệ Times Travel');
+  assert.equal(ctx.doc.getElementById('tt-contact-title').textContent, 'Hỏi Sales · Tư vấn và đặt phòng');
   assert.equal(ctx.doc.getElementById('request-title').textContent, 'Soạn & gửi yêu cầu kiểm tra phòng');
 });
 

@@ -313,17 +313,17 @@ test('v6.8 Mục 2, 5, 17: BenchmarkHub Tickets heading, Fansipan Cable Car pric
   });
 });
 
-test('v6.8 Mục 10 & Mục 13: Mobile Meliá Ba Vì buttons + Mobile Home Top-5 active Voucher/Commit only (no backfill)', async () => {
+test('v6.8 Mục 10 & Mục 13 -> v6.11.98 Item #16: Mobile Meliá Ba Vì buttons + Mobile Home Daily Rotated Top-5 (Tier 1 Voucher/Commit priority + Tier 2 backfill)', async () => {
   const hubMod = await importEsm('src/views/BenchmarkHub.js');
 
-  // Mục 13: Top-5 active Voucher/Commit only — no backfill when < 5 active
+  // v6.11.98 Item #16: Tier 1 active Voucher/Commit prioritized first, backfill from Tier 2 active-priced when Tier 1 < 5
   const allHotels = [
-    { id: 'v1', hotelName: 'Hotel Voucher 1', province: 'Đà Nẵng' },
-    { id: 'v2', hotelName: 'Hotel Voucher 2', province: 'Phú Quốc' },
-    { id: 'v3', hotelName: 'Hotel Voucher 3', province: 'Nha Trang' },
-    { id: 'reg1', hotelName: 'Regular Hotel 1', province: 'Hà Nội' },
-    { id: 'reg2', hotelName: 'Regular Hotel 2', province: 'Hà Nội' },
-    { id: 'reg3', hotelName: 'Regular Hotel 3', province: 'Sa Pa' }
+    { id: 'v1', hotelName: 'Hotel Voucher 1', area: 'Miền Trung', province: 'Đà Nẵng', minPrice: 2100000 },
+    { id: 'v2', hotelName: 'Hotel Voucher 2', area: 'Miền Nam', province: 'Phú Quốc', minPrice: 2200000 },
+    { id: 'v3', hotelName: 'Hotel Voucher 3', area: 'Miền Trung', province: 'Nha Trang', minPrice: 2300000 },
+    { id: 'reg1', hotelName: 'Regular Hotel 1', area: 'Miền Bắc', province: 'Hà Nội', minPrice: 1800000 },
+    { id: 'reg2', hotelName: 'Regular Hotel 2', area: 'Miền Bắc', province: 'Hải Phòng', minPrice: 1900000 },
+    { id: 'reg3', hotelName: 'Regular Hotel 3', area: 'Miền Bắc', province: 'Sa Pa', minPrice: 1700000 }
   ];
   const activeVouchersOnly3 = [
     allHotels[0],
@@ -340,17 +340,20 @@ test('v6.8 Mục 10 & Mục 13: Mobile Meliá Ba Vì buttons + Mobile Home Top-5
     voucherCatalogHotels: activeVouchersOnly3,
     todayIso: '2026-06-15'
   });
-  assert.deepEqual(res3.visible.map((h) => h.id), ['v1', 'v2', 'v3'], 'Mobile Top-5 must NOT backfill from regular hotels when only 3 active Voucher/Commit exist');
+  const ids3 = res3.visible.map((h) => h.id);
+  assert.equal(ids3.length, 5, 'Mobile Top-5 backfills 2 active Tier 2 hotels when only 3 active Tier 1 exist');
+  assert.deepEqual(ids3.slice(0, 3).sort(), ['v1', 'v2', 'v3'], 'All 3 active Tier 1 Voucher/Commit hotels must be prioritized first');
+  assert.equal(new Set(ids3).size, 5, 'Must dedupe duplicates cleanly');
   assert.equal(res3.total, 6);
 
   // When 6 active Voucher/Commit exist, cap at 5 distinct
   const activeVouchers6 = [
-    { id: 'vc1', hotelName: 'VC 1' },
-    { id: 'vc2', hotelName: 'VC 2' },
-    { id: 'vc3', hotelName: 'VC 3' },
-    { id: 'vc4', hotelName: 'VC 4' },
-    { id: 'vc5', hotelName: 'VC 5' },
-    { id: 'vc6', hotelName: 'VC 6' }
+    { id: 'vc1', hotelName: 'VC 1', area: 'Miền Bắc', province: 'Hà Nội', minPrice: 2000000 },
+    { id: 'vc2', hotelName: 'VC 2', area: 'Miền Trung', province: 'Đà Nẵng', minPrice: 2100000 },
+    { id: 'vc3', hotelName: 'VC 3', area: 'Miền Nam', province: 'Phú Quốc', minPrice: 2200000 },
+    { id: 'vc4', hotelName: 'VC 4', area: 'Miền Bắc', province: 'Sa Pa', minPrice: 2300000 },
+    { id: 'vc5', hotelName: 'VC 5', area: 'Miền Trung', province: 'Hội An', minPrice: 2400000 },
+    { id: 'vc6', hotelName: 'VC 6', area: 'Miền Nam', province: 'Đà Lạt', minPrice: 2500000 }
   ];
   const res5 = hubMod.computeVisibleHotels(activeVouchers6, {
     isMobile: true,

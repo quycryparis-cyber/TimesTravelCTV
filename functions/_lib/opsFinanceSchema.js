@@ -60,8 +60,22 @@ export const BUSINESS_CATEGORIES = Object.freeze({
 
 export const VOUCHER_SCOPES = Object.freeze({
   ORDER_PAYMENT: 'order_payment',
-  OPERATING_EXPENSE: 'operating_expense'
+  OPERATING_EXPENSE: 'operating_expense',
+  SUPPLIER_FUND_TOPUP: 'supplier_fund_topup'
 });
+
+export function isSupplierFundTopupOrAdvanceVoucher(v) {
+  if (!v || typeof v !== 'object') return false;
+  const scope = String(v.voucherScope || '').trim().toLowerCase();
+  if (scope === VOUCHER_SCOPES.SUPPLIER_FUND_TOPUP) return true;
+  const biz = String(v.businessCategory || '').trim().toUpperCase();
+  if (biz === BUSINESS_CATEGORIES.FUND_COMMIT_ADVANCE) return true;
+  const cat = String(
+    v.reconcileCategory30 || v.category30Id || v.category30 || v.categoryId || ''
+  ).trim().toUpperCase();
+  if (cat === 'NAP_QUY_NCC' || cat === 'COC_TRA_TRUOC_NCC') return true;
+  return false;
+}
 
 export const OPEX_GROUPS = Object.freeze({
   SALARY: 'OPEX_SALARY',
@@ -311,8 +325,10 @@ export function computeThreeFinancialMetrics(orders = [], vouchers = [], finance
       continue;
     }
     // Strictly isolate Operating Expenses (voucherScope === 'operating_expense') from Supplier Order Payments ('order_payment')
+    // and Supplier Fund Top-ups / Advances ('supplier_fund_topup' / NAP_QUY_NCC / COC_TRA_TRUOC_NCC / FUND_COMMIT_ADVANCE)
     // v6.11.68 Priority #1: ONLY bank-statement-reconciled PCs (or matched actualPaidVnd for partial_paid) count in OPEX!
     if (vt === VOUCHER_TYPES.PAYMENT && v.voucherScope === VOUCHER_SCOPES.OPERATING_EXPENSE && !v.orderCode) {
+      if (isSupplierFundTopupOrAdvanceVoucher(v)) continue;
       if (!isVerifiedCashVoucher(v)) continue;
       const opAmt = getVerifiedVoucherCashAmountVnd(v);
       if (opAmt <= 0) continue;
@@ -2928,36 +2944,53 @@ function parseTxYearMonth(rawPeriod = '') {
 
 export function computeReserveFundSummary(budgets = [], actualTxRows = [], targetMonth = '', options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
-  const allowDynamic = opts.allowDynamic === true || (Array.isArray(opts.catalog) && opts.catalog.length > 0);
+  const explicitCatalogRaw = Array.isArray(opts.fundsCatalog)
+    ? opts.fundsCatalog
+    : (Array.isArray(opts.catalog) ? opts.catalog : null);
+  const hasExplicitCatalog = Array.isArray(explicitCatalogRaw) && explicitCatalogRaw.length > 0;
+  const disableDefaultSeed = opts.disableDefaultSeed === true || opts.activeOnly === true || hasExplicitCatalog;
+  const allowDynamic = opts.allowDynamic === true || hasExplicitCatalog || disableDefaultSeed;
   const codeOpts = allowDynamic ? { allowDynamic: true } : {};
   const { cleanTargetMonth, targetYear, selectedMonth } = parseTargetMonthParts(targetMonth, opts.month);
   const catalogList = [];
   const catalogSeen = new Set();
-  for (const def of RESERVE_FUND_CODES_5) {
-    catalogList.push({ code: def.code, label: def.label });
-    catalogSeen.add(def.code);
+  const excludedCodes = new Set();
+  const archivedLabels = new Map();
+
+  if (!disableDefaultSeed) {
+    for (const def of RESERVE_FUND_CODES_5) {
+      catalogList.push({ code: def.code, label: def.label });
+      catalogSeen.add(def.code);
+    }
   }
-  if (Array.isArray(opts.catalog)) {
-    for (const c of opts.catalog) {
+  if (Array.isArray(explicitCatalogRaw)) {
+    for (const c of explicitCatalogRaw) {
       if (!c || typeof c !== 'object') continue;
       const code = normalizeReserveFundCode(c.code || c.fundCode || '', { allowDynamic: true });
       if (!code) continue;
+      if (c.archived === true || c.deleted === true || c.isDeleted === true) {
+        excludedCodes.add(code);
+        archivedLabels.set(code, sanitizeOpsText(c.label || c.name || code, 80));
+        continue;
+      }
       if (catalogSeen.has(code)) {
         const hit = catalogList.find((x) => x.code === code);
-        if (hit && c.label) hit.label = sanitizeOpsText(c.label, 80);
+        if (hit && (c.label || c.name)) hit.label = sanitizeOpsText(c.label || c.name, 80);
       } else {
-        catalogList.push({ code, label: sanitizeOpsText(c.label || code, 80) });
+        catalogList.push({ code, label: sanitizeOpsText(c.label || c.name || code, 80) });
         catalogSeen.add(code);
       }
     }
   }
   const byCode = {};
-  const ensureCodeBucket = (code, label = '') => {
+  const archivedByCode = {};
+  const ensureCodeBucket = (code, label = '', allowAutoAdd = !disableDefaultSeed) => {
     if (!code) return null;
+    if (excludedCodes.has(code)) return null;
     if (!byCode[code]) {
       const def = catalogList.find((x) => x.code === code);
       if (!def) {
-        if (!allowDynamic) return null;
+        if (!allowDynamic || !allowAutoAdd) return null;
         catalogList.push({ code, label: sanitizeOpsText(label || code, 80) });
         catalogSeen.add(code);
       }
@@ -2978,8 +3011,22 @@ export function computeReserveFundSummary(budgets = [], actualTxRows = [], targe
     }
     return byCode[code];
   };
+  const ensureArchivedBucket = (code) => {
+    if (!code) return null;
+    if (!archivedByCode[code]) {
+      archivedByCode[code] = {
+        code,
+        label: archivedLabels.get(code) || code,
+        archived: true,
+        actualIn: 0,
+        actualOut: 0,
+        actualNetSpend: 0
+      };
+    }
+    return archivedByCode[code];
+  };
   for (const def of catalogList) {
-    ensureCodeBucket(def.code, def.label);
+    ensureCodeBucket(def.code, def.label, true);
   }
 
   let hasAnnualBudgetMode = opts.cumulative === true || opts.ytd === true;
@@ -3054,14 +3101,23 @@ export function computeReserveFundSummary(budgets = [], actualTxRows = [], targe
       : [{ code: tx.reserveFundCode || tx.fundCode || tx.code || '', amount: tx.amountVnd ?? tx.amount ?? 0 }];
     for (const sp of splitList) {
       const code = normalizeReserveFundCode(sp.code || sp.reserveFundCode || sp.fundCode || '', codeOpts);
-      const bucket = ensureCodeBucket(code);
-      if (!bucket) continue;
+      if (!code) continue;
       const amt = Math.max(0, Math.round(Number(sp.amountVnd ?? sp.amount) || 0));
       if (amt <= 0) continue;
-      if (dir === BANK_TX_DIRECTIONS.IN) {
-        bucket.actualIn += amt;
-      } else {
-        bucket.actualOut += amt;
+      const bucket = ensureCodeBucket(code);
+      if (bucket) {
+        if (dir === BANK_TX_DIRECTIONS.IN) {
+          bucket.actualIn += amt;
+        } else {
+          bucket.actualOut += amt;
+        }
+      } else if (excludedCodes.has(code) || disableDefaultSeed) {
+        const archBucket = ensureArchivedBucket(code);
+        if (archBucket) {
+          if (dir === BANK_TX_DIRECTIONS.IN) archBucket.actualIn += amt;
+          else archBucket.actualOut += amt;
+          archBucket.actualNetSpend = archBucket.actualOut - archBucket.actualIn;
+        }
       }
     }
   }
@@ -3074,6 +3130,7 @@ export function computeReserveFundSummary(budgets = [], actualTxRows = [], targe
   let totalActualNetSpend = 0;
   let totalRemainingBudget = 0;
   let unbudgetedActualSpendVnd = 0;
+  let archivedActualNetSpendVnd = 0;
 
   const items = catalogList.map((def) => {
     const rec = byCode[def.code];
@@ -3110,6 +3167,15 @@ export function computeReserveFundSummary(budgets = [], actualTxRows = [], targe
     return rec;
   });
 
+  const archivedItems = Object.values(archivedByCode);
+  for (const arch of archivedItems) {
+    arch.actualNetSpend = arch.actualOut - arch.actualIn;
+    totalActualIn += arch.actualIn;
+    totalActualOut += arch.actualOut;
+    totalActualNetSpend += arch.actualNetSpend;
+    archivedActualNetSpendVnd += arch.actualNetSpend;
+  }
+
   return {
     targetMonth: cleanTargetMonth,
     selectedMonth: selectedMonth || null,
@@ -3119,6 +3185,8 @@ export function computeReserveFundSummary(budgets = [], actualTxRows = [], targe
     virtualCostWhenEmpty: 0,
     items,
     byCode,
+    archivedItems,
+    archivedByCode,
     totals: {
       totalAnnualBudget,
       totalPlannedBudget,
@@ -3128,7 +3196,8 @@ export function computeReserveFundSummary(budgets = [], actualTxRows = [], targe
       totalActualOut,
       totalActualNetSpend,
       totalRemainingBudget,
-      unbudgetedActualSpendVnd
+      unbudgetedActualSpendVnd,
+      archivedActualNetSpendVnd
     }
   };
 }

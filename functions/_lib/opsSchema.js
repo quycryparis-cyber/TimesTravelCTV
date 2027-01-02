@@ -1769,11 +1769,11 @@ export function encodeOrderIndexEntry(order = {}) {
     }
   }
 
-  // Hard UTF-8 <= 335B cap guard (v6.11.77 M23):
-  // - NEVER strips `ct`, `pd`, `sr`
-  // - Preserves `svc` >= 20-28 chars & `ctv` >= 14-20 chars (ZERO 6-char slash like "KOI RE" / "Ngọc B")
-  // - Drops secondary fields (`at`/`ph`/`ls`/`cd`/`sc`) first so `sn` fits when possible,
-  //   then drops `sn` (36B, RAM-hydrated) if still > 335B so `ct`/`svc`/`ctv` stay intact!
+  // Hard UTF-8 <= 335B cap guard (v6.11.77 M23 + v6.11.98 #9):
+  // - NEVER strips `ct`, `pd`, `sr`; protects `sc` (primarySupplierCode) & `cd` (primarySupplierCodeRef)
+  //   so Commit 2027 / NCC production never loses supplier attribution on long Vietnamese bookings!
+  // - Preserves `svc` >= 20-28 chars & `ctv` >= 14-20 chars when possible.
+  // - Drops secondary fields (`at`, `ph`, `ls`, `sn`, `ho`) BEFORE ever trimming/dropping `cd` or `sc`.
   let serialized = JSON.stringify(entry);
   if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
     if (entry.at) delete entry.at;
@@ -1791,37 +1791,44 @@ export function encodeOrderIndexEntry(order = {}) {
     serialized = JSON.stringify(entry);
   }
   if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
-    if (entry.cd) delete entry.cd;
-    if (entry.sc) delete entry.sc;
-    entry.g = sanitizeOpsText(entry.g || '', 14);
-    entry.svc = sanitizeOpsText(entry.svc || '', 24);
-    if (entry.ctv) entry.ctv = sanitizeOpsText(entry.ctv, 16);
-    serialized = JSON.stringify(entry);
-  }
-  if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
-    // Drop `sn` (36B) when needed — salesName is hydrated from RAM staff directory
+    // Drop `sn` (36B, RAM-hydrated from staff directory) and `ho` BEFORE ever touching `cd` or `sc`!
     if (entry.sn) delete entry.sn;
+    if (entry.ho) delete entry.ho;
     entry.g = sanitizeOpsText(entry.g || '', 12);
     entry.svc = sanitizeOpsText(entry.svc || '', 22);
     if (entry.ctv) entry.ctv = sanitizeOpsText(entry.ctv, 14);
     serialized = JSON.stringify(entry);
   }
   if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
-    if (entry.ho) delete entry.ho;
     entry.g = sanitizeOpsText(entry.g || '', 8);
     entry.svc = sanitizeOpsText(entry.svc || '', 20);
-    if (entry.ctv) entry.ctv = sanitizeOpsText(entry.ctv, 14);
+    if (entry.ctv) entry.ctv = sanitizeOpsText(entry.ctv, 12);
     serialized = JSON.stringify(entry);
   }
   if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
-    // Extreme multi-byte fallback: keep `ct` protected, drop `ctv` only as last resort before `svc`
+    // Extreme multi-byte fallback: keep `ct`, `pd`, `sr`, `sc`, `cd` protected; drop `ctv` before `svc`
     if (entry.ctv) delete entry.ctv;
     entry.g = sanitizeOpsText(entry.g || '', 6);
+    entry.svc = sanitizeOpsText(entry.svc || '', 18);
     serialized = JSON.stringify(entry);
   }
   if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
     entry.svc = sanitizeOpsText(entry.svc || '', 12);
     entry.g = sanitizeOpsText(entry.g || '', 3);
+    serialized = JSON.stringify(entry);
+  }
+  if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
+    // Absolute last-resort cap guard: trim `cd` / `svc` / `g` before ever dropping `cd`, and keep `sc` last!
+    if (entry.cd) delete entry.cd;
+    serialized = JSON.stringify(entry);
+  }
+  if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
+    entry.svc = sanitizeOpsText(entry.svc || '', 8);
+    entry.g = sanitizeOpsText(entry.g || '', 1);
+    serialized = JSON.stringify(entry);
+  }
+  if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
+    if (entry.sc) delete entry.sc;
     serialized = JSON.stringify(entry);
   }
   return serialized;
@@ -1935,15 +1942,19 @@ export function decodeOrderIndexEntry(raw) {
 }
 
 /**
- * v6.9.5 (T23-M10 & M11.09): Extract canonical supplierCode strictly from explicit codes (NEVER fuzzy-guess by name).
+ * v6.9.5 (T23-M10 & M11.09) + v6.11.98 (#9): Extract canonical supplierCode strictly from explicit codes
+ * (accepts short/canonical codes like KS153/KS0153/XE001 AND hyphenated/underscored NCC codes like NCC-000153;
+ * NEVER fuzzy-guesses by hotel name).
  */
+const PRIMARY_SUPPLIER_CODE_RE = /^(?:[A-Z]{2,6}\d{2,}|NCC[-_]?\d{3,8})$/;
+
 export function resolveOrderPrimarySupplierCode(order = {}, items = []) {
   const direct = sanitizeOpsText(order?.primarySupplierCode || order?.supplierCode || '', 24).toUpperCase();
-  if (direct && /^[A-Z]{2,6}\d{2,}$/.test(direct)) return direct;
+  if (direct && PRIMARY_SUPPLIER_CODE_RE.test(direct)) return direct;
   if (Array.isArray(items)) {
     for (const it of items) {
       const code = sanitizeOpsText(it?.supplierCode || '', 24).toUpperCase();
-      if (code && /^[A-Z]{2,6}\d{2,}$/.test(code)) return code;
+      if (code && PRIMARY_SUPPLIER_CODE_RE.test(code)) return code;
     }
   }
   return direct;

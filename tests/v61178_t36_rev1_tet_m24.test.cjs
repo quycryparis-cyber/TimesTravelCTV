@@ -411,10 +411,14 @@ test('v6.11.78 Rev1 M24 [4/5] CSS contracts: ruby serif banner (no box/border/pi
   assert.match(orderListJs, /\.tt-ol-sum-mob-v\{[^}]*white-space:normal;[^}]*word-break:break-word;/);
   assert.doesNotMatch(orderListJs, /\.tt-ol-sum-mob-[kv]\{[^}]*text-overflow:ellipsis/);
 
-  // 4. Mobile version badge in assets/pwa.css
+  // 4. v6.11.98 (Item #17): Version moved into Menu drawer (.tt-drawer-version); floating .tt-app-version-badge retired
   assert.match(
     pwaCss,
-    /@media\s*\(\s*max-width\s*:\s*1023px\s*\)\s*\{\s*body:has\(#tt-ops-root\)\s+\.tt-app-version-badge\s*\{[^}]*bottom\s*:\s*calc\([12]px\s*\+\s*env\(safe-area-inset-bottom,\s*0px\)\)[^}]*left\s*:\s*4px[^}]*padding\s*:\s*(?:0|1px)\s+5px[^}]*font-size\s*:\s*(?:8\.5|9)px[^}]*line-height\s*:\s*(?:1\.15|1\.2)[^}]*opacity\s*:\s*\.72/is
+    /\.tt-drawer-version\s*\{[^}]*font-size\s*:\s*11px[^}]*color\s*:\s*#5b6762/is
+  );
+  assert.match(
+    pwaCss,
+    /\.tt-app-version-badge\s*\{\s*display\s*:\s*none\s*!important\s*\}/i
   );
 });
 

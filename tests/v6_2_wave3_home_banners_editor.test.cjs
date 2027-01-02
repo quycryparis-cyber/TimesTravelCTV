@@ -8,7 +8,7 @@ const ROOT = path.resolve(__dirname, '..');
 test('v6.2 Wave 3: Mobile 5-hotel cap lifts immediately on search/province/showAll and never caps Desktop', async () => {
   const { computeVisibleHotels, MOBILE_HOME_HOTEL_LIMIT } = await import('../src/views/BenchmarkHub.js');
   assert.equal(MOBILE_HOME_HOTEL_LIMIT, 5);
-  const hotels = Array.from({ length: 321 }, (_, i) => ({ id: 'h' + i, hotelName: 'Hotel ' + i, province: i % 2 ? 'Đà Nẵng' : 'Phú Quốc' }));
+  const hotels = Array.from({ length: 321 }, (_, i) => ({ id: 'h' + i, hotelName: 'Hotel ' + i, area: i % 2 ? 'Miền Trung' : 'Miền Nam', province: i % 2 ? 'Đà Nẵng' : 'Phú Quốc', minPrice: 2000000 + i * 1000 }));
 
   const mobDefault = computeVisibleHotels(hotels, { isMobile: true, showAll: false, tab: 'hotels', q: '', province: '' });
   assert.equal(mobDefault.capped, true);

@@ -1191,6 +1191,7 @@ export function renderOpsCommit2027View(containerEl, opts = {}) {
   const onRefresh = typeof opts.onRefresh === 'function' ? opts.onRefresh : () => {};
   const onBackToDirectory = typeof opts.onBackToDirectory === 'function' ? opts.onBackToDirectory : null;
   const onMapProduct = typeof opts.onMapProduct === 'function' ? opts.onMapProduct : null;
+  const onSaveOpening2026 = typeof opts.onSaveOpening2026 === 'function' ? opts.onSaveOpening2026 : null;
   const onPreviewMapping = typeof opts.onPreviewMapping === 'function' ? opts.onPreviewMapping : null;
   const onApproveMapping = typeof opts.onApproveMapping === 'function' ? opts.onApproveMapping : null;
   const onStateChange = typeof opts.onStateChange === 'function'
@@ -1210,8 +1211,29 @@ export function renderOpsCommit2027View(containerEl, opts = {}) {
   const isFounderOrProduct = Boolean(
     actor?.isSuperAdmin || actor?.isProduct || actor?.staffRole === 'super_admin' || actor?.staffRole === 'founder' || actor?.staffRole === 'product'
   );
+  const isTaxOnlyActor = Boolean(
+    actor?.isTaxAccountant === true
+    || String(actor?.accountingSubrole || '').trim().toLowerCase() === 'accountant_tax'
+    || String(actor?.staffRole || actor?.role || '').trim().toLowerCase() === 'accountant_tax'
+    || String(actor?.staffId || '').trim().toUpperCase() === 'NV006'
+  );
+  const isAccountantForOpening = Boolean(
+    !isTaxOnlyActor && (
+      actor?.isAccountant === true
+      || actor?.isGeneralAccountant === true
+      || actor?.isStrictAccountant === true
+      || ['accountant', 'accountant_general', 'ops_accountant'].includes(String(actor?.staffRole || actor?.role || '').trim().toLowerCase())
+    )
+  );
   const canMapProduct = (board?.canMapProduct === true || isFounderOrProduct) && !isReadOnlyActor && !actor?.isSales && actor?.staffRole !== 'sales';
   const canApproveMapping = (board?.canApproveMapping === true || isFounderOrProduct) && !isReadOnlyActor && !actor?.isSales && actor?.staffRole !== 'sales';
+  const canEditOpening2026 = (typeof board?.canEditOpening2026 === 'boolean'
+    ? board.canEditOpening2026
+    : (isFounderOrProduct || isAccountantForOpening))
+    && !isReadOnlyActor
+    && !actor?.isSales
+    && actor?.staffRole !== 'sales'
+    && !isTaxOnlyActor;
 
   const syncStatus = String(board?.syncStatus || 'not_synced');
   const activeYear = Number(state.commitYear) || 2027;
@@ -2620,9 +2642,11 @@ export function renderOpsCommit2027View(containerEl, opts = {}) {
         suppliers,
         canViewPerfAndMilestones,
         canMapProduct,
+        canEditOpening2026,
         monthlyByProductCode,
         milestoneGroup: detailMsGroup,
         onMapProduct,
+        onSaveOpening2026,
         onToast,
         onStateChange,
         onClose: () => {
@@ -2991,9 +3015,11 @@ function renderSupplierDetailModal(doc, panel, ctx) {
     suppliers,
     canViewPerfAndMilestones,
     canMapProduct,
+    canEditOpening2026,
     monthlyByProductCode,
     milestoneGroup,
     onMapProduct,
+    onSaveOpening2026,
     onToast,
     onStateChange,
     onClose
@@ -3082,17 +3108,104 @@ function renderSupplierDetailModal(doc, panel, ctx) {
   head.appendChild(closeBtn);
   sheet.appendChild(head);
 
-  // Top Dual-Source Summary Card (M03-03: Commit năm | Nguồn Web/Sheet | Đã bán | Còn lại)
+  // Top Dual-Source Summary Card (M03-03: Commit năm | Số dư 2026 | Nguồn Web/Sheet | Đã bán | Còn lại)
   const sumCard = el(doc, 'div', 'tt-c27-v3-card');
   const sumTop = el(doc, 'div', 'tt-c27-v3-card-row');
-  sumTop.style.paddingBottom = '8px';
-  sumTop.style.borderBottom = '1px solid #EEF2F0';
+  sumTop.style.paddingBottom = '6px';
   sumTop.appendChild(el(doc, 'span', 'tt-c27-v3-submeta', pair.isTopAcc ? `Top ACC ${year}` : 'Commit năm'));
   const bigTarget = isFiniteNum(pair.commitVal) ? `${fmtValueByUnit(pair.commitVal, uShort, 2)} ${unitSuffix}` : '—';
   const bigTargetEl = el(doc, 'span', 'tt-c27-v3-kpi-big', bigTarget);
   bigTargetEl.style.fontSize = '21px';
   sumTop.appendChild(bigTargetEl);
   sumCard.appendChild(sumTop);
+
+  // Item #14: Single row "Số dư 2026" right under Commit năm & above Nguồn / Đã bán / Còn lại (matching 06-Prince-O-Nhap-So-Du-2026.png)
+  const openingNumVal = isFiniteNum(row?.opening2026Value)
+    ? Number(row.opening2026Value)
+    : (isFiniteNum(row?.verifiedOpeningValue) ? Number(row.verifiedOpeningValue) : null);
+  const openingRow = el(doc, 'div', 'tt-c27-v3-card-row tt-c27-v3-opening-row');
+  openingRow.setAttribute('data-commit2027-opening-row', 'true');
+  openingRow.style.padding = '4px 0 10px';
+  openingRow.style.borderBottom = '1px solid #EEF2F0';
+  openingRow.style.marginBottom = '6px';
+  const openingLbl = el(doc, 'strong', 'tt-c27-v3-opening-label', 'Số dư 2026');
+  openingLbl.style.fontSize = '14.5px';
+  openingLbl.style.fontWeight = '700';
+  openingLbl.style.color = '#12372A';
+  openingRow.appendChild(openingLbl);
+
+  const openingRight = el(doc, 'div', 'tt-c27-v3-opening-controls');
+  openingRight.style.display = 'inline-flex';
+  openingRight.style.alignItems = 'center';
+  openingRight.style.gap = '6px';
+  openingRight.style.flexShrink = '0';
+
+  if (canEditOpening2026) {
+    const openingInp = doc.createElement('input');
+    openingInp.type = 'text';
+    openingInp.className = 'tt-c27-v3-opening-input';
+    openingInp.setAttribute('inputmode', 'decimal');
+    openingInp.setAttribute('aria-label', 'Số dư 2026');
+    openingInp.setAttribute('data-commit2027-opening-input', 'true');
+    openingInp.value = isFiniteNum(openingNumVal) ? String(openingNumVal) : '';
+    openingInp.style.cssText = 'width:76px;height:34px;border:1px solid #B8D4C7;border-radius:10px;background:#F2F8F5;color:#124E3B;font-size:15px;font-weight:700;text-align:center;padding:0 8px;box-sizing:border-box;font-variant-numeric:tabular-nums;';
+
+    const openingUnitEl = el(doc, 'span', 'tt-c27-v3-opening-unit', unitSuffix);
+    openingUnitEl.style.cssText = 'font-size:13.5px;color:#5B6762;font-weight:500;';
+
+    const saveOpeningBtn = el(doc, 'button', 'tt-c27-v3-opening-save-btn', 'Lưu');
+    saveOpeningBtn.type = 'button';
+    saveOpeningBtn.setAttribute('data-commit2027-action', 'save-opening-2026');
+    saveOpeningBtn.style.cssText = 'height:34px;padding:0 12px;border:1px solid #B8D4C7;border-radius:10px;background:#E6F2EC;color:#124E3B;font-size:13.5px;font-weight:700;cursor:pointer;white-space:nowrap;';
+
+    saveOpeningBtn.addEventListener('click', async () => {
+      if (saveOpeningBtn.disabled) return;
+      const rawTxt = String(openingInp.value || '').trim().replace(/\s+/g, '');
+      const normalizedTxt = uShort === 'trđ'
+        ? rawTxt.replace(',', '.')
+        : rawTxt.replace(/,/g, '').replace(/\./g, (m, offset, str) => (str.indexOf('.') === str.lastIndexOf('.') && /\.\d{1,2}$/.test(str) ? '.' : ''));
+      const parsedNum = rawTxt === '' ? NaN : Number(normalizedTxt);
+      if (!Number.isFinite(parsedNum) || parsedNum < 0) {
+        onToast('Vui lòng nhập Số dư 2026 là số hợp lệ (>= 0).', 'warn');
+        return;
+      }
+      if (!onSaveOpening2026) {
+        onToast('Chưa kết nối API lưu Số dư 2026.', 'error');
+        return;
+      }
+      openingInp.disabled = true;
+      saveOpeningBtn.disabled = true;
+      saveOpeningBtn.textContent = 'Đang lưu...';
+      try {
+        await onSaveOpening2026({
+          contractFundId: String(row.contractFundId || '').trim(),
+          productCode: String(row.productCode || '').trim(),
+          supplierCode: String(officialCode || row.supplierCode || '').trim(),
+          supplierName: getRowDisplayName(row),
+          unit: String(row.opening2026Unit || row.unit || uShort || 'đêm').trim(),
+          openingValue: parsedNum,
+          year
+        });
+      } catch (err) {
+        openingInp.disabled = false;
+        saveOpeningBtn.disabled = false;
+        saveOpeningBtn.textContent = 'Lưu';
+        onToast(err?.message || 'Không thể lưu Số dư 2026.', 'error');
+      }
+    });
+
+    openingRight.append(openingInp, openingUnitEl, saveOpeningBtn);
+  } else {
+    const roText = isFiniteNum(openingNumVal)
+      ? `${fmtValueByUnit(openingNumVal, uShort, 2)} ${unitSuffix}`
+      : '—';
+    const roSpan = el(doc, 'span', 'tt-c27-v3-num-bold tt-c27-v3-opening-readonly', roText);
+    roSpan.setAttribute('data-commit2027-opening-readonly', 'true');
+    openingRight.appendChild(roSpan);
+  }
+
+  openingRow.appendChild(openingRight);
+  sumCard.appendChild(openingRow);
 
   const dual = el(doc, 'div', 'tt-c27-v3-dual-grid');
   const dLeft = el(doc, 'div', 'tt-c27-v3-dual-left');
@@ -3432,6 +3545,7 @@ function renderSupplierDetailModal(doc, panel, ctx) {
         const mRow = el(doc, 'div', 'tt-c27-v3-card-row');
         const sv = norm.sheetDisplayByMonth[mk];
         const sRaw = norm.sheetRawByMonth[mk];
+        const wv = norm.webDisplayByMonth[mk];
         const leftLbl = state.commitDetailMonthFilter === mk ? `${mk}/${year} (đang chọn)` : `${mk}/${year}`;
         mRow.appendChild(el(doc, 'span', 'tt-c27-v3-submeta', leftLbl));
         const valText = isFiniteNum(sv)
@@ -3439,7 +3553,16 @@ function renderSupplierDetailModal(doc, panel, ctx) {
             ? `${fmtTrdVi(sv, 2)} trđ (${fmtVndVi(sRaw)})`
             : `${fmtValueByUnit(sv, uShort, 2)} ${unitSuffix}`)
           : '—';
-        mRow.appendChild(el(doc, 'span', 'tt-c27-v3-num-bold', valText));
+        if (!pair.unmapped && isFiniteNum(wv) && Number(wv) > 0) {
+          const rightGrp = el(doc, 'span', 'tt-c27-v3-monthly-dual');
+          rightGrp.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;';
+          rightGrp.appendChild(el(doc, 'span', 'tt-c27-v3-sold-green', `Web: ${fmtValueByUnit(wv, uShort, 2)} ${unitSuffix}`));
+          rightGrp.appendChild(el(doc, 'span', 'tt-c27-v3-submeta', '·'));
+          rightGrp.appendChild(el(doc, 'span', 'tt-c27-v3-num-bold', `Sheet: ${valText}`));
+          mRow.appendChild(rightGrp);
+        } else {
+          mRow.appendChild(el(doc, 'span', 'tt-c27-v3-num-bold', valText));
+        }
         moCard.appendChild(mRow);
       }
       sheet.appendChild(moCard);

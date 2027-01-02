@@ -143,12 +143,9 @@ test('[3/4] assets/prompt4.css: Mobile <=720px overflow-x: clip (no overflow: hi
   assert.match(barBody, /line-height\s*:\s*1\.35/i);
   assert.doesNotMatch(barBody, /margin\s*:[^;]*-/i, '.tt-mobile-quote-bar must not use negative horizontal margin on mobile <=720px');
 
-  // Version badge clears sticky bottom bar on hotel detail mobile
-  assert.match(
-    v61Block,
-    /body:has\(\.tt-split\.has-selection\s+\.tt-mobile-quote-bar\)\s+\.tt-app-version-badge\s*\{[^}]*bottom\s*:\s*calc\(/i,
-    'Must lift .tt-app-version-badge above sticky quote bar so bottom-left text never overlaps'
-  );
+  // v6.11.98 (Item #17): Floating bottom-left version pill retired into Menu drawer (.tt-drawer-version), so nothing overlaps sticky quote bar
+  assert.equal(v61Block.includes('.tt-app-version-badge'), false, 'Retired floating .tt-app-version-badge override should be removed from mobile quote bar block');
+  assert.match(css, /\.tt-drawer-profile-meta\s+\.tt-drawer-version\s*\{[^}]*font-size:\s*11px/i, 'Version slot must be styled inside Menu drawer account card');
 
   // Hard invariant: CHỌN CHƯƠNG TRÌNH 2-col mobile + odd last child full span + scroll-margin-top MUST remain intact
   assert.match(

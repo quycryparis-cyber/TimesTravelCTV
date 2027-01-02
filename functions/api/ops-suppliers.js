@@ -90,18 +90,22 @@ import {
   isValidSupplierCodeV684,
   cleanOpsDocId,
   diffIsoNights,
+  normalizeCommit2027ContractFundId,
   sanitizeOpsText,
   sanitizeSupplierBookingToAndCc,
   validateCommit2027ContractFundId
 } from '../_lib/opsSchema.js';
 import {
   COMMIT_2027_SHEET_URL,
+  COMMIT_2027_SNAPSHOT_ID,
   COMMIT_2027_TAB_META,
   COMMIT_2027_V3_READ_RANGES,
   buildCommit2027EngineBoard,
   buildCommit2027MappingPreview,
+  canonicalSupplierCodeKey,
   loadCommit2027OrdersFromIndex,
   mergeCommit2027ContractsFromSheet,
+  normalizeCommit2027UnitStrict,
   parseCommit2027V3ValueRanges
 } from '../_lib/commit2027Engine.js';
 import {
@@ -3311,6 +3315,61 @@ async function handleSyncKsToanQuocColS(env, saToken, actor, body, fetcher, cors
  * - Sets `emailVerified: true` ONLY when Col G is `Đã xác minh`; still imports `Cần rà email` / `Chờ xác minh`
  *   with `emailVerified: false` so Web reflects Phòng SP's latest Sheet edits 1:1.
  */
+const KNOWN_REBRAND_OLD_NAMES_BY_NEW_NORM = Object.freeze({
+  'ke ga bay resort spa': ['AZERAI KE GA BAY 5*', 'AZERAI KE GA BAY'],
+  'la residence hotel spa': ['AZERAI LA RESIDENCE HUE', 'AZERAI LA RESIDENCE HUE 5*', 'AZERAI LA RESIDENCE']
+});
+
+function collectPortalVaultEntryNameNorms(entry) {
+  if (!entry || typeof entry !== 'object') return new Set();
+  return new Set(
+    [entry.hotelName, entry.fullHotelName, entry.name]
+      .map((v) => normalizeCatalogMatchName(v || ''))
+      .filter(Boolean)
+  );
+}
+
+function doesPortalVaultEntryCarryOldName(entry, candidateRename) {
+  const entryNameNorms = collectPortalVaultEntryNameNorms(entry);
+  if (entryNameNorms.size === 0 || !candidateRename) return false;
+  const candidateOldNames = [
+    candidateRename.oldName,
+    ...(Array.isArray(candidateRename.previousNames) ? candidateRename.previousNames : [])
+  ]
+    .map((n) => normalizeCatalogMatchName(n || ''))
+    .filter(Boolean);
+  return candidateOldNames.some((n) => entryNameNorms.has(n));
+}
+
+function applyRenamedNameToPortalVaultObject(obj, newName) {
+  if (!obj || typeof obj !== 'object' || !newName) {
+    return { changed: false, nextObj: obj };
+  }
+  const cleanNew = String(newName).trim();
+  if (!cleanNew) return { changed: false, nextObj: obj };
+
+  // Real CTV vault objects read `hotelName` and `fullHotelName`; update both + `name` (when present)
+  // while preserving 100% of id, gid, supplierCode, sheetUrl, prices, periods, history, etc.
+  const hasName = obj.name !== undefined;
+  const changed = (
+    String(obj.hotelName || '').trim() !== cleanNew
+    || String(obj.fullHotelName || '').trim() !== cleanNew
+    || (hasName && String(obj.name || '').trim() !== cleanNew)
+  );
+  if (!changed) {
+    return { changed: false, nextObj: obj };
+  }
+  return {
+    changed: true,
+    nextObj: {
+      ...obj,
+      hotelName: cleanNew,
+      fullHotelName: cleanNew,
+      ...(hasName ? { name: cleanNew } : {})
+    }
+  };
+}
+
 function findRenameMatchForPortalVaultEntry(entry, renamedSuppliers = [], docIdHint = '') {
   if (!entry || typeof entry !== 'object' || !Array.isArray(renamedSuppliers) || renamedSuppliers.length === 0) {
     return null;
@@ -3320,37 +3379,53 @@ function findRenameMatchForPortalVaultEntry(entry, renamedSuppliers = [], docIdH
       .map((v) => String(v || '').trim().toLowerCase())
       .filter(Boolean)
   );
-  const entryCodes = new Set(
-    [entry.supplierCode, entry.code]
-      .map((v) => String(v || '').trim().toUpperCase())
-      .filter(Boolean)
-  );
-  const entryNameNorm = normalizeCatalogMatchName(entry.name || entry.hotelName || '');
+  const entryCodes = new Set();
+  const entryCodeKeys = new Set();
+  for (const rawC of [entry.supplierCode, entry.shortSupplierCode, entry.code]) {
+    const up = String(rawC || '').trim().toUpperCase();
+    if (!up) continue;
+    entryCodes.add(up);
+    const ck = canonicalSupplierCodeKey(up);
+    if (ck) entryCodeKeys.add(ck);
+  }
+  const entryNameNorms = collectPortalVaultEntryNameNorms(entry);
+
+  const canAcceptMatch = (r) => {
+    if (!r || !r.newName) return false;
+    // Backfill candidates (`requireOldNameInVault: true`) ONLY match when portal_vault still holds an old name!
+    if (r.requireOldNameInVault === true) {
+      return doesPortalVaultEntryCarryOldName(entry, r);
+    }
+    return true;
+  };
 
   for (const r of renamedSuppliers) {
     const rIds = [r.facilityId, r.catalogHotelId].map((v) => String(v || '').trim().toLowerCase()).filter(Boolean);
-    if (rIds.some((id) => entryIds.has(id))) return r;
+    if (rIds.some((id) => entryIds.has(id)) && canAcceptMatch(r)) return r;
   }
   for (const r of renamedSuppliers) {
-    const rCode = String(r.supplierCode || '').trim().toUpperCase();
-    if (rCode && entryCodes.has(rCode)) return r;
+    const rCodes = [r.supplierCode, r.shortSupplierCode].map((v) => String(v || '').trim().toUpperCase()).filter(Boolean);
+    const codeHit = rCodes.some((rc) => {
+      if (entryCodes.has(rc)) return true;
+      const ck = canonicalSupplierCodeKey(rc);
+      return Boolean(ck && entryCodeKeys.has(ck));
+    });
+    if (codeHit && canAcceptMatch(r)) return r;
   }
-  if (entryNameNorm) {
+  if (entryNameNorms.size > 0) {
     for (const r of renamedSuppliers) {
-      const candidateOldNames = [r.oldName, ...(Array.isArray(r.previousNames) ? r.previousNames : [])]
-        .map((n) => normalizeCatalogMatchName(n || ''))
-        .filter(Boolean);
-      if (candidateOldNames.includes(entryNameNorm)) return r;
+      if (doesPortalVaultEntryCarryOldName(entry, r) && canAcceptMatch(r)) return r;
     }
   }
   return null;
 }
 
 /**
- * v6.11.97 (Mục 11c): Zero-Wipe sync of renamed suppliers (e.g. Azerai -> KE GA BAY RESORT & SPA 5*,
- * LA RESIDENCE HOTEL & SPA) into CTV portal_vault/{vaultKey}/meta/index (itemsJson) and
- * portal_vault/{vaultKey}/hotels/{facilityId} (productJson), then bump catalog_edge_epoch:v1
- * and invalidate Cloudflare Public Edge Caches.
+ * v6.11.98 (Mục 11c): Zero-Wipe sync of renamed suppliers (e.g. Azerai -> Ke Ga Bay Resort & Spa,
+ * La Residence Hotel & Spa) into CTV portal_vault/{vaultKey}/meta/index (itemsJson) and
+ * portal_vault/{vaultKey}/hotels/{facilityId} (productJson) updating hotelName, fullHotelName & name
+ * while preserving 100% of id/gid/supplierCode/sheetUrl/prices/periods/history, then bump
+ * catalog_edge_epoch:v1 and invalidate Cloudflare Public Edge Caches.
  */
 async function syncRenamedSuppliersToPortalVault({
   env,
@@ -3363,6 +3438,7 @@ async function syncRenamedSuppliersToPortalVault({
   const result = {
     attempted: false,
     updatedIndexCount: 0,
+    updatedHotelsCount: 0,
     updatedHotelIds: [],
     edgeEpoch: '',
     skippedReason: ''
@@ -3421,14 +3497,14 @@ async function syncRenamedSuppliersToPortalVault({
         if (!item || typeof item !== 'object') return item;
         const match = findRenameMatchForPortalVaultEntry(item, renamedSuppliers);
         if (!match || !match.newName) return item;
-        const matchedHid = cleanOpsDocId(item.id || item.facilityId || item.hotelId || '', 96);
-        if (matchedHid) candidateHotelIds.add(matchedHid);
-        if (String(item.name || '').trim() === match.newName) return item;
+        for (const rawHid of [item.id, item.facilityId, item.hotelId, item.catalogHotelId]) {
+          const matchedHid = cleanOpsDocId(rawHid || '', 96);
+          if (matchedHid) candidateHotelIds.add(matchedHid);
+        }
+        const applied = applyRenamedNameToPortalVaultObject(item, match.newName);
+        if (!applied.changed) return item;
         changedCount += 1;
-        return {
-          ...item,
-          name: match.newName
-        };
+        return applied.nextObj;
       });
 
       if (changedCount > 0 && nextList.length === sourceList.length) {
@@ -3463,19 +3539,20 @@ async function syncRenamedSuppliersToPortalVault({
     }
     const match = findRenameMatchForPortalVaultEntry(parsedProd, renamedSuppliers, hotelId);
     if (!match || !match.newName) continue;
-    const prodNameChanged = String(parsedProd.name || '').trim() !== match.newName;
-    const docNameChanged = hotelDoc.data.name !== undefined && String(hotelDoc.data.name || '').trim() !== match.newName;
-    if (!prodNameChanged && !docNameChanged) continue;
 
-    const nextProd = {
-      ...parsedProd,
-      name: match.newName
-    };
+    const appliedProd = applyRenamedNameToPortalVaultObject(parsedProd, match.newName);
+    const docHotelNameChanged = hotelDoc.data.hotelName !== undefined && String(hotelDoc.data.hotelName || '').trim() !== match.newName;
+    const docFullHotelNameChanged = hotelDoc.data.fullHotelName !== undefined && String(hotelDoc.data.fullHotelName || '').trim() !== match.newName;
+    const docNameChanged = hotelDoc.data.name !== undefined && String(hotelDoc.data.name || '').trim() !== match.newName;
+    if (!appliedProd.changed && !docHotelNameChanged && !docFullHotelNameChanged && !docNameChanged) continue;
+
     stagedHotelUpdates.push({
       hotelId,
       nextDoc: {
         ...hotelDoc.data,
-        productJson: JSON.stringify(nextProd),
+        productJson: JSON.stringify(appliedProd.nextObj),
+        ...(hotelDoc.data.hotelName !== undefined ? { hotelName: match.newName } : {}),
+        ...(hotelDoc.data.fullHotelName !== undefined ? { fullHotelName: match.newName } : {}),
         ...(hotelDoc.data.name !== undefined ? { name: match.newName } : {}),
         updatedAt: nowIso,
         revision: nowIso
@@ -3501,6 +3578,7 @@ async function syncRenamedSuppliersToPortalVault({
     }, { fetcher });
 
     result.updatedHotelIds = stagedHotelUpdates.map((h) => h.hotelId);
+    result.updatedHotelsCount = result.updatedHotelIds.length;
     const [edgeEpoch] = await Promise.all([
       bumpCatalogEdgeEpoch(env?.TT_SEC_KV, Date.now()),
       invalidatePublicEdgeCaches({
@@ -3530,9 +3608,11 @@ async function handleSyncEmailNccFromSheet(env, saToken, actor, body, fetcher, c
   }
 
   const dryRun = body?.dryRun === true;
+  const backfillPortalVaultRenamed = body?.backfillPortalVaultRenamed === true;
+  const skipSheetRead = backfillPortalVaultRenamed && body?.skipSheetRead === true;
   const sheetId = resolveSupplierMasterSheetId(env, body?.sheetId || SERVICE_SUPPLIER_MASTER_SHEET_ID);
   let emailTabTitle = SERVICE_SUPPLIERS_TAB_SPEC.emailNcc.title;
-  let emailValues = Array.isArray(body?.emailNccValues) ? body.emailNccValues : null;
+  let emailValues = Array.isArray(body?.emailNccValues) ? body.emailNccValues : (skipSheetRead ? [] : null);
 
   if (!emailValues) {
     const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: true });
@@ -3643,11 +3723,13 @@ async function handleSyncEmailNccFromSheet(env, saToken, actor, body, fetcher, c
     if (nameChanged) {
       renamedSuppliers.push({
         supplierCode: canonicalCode,
+        shortSupplierCode: cleanOpsDocId(cur.shortSupplierCode || '', 40).toUpperCase(),
         facilityId: cleanOpsDocId(cur.facilityId || fid || '', 96),
         catalogHotelId: cleanOpsDocId(cur.catalogHotelId || '', 96),
         oldName: curName,
         newName: nextName,
-        previousNames: prevNames.slice(-10)
+        previousNames: prevNames.slice(-10),
+        requireOldNameInVault: false
       });
     }
 
@@ -3673,9 +3755,49 @@ async function handleSyncEmailNccFromSheet(env, saToken, actor, body, fetcher, c
     });
   }
 
+  // Reconcile already-renamed suppliers in `ops_suppliers` (non-empty `previousNames` or known Azerai rebrands)
+  // so `portal_vault` is NOT skipped with NO_RENAMED_SUPPLIERS when `ops_suppliers` already holds the new names.
+  // Strictly gated by `requireOldNameInVault: true` so unrelated NCCs are NEVER touched.
+  const portalVaultRenameCandidates = [...renamedSuppliers];
+  const seenCandidateCodes = new Set(renamedSuppliers.map((r) => r.supplierCode));
+  for (const d of (Array.isArray(allDocs) ? allDocs : [])) {
+    const cur = d?.data || {};
+    if (cur.isAliasRedirect === true || cur.active === false) continue;
+    const canonicalCode = cleanOpsDocId(d?.id || cur.supplierCode || '', 40).toUpperCase();
+    if (!canonicalCode || seenCandidateCodes.has(canonicalCode)) continue;
+    const curName = sanitizeOpsText(cur.name || cur.supplierName || '', 160);
+    if (!curName) continue;
+    const storedPrevNames = Array.isArray(cur.previousNames)
+      ? cur.previousNames.map((n) => sanitizeOpsText(n || '', 160)).filter(Boolean)
+      : [];
+    const curNameNorm = normalizeCatalogMatchName(curName);
+    const knownOldNames = KNOWN_REBRAND_OLD_NAMES_BY_NEW_NORM[curNameNorm] || [];
+    const combinedPrevNames = Array.from(new Set([...storedPrevNames, ...knownOldNames]));
+    if (combinedPrevNames.length === 0) continue;
+
+    seenCandidateCodes.add(canonicalCode);
+    portalVaultRenameCandidates.push({
+      supplierCode: canonicalCode,
+      shortSupplierCode: cleanOpsDocId(cur.shortSupplierCode || '', 40).toUpperCase(),
+      facilityId: cleanOpsDocId(cur.facilityId || '', 96),
+      catalogHotelId: cleanOpsDocId(cur.catalogHotelId || '', 96),
+      oldName: combinedPrevNames[0],
+      newName: curName,
+      previousNames: combinedPrevNames.slice(-10),
+      requireOldNameInVault: true
+    });
+  }
+
   const updates = Array.from(updatesByCode.values());
 
-  let portalVaultSync = { attempted: false, updatedIndexCount: 0, updatedHotelIds: [], edgeEpoch: '', skippedReason: dryRun ? 'DRY_RUN' : 'NO_RENAMED_SUPPLIERS' };
+  let portalVaultSync = {
+    attempted: false,
+    updatedIndexCount: 0,
+    updatedHotelsCount: 0,
+    updatedHotelIds: [],
+    edgeEpoch: '',
+    skippedReason: dryRun ? 'DRY_RUN' : 'NO_RENAMED_SUPPLIERS'
+  };
 
   if (!dryRun && updates.length > 0) {
     // Commit in batches of 400 docs per Firestore transaction
@@ -3695,24 +3817,31 @@ async function handleSyncEmailNccFromSheet(env, saToken, actor, body, fetcher, c
         });
       }, { fetcher });
     }
-    if (renamedSuppliers.length > 0) {
-      portalVaultSync = await syncRenamedSuppliersToPortalVault({
-        env,
-        saToken,
-        renamedSuppliers,
-        nowIso,
-        fetcher,
-        edgeCache
-      });
-    }
+  }
+
+  if (!dryRun && portalVaultRenameCandidates.length > 0) {
+    portalVaultSync = await syncRenamedSuppliersToPortalVault({
+      env,
+      saToken,
+      renamedSuppliers: portalVaultRenameCandidates,
+      nowIso,
+      fetcher,
+      edgeCache
+    });
   }
 
   return jsonResponse({
     ok: true,
     dryRun,
+    backfillPortalVaultRenamed,
     emailTabTitle,
     updatedCount: updates.length,
     renamedCount: renamedSuppliers.length,
+    portalVaultCandidateCount: portalVaultRenameCandidates.length,
+    portalVaultUpdatedIndexCount: portalVaultSync.updatedIndexCount,
+    portalVaultUpdatedHotels: portalVaultSync.updatedHotelIds.length,
+    portalVaultUpdatedHotelIds: portalVaultSync.updatedHotelIds,
+    portalVaultSkippedReason: portalVaultSync.skippedReason,
     portalVaultSync,
     skippedMismatchCount: skippedMismatch.length,
     updatedCodes: updates.map((u) => u.supplierCode),
@@ -10148,19 +10277,57 @@ async function refreshCommit2027SnapshotFromSheets({ env, saToken, existingSnaps
   }
 }
 
+function registerSupplierAliasVariants(aliasMap, rawVariant, canonicalCode) {
+  const canon = cleanOpsDocId(canonicalCode || '', 40).toUpperCase();
+  const variant = cleanOpsDocId(rawVariant || '', 40).toUpperCase();
+  if (!canon || !variant) return;
+  if (!aliasMap.has(variant)) aliasMap.set(variant, canon);
+  const canonKey = canonicalSupplierCodeKey(variant);
+  if (canonKey && !aliasMap.has(canonKey)) aliasMap.set(canonKey, canon);
+
+  const mPrefix = /^([A-Z]{2,4})0*(\d+)$/.exec(variant);
+  if (mPrefix) {
+    const num = Number(mPrefix[2]);
+    if (Number.isFinite(num) && num > 0) {
+      for (const alt of [`${mPrefix[1]}${num}`, `${mPrefix[1]}${String(num).padStart(3, '0')}`, `${mPrefix[1]}${String(num).padStart(4, '0')}`]) {
+        if (!aliasMap.has(alt)) aliasMap.set(alt, canon);
+      }
+    }
+  }
+  const mNcc = /^NCC[-_]?0*(\d+)$/.exec(variant);
+  if (mNcc) {
+    const num = Number(mNcc[1]);
+    if (Number.isFinite(num) && num > 0) {
+      for (const alt of [`NCC-${num}`, `NCC-${String(num).padStart(6, '0')}`]) {
+        if (!aliasMap.has(alt)) aliasMap.set(alt, canon);
+      }
+    }
+  }
+}
+
+function resolveAliasCanonical(aliasMap, rawCode) {
+  const clean = cleanOpsDocId(rawCode || '', 40).toUpperCase();
+  if (!clean) return '';
+  if (aliasMap.has(clean)) return aliasMap.get(clean);
+  const cKey = canonicalSupplierCodeKey(clean);
+  if (cKey && aliasMap.has(cKey)) return aliasMap.get(cKey);
+  return clean;
+}
+
 /**
- * Commit / Voucher & Top ACC 2027 Board (v6.9.5 D4 + [10.1] + [10.2]).
+ * Commit / Voucher & Top ACC 2027 Board (v6.9.5 D4 + [10.1] + [10.2] + v6.11.98 Item #9 & #14).
  * Reads ops_order_index/{dataEnv}_manifest + 1 fsBatchGetDocs for all 2026-2027 shards (<= 17 subrequests, breaks maxDocs 1200).
  * Falls back to bounded ops_order_items ONLY when manifest is absent (legacy test compatibility).
  */
 async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, corsHeaders, waitUntil = null) {
   const targetYear = Math.floor(Number(body?.year || body?.targetYear || 2027)) || 2027;
-  const [snapshotDoc, mappingsDoc, allSupplierDocs, sysConfig, allCommitDocs] = await Promise.all([
+  const [snapshotDoc, mappingsDoc, allSupplierDocs, sysConfig, allCommitDocs, allOpeningDocs] = await Promise.all([
     fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_SNAPSHOT_DOC_ID, fetcher).catch(() => null),
     fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_MAPPINGS_DOC_ID, fetcher).catch(() => null),
     fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher),
     loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' })),
-    fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIER_COMMITS, { pageSize: 250, maxDocs: 1000, maxPages: 4 }, fetcher).catch(() => [])
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIER_COMMITS, { pageSize: 250, maxDocs: 1000, maxPages: 4 }, fetcher).catch(() => []),
+    fsDrainCollection(env, saToken, COMMIT_2027_OPENING_COLLECTION, { pageSize: 250, maxDocs: 1000, maxPages: 4 }, fetcher).catch(() => [])
   ]);
 
   let activeSnapshot = snapshotDoc?.data || null;
@@ -10235,27 +10402,66 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
   const suppliersByCode = {};
   const suppliersByFacilityId = {};
   const aliasToCanonical = new Map();
+  const redirectEntries = [];
   for (const d of (Array.isArray(allSupplierDocs) ? allSupplierDocs : [])) {
     const data = d?.data || {};
     const code = cleanOpsDocId(d?.id || data.supplierCode || '', 40).toUpperCase();
     if (!code) continue;
     if (data.isAliasRedirect === true && data.supersededByCode) {
-      aliasToCanonical.set(code, cleanOpsDocId(data.supersededByCode, 40).toUpperCase());
+      redirectEntries.push({
+        code,
+        target: cleanOpsDocId(data.supersededByCode, 40).toUpperCase(),
+        data
+      });
       continue;
     }
     if (data.isAliasRedirect === true || data.active === false) continue;
     const sup = { supplierCode: code, ...data };
     suppliersByCode[code] = sup;
-    if (data.legacySupplierCode) {
-      aliasToCanonical.set(cleanOpsDocId(data.legacySupplierCode, 40).toUpperCase(), code);
+
+    // v6.11.98 (Item #9): Register canonical, shortSupplierCode (e.g. KS153 <-> NCC-000153),
+    // legacySupplierCode, legacyCodes[], and canonicalSupplierCodeKey variants BEFORE loadCommit2027OrdersFromIndex!
+    registerSupplierAliasVariants(aliasToCanonical, code, code);
+    if (data.supplierCode && cleanOpsDocId(data.supplierCode, 40).toUpperCase() !== code) {
+      registerSupplierAliasVariants(aliasToCanonical, data.supplierCode, code);
     }
+    if (data.shortSupplierCode) {
+      registerSupplierAliasVariants(aliasToCanonical, data.shortSupplierCode, code);
+    }
+    if (data.legacySupplierCode) {
+      registerSupplierAliasVariants(aliasToCanonical, data.legacySupplierCode, code);
+    }
+    if (Array.isArray(data.legacyCodes)) {
+      for (const lc of data.legacyCodes) {
+        if (lc) registerSupplierAliasVariants(aliasToCanonical, lc, code);
+      }
+    }
+
     const fid = cleanOpsDocId(data.facilityId || '', 96);
     if (fid && !suppliersByFacilityId[fid]) suppliersByFacilityId[fid] = sup;
+  }
+
+  for (const red of redirectEntries) {
+    const finalTarget = resolveAliasCanonical(aliasToCanonical, red.target);
+    registerSupplierAliasVariants(aliasToCanonical, red.code, finalTarget);
+    if (red.data?.shortSupplierCode) {
+      registerSupplierAliasVariants(aliasToCanonical, red.data.shortSupplierCode, finalTarget);
+    }
+    if (red.data?.legacySupplierCode) {
+      registerSupplierAliasVariants(aliasToCanonical, red.data.legacySupplierCode, finalTarget);
+    }
+    if (Array.isArray(red.data?.legacyCodes)) {
+      for (const lc of red.data.legacyCodes) {
+        if (lc) registerSupplierAliasVariants(aliasToCanonical, lc, finalTarget);
+      }
+    }
   }
 
   const targetDataEnv = body?.dataEnv === 'live'
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : (sysConfig?.activeDataEnv || 'pilot'));
+
+  const includePendingCodeOrders = body?.includePendingCodeOrders !== false;
 
   // Primary engine: ops_order_index/{dataEnv}_manifest + 1 fsBatchGetDocs for all 2026 & 2027 shards (<= 17 subrequests)
   const webIndexAggregation = await loadCommit2027OrdersFromIndex({
@@ -10264,6 +10470,7 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
     dataEnv: targetDataEnv,
     targetYear,
     aliasToCanonical,
+    includePendingCodeOrders,
     fetcher
   });
 
@@ -10280,7 +10487,7 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
       const codeRef = String(it.supplierCodeRef || '').trim();
       if (!codeRef) continue; // Unconfirmed CODE NEVER deducts Commit
       const rawSupCode = cleanOpsDocId(it.supplierCode || '', 40).toUpperCase();
-      const canonicalCode = aliasToCanonical.get(rawSupCode) || rawSupCode;
+      const canonicalCode = resolveAliasCanonical(aliasToCanonical, rawSupCode);
       if (!canonicalCode) continue;
       liveConfirmedItems.push({
         ...it,
@@ -10297,11 +10504,160 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
     ? mappingsDoc.data.byContractFundId
     : {};
 
-  // v6.8.13 (#13): accumulate activeDeductionsByEnv[dataEnv] WITHOUT double counting confirmed orders/items
+  // v6.11.98 (Item #14): Build openingStore from ops_commit_opening_2027 for targetDataEnv,
+  // indexed by contractFundId, productCode, supplierCode, and canonicalSupplierCodeKey(supplierCode).
+  const openingDocsForEnv = [];
+  for (const d of (Array.isArray(allOpeningDocs) ? allOpeningDocs : [])) {
+    const doc = d?.data || {};
+    const docId = String(d?.id || doc.docId || '').trim();
+    const docEnv = String(doc.dataEnv || '').trim().toLowerCase();
+    if (docEnv) {
+      if (docEnv !== targetDataEnv) continue;
+    } else if (docId.startsWith('live__') && targetDataEnv !== 'live') {
+      continue;
+    } else if (docId.startsWith('pilot__') && targetDataEnv !== 'pilot') {
+      continue;
+    }
+    openingDocsForEnv.push({ id: docId, data: doc });
+  }
+
+  let openingStore = null;
+  if (openingDocsForEnv.length > 0) {
+    const byContractFundId = {};
+    const byProductCode = {};
+    const bySupplierCode = {};
+    const byCanonSupplierCodeKey = {};
+    const verifiedRows = [];
+
+    // Preserve any snapshot.opening2027 entries as base, then let ops_commit_opening_2027 override
+    if (activeSnapshot?.opening2027?.byContractFundId && typeof activeSnapshot.opening2027.byContractFundId === 'object') {
+      for (const [k, v] of Object.entries(activeSnapshot.opening2027.byContractFundId)) {
+        const cleanK = normalizeCommit2027ContractFundId(k);
+        if (cleanK && v && typeof v === 'object') byContractFundId[cleanK] = v;
+      }
+    }
+
+    for (const entry of openingDocsForEnv) {
+      const doc = entry.data;
+      const isPending = doc.isPendingClose === true || String(doc.openingStatus || '').trim().toUpperCase() === 'CHO_CHOT';
+      const rawVal = doc.effectiveOpeningValue !== undefined && doc.effectiveOpeningValue !== null
+        ? Number(doc.effectiveOpeningValue)
+        : (doc.openingValue !== undefined && doc.openingValue !== null ? Number(doc.openingValue) : null);
+      const isVerified = !isPending && rawVal !== null && Number.isFinite(rawVal);
+      const verifiedOpeningValue = isVerified ? Math.round(rawVal * 100) / 100 : null;
+      const unitInfo = normalizeCommit2027UnitStrict(doc.unit || doc.unitCode || 'Đêm');
+      const rawSupCode = cleanOpsDocId(doc.supplierCode || '', 40).toUpperCase();
+      const canonSupCode = rawSupCode ? resolveAliasCanonical(aliasToCanonical, rawSupCode) : '';
+      const cfId = normalizeCommit2027ContractFundId(doc.contractFundId || '');
+      const prodCode = sanitizeOpsText(doc.productCode || '', 64).toUpperCase();
+      const monthlyObj = (doc.monthlyOpening && typeof doc.monthlyOpening === 'object' && !Array.isArray(doc.monthlyOpening))
+        ? doc.monthlyOpening
+        : ((doc.verifiedMonthlyOpening && typeof doc.verifiedMonthlyOpening === 'object' && !Array.isArray(doc.verifiedMonthlyOpening)) ? doc.verifiedMonthlyOpening : null);
+
+      const rec = {
+        docId: entry.id || doc.docId || '',
+        contractFundId: cfId,
+        productCode: prodCode,
+        supplierCode: canonSupCode || rawSupCode,
+        rawSupplierCode: rawSupCode,
+        verifiedWebSupplierCode: canonSupCode || rawSupCode,
+        canonicalWebSupplierCode: canonSupCode || rawSupCode,
+        unit: unitInfo.unit,
+        unitCode: unitInfo.unitCode,
+        openingValue: doc.openingValue !== undefined ? doc.openingValue : verifiedOpeningValue,
+        effectiveOpeningValue: verifiedOpeningValue,
+        verifiedOpeningValue,
+        isVerified,
+        isPendingClose: isPending,
+        openingStatus: isPending ? 'CHO_CHOT' : (isVerified ? 'VERIFIED' : 'PENDING_VERIFICATION'),
+        verifiedMonthlyOpening: monthlyObj,
+        monthlyOpening: monthlyObj,
+        manualOverride: doc.manualOverride === true,
+        manualUpdatedBy: sanitizeOpsText(doc.manualUpdatedBy || '', 120),
+        manualUpdatedByName: sanitizeOpsText(doc.manualUpdatedByName || '', 120),
+        manualUpdatedAt: sanitizeOpsText(doc.manualUpdatedAt || '', 64),
+        note: sanitizeOpsText(doc.note || '', 300),
+        snapshotId: doc.manualOverride === true ? 'MANUAL-OPENING-2026' : (doc.snapshotId || COMMIT_2027_SNAPSHOT_ID)
+      };
+
+      if (cfId) byContractFundId[cfId] = rec;
+      if (prodCode) byProductCode[prodCode] = rec;
+      if (canonSupCode) bySupplierCode[canonSupCode] = rec;
+      if (rawSupCode) bySupplierCode[rawSupCode] = rec;
+      const cKey = canonicalSupplierCodeKey(canonSupCode || rawSupCode);
+      if (cKey) byCanonSupplierCodeKey[cKey] = rec;
+      if (rawSupCode) {
+        const rawKey = canonicalSupplierCodeKey(rawSupCode);
+        if (rawKey && !byCanonSupplierCodeKey[rawKey]) byCanonSupplierCodeKey[rawKey] = rec;
+      }
+      if (isVerified) verifiedRows.push(rec);
+    }
+
+    // Cross-index snapshot rows so manual/opening docs saved by productCode or supplierCode also resolve by contractFundId
+    for (const sRow of (Array.isArray(activeSnapshot?.summaryRows) ? activeSnapshot.summaryRows : [])) {
+      const rowCfId = normalizeCommit2027ContractFundId(sRow?.contractFundId || '');
+      const rowProdCode = String(sRow?.productCode || sRow?.contractFundId || '').trim().toUpperCase();
+      const rowUnitCode = normalizeCommit2027UnitStrict(sRow?.unit || '').unitCode;
+      const mappedSupRaw = (rowCfId && mappingsByContractFundId[rowCfId]?.supplierCode)
+        || (rowProdCode && mappingsByProductCode[rowProdCode]?.supplierCode)
+        || sRow?.supplierCode
+        || sRow?.sheetSupplierCode
+        || sRow?.tourkitCode
+        || '';
+      const rowCanonSup = mappedSupRaw ? resolveAliasCanonical(aliasToCanonical, mappedSupRaw) : '';
+      const rowSupKey = rowCanonSup ? canonicalSupplierCodeKey(rowCanonSup) : '';
+
+      const directRec = rowCfId ? byContractFundId[rowCfId] : null;
+      if (directRec) {
+        if (!directRec.canonicalWebSupplierCode && rowCanonSup) {
+          byContractFundId[rowCfId] = {
+            ...directRec,
+            canonicalWebSupplierCode: rowCanonSup,
+            verifiedWebSupplierCode: rowCanonSup,
+            supplierCode: rowCanonSup
+          };
+        }
+        continue;
+      }
+      if (!rowCfId) continue;
+
+      const candidate = (rowProdCode && byProductCode[rowProdCode])
+        || (rowCanonSup && bySupplierCode[rowCanonSup])
+        || (rowSupKey && byCanonSupplierCodeKey[rowSupKey])
+        || null;
+      if (candidate && candidate.unitCode === rowUnitCode) {
+        byContractFundId[rowCfId] = {
+          ...candidate,
+          contractFundId: rowCfId,
+          canonicalWebSupplierCode: rowCanonSup || candidate.canonicalWebSupplierCode,
+          verifiedWebSupplierCode: rowCanonSup || candidate.verifiedWebSupplierCode
+        };
+      }
+    }
+
+    openingStore = {
+      status: verifiedRows.length > 0 ? 'VERIFIED' : 'PENDING_VERIFICATION',
+      isSnapshotClosed: true,
+      byContractFundId,
+      byProductCode,
+      bySupplierCode,
+      byCanonSupplierCodeKey,
+      verifiedRows
+    };
+  }
+
+  // v6.8.13 (#13): accumulate activeDeductionsByEnv[dataEnv] WITHOUT double counting confirmed/counted orders/items
   const coveredAnchors = new Set();
   const releasedAnchors = new Set();
   for (const ord of (Array.isArray(webIndexAggregation?.confirmedOrders) ? webIndexAggregation.confirmedOrders : [])) {
     if (ord?.orderCode) coveredAnchors.add(String(ord.orderCode));
+  }
+  if (webIndexAggregation?.bySupplierCode instanceof Map) {
+    for (const bucket of webIndexAggregation.bySupplierCode.values()) {
+      for (const ord of (Array.isArray(bucket?.orders) ? bucket.orders : [])) {
+        if (ord?.orderCode) coveredAnchors.add(String(ord.orderCode));
+      }
+    }
   }
   for (const d of (Array.isArray(allOrderItems) ? allOrderItems : [])) {
     const it = d?.data || {};
@@ -10324,6 +10680,7 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
 
   const vm = buildCommit2027EngineBoard({
     snapshot: activeSnapshot,
+    openingStore,
     mappingsByProductCode,
     mappingsByContractFundId,
     suppliersByCode,
@@ -10343,13 +10700,49 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
   });
   vm.commitDeductionEntries = deductionSummary.entries;
 
-  // M35.03: Enrich Commit 2027 rows with synced `contentOwner*` metadata from `ops_suppliers`
+  const lookupOpeningRecordForRow = (r) => {
+    if (!openingStore || !r || typeof r !== 'object') return null;
+    const cfId = normalizeCommit2027ContractFundId(r.contractFundId || '');
+    const prodCode = String(r.productCode || '').trim().toUpperCase();
+    const canonCode = resolveAliasCanonical(aliasToCanonical, r.supplierCode || '');
+    const supKey = canonCode ? canonicalSupplierCodeKey(canonCode) : '';
+    const candidate = (cfId && openingStore.byContractFundId?.[cfId])
+      || (prodCode && openingStore.byProductCode?.[prodCode])
+      || (canonCode && openingStore.bySupplierCode?.[canonCode])
+      || (supKey && openingStore.byCanonSupplierCodeKey?.[supKey])
+      || null;
+    if (!candidate) return null;
+    if (r.unitCode && candidate.unitCode && candidate.unitCode !== r.unitCode) return null;
+    return candidate;
+  };
+
+  // M35.03 + v6.11.98 (#14): Enrich Commit 2027 rows with synced `contentOwner*` & `opening2026*` metadata
   const attachContentOwnerToRow = (r) => {
     if (!r || typeof r !== 'object') return r;
     const rawCode = cleanOpsDocId(r.supplierCode || '', 40).toUpperCase();
-    const canonCode = aliasToCanonical.get(rawCode) || rawCode;
+    const canonCode = resolveAliasCanonical(aliasToCanonical, rawCode);
     const sup = (canonCode && suppliersByCode[canonCode]) || null;
-    if (!sup) return r;
+    const matchedOpening = lookupOpeningRecordForRow(r);
+    const opening2026Value = r.openingApplied && r.verifiedOpeningValue !== null && r.verifiedOpeningValue !== undefined
+      ? r.verifiedOpeningValue
+      : (matchedOpening && matchedOpening.isVerified && matchedOpening.verifiedOpeningValue !== null
+        ? matchedOpening.verifiedOpeningValue
+        : null);
+    const openingMeta = {
+      opening2026Value,
+      openingManualOverride: Boolean(matchedOpening?.manualOverride === true),
+      openingManualUpdatedBy: matchedOpening?.manualUpdatedBy || '',
+      openingManualUpdatedByName: matchedOpening?.manualUpdatedByName || '',
+      openingManualUpdatedAt: matchedOpening?.manualUpdatedAt || '',
+      openingNote: matchedOpening?.note || '',
+      openingDocId: matchedOpening?.docId || ''
+    };
+    if (!sup) {
+      return {
+        ...r,
+        ...openingMeta
+      };
+    }
     const coRaw = sanitizeOpsText(sup.contentOwnerRaw || '', 120);
     const coStatus = String(sup.contentOwnerStatus || (coRaw ? 'pending_verification' : 'unassigned')).trim();
     const coName = sanitizeOpsText(sup.contentOwnerName || '', 120);
@@ -10360,6 +10753,7 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
     );
     return {
       ...r,
+      ...openingMeta,
       contentOwnerRaw: coRaw,
       contentOwnerStaffId: String(sup.contentOwnerStaffId || '').trim().toUpperCase(),
       contentOwnerName: coName,
@@ -10378,6 +10772,8 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
     ...vm,
     canMapProduct: canMapCommit2027Product(actor),
     canApproveMapping: canMapCommit2027Product(actor),
+    canEditOpening2026: canManageCommit2027Opening(actor),
+    opening2026Count: openingDocsForEnv.length,
     readThroughStatus,
     lastSyncErrorCode: sheetErrorCode || activeSnapshot?.lastSyncErrorCode || '',
     dataEnv: targetDataEnv
@@ -17279,6 +17675,7 @@ function canManageCommit2027Opening(actor) {
     || actor.isFounder === true
     || actor.isAdmin === true
     || actor.isProduct === true
+    || actor.permissions?.canCreateEditSupplier === true
     || ['super_admin', 'founder', 'admin', 'director', 'agm', 'product', 'ops_product'].includes(role)
   );
 }
@@ -18684,17 +19081,23 @@ async function handlePreviewCommit2027OpeningSnapshot(env, saToken, actor, body,
   let toCreateCount = 0;
   let toUpdateCount = 0;
   let unchangedCount = 0;
+  let skippedManualOverrideCount = 0;
   const previewRows = parsed.rows.map((r) => {
     const docId = buildCommitOpeningDocId(dataEnv, r.contractFundId, r.supplierCode);
     const prev = existingById.get(docId) || null;
     let action = 'create';
     if (prev) {
-      action = prev.snapshotFingerprint === r.snapshotFingerprint ? 'unchanged' : 'update';
+      if (prev.manualOverride === true) {
+        action = 'skipped_manual_override';
+      } else {
+        action = prev.snapshotFingerprint === r.snapshotFingerprint ? 'unchanged' : 'update';
+      }
     }
     if (action === 'create') toCreateCount += 1;
     else if (action === 'update') toUpdateCount += 1;
+    else if (action === 'skipped_manual_override') skippedManualOverrideCount += 1;
     else unchangedCount += 1;
-    return { ...r, docId, action };
+    return { ...r, docId, action, manualOverride: prev?.manualOverride === true };
   });
 
   return jsonResponse({
@@ -18712,7 +19115,8 @@ async function handlePreviewCommit2027OpeningSnapshot(env, saToken, actor, body,
       ...parsed.summary,
       toCreateCount,
       toUpdateCount,
-      unchangedCount
+      unchangedCount,
+      skippedManualOverrideCount
     }
   }, 200, corsHeaders);
 }
@@ -18745,6 +19149,7 @@ async function handleImportCommit2027OpeningSnapshot(env, saToken, actor, body, 
     let createdCount = 0;
     let updatedCount = 0;
     let unchangedCount = 0;
+    const skippedManualOverrides = [];
     const savedDocs = [];
 
     for (let i = 0; i < parsed.rows.length; i += 1) {
@@ -18753,6 +19158,22 @@ async function handleImportCommit2027OpeningSnapshot(env, saToken, actor, body, 
       const dName = docNames[i];
       const existing = snapMap.get(dName);
       const cur = existing?.exists ? (existing.data || {}) : null;
+
+      // v6.11.98 (Item #14): NEVER overwrite manual Opening 2026 edits from Sheet snapshot import!
+      if (cur && cur.manualOverride === true) {
+        skippedManualOverrides.push({
+          docId,
+          contractFundId: cur.contractFundId || r.contractFundId,
+          supplierCode: cur.supplierCode || r.supplierCode,
+          existingOpeningValue: cur.openingValue ?? null,
+          sheetOpeningValue: r.openingValue ?? null,
+          manualUpdatedBy: cur.manualUpdatedBy || '',
+          manualUpdatedAt: cur.manualUpdatedAt || '',
+          reason: 'MANUAL_OVERRIDE_PROTECTED'
+        });
+        savedDocs.push(cur);
+        continue;
+      }
 
       if (cur && cur.snapshotFingerprint === r.snapshotFingerprint) {
         unchangedCount += 1;
@@ -18813,6 +19234,7 @@ async function handleImportCommit2027OpeningSnapshot(env, saToken, actor, body, 
           createdCount,
           updatedCount,
           unchangedCount,
+          skippedManualOverrideCount: skippedManualOverrides.length,
           choChotLockedCount: parsed.summary.choChotLockedCount
         }
       });
@@ -18822,6 +19244,8 @@ async function handleImportCommit2027OpeningSnapshot(env, saToken, actor, body, 
       createdCount,
       updatedCount,
       unchangedCount,
+      skippedManualOverrides,
+      skippedManualOverrideCount: skippedManualOverrides.length,
       idempotentReplay: createdCount === 0 && updatedCount === 0 && parsed.rows.length > 0,
       docs: savedDocs
     };
@@ -18842,8 +19266,200 @@ async function handleImportCommit2027OpeningSnapshot(env, saToken, actor, body, 
       ...parsed.summary,
       createdCount: txResult.createdCount,
       updatedCount: txResult.updatedCount,
-      unchangedCount: txResult.unchangedCount
+      unchangedCount: txResult.unchangedCount,
+      skippedManualOverrideCount: txResult.skippedManualOverrideCount
     }
+  }, 200, corsHeaders);
+}
+
+/**
+ * v6.11.98 (Item #14): Manual Opening 2026 balance save for Commit/Voucher/Top ACC 2027 NCC.
+ * Upserts ONLY `ops_commit_opening_2027/{docId}` with `manualOverride: true` + audit log.
+ * ZERO writes to orders, vouchers, cashflow, commission, or KPI!
+ */
+async function handleSaveCommit2027OpeningManual(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canManageCommit2027Opening(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'COMMIT_2027_OPENING_FORBIDDEN',
+        message: 'Chỉ Founder, Phòng Sản phẩm hoặc Kế toán Tổng hợp mới được chỉnh Số dư 2026 NCC.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const rawOpening = body?.openingValue ?? body?.opening2026Value;
+  if (rawOpening === null || rawOpening === undefined || String(rawOpening).trim() === '') {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_OPENING_VALUE', message: 'Số dư 2026 phải là số không âm (>= 0).' },
+      400,
+      corsHeaders
+    );
+  }
+  const numOpening = Number(rawOpening);
+  if (!Number.isFinite(numOpening) || numOpening < 0) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_OPENING_VALUE', message: 'Số dư 2026 phải là số hữu hạn >= 0.' },
+      400,
+      corsHeaders
+    );
+  }
+  const openingValue = Math.round(numOpening * 100) / 100;
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const rawCfId = String(body?.contractFundId || '').trim().toUpperCase();
+  const contractFundId = normalizeCommit2027ContractFundId(rawCfId) || cleanOpsDocId(rawCfId, 64).toUpperCase();
+  const productCode = sanitizeOpsText(body?.productCode || body?.maSp || '', 64).toUpperCase();
+  const supplierCode = cleanOpsDocId(String(body?.supplierCode || '').trim().toUpperCase(), 40).toUpperCase();
+
+  if (!contractFundId && !supplierCode && !productCode) {
+    return jsonResponse(
+      { ok: false, error: 'OPENING_TARGET_REQUIRED', message: 'Thiếu contractFundId, supplierCode hoặc productCode.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  let sanitizedMonthly;
+  if (body?.monthlyOpening !== undefined) {
+    if (body.monthlyOpening === null) {
+      sanitizedMonthly = null;
+    } else if (typeof body.monthlyOpening === 'object' && !Array.isArray(body.monthlyOpening)) {
+      sanitizedMonthly = {};
+      for (let m = 1; m <= 12; m += 1) {
+        const mk = `T${m}`;
+        if (body.monthlyOpening[mk] === undefined || body.monthlyOpening[mk] === null || body.monthlyOpening[mk] === '') {
+          continue;
+        }
+        const mv = Number(body.monthlyOpening[mk]);
+        if (!Number.isFinite(mv) || mv < 0) {
+          return jsonResponse(
+            { ok: false, error: 'INVALID_MONTHLY_OPENING', message: `Số dư tháng ${mk} không hợp lệ (phải >= 0).` },
+            400,
+            corsHeaders
+          );
+        }
+        sanitizedMonthly[mk] = Math.round(mv * 100) / 100;
+      }
+    } else {
+      return jsonResponse(
+        { ok: false, error: 'INVALID_MONTHLY_OPENING', message: 'monthlyOpening phải là object { T1..T12 }.' },
+        400,
+        corsHeaders
+      );
+    }
+  }
+
+  const docId = cleanOpsDocId(
+    body?.docId || buildCommitOpeningDocId(dataEnv, contractFundId, supplierCode || productCode),
+    120
+  );
+  const nowIso = new Date(nowMs).toISOString();
+
+  const saved = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const docName = fsDocName(env, COMMIT_2027_OPENING_COLLECTION, docId);
+    const snapMap = await tx.batchGet([docName]);
+    const existing = snapMap.get(docName);
+    const cur = existing?.exists ? (existing.data || {}) : null;
+
+    const unitInfo = normalizeCommit2027UnitStrict(body?.unit || cur?.unit || 'Đêm');
+    const unit = sanitizeOpsText(body?.unit || cur?.unit || unitInfo.unit, 32) || unitInfo.unit;
+    const prevDeltaSum = Number.isFinite(Number(cur?.deltaSum)) ? Number(cur.deltaSum) : 0;
+    const effectiveOpeningValue = Math.round((openingValue + prevDeltaSum) * 100) / 100;
+    const nextMonthly = sanitizedMonthly !== undefined
+      ? sanitizedMonthly
+      : (cur?.monthlyOpening !== undefined ? cur.monthlyOpening : undefined);
+    const nextNote = body?.note !== undefined
+      ? sanitizeOpsText(body.note, 300)
+      : sanitizeOpsText(cur?.note || '', 300);
+
+    const beforeSnapshot = cur
+      ? {
+          openingValue: cur.openingValue ?? null,
+          effectiveOpeningValue: cur.effectiveOpeningValue ?? null,
+          unit: cur.unit || '',
+          monthlyOpening: cur.monthlyOpening ?? null,
+          manualOverride: cur.manualOverride === true,
+          openingStatus: cur.openingStatus || '',
+          note: cur.note || ''
+        }
+      : null;
+
+    const nextDoc = {
+      ...(cur || {}),
+      docId,
+      dataEnv,
+      contractFundId: contractFundId || cur?.contractFundId || '',
+      productCode: productCode || cur?.productCode || '',
+      supplierCode: supplierCode || cur?.supplierCode || '',
+      supplierName: sanitizeOpsText(body?.supplierName || cur?.supplierName || supplierCode || contractFundId || productCode, 160),
+      unit,
+      unitCode: unitInfo.unitCode,
+      openingValue,
+      opening2026Value: openingValue,
+      deltaSum: prevDeltaSum,
+      effectiveOpeningValue,
+      openingStatus: 'CONFIRMED',
+      openingStatusLabel: 'Đã chốt (thủ công)',
+      isPendingClose: false,
+      lockedZeroCoercion: false,
+      manualOverride: true,
+      ...(nextMonthly !== undefined ? { monthlyOpening: nextMonthly } : {}),
+      manualUpdatedBy: actor.email || '',
+      manualUpdatedByName: actor.name || actor.email || '',
+      manualUpdatedAt: nowIso,
+      updatedBy: actor.email || '',
+      updatedAt: nowIso,
+      note: nextNote,
+      version: (Number(cur?.version) || 0) + 1
+    };
+
+    tx.set(COMMIT_2027_OPENING_COLLECTION, docId, nextDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'save_commit_2027_opening_manual',
+      entityType: 'commit_2027_opening',
+      entityId: docId,
+      dataEnv,
+      detail: {
+        docId,
+        contractFundId: nextDoc.contractFundId,
+        productCode: nextDoc.productCode,
+        supplierCode: nextDoc.supplierCode,
+        before: beforeSnapshot,
+        after: {
+          openingValue: nextDoc.openingValue,
+          effectiveOpeningValue: nextDoc.effectiveOpeningValue,
+          unit: nextDoc.unit,
+          monthlyOpening: nextDoc.monthlyOpening ?? null,
+          manualOverride: true,
+          openingStatus: nextDoc.openingStatus,
+          note: nextDoc.note
+        }
+      }
+    });
+
+    return nextDoc;
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    docId,
+    opening: saved,
+    openingValue: saved.openingValue,
+    opening2026Value: saved.openingValue,
+    effectiveOpeningValue: saved.effectiveOpeningValue,
+    manualOverride: true,
+    writesOrders: false,
+    writesVouchers: false,
+    writesCashflow: false,
+    writesCommission: false,
+    writesKpi: false
   }, 200, corsHeaders);
 }
 
@@ -20172,6 +20788,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'import_commit_2027_opening_snapshot') {
       return await handleImportCommit2027OpeningSnapshot(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'save_commit_2027_opening_manual') {
+      return await handleSaveCommit2027OpeningManual(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
     }
     if (action === 'adjust_commit_2027_opening_delta') {
       return await handleAdjustCommit2027OpeningDelta(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);

@@ -1,7 +1,7 @@
 {
-  "version": "6.11.97",
-  "releasedAt": "2027-01-02T05:50:00Z",
-  "build": "v6.11.97-pro-1",
-  "notes": "v6.11.97 (Nghiệm thu 12/12 hạng mục phản hồi Thẻ 37 từ v6.11.96): tách Thu chờ vs Chi chờ khỏi 145.557.338đ; Sản lượng NCC lên đủ 11 đêm; Chấm công phân biệt '?' chưa công bố và '–' nghỉ theo lịch; Lương & BH hiện 'Chưa đủ dữ liệu' thay 0đ + sửa 409 STALE_VERSION; Báo cáo tổng hợp gắn cờ Tạm tính; Đối soát 2026 AN:AO hai chiều; Dán sao kê / QR Tingee chống trùng; Hoa hồng 1 nguồn ưu tiên Lan Anh 1%; AI CODE tự nhận nền + 3 mốc; Hủy đơn chặn Sales 403; Header Tết liền nền + 1 khung viền vàng #D6AB61 & tên From Gmail; CTV đồng bộ tên NCC mới; Deep-link booking phạm vi Sales/Book KLV.",
-  "updatedAt": "2027-01-02T12:50:00+07:00"
+  "version": "6.11.98",
+  "releasedAt": "2027-01-02T06:35:00Z",
+  "build": "v6.11.98-pro-1",
+  "notes": "v6.11.98 (Xử lý trọn bộ phản hồi chị Linh bản v6.11.97 — 18 mục): Sửa tận gốc Sản lượng NCC Web=0 (bảo vệ sc/cd dưới trần 335B, chấp nhận mã NCC-xxxxxx, hydrate đa dịch vụ & tính ngay đơn hợp lệ Sales lưu); Thêm ô Số dư 2026 NCC 1 dòng trong Chi tiết (Prince 47, Empyrean 98+4=102, khóa ghi đè tay); Sửa tận gốc AI CODE 0227 (tách nhãn Cập nhật thủ công vs AI gợi ý + link thư gốc + quét đổi tiêu đề/CC + Cron Worker 5 phút); Sửa Header Tết viền vàng #D6AB61 (cả email thử chữ ký), From Op Timestravel & đồng bộ 2 tên mới Ke Ga Bay / La Residence (hotelName + fullHotelName); Quỹ dự phòng xóa 3 quỹ chưa đặt, giữ 4 quỹ duyệt 240tr & không tự tạo mặc định; AG29/KKDAY tự ghi ledger TOPUP & chặn tính đúp P&L; Payroll chốt lương Lan Anh không qua bước Founder duyệt thêm; Dashboard mặc định Lãi đơn dự kiến / Số đơn; CTV 5 KS luân phiên theo ngày giờ VN; Chuyển Phiên bản vào thẻ tài khoản Menu; Đổi tiêu đề Hỏi Sales · Tư vấn và đặt phòng; Deep-link /KLV forward tab/requestId & FCM.",
+  "updatedAt": "2027-01-02T13:35:00+07:00"
 }

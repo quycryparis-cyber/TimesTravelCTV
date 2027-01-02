@@ -1443,6 +1443,13 @@ async function allocateNextOrderCommentIdInTx(tx, env, dataEnv, orderCode) {
   return { commentId: chosenId, seq: chosenSeq };
 }
 
+const ALLOWED_COMMENT_CHANGE_SOURCES = new Set(['manual', 'ai_accepted', 'ai_suggested', 'system']);
+
+function normalizeCommentChangeSource(raw, fallback = 'manual') {
+  const clean = String(raw || '').trim().toLowerCase();
+  return ALLOWED_COMMENT_CHANGE_SOURCES.has(clean) ? clean : fallback;
+}
+
 async function appendAutoDiffCommentInTx(tx, env, {
   actor,
   prevOrder,
@@ -1451,6 +1458,7 @@ async function appendAutoDiffCommentInTx(tx, env, {
   nextItems = [],
   affectedItemId = '',
   actionHint = '',
+  changeSource = 'manual',
   nowIso
 }) {
   const { diffs, serviceName } = computeCanonicalOrderDiffs({
@@ -1465,6 +1473,7 @@ async function appendAutoDiffCommentInTx(tx, env, {
 
   const orderCode = String(nextOrder.orderCode || '').toUpperCase();
   const dataEnv = nextOrder.dataEnv === 'live' ? 'live' : 'pilot';
+  const resolvedChangeSource = normalizeCommentChangeSource(changeSource, 'manual');
   const { commentId } = await allocateNextOrderCommentIdInTx(tx, env, dataEnv, orderCode);
   const summaryBody = `${actor?.name || actor?.email || 'Hệ thống'} đã cập nhật đơn: ${diffs.join(' · ')}`;
 
@@ -1473,6 +1482,7 @@ async function appendAutoDiffCommentInTx(tx, env, {
     orderCode,
     dataEnv,
     commentType: 'system_diff',
+    changeSource: resolvedChangeSource,
     body: sanitizeOpsText(summaryBody, 1200),
     changedFields: diffs,
     itemId: affectedItemId || '',
@@ -2531,6 +2541,7 @@ export function reconcileOrderHeaderFromItems(rawOrder, items = []) {
     netMissingCount: rebuilt.netMissingCount,
     missingLines: rebuilt.missingLines,
     orderProfit: rebuilt.orderProfit,
+    primarySupplierCode: rebuilt.primarySupplierCode,
     primarySupplierCodeRef: rebuilt.primarySupplierCodeRef,
     supplierCodes: rebuilt.supplierCodes,
     supplierCodeStatus: rebuilt.supplierCodeStatus,
@@ -6262,6 +6273,7 @@ async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeader
       prevItems: items,
       nextItems: computedItems,
       actionHint: 'update_header',
+      changeSource: 'manual',
       nowIso: new Date().toISOString()
     });
 
@@ -6450,6 +6462,7 @@ async function handleUpsertItem(env, saToken, actor, body, fetcher, corsHeaders)
       nextItems: computedItems,
       affectedItemId: itemId,
       actionHint: 'upsert_item',
+      changeSource: 'manual',
       nowIso
     });
 
@@ -6702,6 +6715,7 @@ async function handleQuickSaveSupplierCode(env, saToken, actor, body, fetcher, c
           nextItems: computedItems,
           affectedItemId: savedItem.itemId,
           actionHint: 'quick_save_supplier_code',
+          changeSource: appliedSource === 'ai_accepted' ? 'ai_accepted' : 'manual',
           nowIso
         })
       : null;
@@ -6876,6 +6890,7 @@ async function handleSetSupplierCode(env, saToken, actor, body, fetcher, corsHea
           nextItems: computedItems,
           affectedItemId: itemId,
           actionHint: 'set_supplier_code',
+          changeSource: mode === 'accept_suggestion' ? 'ai_accepted' : 'manual',
           nowIso
         })
       : null;
@@ -7266,6 +7281,7 @@ async function handleAttachPendingThread(env, saToken, actor, body, fetcher, cor
       nextItems: computedItems,
       affectedItemId: itemId,
       actionHint: 'attach_pending_thread',
+      changeSource: 'manual',
       nowIso
     });
 
@@ -8218,6 +8234,7 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
       nextItems: computedItems,
       affectedItemId: requestedItemIds[0] || '',
       actionHint: 'confirm_cancel',
+      changeSource: 'manual',
       nowIso
     });
 

@@ -1704,6 +1704,14 @@ export class OpsClient {
       body: { action: 'adjust_commit_2027_opening_delta', ...p, clientRequestId }
     });
   }
+  saveCommit2027OpeningBalance(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `opman2027_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'save_commit_2027_opening_manual', ...p, clientRequestId }
+    });
+  }
   getSupplierPricingEmailAudit(payload = {}) {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/ops-suppliers', {
@@ -2292,6 +2300,20 @@ export class OpsClient {
       method: 'POST',
       body: {
         action: 'create_reserve_fund_2027',
+        clientRequestId: reqKey,
+        idempotencyKey: reqKey,
+        ...p
+      }
+    });
+  }
+  deleteReserveFund2027(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const reqKey = String(p.clientRequestId || p.idempotencyKey || '').trim()
+      || `rf27del_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-reports', {
+      method: 'POST',
+      body: {
+        action: 'delete_reserve_fund_2027',
         clientRequestId: reqKey,
         idempotencyKey: reqKey,
         ...p

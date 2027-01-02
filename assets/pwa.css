@@ -20,24 +20,15 @@
   .ctv-install-pill{bottom:calc(68px + env(safe-area-inset-bottom,0px));right:10px;}
 }
 @media(display-mode:standalone){.ctv-install-pill,.ctv-install-card{display:none!important}}
-/* v6.7/v6.8.13 Subtle bottom-left live version badge (visible above both CTV portal & /KLV #tt-ops-root) */
-.tt-app-version-badge{
-  position:fixed;left:10px;bottom:calc(5px + env(safe-area-inset-bottom,0px));z-index:9999;
-  display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;
-  background:rgba(19,60,49,.74);color:rgba(255,255,255,.94);
-  font:600 10.5px/1.25 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-  letter-spacing:.02em;pointer-events:none;user-select:none;
-  backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);
-  box-shadow:0 2px 6px rgba(15,23,42,.15);
+/* v6.11.98 (Item #17): App version displayed cleanly inside Menu drawer account card (no bottom-left floating pill) */
+.tt-drawer-version{
+  display:block;
+  font-size:11px;
+  color:#5b6762;
+  margin-top:2px;
+  font-weight:400;
+  line-height:1.2;
+  letter-spacing:.01em;
 }
-@media (max-width:1023px){
-  body:has(#tt-ops-root) .tt-app-version-badge{
-    bottom:calc(1px + env(safe-area-inset-bottom,0px));
-    left:4px;
-    padding:0 5px;
-    font-size:8.5px;
-    line-height:1.2;
-    opacity:.72;
-  }
-}
-@media print{.tt-app-version-badge{display:none!important}}
+.tt-app-version-badge{display:none!important}
+@media print{.tt-app-version-badge,.tt-drawer-version{display:none!important}}

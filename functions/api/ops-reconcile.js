@@ -171,6 +171,7 @@ import {
   getAgKkSupplierMeta,
   normalizeAgKkPeriod,
   evaluateAgKkBankVerificationGate,
+  buildAgKkTransactionIdemKey,
   parseAgKkSheetSnapshot,
   validateAgKkOpeningBalanceUniqueness,
   validateAgKkTransactionInput,
@@ -8495,7 +8496,7 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
   const { accountGroup, fundAccountGroup, bit: accountGroupBit } = resolveAccountGroupBit(rawSourceGroup);
   const rawCategory30 = body?.category30 ?? body?.category ?? '';
   const directorParty = sanitizeOpsText(body?.directorParty || '', 120);
-  const reserveFundCode = normalizeReserveFundCode(body?.reserveFundCode || '');
+  const reserveFundCode = normalizeReserveFundCode(body?.reserveFundCode || '', { allowDynamic: true });
   const rawYellowCell = String(
     body?.yellowCellValue ?? body?.cellValue ?? body?.allocationCell ?? body?.confirmedAllocationCell ?? body?.colL ?? body?.colW ?? body?.orderCode ?? ''
   ).trim();
@@ -9364,11 +9365,14 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
       const realBankPayer = yellowBankPayerName;
       const payerName = realBankPayer || sanitizeOpsText(curOrder.guestRepName || curOrder.ctvName || '', 160);
       const isOut = direction === BANK_TX_DIRECTIONS.OUT;
+      const isYellowSupplierTopup = isOut && isSupplierFundTopupCategory(catValidation?.category);
       const vDoc = {
         voucherNo: vNo,
         voucherType: isOut ? VOUCHER_TYPES.PAYMENT : VOUCHER_TYPES.RECEIPT,
-        voucherScope: VOUCHER_SCOPES.ORDER_PAYMENT,
-        businessCategory: catValidation?.category?.legacyBusinessCategory || (isOut ? BUSINESS_CATEGORIES.ORDER_SUPPLIER_PAYMENT : BUSINESS_CATEGORIES.ORDER_RECEIPT),
+        voucherScope: isYellowSupplierTopup ? VOUCHER_SCOPES.SUPPLIER_FUND_TOPUP : VOUCHER_SCOPES.ORDER_PAYMENT,
+        businessCategory: isYellowSupplierTopup
+          ? BUSINESS_CATEGORIES.FUND_COMMIT_ADVANCE
+          : (catValidation?.category?.legacyBusinessCategory || (isOut ? BUSINESS_CATEGORIES.ORDER_SUPPLIER_PAYMENT : BUSINESS_CATEGORIES.ORDER_RECEIPT)),
         ...(catValidation?.category ? {
           category30Id: catValidation.category.id,
           category30Label: catValidation.category.label
@@ -9964,7 +9968,7 @@ async function handlePreviewMultiCodeAllocation(env, saToken, config, body, fetc
     body?.fundAccountGroup || body?.sourceGroup || body?.accountGroup || 'COMPANY_BANK'
   );
   const directorParty = sanitizeOpsText(body?.directorParty || '', 120);
-  const reserveFundCode = normalizeReserveFundCode(body?.reserveFundCode || '');
+  const reserveFundCode = normalizeReserveFundCode(body?.reserveFundCode || '', { allowDynamic: true });
 
   const errors = [];
   const warnings = [];
@@ -10673,7 +10677,7 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
     if (!rawDp) {
       cellsToWrite.set('AJ', '');
     } else {
-      const normDp = normalizeReserveFundCode(rawDp);
+      const normDp = normalizeReserveFundCode(rawDp, { allowDynamic: true });
       if (!normDp) {
         return jsonResponse(
           { ok: false, error: 'INVALID_RESERVE_FUND_CODE', message: `Ma Quy Du phong khong hop le: ${rawDp}` },
@@ -10785,7 +10789,7 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
   if (cellsToWrite.has('AJ')) {
     const v = String(cellsToWrite.get('AJ') || '').trim();
     if (v) {
-      const normDp = normalizeReserveFundCode(v);
+      const normDp = normalizeReserveFundCode(v, { allowDynamic: true });
       if (!normDp) {
         return jsonResponse(
           { ok: false, error: 'INVALID_RESERVE_FUND_CODE', message: `Ma Quy Du phong khong hop le: ${v}` },
@@ -10980,8 +10984,92 @@ function isReconcile2027TerminalGreenRow(v, totalOccurrencesInTab = 1) {
   return st.includes('da khop') || st.includes('da doi chieu') || st.includes('da lap') || st.includes('da chi');
 }
 
+function isSupplierFundTopupCategory(catObj) {
+  if (!catObj || typeof catObj !== 'object') return false;
+  const id = String(catObj.id || '').trim().toUpperCase();
+  if (id === 'NAP_QUY_NCC' || id === 'COC_TRA_TRUOC_NCC') return true;
+  const biz = String(catObj.businessCategory || catObj.legacyBusinessCategory || '').trim().toUpperCase();
+  return biz === BUSINESS_CATEGORIES.FUND_COMMIT_ADVANCE;
+}
+
+function buildAutoAgKkTopupLedgerEntry({
+  dataEnv = 'pilot',
+  supplierCode = 'AG',
+  amountVnd = 0,
+  txDateIso = '',
+  statementRowId = '',
+  bankTxId = '',
+  voucherNo = '',
+  description = '',
+  actor = null,
+  nowIso = new Date().toISOString()
+} = {}) {
+  const cleanEnv = String(dataEnv || 'pilot').trim().toLowerCase() === 'live' ? 'live' : 'pilot';
+  const code = normalizeAgKkSupplierCode(supplierCode);
+  const amt = Math.max(0, Math.round(Number(amountVnd) || 0));
+  if (!code || amt <= 0) return null;
+  const txDate = /^\d{4}-\d{2}-\d{2}/.test(String(txDateIso || '').trim())
+    ? String(txDateIso).trim().slice(0, 10)
+    : nowIso.slice(0, 10);
+  const period = normalizeAgKkPeriod(txDate, txDate);
+  const stmtRef = sanitizeOpsText(String(statementRowId || bankTxId || '').trim(), 64);
+  const idemKey = buildAgKkTransactionIdemKey({
+    dataEnv: cleanEnv,
+    supplierCode: code,
+    txType: AGKK_TX_TYPES.TOPUP,
+    statementRowId: stmtRef,
+    amountVnd: amt,
+    txDate
+  });
+  const docId = cleanOpsDocId(`AGKK_TX__${idemKey}`, 128);
+  return {
+    docId,
+    idemKey,
+    doc: {
+      id: docId,
+      docId,
+      recordType: 'tx',
+      idemKey,
+      dataEnv: cleanEnv,
+      supplierCode: code,
+      txType: AGKK_TX_TYPES.TOPUP,
+      txLabel: 'Nạp quỹ NCC',
+      txDate,
+      period,
+      amountVnd: amt,
+      signedAmountVnd: amt,
+      orderCode: '',
+      orderCodes: [],
+      allocations: [],
+      allocationId: '',
+      statementRowId: stmtRef,
+      bankTxId: sanitizeOpsText(String(bankTxId || '').trim(), 64),
+      pcVoucherNo: sanitizeOpsText(String(voucherNo || '').trim().toUpperCase(), 40),
+      sheetRowIndex: null,
+      bankStatementDebitMatched: true,
+      bankStatementCreditMatched: false,
+      createsBankDebit: true,
+      createsBankCredit: false,
+      linksPcOnce: false,
+      bankCashflowImpactVnd: -amt,
+      autoCreatedFromReconcile: true,
+      reason: '',
+      evidenceRef: stmtRef || sanitizeOpsText(String(bankTxId || '').trim(), 64),
+      approvedBy: sanitizeOpsText(actor?.email || '', 120),
+      note: sanitizeOpsText(description || `Tự ghi sổ nạp quỹ ${code} từ đối soát sao kê`, 300),
+      status: 'posted',
+      createdAt: nowIso,
+      createdBy: sanitizeOpsText(actor?.email || '', 120),
+      createdByName: sanitizeOpsText(actor?.name || actor?.email || '', 120),
+      createdByStaffId: sanitizeOpsText(actor?.staffId || '', 32),
+      updatedAt: nowIso
+    }
+  };
+}
+
 function resolveOpexGroupFromReconcileCategory(catObj) {
   if (!catObj) return OPEX_GROUPS.OTHER;
+  if (isSupplierFundTopupCategory(catObj)) return '';
   const biz = String(catObj.businessCategory || catObj.legacyBusinessCategory || '').toUpperCase();
   if (biz === BUSINESS_CATEGORIES.OPEX_SALARY) return OPEX_GROUPS.SALARY;
   if (biz === BUSINESS_CATEGORIES.OPEX_MARKETING) return OPEX_GROUPS.MARKETING;
@@ -11222,8 +11310,9 @@ export function validateReconcile2027StatementRow(tabMetaOrId, rawValues = [], r
           statusLabel: 'Thu văn phòng (ngoài đơn)'
         };
       }
-      // Tab 36 M06 / C07: Internal operating expense (Lương, Thuê VP, Marketing, Quỹ DP, Chi khác...) without booking code
+      // Tab 36 M06 / C07: Internal operating expense or Supplier Fund Top-up (NAP_QUY_NCC / COC_TRA_TRUOC_NCC) without booking code
       if (catCheck.category && direction === BANK_TX_DIRECTIONS.OUT) {
+        const isTopupCat = isSupplierFundTopupCategory(catCheck.category);
         return {
           ...base,
           ok: true,
@@ -11231,11 +11320,17 @@ export function validateReconcile2027StatementRow(tabMetaOrId, rawValues = [], r
           internalExpenseCategory: catCheck.category,
           category30Id: catCheck.category.id,
           category30Label: catCheck.category.label,
-          businessCategory: catCheck.category.businessCategory || catCheck.category.legacyBusinessCategory || BUSINESS_CATEGORIES.OPEX_OTHER,
-          opexGroup: resolveOpexGroupFromReconcileCategory(catCheck.category),
+          voucherScope: isTopupCat ? VOUCHER_SCOPES.SUPPLIER_FUND_TOPUP : VOUCHER_SCOPES.OPERATING_EXPENSE,
+          businessCategory: isTopupCat
+            ? BUSINESS_CATEGORIES.FUND_COMMIT_ADVANCE
+            : (catCheck.category.businessCategory || catCheck.category.legacyBusinessCategory || BUSINESS_CATEGORIES.OPEX_OTHER),
+          opexGroup: isTopupCat ? '' : resolveOpexGroupFromReconcileCategory(catCheck.category),
+          isSupplierFundTopup: isTopupCat || base.isSupplierFundTopup,
           errorCode: '',
           rowColorState: 'white',
-          statusLabel: 'Chi nội bộ (không mã đơn)'
+          statusLabel: isTopupCat
+            ? (base.supplierTopupCode ? `Nạp quỹ NCC (${base.supplierTopupCode})` : 'Nạp quỹ / Cọc NCC')
+            : 'Chi nội bộ (không mã đơn)'
         };
       }
     }
@@ -12053,6 +12148,22 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
     const cfgPrefixPt = sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPt, 'PT');
     const cfgPrefixPc = sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPc, 'PC');
 
+    // Item #13: Preload AG/KK bank verification profiles for any NAP_QUY_NCC outflow matching AG/KK
+    const agkkTopupBankProfiles = new Map();
+    const agkkCandidateSuppliers = new Set();
+    for (const r of readyToCommit) {
+      if (r.isInternalExpenseNonOrder === true && String(r.internalExpenseCategory?.id || '').toUpperCase() === 'NAP_QUY_NCC') {
+        const sCode = normalizeAgKkSupplierCode(r.supplierTopupCode || detectSupplierTopupOutflow(r)?.supplierCode || '');
+        if (sCode) agkkCandidateSuppliers.add(sCode);
+      }
+    }
+    if (agkkCandidateSuppliers.size > 0) {
+      await Promise.all(Array.from(agkkCandidateSuppliers).map(async (sCode) => {
+        const bp = await loadAgKkBankProfile(env, saToken, targetEnv, sCode, fetcher).catch(() => null);
+        agkkTopupBankProfiles.set(sCode, bp);
+      }));
+    }
+
     await runFirestoreTransaction(env, saToken, async (rawTx) => {
       const tx = createCoalescingTxProxy(rawTx, env);
 
@@ -12062,6 +12173,24 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
       const pcDncNos = pcMatchRows.map((r) => r.pcMatchResult?.linkedDncNo).filter(Boolean);
       const verifyVoucherNos = statementVerifyRows.map((r) => r.voucherNo).filter(Boolean);
       const verifyTxIds = statementVerifyRows.map((r) => r.verifyLockDoc?.txId).filter(Boolean);
+
+      const agkkPrecheckDocIds = [];
+      for (const r of readyToCommit) {
+        if (r.isInternalExpenseNonOrder === true && String(r.internalExpenseCategory?.id || '').toUpperCase() === 'NAP_QUY_NCC') {
+          const sCode = normalizeAgKkSupplierCode(r.supplierTopupCode || detectSupplierTopupOutflow(r)?.supplierCode || '');
+          if (sCode) {
+            const effAmt = r.isMixedBooking2026 ? r.allocatable2027Vnd : r.amountVnd;
+            const built = buildAutoAgKkTopupLedgerEntry({
+              dataEnv: targetEnv,
+              supplierCode: sCode,
+              amountVnd: effAmt,
+              txDateIso: r.txDateIso,
+              statementRowId: r.txRefNormalized || r.idemKey || ''
+            });
+            if (built?.docId) agkkPrecheckDocIds.push(built.docId);
+          }
+        }
+      }
 
       const uniqueOrdersToWrite = Array.from(new Set([
         ...readyToCommit.flatMap((r) => (r.resolvedAllocs || []).map((a) => a.orderCode)),
@@ -12074,6 +12203,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
         ...reopenPtcNos.map((p) => fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, p)),
         ...verifyVoucherNos.map((v) => fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, v)),
         ...verifyTxIds.map((t) => fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, t)),
+        ...agkkPrecheckDocIds.map((id) => fsDocName(env, OPS_COLLECTIONS.AGKK_LEDGER, id)),
         ...readyToCommit.map((r) => fsDocName(env, RECONCILE_2027_LOCK_COLLECTION, r.recLockDocId)),
         ...readyToCommit.filter((r) => r.canonicalTxLockId).map((r) => fsDocName(env, RECONCILE_2027_LOCK_COLLECTION, r.canonicalTxLockId)),
         fsDocName(env, OPS_COLLECTIONS.COUNTERS, `${targetEnv}_GD`),
@@ -12633,21 +12763,98 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
           continue;
         }
 
-        // Branch C: Standalone Internal Operating Expense PC without booking code (M06 / C07)
+        // Branch C: Standalone Internal Operating Expense PC OR Supplier Fund Top-up (NAP_QUY_NCC / COC_TRA_TRUOC_NCC) without booking code (M06 / C07 + Item #13)
         if (row.isInternalExpenseNonOrder === true && row.internalExpenseCategory) {
           const pcNo = pcCodes[pcCursor++];
           const effIntAmt = row.isMixedBooking2026 ? row.allocatable2027Vnd : row.amountVnd;
           const webLink = `https://ctv.timestravel.vn/?opsView=reconcile&voucher=${encodeURIComponent(pcNo)}`;
+          const isTopupCat = isSupplierFundTopupCategory(row.internalExpenseCategory);
+          const effectiveVoucherScope = isTopupCat ? VOUCHER_SCOPES.SUPPLIER_FUND_TOPUP : VOUCHER_SCOPES.OPERATING_EXPENSE;
+          const effectiveBizCat = isTopupCat
+            ? BUSINESS_CATEGORIES.FUND_COMMIT_ADVANCE
+            : (row.businessCategory || BUSINESS_CATEGORIES.OPEX_OTHER);
+          const effectiveOpexGroup = isTopupCat ? '' : (row.opexGroup || OPEX_GROUPS.OTHER);
+
+          // Item #13: Auto-write idempotent AG/KK TOPUP ledger entry on NAP_QUY_NCC (respecting evaluateAgKkBankVerificationGate!)
+          let agkkAutoTopupMeta = null;
+          if (String(row.internalExpenseCategory.id || '').toUpperCase() === 'NAP_QUY_NCC') {
+            const topupSupplierCode = normalizeAgKkSupplierCode(
+              row.supplierTopupCode || detectSupplierTopupOutflow(row)?.supplierCode || ''
+            );
+            if (topupSupplierCode) {
+              const bankGate = evaluateAgKkBankVerificationGate({
+                supplierCode: topupSupplierCode,
+                dataEnv: targetEnv,
+                bankProfile: agkkTopupBankProfiles.get(topupSupplierCode) || null,
+                config
+              });
+              if (!bankGate.allowedWrite) {
+                agkkAutoTopupMeta = {
+                  supplierCode: topupSupplierCode,
+                  created: false,
+                  held: true,
+                  code: bankGate.code,
+                  message: bankGate.message
+                };
+              } else {
+                const builtTopup = buildAutoAgKkTopupLedgerEntry({
+                  dataEnv: targetEnv,
+                  supplierCode: topupSupplierCode,
+                  amountVnd: effIntAmt,
+                  txDateIso: row.txDateIso,
+                  statementRowId: row.txRefNormalized || row.idemKey || gdCode,
+                  bankTxId: gdCode,
+                  voucherNo: pcNo,
+                  description: row.description || `Nạp quỹ ${topupSupplierCode}`,
+                  actor,
+                  nowIso
+                });
+                if (builtTopup) {
+                  const agkkName = fsDocName(env, OPS_COLLECTIONS.AGKK_LEDGER, builtTopup.docId);
+                  const alreadyExists = Boolean(txSnapMap.get(agkkName)?.exists);
+                  if (!alreadyExists) {
+                    tx.set(OPS_COLLECTIONS.AGKK_LEDGER, builtTopup.docId, builtTopup.doc);
+                    appendOpsAuditInTx(tx, {
+                      actor,
+                      action: 'auto_agkk_topup_from_reconcile',
+                      entityType: 'agkk_fund_ledger',
+                      entityId: builtTopup.docId,
+                      dataEnv: targetEnv,
+                      detail: {
+                        supplierCode: topupSupplierCode,
+                        amountVnd: effIntAmt,
+                        txDate: row.txDateIso,
+                        bankTxId: gdCode,
+                        voucherNo: pcNo,
+                        idemKey: builtTopup.idemKey
+                      }
+                    });
+                  }
+                  agkkAutoTopupMeta = {
+                    supplierCode: topupSupplierCode,
+                    created: !alreadyExists,
+                    idempotent: alreadyExists,
+                    held: false,
+                    docId: builtTopup.docId,
+                    idemKey: builtTopup.idemKey,
+                    amountVnd: effIntAmt
+                  };
+                }
+              }
+            }
+          }
+
           rowVoucherNos.push(pcNo);
           tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, pcNo, {
             voucherNo: pcNo,
             voucherType: VOUCHER_TYPES.PAYMENT,
-            voucherScope: VOUCHER_SCOPES.OPERATING_EXPENSE,
-            businessCategory: row.businessCategory || BUSINESS_CATEGORIES.OPEX_OTHER,
-            opexGroup: row.opexGroup || OPEX_GROUPS.OTHER,
+            voucherScope: effectiveVoucherScope,
+            businessCategory: effectiveBizCat,
+            opexGroup: effectiveOpexGroup,
             category30: row.internalExpenseCategory.id,
             category30Id: row.internalExpenseCategory.id,
             category30Label: row.internalExpenseCategory.label,
+            ...(agkkAutoTopupMeta ? { agkkAutoTopup: agkkAutoTopupMeta, supplierTopupCode: agkkAutoTopupMeta.supplierCode } : {}),
             accountGroup,
             fundAccountGroup,
             accountingImpact: ACCOUNTING_IMPACTS.CASH_ONLY,
@@ -12704,9 +12911,11 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             voucherNo: pcNo,
             voucherNos: [pcNo],
             voucherType: VOUCHER_TYPES.PAYMENT,
-            businessCategory: row.businessCategory || BUSINESS_CATEGORIES.OPEX_OTHER,
+            voucherScope: effectiveVoucherScope,
+            businessCategory: effectiveBizCat,
             category30Id: row.internalExpenseCategory.id,
             category30Label: row.internalExpenseCategory.label,
+            ...(agkkAutoTopupMeta ? { agkkAutoTopup: agkkAutoTopupMeta } : {}),
             webVoucherLink: webLink,
             statusLabel: row.statusLabel,
             writebackState: 'PENDING_SHEET_WRITEBACK',
@@ -12748,6 +12957,8 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             bankPayerName: realBankPayer,
             category30Id: row.internalExpenseCategory.id,
             category30Label: row.internalExpenseCategory.label,
+            businessCategory: effectiveBizCat,
+            ...(agkkAutoTopupMeta ? { agkkAutoTopup: agkkAutoTopupMeta } : {}),
             directorParty: row.directorParty || '',
             reserveFundCode: row.reserveFundCode || '',
             linkedVoucherNo: pcNo,
@@ -12764,6 +12975,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
           row.voucherNo = pcNo;
           row.voucherNos = [pcNo];
           row.webVoucherLink = webLink;
+          if (agkkAutoTopupMeta) row.agkkAutoTopup = agkkAutoTopupMeta;
           committedLocksPendingWriteback.push({ canonicalTxLockId: row.canonicalTxLockId, recLockDocId: row.recLockDocId });
           continue;
         }
@@ -14341,18 +14553,58 @@ async function handleSaveCashflowClassify(env, saToken, actor, config, body, now
     finalCategoryId = normSheet ? normSheet.id : '';
   }
   const finalIsOfficeIncome = isOfficeIncomeCategory(finalCatObj);
+  const finalIsSupplierTopup = isSupplierFundTopupCategory(finalCatObj)
+    || finalCategoryId === 'NAP_QUY_NCC'
+    || finalCategoryId === 'COC_TRA_TRUOC_NCC';
   const finalBusinessCategory = finalIsOfficeIncome
     ? BUSINESS_CATEGORIES.OFFICE_INCOME
-    : (finalCatObj?.businessCategory || finalCatObj?.legacyBusinessCategory || '');
+    : (finalIsSupplierTopup
+      ? BUSINESS_CATEGORIES.FUND_COMMIT_ADVANCE
+      : (finalCatObj?.businessCategory || finalCatObj?.legacyBusinessCategory || ''));
   const finalOfficeBranchCode = finalIsOfficeIncome ? String(finalCatObj?.officeBranchCode || '') : '';
   const finalBranchCode = finalOfficeBranchCode || '';
+
+  // Item #13: Auto-ledger TOPUP preparation for NAP_QUY_NCC outflows matching AG (AG29) or KK (KKday)
+  let agkkClassifyCandidate = null;
+  let agkkClassifyGate = null;
+  if (direction === BANK_TX_DIRECTIONS.OUT && finalCategoryId === 'NAP_QUY_NCC') {
+    const detectedTopup = detectSupplierTopupOutflow({ ...bankTx, direction });
+    const resolvedAgKkCode = normalizeAgKkSupplierCode(
+      body?.supplierCode || body?.agkkSupplierCode || detectedTopup?.supplierCode || ''
+    );
+    if (resolvedAgKkCode) {
+      const bankProfile = body?.bankProfile || await loadAgKkBankProfile(env, saToken, txEnv, resolvedAgKkCode, fetcher).catch(() => null);
+      agkkClassifyGate = evaluateAgKkBankVerificationGate({
+        supplierCode: resolvedAgKkCode,
+        dataEnv: txEnv,
+        sheetA4Text: sanitizeOpsText(body?.sheetA4Text || '', 240),
+        bankProfile,
+        config
+      });
+      if (agkkClassifyGate.allowedWrite) {
+        agkkClassifyCandidate = buildAutoAgKkTopupLedgerEntry({
+          dataEnv: txEnv,
+          supplierCode: resolvedAgKkCode,
+          amountVnd: bankTx.amountVnd ?? bankTx.amount ?? 0,
+          txDateIso: bankTx.statementDate || bankTx.txDate || nowIso.slice(0, 10),
+          statementRowId: bankTx.txRef || bankTx.bankTxRef || txId,
+          bankTxId: txId,
+          voucherNo: cleanOpsDocId(String(bankTx.linkedVoucherNo || (Array.isArray(bankTx.linkedVoucherNos) ? bankTx.linkedVoucherNos[0] : '') || '').trim().toUpperCase(), 64),
+          description: classifyNote || bankTx.description || `Nạp quỹ ${resolvedAgKkCode}`,
+          actor,
+          nowIso
+        });
+      }
+    }
+  }
 
   const willWriteSheet = Boolean(shouldUseSheets && sheetReadOk && liveRowIndex && resolution !== 'keep_sheet');
   const initialSyncStatus = resolution === 'keep_sheet'
     ? 'synced'
     : (shouldUseSheets ? 'pending_writeback' : 'synced');
 
-  // Step 2 (Firestore-First): Update ONLY category metadata on bankTx (+ linked PC/PT if exists).
+  // Step 2 (Firestore-First): Update ONLY category metadata on bankTx (+ linked PC/PT if exists)
+  // and atomically write idempotent AG/KK TOPUP ledger entry when NAP_QUY_NCC matches AG/KK & passes bank verification gate!
   // STRICT INVARIANT: NEVER change amount, NEVER change status/disbursementStatus ("Đã chi"), NEVER create a new voucher!
   const linkedVoucherNo = cleanOpsDocId(
     String(bankTx.linkedVoucherNo || (Array.isArray(bankTx.linkedVoucherNos) ? bankTx.linkedVoucherNos[0] : '') || '').trim().toUpperCase(),
@@ -14362,9 +14614,56 @@ async function handleSaveCashflowClassify(env, saToken, actor, config, body, now
   const fsResult = await runFirestoreTransaction(env, saToken, async (tx) => {
     const txDocName = fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, txId);
     const vDocName = linkedVoucherNo ? fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, linkedVoucherNo) : '';
-    const snapMap = await tx.batchGet(vDocName ? [txDocName, vDocName] : [txDocName]);
+    const agkkDocName = agkkClassifyCandidate?.docId
+      ? fsDocName(env, OPS_COLLECTIONS.AGKK_LEDGER, agkkClassifyCandidate.docId)
+      : '';
+    const readList = [txDocName];
+    if (vDocName) readList.push(vDocName);
+    if (agkkDocName) readList.push(agkkDocName);
+    const snapMap = await tx.batchGet(readList);
     const latestTx = snapMap.get(txDocName)?.data;
     if (!latestTx) throw Object.assign(new Error('BANK_TX_NOT_FOUND'), { status: 404, code: 'BANK_TX_NOT_FOUND' });
+
+    let agkkAutoTopup = null;
+    if (agkkClassifyGate && !agkkClassifyGate.allowedWrite) {
+      agkkAutoTopup = {
+        supplierCode: agkkClassifyGate.supplierCode,
+        created: false,
+        idempotent: false,
+        held: true,
+        code: agkkClassifyGate.code,
+        message: agkkClassifyGate.message
+      };
+    } else if (agkkClassifyCandidate && agkkDocName) {
+      const existingAgkk = snapMap.get(agkkDocName);
+      const alreadyExists = Boolean(existingAgkk?.exists && existingAgkk.data);
+      if (!alreadyExists) {
+        tx.set(OPS_COLLECTIONS.AGKK_LEDGER, agkkClassifyCandidate.docId, agkkClassifyCandidate.doc);
+        appendOpsAuditInTx(tx, {
+          actor,
+          action: 'auto_agkk_topup_from_classify',
+          entityType: 'agkk_fund_ledger',
+          entityId: agkkClassifyCandidate.docId,
+          dataEnv: txEnv,
+          detail: {
+            supplierCode: agkkClassifyCandidate.doc.supplierCode,
+            amountVnd: agkkClassifyCandidate.doc.amountVnd,
+            txDate: agkkClassifyCandidate.doc.txDate,
+            bankTxId: txId,
+            idemKey: agkkClassifyCandidate.idemKey
+          }
+        });
+      }
+      agkkAutoTopup = {
+        supplierCode: agkkClassifyCandidate.doc.supplierCode,
+        created: !alreadyExists,
+        idempotent: alreadyExists,
+        held: false,
+        docId: agkkClassifyCandidate.docId,
+        idemKey: agkkClassifyCandidate.idemKey,
+        amountVnd: agkkClassifyCandidate.doc.amountVnd
+      };
+    }
 
     const nextTx = {
       ...latestTx,
@@ -14372,6 +14671,8 @@ async function handleSaveCashflowClassify(env, saToken, actor, config, body, now
       category30Label: finalCategoryLabel,
       ...(finalBusinessCategory ? { businessCategory: finalBusinessCategory } : {}),
       isOfficeIncome: finalIsOfficeIncome,
+      ...(finalIsSupplierTopup ? { isSupplierFundTopup: true } : {}),
+      ...(agkkAutoTopup ? { agkkAutoTopup } : {}),
       ...(finalOfficeBranchCode ? { officeBranchCode: finalOfficeBranchCode, branchCode: finalBranchCode, branch: finalBranchCode } : {}),
       classifyNote,
       categoryCol,
@@ -14395,6 +14696,12 @@ async function handleSaveCashflowClassify(env, saToken, actor, config, body, now
         category30Label: finalCategoryLabel,
         classifyNote,
         ...(finalBusinessCategory ? { businessCategory: finalBusinessCategory } : {}),
+        ...(finalIsSupplierTopup ? {
+          voucherScope: VOUCHER_SCOPES.SUPPLIER_FUND_TOPUP,
+          opexGroup: '',
+          isSupplierFundTopup: true
+        } : {}),
+        ...(agkkAutoTopup ? { agkkAutoTopup } : {}),
         ...(finalIsOfficeIncome ? {
           isOfficeIncome: true,
           officeBranchCode: finalOfficeBranchCode,
@@ -14420,11 +14727,12 @@ async function handleSaveCashflowClassify(env, saToken, actor, config, body, now
         previousCategory: bankTx.category30Label || '',
         nextCategory: finalCategoryLabel,
         resolution: resolution || 'direct',
-        linkedVoucherNo
+        linkedVoucherNo,
+        ...(agkkAutoTopup ? { agkkAutoTopup } : {})
       }
     });
 
-    return { transaction: nextTx, voucher: updatedVoucher };
+    return { transaction: nextTx, voucher: updatedVoucher, agkkAutoTopup };
   }, { fetcher });
 
   // Step 3 (Idempotent Sheet-Second): Write ONLY `{sheetTab}!{N|Y}{liveRow}` via 1 values:batchUpdate (Zero-Wipe on error!)
@@ -14494,6 +14802,7 @@ async function handleSaveCashflowClassify(env, saToken, actor, config, body, now
     batchGetCalls,
     batchUpdateCalls,
     batchUpdatePayload,
+    agkkAutoTopup: fsResult.agkkAutoTopup || null,
     transaction: fsResult.transaction,
     voucher: fsResult.voucher
   }, 200, corsHeaders);

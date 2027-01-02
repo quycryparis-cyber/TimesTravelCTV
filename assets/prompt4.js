@@ -58,6 +58,8 @@ loadPwaDraftBridge();
 
 const KLV_ORDER_CODE_RE=/^[A-Za-z0-9_-]{3,48}$/;
 const KLV_COMMENT_ID_RE=/^[A-Za-z0-9_-]{3,64}$/;
+const KLV_TAB_RE=/^[A-Za-z0-9_-]{2,48}$/;
+const KLV_REQUEST_ID_RE=/^[A-Za-z0-9_-]{3,80}$/;
 
 export function parseKlvQueryTarget(locInput=null){
  try{
@@ -69,6 +71,8 @@ export function parseKlvQueryTarget(locInput=null){
   const sp=new URLSearchParams(String(loc?.search||''));
   let rawOrder=String(sp.get('order')||sp.get('orderCode')||sp.get('order_code')||'').trim();
   let rawComment=String(sp.get('comment')||sp.get('commentId')||'').trim();
+  let rawTab=String(sp.get('tab')||'').trim();
+  let rawRequestId=String(sp.get('requestId')||sp.get('request_id')||sp.get('openCtvRequestId')||'').trim();
   const hashStr=String(loc?.hash||'');
   if(hashStr){
    const cleanHash=hashStr.replace(/^#\/?/,'');
@@ -85,15 +89,19 @@ export function parseKlvQueryTarget(locInput=null){
     const hsp=new URLSearchParams(hashQuery);
     if(!rawOrder)rawOrder=String(hsp.get('order')||hsp.get('orderCode')||hsp.get('order_code')||'').trim();
     if(!rawComment)rawComment=String(hsp.get('comment')||hsp.get('commentId')||'').trim();
+    if(!rawTab)rawTab=String(hsp.get('tab')||'').trim();
+    if(!rawRequestId)rawRequestId=String(hsp.get('requestId')||hsp.get('request_id')||hsp.get('openCtvRequestId')||'').trim();
    }
   }
   return {
    path:'/KLV',
    order:KLV_ORDER_CODE_RE.test(rawOrder)?rawOrder.toUpperCase():'',
    comment:KLV_COMMENT_ID_RE.test(rawComment)?rawComment:'',
+   tab:KLV_TAB_RE.test(rawTab)?rawTab.toLowerCase():'',
+   requestId:KLV_REQUEST_ID_RE.test(rawRequestId)?rawRequestId:'',
    ts:Date.now()
   };
- }catch(_){return {path:'/KLV',order:'',comment:'',ts:Date.now()};}
+ }catch(_){return {path:'/KLV',order:'',comment:'',tab:'',requestId:'',ts:Date.now()};}
 }
 export function isKlvEntryMode(locInput=null,docInput=null){
  const doc=docInput||globalThis.document;
@@ -104,16 +112,21 @@ export function isKlvEntryMode(locInput=null,docInput=null){
    :(globalThis.location||{}));
  if(!locInput&&doc?.documentElement?.dataset?.entry==='klv')return true;
  if(/^\/klv\/?$/i.test(String(loc?.pathname||'')))return true;
- return Boolean(parseKlvQueryTarget(loc).order);
+ const t=parseKlvQueryTarget(loc);
+ return Boolean(t.order||t.requestId||t.tab==='ctv_requests');
 }
 export function saveKlvPendingTarget(target,uidHint=''){
  try{
   const t=target&&typeof target==='object'?target:parseKlvQueryTarget();
   const now=Date.now();
+  const rawTab=String(t.tab||'').trim();
+  const rawRequestId=String(t.requestId||'').trim();
   const cleanTarget={
    path:'/KLV',
    order:KLV_ORDER_CODE_RE.test(String(t.order||''))?String(t.order).toUpperCase():'',
    comment:KLV_COMMENT_ID_RE.test(String(t.comment||''))?String(t.comment):'',
+   tab:KLV_TAB_RE.test(rawTab)?rawTab.toLowerCase():'',
+   requestId:KLV_REQUEST_ID_RE.test(rawRequestId)?rawRequestId:'',
    ts:now
   };
   const serialized=JSON.stringify(cleanTarget);
@@ -139,10 +152,14 @@ export function readKlvPendingTarget(uidHint=''){
  const normalizeParsed=(parsed)=>{
   if(!parsed||parsed.path!=='/KLV')return null;
   if(Number.isFinite(parsed.ts)&&Date.now()-parsed.ts>KLV_TARGET_TTL_MS)return null;
+  const rawTab=String(parsed.tab||'').trim();
+  const rawRequestId=String(parsed.requestId||'').trim();
   return {
    path:'/KLV',
    order:KLV_ORDER_CODE_RE.test(String(parsed.order||''))?String(parsed.order).toUpperCase():'',
-   comment:KLV_COMMENT_ID_RE.test(String(parsed.comment||''))?String(parsed.comment):''
+   comment:KLV_COMMENT_ID_RE.test(String(parsed.comment||''))?String(parsed.comment):'',
+   tab:KLV_TAB_RE.test(rawTab)?rawTab.toLowerCase():'',
+   requestId:KLV_REQUEST_ID_RE.test(rawRequestId)?rawRequestId:''
   };
  };
  try{
@@ -191,14 +208,17 @@ export function clearKlvPendingTarget(){
 }
 const __bootKlvPath=/^\/klv\/?$/i.test(String(location?.pathname||''));
 const __bootKlvTarget=parseKlvQueryTarget();
-if(__bootKlvPath||__bootKlvTarget.order){
+const __bootKlvHasDeepLink=Boolean(__bootKlvTarget.order||__bootKlvTarget.requestId||__bootKlvTarget.tab==='ctv_requests');
+if(__bootKlvPath||__bootKlvHasDeepLink){
  document.documentElement.dataset.entry='klv';
  saveKlvPendingTarget(__bootKlvTarget);
- if(!__bootKlvPath&&__bootKlvTarget.order){
+ if(!__bootKlvPath&&__bootKlvHasDeepLink){
   try{
    const qs=new URLSearchParams();
-   qs.set('order',__bootKlvTarget.order);
+   if(__bootKlvTarget.order)qs.set('order',__bootKlvTarget.order);
    if(__bootKlvTarget.comment)qs.set('comment',__bootKlvTarget.comment);
+   if(__bootKlvTarget.tab)qs.set('tab',__bootKlvTarget.tab);
+   if(__bootKlvTarget.requestId)qs.set('requestId',__bootKlvTarget.requestId);
    history.replaceState(history.state,'','/KLV?'+qs.toString());
   }catch(_){}
  }
@@ -212,6 +232,8 @@ if(__bootKlvPath||__bootKlvTarget.order){
    const qs=new URLSearchParams();
    if(__pendingKlv.order)qs.set('order',__pendingKlv.order);
    if(__pendingKlv.comment)qs.set('comment',__pendingKlv.comment);
+   if(__pendingKlv.tab)qs.set('tab',__pendingKlv.tab);
+   if(__pendingKlv.requestId)qs.set('requestId',__pendingKlv.requestId);
    const qStr=qs.toString();
    history.replaceState(history.state,'','/KLV'+(qStr?'?'+qStr:''));
   }catch(_){}
@@ -1367,7 +1389,7 @@ async function runKlvEntryFlow(userState){
  }
  const currentTarget=(()=>{
   const fromUrl=parseKlvQueryTarget();
-  if(fromUrl.order||fromUrl.comment)return fromUrl;
+  if(fromUrl.order||fromUrl.comment||fromUrl.tab||fromUrl.requestId)return fromUrl;
   return readKlvPendingTarget()||fromUrl;
  })();
  // State 2: Not logged in -> open shared login gate on clean /KLV shell
@@ -1412,9 +1434,17 @@ async function runKlvEntryFlow(userState){
   };
   let {res,data}=await fetchKlvBootstrap(activePersona);
   if(seq!==klvFlowSeq)return;
-  // v6.11.97 (Mục 12): Auto-clear stale tt_ops_pilot_persona on LIVE & retry bootstrap exactly ONCE without X-TT-Pilot-Persona
+  // v6.11.97/v6.11.98 (Mục 12): Auto-clear stale tt_ops_pilot_persona & retry bootstrap exactly ONCE without X-TT-Pilot-Persona:
+  // 1) On LIVE: 403 PILOT_PERSONA_DISABLED_ON_LIVE for any stale persona.
+  // 2) On PILOT: 403 with stale activePersona === 'ctv' on a direct /KLV deep-link (order / requestId / tab)
+  //    so a real Ops user (e.g. Book) isn't locked out of /KLV; a real CTV still receives 403 on retry.
   const bootErrCode=String(data?.error||data?.code||'').trim();
-  if(res.status===403&&bootErrCode==='PILOT_PERSONA_DISABLED_ON_LIVE'&&activePersona){
+  const hasDirectKlvDeepLink=Boolean(currentTarget.order||currentTarget.requestId||currentTarget.tab);
+  const isPilotEnvBlocked=String(data?.activeDataEnv||data?.config?.activeDataEnv||'').trim().toLowerCase()==='pilot'
+   ||String(data?.pilotPersonaActive||'').trim().toLowerCase()==='ctv';
+  const shouldRetryLivePersona=res.status===403&&bootErrCode==='PILOT_PERSONA_DISABLED_ON_LIVE'&&Boolean(activePersona);
+  const shouldRetryPilotCtvDeepLink=res.status===403&&bootErrCode!=='ACCOUNT_LOGIN_LOCKED'&&activePersona==='ctv'&&hasDirectKlvDeepLink&&(isPilotEnvBlocked||bootErrCode==='OPS_FORBIDDEN');
+  if(shouldRetryLivePersona||shouldRetryPilotCtvDeepLink){
    try{
     sessionStorage.removeItem('tt_ops_pilot_persona');
     sessionStorage.removeItem('tt_ops_pilot_test_mode');
@@ -1460,10 +1490,26 @@ async function runKlvEntryFlow(userState){
   if($('tt-auth-gate'))$('tt-auth-gate').hidden=true;
   if($('tt-klv-denied-screen'))$('tt-klv-denied-screen').hidden=true;
   clearKlvPendingTarget();
-  const initialRoute=currentTarget.order?'order-detail':'dashboard';
+  const targetTab=String(currentTarget.tab||'').trim().toLowerCase();
+  const targetRequestId=String(currentTarget.requestId||'').trim();
+  const initialRoute=currentTarget.order
+   ?'order-detail'
+   :((targetTab==='ctv_requests'||targetRequestId)?'orders':'dashboard');
   const routeParams=currentTarget.order
-   ?{orderCode:currentTarget.order,commentId:currentTarget.comment||'',openComments:Boolean(currentTarget.comment)}
-   :{};
+   ?{
+     orderCode:currentTarget.order,
+     commentId:currentTarget.comment||'',
+     openComments:Boolean(currentTarget.comment),
+     ...(targetTab?{tab:targetTab}:{}),
+     ...(targetRequestId?{requestId:targetRequestId}:{})
+    }
+   :(targetTab==='ctv_requests'||targetRequestId)
+    ?{
+      tab:targetTab||'ctv_requests',
+      orderType:'CTV_REQUESTS',
+      ...(targetRequestId?{requestId:targetRequestId,openCtvRequestId:targetRequestId}:{})
+     }
+    :(targetTab?{tab:targetTab}:{});
   setLoading(false);
   await openLazyOpsWorkspace(initialRoute,routeParams,{klvEntryMode:true,preloadedBootstrap:data});
  }catch(err){
@@ -1949,7 +1995,7 @@ export function openContactModal(ctx=null){
   currentContactHotel=ctx;
   const fieldsBox=$('tt-contact-ticket-fields');
   if(fieldsBox)fieldsBox.hidden=true;
-  if(titleEl)titleEl.textContent=ctx&&ctx.hotelName?'Hỏi phòng với Sale · '+ctx.hotelName:'Hỏi phòng với Sale · Liên hệ Times Travel';
+  if(titleEl)titleEl.textContent=ctx&&ctx.hotelName?'Hỏi phòng với Sale · '+ctx.hotelName:'Hỏi Sales · Tư vấn và đặt phòng';
   if($('request-title'))$('request-title').textContent='Soạn & gửi yêu cầu kiểm tra phòng';
   if($('tt-contact-msg'))$('tt-contact-msg').value=buildZaloSaleMessage(ctx);
   if($('tt-contact-send-system'))$('tt-contact-send-system').hidden=!ctx?.id;
@@ -2333,7 +2379,7 @@ function restoreLocation(ev){
 window.addEventListener('popstate',restoreLocation);
 window.addEventListener('hashchange',()=>{
  const klvTarget=parseKlvQueryTarget();
- if(klvTarget.order){
+ if(klvTarget.order||klvTarget.requestId||klvTarget.tab==='ctv_requests'){
   document.documentElement.dataset.entry='klv';
   saveKlvPendingTarget(klvTarget);
   runKlvEntryFlow(fbUserState);

@@ -1,0 +1,11 @@
+name = "timestravel-email-cron"
+main = "index.js"
+compatibility_date = "2026-12-16"
+
+[vars]
+OPS_API_BASE_URL = "https://ctv.timestravel.vn"
+
+[triggers]
+# Every 5 minutes: poll active booking threads for supplier CODE replies (runs even when Web is closed)
+# Daily 17:30 UTC (00:30 GMT+7): drain matured loyalty points
+crons = ["*/5 * * * *", "30 17 * * *"]

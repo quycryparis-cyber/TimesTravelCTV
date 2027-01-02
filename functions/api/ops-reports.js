@@ -113,6 +113,7 @@ import {
   BUSINESS_CATEGORIES,
   OFFICE_INCOME_CATEGORIES_4,
   isOfficeIncomeCategory,
+  isSupplierFundTopupOrAdvanceVoucher,
   REPORT_UNIT_COLUMNS,
   LAN_ANH_SUMMARY_REPORT_7GROUPS,
   normalizeVoucherType,
@@ -1519,7 +1520,7 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
               signedAmount: -period2027PaidAmt,
               statementDate: periodEvents[0]?.statementDate || vObj.statementDate || ''
             });
-            if (!linkedOrder && vObj.voucherScope !== VOUCHER_SCOPES.OPERATING_EXPENSE) {
+            if (!linkedOrder && vObj.voucherScope !== VOUCHER_SCOPES.OPERATING_EXPENSE && !isSupplierFundTopupOrAdvanceVoucher(vObj)) {
               nonOrderPaymentTotal += period2027PaidAmt;
             }
           }
@@ -1598,7 +1599,7 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
             _fundAccountGroup: evFundGroup
           });
           if (linkedOrder) verifiedOrderCashOut += ev2027Amt;
-          else if (vObj.voucherScope === VOUCHER_SCOPES.OPERATING_EXPENSE) verifiedOpexCashOut += ev2027Amt;
+          else if (vObj.voucherScope === VOUCHER_SCOPES.OPERATING_EXPENSE && !isSupplierFundTopupOrAdvanceVoucher(vObj)) verifiedOpexCashOut += ev2027Amt;
           else verifiedNonOrderOtherCashOut += ev2027Amt;
         }
       }
@@ -7152,6 +7153,7 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
     salesPointsRows,
     supplierCommitRows,
     reserveCfgSnap,
+    reserveFundRows,
     directorMetaSnap
   ] = await Promise.all([
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher),
@@ -7170,6 +7172,9 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
     perms.canViewFinancialColumns
       ? fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, reserveCfgDocId, fetcher).catch(() => null)
       : Promise.resolve(null),
+    perms.canViewFinancialColumns
+      ? listCollectionBounded(env, saToken, RESERVE_FUND_2027_COLLECTION, fetcher, 1, 200).catch(() => [])
+      : Promise.resolve([]),
     canViewDirectorDebt
       ? fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, directorMetaDocId, fetcher).catch(() => null)
       : Promise.resolve(null)
@@ -7402,8 +7407,8 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
 
       const cat30Id = resolveCategory30IdForReport(v);
       if (!cat30Id) continue;
-      // Reserve fund vouchers NEVER affect accounting profit or 1% Lan Anh commission
-      if (cat30Id === 'QUY_DU_PHONG') continue;
+      // Reserve fund & Supplier fund top-up/advance vouchers NEVER count as P&L OpEx (top-up is Bank Cashflow OUT only)
+      if (cat30Id === 'QUY_DU_PHONG' || isSupplierFundTopupOrAdvanceVoucher(v)) continue;
 
       if (cat30Id === 'HOA_HONG_SALES_CTV') {
         commissionsTotalVnd += effectiveAmt;
@@ -7513,16 +7518,25 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
     };
   }
 
-  // 4. Reserve Fund (5 DP codes) — strictly read-only management block, EXCLUDED from accounting profit & 1% Lan Anh commission
+  // 4. Reserve Fund (dynamic persisted catalog or legacy 5 DP codes) — strictly read-only management block, EXCLUDED from accounting profit & 1% Lan Anh commission
   let reserveFundsSummary = null;
   if (perms.canViewFinancialColumns) {
+    const persistedReserveFunds = extractEnvYearReserveFundDocs(reserveFundRows, targetEnv, Number(yearStr) || 2027, { includeArchived: true });
     const rawBudgets = reserveCfgSnap?.data?.budgets && typeof reserveCfgSnap.data.budgets === 'object'
       ? reserveCfgSnap.data.budgets
       : {};
     const annualBudgets = {};
-    for (const def of RESERVE_FUND_CODES_5) {
-      const val = rawBudgets[def.code];
-      annualBudgets[def.code] = (val === null || val === undefined || val === '') ? null : Math.max(0, Math.round(Number(val) || 0));
+    if (persistedReserveFunds.length > 0) {
+      for (const f of persistedReserveFunds) {
+        if (f.archived === true || f.deleted === true) continue;
+        const val = f.annualBudget ?? rawBudgets[f.code];
+        annualBudgets[f.code] = (val === null || val === undefined || val === '') ? null : Math.max(0, Math.round(Number(val) || 0));
+      }
+    } else {
+      for (const def of RESERVE_FUND_CODES_5) {
+        const val = rawBudgets[def.code];
+        annualBudgets[def.code] = (val === null || val === undefined || val === '') ? null : Math.max(0, Math.round(Number(val) || 0));
+      }
     }
     const reserveTxRows = [];
     for (const row of fundLedgerRows) {
@@ -7534,7 +7548,12 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
       if (isPureBooking2026Record(d) || d.isBooking2026 === true || Number(d.booking2026AmountVnd || 0) > 0) continue;
       reserveTxRows.push({ ledgerEntryId: String(d.ledgerEntryId || row.id || ''), ...d });
     }
-    reserveFundsSummary = computeReserveFundSummary(annualBudgets, reserveTxRows, monthFilterStr || yearStr);
+    reserveFundsSummary = computeReserveFundSummary(
+      annualBudgets,
+      reserveTxRows,
+      monthFilterStr || yearStr,
+      persistedReserveFunds.length > 0 ? { fundsCatalog: persistedReserveFunds } : {}
+    );
     // Reflect actual reserve spend in Group 7 management display ONLY (never deducted from accounting profit!)
     if (reserveFundsSummary.totals.totalActualNetSpend > 0) {
       addToFiveColRow(
@@ -8009,6 +8028,18 @@ export function computeUnifiedSummaryReport({
   const booking2026CountedByBankTxId = new Map();
 
   // M16: Track verified Reserve Fund actual cash outflows/inflows ONCE (already recorded in cashflowByAccount — 0% double-count!)
+  const hasPersistedReserveCatalog = Array.isArray(reserveFunds) && reserveFunds.length > 0;
+  const isDpKhacArchivedOrDeleted = hasPersistedReserveCatalog && (
+    reserveFunds.some((f) => normalizeReserveFundCode(f?.code || f?.fundCode || '', { allowDynamic: true }) === 'DP-KHAC' && (f.archived === true || f.deleted === true || f.isDeleted === true))
+    || !reserveFunds.some((f) => normalizeReserveFundCode(f?.code || f?.fundCode || '', { allowDynamic: true }) === 'DP-KHAC' && f.archived !== true && f.deleted !== true && f.isDeleted !== true)
+  );
+  const resolveReserveFundActualCode = (rawInput) => {
+    const trimmed = sanitizeOpsText(rawInput || '', 40);
+    const norm = normalizeReserveFundCode(trimmed, { allowDynamic: true });
+    if (norm) return norm;
+    if (trimmed) return trimmed.toUpperCase();
+    return isDpKhacArchivedOrDeleted ? 'UNMAPPED_DP' : 'DP-KHAC';
+  };
   let reserveFundActualOutVnd = 0;
   let reserveFundActualInVnd = 0;
   const reserveFundActualByCode = new Map();
@@ -8018,10 +8049,9 @@ export function computeUnifiedSummaryReport({
     if (amt <= 0) return;
     if (direction === 'OUT') reserveFundActualOutVnd += amt;
     else reserveFundActualInVnd += amt;
-    const rawCode = normalizeReserveFundCode(
-      rawVoucher?.reserveFundCode || rawVoucher?.dpCode || rawVoucher?.fundCode || rawVoucher?.dpFundCode || '',
-      { allowDynamic: true }
-    ) || 'DP-KHAC';
+    const rawCode = resolveReserveFundActualCode(
+      rawVoucher?.reserveFundCode || rawVoucher?.dpCode || rawVoucher?.fundCode || rawVoucher?.dpFundCode || ''
+    );
     if (!reserveFundActualByCode.has(rawCode)) {
       reserveFundActualByCode.set(rawCode, { code: rawCode, actualOutVnd: 0, actualInVnd: 0, actualNetSpendVnd: 0 });
     }
@@ -8147,9 +8177,12 @@ export function computeUnifiedSummaryReport({
       ? resolveOfficeIncomeCol(catObj, v)
       : mapBranchTo2027Col(v.branchOffice || v.branchCode || v.branch || '');
 
-    // Exclude Reserve Fund vouchers from accounting P&L (still visible in cashflow if reconciled)
+    // Exclude Reserve Fund & Supplier Fund Top-up/Advance vouchers from accounting P&L (still visible in cashflow if reconciled)
     const isReserveFund = catId === 'QUY_DU_PHONG'
       || Boolean(v.reserveFundCode || v.dpCode || v.fundCode || v.dpFundCode);
+    const isSupplierFundTopup = isSupplierFundTopupOrAdvanceVoucher(v)
+      || catId === 'NAP_QUY_NCC'
+      || catId === 'COC_TRA_TRUOC_NCC';
     const linkedOrderCode = String(v.orderCode || v.linkedOrderCode || '').trim().toUpperCase();
     const isOrderCash = Boolean(linkedOrderCode) && !isOfficeInc && (
       direction === 'IN'
@@ -8158,7 +8191,7 @@ export function computeUnifiedSummaryReport({
       || String(v.businessCategory || '').trim().toUpperCase() === BUSINESS_CATEGORIES.ORDER_SUPPLIER_PAYMENT
       || !catId
     );
-    const isOtherCost = direction === 'OUT' && (
+    const isOtherCost = direction === 'OUT' && !isSupplierFundTopup && (
       OTHER_COST_CATEGORIES_SET.has(catId)
       || String(v.opexGroup || '').trim().toUpperCase() === 'OPEX_OTHER'
       || String(v.costGroup || '').trim().toLowerCase() === 'other'
@@ -8180,6 +8213,7 @@ export function computeUnifiedSummaryReport({
         && v2027FullAmt > 0
         && !isOrderCash
         && !isReserveFund
+        && !isSupplierFundTopup
         && Array.isArray(v.allocationSchedule)
         && v.allocationSchedule.length > 1;
 
@@ -8246,6 +8280,12 @@ export function computeUnifiedSummaryReport({
           continue;
         }
 
+        if (isSupplierFundTopup) {
+          // Item #13: Supplier fund top-up / deposit (NAP_QUY_NCC, COC_TRA_TRUOC_NCC, FUND_COMMIT_ADVANCE)
+          // already counted ONCE in Bank Cashflow OUT above; 0 P&L OpEx at top-up time!
+          continue;
+        }
+
         if (isOrderCash) {
           if (!linkedPaymentsByOrder.has(linkedOrderCode)) linkedPaymentsByOrder.set(linkedOrderCode, []);
           linkedPaymentsByOrder.get(linkedOrderCode).push({
@@ -8303,7 +8343,7 @@ export function computeUnifiedSummaryReport({
       }
 
       // Unpaid / remaining portion of non-order approved PC -> strictly `Còn phải chi` ONLY (0 thực chi, 0 lỗ/lãi thực tế!)
-      if (!isPure2026Voucher && v2027FullAmt > 0 && !isOrderCash && !isReserveFund && matchesOffice(colKey)) {
+      if (!isPure2026Voucher && v2027FullAmt > 0 && !isOrderCash && !isReserveFund && !isSupplierFundTopup && matchesOffice(colKey)) {
         const isVerifiedPc = rawOutflowEvents.length > 0;
         const unpaidAsOfEnd = isVerifiedPc
           ? Math.max(0, v2027FullAmt - paidUpToEnd)
@@ -8483,7 +8523,7 @@ export function computeUnifiedSummaryReport({
             office: txOffice,
             accountGroup: normalizeFundAccountGroup(txAcc),
             categoryId: 'QUY_DU_PHONG',
-            reserveFundCode: normalizeReserveFundCode(txRawReserveCode, { allowDynamic: true }) || 'DP-KHAC',
+            reserveFundCode: resolveReserveFundActualCode(txRawReserveCode),
             isOfficeIncome: false,
             orderCode: '',
             note: sanitizeOpsText(tx.reason || tx.note || tx.description || 'Chi quỹ dự phòng (sao kê AJ)', 120)
@@ -10114,7 +10154,7 @@ async function handleUnifiedSummaryReport(env, saToken, actor, body, config, fet
     ? normalizeUnifiedOfficeFilter(clamped.branchCode || clamped.branchFilter)
     : normalizeUnifiedOfficeFilter(body?.office || body?.branch || 'ALL');
 
-  const rawScopedReserveFunds = extractEnvYearReserveFundDocs(reserveFundRows, targetEnv, targetPeriodRange.year);
+  const rawScopedReserveFunds = extractEnvYearReserveFundDocs(reserveFundRows, targetEnv, targetPeriodRange.year, { includeArchived: true });
   const sheetBudgets = reserveSheetSnap?.budgetsByCode && typeof reserveSheetSnap.budgetsByCode === 'object'
     ? reserveSheetSnap.budgetsByCode
     : {};
@@ -10129,6 +10169,9 @@ async function handleUnifiedSummaryReport(env, saToken, actor, body, config, fet
     }
   }
   const scopedReserveFunds = rawScopedReserveFunds.map((fsFund) => {
+    if (fsFund.archived === true || fsFund.deleted === true) {
+      return { ...fsFund, driftConflict: false, driftStatus: 'in_sync' };
+    }
     const sheetBudget = scopedReserveBudgets[fsFund.code];
     const hasSheetOverride = sheetBudget !== undefined && sheetBudget !== null && Number(sheetBudget) > 0;
     if (hasSheetOverride) {
@@ -10933,7 +10976,7 @@ export function computeCanonicalPeriodMetrics({
 
   if (!isSalesScope) {
     for (const v of validVouchers) {
-      const isOpex = v._vt === VOUCHER_TYPES.PAYMENT && (
+      const isOpex = v._vt === VOUCHER_TYPES.PAYMENT && !isSupplierFundTopupOrAdvanceVoucher(v) && (
         v.voucherScope === VOUCHER_SCOPES.OPERATING_EXPENSE
         || String(v.businessCategory || '').trim().toUpperCase().startsWith('OPEX_')
         || ['LUONG_BAO_HIEM', 'THUONG_PHUC_LOI', 'MARKETING', 'THUE_VAN_PHONG', 'VAN_PHONG_DICH_VU', 'CONG_TAC_KHAO_SAT', 'TIEP_KHACH_DOI_TAC', 'CHI_PHI_KHAC'].includes(resolveCategory30IdForReport(v))
@@ -12402,26 +12445,26 @@ export function resolveRoleDashboardV696Filters(body = {}, roleKey = 'sales', ac
   const rawStatus = String(f.status || '').trim().toLowerCase();
   const status = (!rawStatus || rawStatus === 'all') ? '' : rawStatus;
 
-  const rawTopSalesSort = String(f.topSalesSort || 'actual_profit').trim().toLowerCase();
-  let topSalesSort = 'actual_profit';
+  const rawTopSalesSort = String(f.topSalesSort || 'expected_profit').trim().toLowerCase();
+  let topSalesSort = 'expected_profit';
   if (rawTopSalesSort === 'revenue' || rawTopSalesSort === 'doanh_thu') {
     topSalesSort = 'revenue';
   } else if (
-    rawTopSalesSort === 'expected_profit'
-    || rawTopSalesSort === 'expectedprofit'
-    || rawTopSalesSort === 'projected_profit'
-    || rawTopSalesSort === 'projectedprofit'
-    || rawTopSalesSort === 'lai_du_kien'
+    rawTopSalesSort === 'actual_profit'
+    || rawTopSalesSort === 'actualprofit'
+    || rawTopSalesSort === 'realized_profit'
+    || rawTopSalesSort === 'realizedprofit'
+    || rawTopSalesSort === 'lai_thuc_te'
   ) {
-    topSalesSort = 'expected_profit';
-  } else {
     topSalesSort = 'actual_profit';
+  } else {
+    topSalesSort = 'expected_profit';
   }
 
-  const rawTopCustomersSort = String(f.topCustomersSort || 'revenue').trim().toLowerCase();
-  const topCustomersSort = (rawTopCustomersSort === 'orders' || rawTopCustomersSort === 'ordercount' || rawTopCustomersSort === 'count')
-    ? 'orderCount'
-    : 'revenue';
+  const rawTopCustomersSort = String(f.topCustomersSort || 'orderCount').trim().toLowerCase();
+  const topCustomersSort = (rawTopCustomersSort === 'revenue' || rawTopCustomersSort === 'doanh_thu')
+    ? 'revenue'
+    : 'orderCount';
 
   return {
     dateMode,
@@ -12811,6 +12854,7 @@ function buildV696TopCustomers(orders, sortBy = 'revenue', limit = 5) {
 function isV696OpexVoucher(v) {
   if (!v || typeof v !== 'object') return false;
   if (normalizeVoucherType(v.voucherType) !== VOUCHER_TYPES.PAYMENT) return false;
+  if (isSupplierFundTopupOrAdvanceVoucher(v)) return false;
   const rk = String(v.recordKind || v.recordType || '').trim().toLowerCase();
   if (rk === 'payment_request' || rk === 'advance_request') return false;
   const cat30 = resolveCategory30IdForReport(v);
@@ -14282,7 +14326,7 @@ function buildReserveFundDocId(targetEnv, year, code) {
   return cleanOpsDocId(`${targetEnv}_${year}_${String(code || '').trim().toUpperCase()}`, 80);
 }
 
-function extractEnvYearReserveFundDocs(rows = [], targetEnv = 'pilot', year = 2027) {
+function extractEnvYearReserveFundDocs(rows = [], targetEnv = 'pilot', year = 2027, { includeArchived = true } = {}) {
   const byCode = new Map();
   for (const r of (Array.isArray(rows) ? rows : [])) {
     const d = r?.data;
@@ -14307,7 +14351,10 @@ function extractEnvYearReserveFundDocs(rows = [], targetEnv = 'pilot', year = 20
       }
     }
   }
-  return Array.from(byCode.values()).sort((a, b) => (Number(a.sortOrder || 99) - Number(b.sortOrder || 99)) || a.code.localeCompare(b.code));
+  const list = Array.from(byCode.values()).filter((f) => (
+    includeArchived ? true : (f.archived !== true && f.deleted !== true)
+  ));
+  return list.sort((a, b) => (Number(a.sortOrder || 99) - Number(b.sortOrder || 99)) || a.code.localeCompare(b.code));
 }
 
 async function handleReserveFund2027(env, saToken, actor, body, config, fetcher, corsHeaders) {
@@ -14377,8 +14424,12 @@ async function handleReserveFund2027(env, saToken, actor, body, config, fetcher,
   }
 
   // Merge Firestore dynamic funds & custom 12-month period allocations using Non-Destructive Drift Resolution
-  const firestoreFunds = extractEnvYearReserveFundDocs(dynamicFundRows, targetEnv, year);
+  // Tombstoned (archived/deleted) docs are preserved in fundsCatalog so buildEffectiveFundCatalog NEVER re-seeds them from Sheet!
+  const firestoreFunds = extractEnvYearReserveFundDocs(dynamicFundRows, targetEnv, year, { includeArchived: true });
   const fundsCatalog = firestoreFunds.map((fsFund) => {
+    if (fsFund.archived === true || fsFund.deleted === true) {
+      return { ...fsFund, driftConflict: false, driftStatus: 'in_sync' };
+    }
     const sheetBudget = effectiveBudgets[fsFund.code];
     const hasSheetOverride = sheetBudget !== undefined && sheetBudget !== null && Number(sheetBudget) > 0;
     if (hasSheetOverride) {
@@ -14570,6 +14621,8 @@ async function handleSaveReserveFund2027(env, saToken, actor, body, config, fetc
     code,
     label: nextLabel,
     isDefault: isDefaultReserveFundCode(code),
+    archived: false,
+    deleted: false,
     annualBudget: schedule.annualBudget,
     budgetConfigured: schedule.budgetConfigured,
     fromMonth: schedule.fromMonth,
@@ -14579,7 +14632,7 @@ async function handleSaveReserveFund2027(env, saToken, actor, body, config, fetc
     lockVersion: nextLockVersion,
     sortOrder: Number.isFinite(Number(existing?.sortOrder))
       ? Number(existing.sortOrder)
-      : (defaultDef ? (RESERVE_FUND_CODES_5.indexOf(defaultDef) + 1) : (extractEnvYearReserveFundDocs(allRows, targetEnv, year).length + 6)),
+      : (defaultDef ? (RESERVE_FUND_CODES_5.indexOf(defaultDef) + 1) : (extractEnvYearReserveFundDocs(allRows, targetEnv, year, { includeArchived: false }).length + 6)),
     createdAt: existing?.createdAt || nowIso,
     createdBy: existing?.createdBy || actorLabel,
     updatedAt: nowIso,
@@ -14616,7 +14669,7 @@ async function handleSaveReserveFund2027(env, saToken, actor, body, config, fetc
   // 2-Way Google Sheet sync (Fail-Closed if env unconfigured or lacking Editor permission)
   let sheetSync = { ok: false, synced: false, skipped: true, mutatedSheetB2: false, errorCode: 'SHEET_SYNC_SKIPPED' };
   if (body?.syncSheet !== false) {
-    const mergedFunds = extractEnvYearReserveFundDocs(allRows, targetEnv, year).filter((f) => f.code !== code);
+    const mergedFunds = extractEnvYearReserveFundDocs(allRows, targetEnv, year, { includeArchived: false }).filter((f) => f.code !== code);
     mergedFunds.push(nextDoc);
     sheetSync = await syncReserveFund2027ToGoogleSheet({
       env,
@@ -14680,9 +14733,14 @@ async function handleCreateReserveFund2027(env, saToken, actor, body, config, fe
   }
 
   const allRows = await listCollectionBounded(env, saToken, RESERVE_FUND_2027_COLLECTION, fetcher, 1, 200).catch(() => []);
-  const existingFunds = extractEnvYearReserveFundDocs(allRows, targetEnv, year);
+  const allEnvYearFunds = extractEnvYearReserveFundDocs(allRows, targetEnv, year, { includeArchived: true });
+  const existingFunds = allEnvYearFunds.filter((f) => f.archived !== true && f.deleted !== true);
   const existingCodes = existingFunds.map((f) => f.code);
-  const existingSet = new Set([...RESERVE_FUND_CODES_5.map((x) => x.code), ...existingCodes]);
+  const existingSet = new Set(
+    allEnvYearFunds.length > 0
+      ? existingCodes
+      : [...RESERVE_FUND_CODES_5.map((x) => x.code), ...existingCodes]
+  );
 
   let code = '';
   const rawExplicitCode = String(body?.code || body?.fundCode || '').trim();
@@ -14729,7 +14787,9 @@ async function handleCreateReserveFund2027(env, saToken, actor, body, config, fe
     year,
     code,
     label,
-    isDefault: false,
+    isDefault: isDefaultReserveFundCode(code),
+    archived: false,
+    deleted: false,
     annualBudget: schedule.annualBudget,
     budgetConfigured: schedule.budgetConfigured,
     fromMonth: schedule.fromMonth,
@@ -14800,6 +14860,203 @@ async function handleCreateReserveFund2027(env, saToken, actor, body, config, fe
       fund: newDoc,
       code: newDoc.code,
       lockVersion: 1,
+      mutatedSheetB2: false,
+      sheetSync
+    },
+    200,
+    corsHeaders
+  );
+}
+
+async function handleDeleteReserveFund2027(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const roResp = assertNotReadOnlyPersona(actor, corsHeaders, {
+    errorCode: 'RESERVE_FUND_WRITE_FORBIDDEN',
+    message: 'Chế độ xem thử vai trò (Persona) không được xóa hoặc lưu trữ Quỹ dự phòng.'
+  });
+  if (roResp) return roResp;
+  if (!canMutateReserveFund2027(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'RESERVE_FUND_WRITE_FORBIDDEN',
+        message: 'Chỉ Founder hoặc Kế toán tổng hợp mới được xóa / lưu trữ Quỹ dự phòng.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const year = Math.max(2026, Math.min(2099, Math.floor(Number(body?.year) || 2027)));
+  const code = normalizeReserveFundCode(body?.code || body?.fundCode || '', { allowDynamic: true });
+  if (!code) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_RESERVE_FUND_CODE', message: 'Mã quỹ dự phòng không hợp lệ (phải theo dạng DP-*).' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const docId = buildReserveFundDocId(targetEnv, year, code);
+  const [existingSnap, allRows, bankTxRows, fundLedgerRows, voucherRows] = await Promise.all([
+    fsGetDoc(env, saToken, RESERVE_FUND_2027_COLLECTION, docId, fetcher).catch(() => null),
+    listCollectionBounded(env, saToken, RESERVE_FUND_2027_COLLECTION, fetcher, 1, 200).catch(() => []),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, fetcher, 2, 300).catch(() => []),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.FUND_LEDGERS, fetcher, 2, 300).catch(() => []),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher, 2, 300).catch(() => [])
+  ]);
+
+  const existing = existingSnap?.data && typeof existingSnap.data === 'object' ? existingSnap.data : null;
+  if (!existing && !isDefaultReserveFundCode(code)) {
+    return jsonResponse(
+      { ok: false, error: 'RESERVE_FUND_NOT_FOUND', message: `Không tìm thấy quỹ dự phòng ${code}.` },
+      404,
+      corsHeaders
+    );
+  }
+
+  // Check whether ANY historical transaction / voucher / ledger entry exists for this fund code in targetEnv
+  let historyCount = 0;
+  const checkHistoryRow = (raw) => {
+    if (!raw || typeof raw !== 'object') return;
+    if ((raw.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) return;
+    const st = String(raw.status || '').trim().toLowerCase();
+    if (raw.isDeleted === true || st === 'voided' || st === 'cancelled' || st === 'deleted') return;
+    const directCode = normalizeReserveFundCode(
+      raw.reserveFundCode || raw.dpCode || raw.fundCode || raw.dpFundCode || '',
+      { allowDynamic: true }
+    );
+    if (directCode === code) {
+      historyCount += 1;
+      return;
+    }
+    if (Array.isArray(raw.splits)) {
+      for (const sp of raw.splits) {
+        const spCode = normalizeReserveFundCode(sp?.code || sp?.reserveFundCode || sp?.fundCode || '', { allowDynamic: true });
+        if (spCode === code) {
+          historyCount += 1;
+          return;
+        }
+      }
+    }
+  };
+  for (const r of bankTxRows) checkHistoryRow(r?.data);
+  for (const r of fundLedgerRows) checkHistoryRow(r?.data);
+  for (const r of voucherRows) checkHistoryRow(r?.data);
+
+  const hasHistory = historyCount > 0;
+  const nowIso = new Date().toISOString();
+  const actorLabel = sanitizeOpsText(actor?.email || actor?.staffId || 'unknown', 120);
+  const currentLockVersion = Math.max(1, Math.floor(Number(existing?.lockVersion) || 1));
+  const nextLockVersion = existing ? (currentLockVersion + 1) : 2;
+  const defaultDef = RESERVE_FUND_CODES_5.find((x) => x.code === code);
+  const baseLabel = sanitizeOpsText(existing?.label || defaultDef?.label || code, 80);
+
+  const nextDoc = hasHistory
+    ? {
+        ...(existing || {}),
+        docId,
+        dataEnv: targetEnv,
+        year,
+        code,
+        label: baseLabel,
+        isDefault: isDefaultReserveFundCode(code),
+        archived: true,
+        deleted: false,
+        isDeleted: false,
+        hasHistory: true,
+        historyCount,
+        archivedAt: nowIso,
+        archivedBy: actorLabel,
+        lockVersion: nextLockVersion,
+        updatedAt: nowIso,
+        updatedBy: actorLabel
+      }
+    : {
+        ...(existing || {}),
+        docId,
+        dataEnv: targetEnv,
+        year,
+        code,
+        label: baseLabel,
+        isDefault: isDefaultReserveFundCode(code),
+        archived: true,
+        deleted: true,
+        isDeleted: false,
+        annualBudget: null,
+        budgetConfigured: false,
+        monthlyPlan: new Array(12).fill(null),
+        hasHistory: false,
+        historyCount: 0,
+        deletedAt: nowIso,
+        deletedBy: actorLabel,
+        lockVersion: nextLockVersion,
+        updatedAt: nowIso,
+        updatedBy: actorLabel
+      };
+
+  await fsPatchDoc(env, saToken, RESERVE_FUND_2027_COLLECTION, docId, nextDoc, null, fetcher);
+
+  const auditId = cleanOpsDocId(`audit_rf27_delete_${Date.now()}_${code}`, 80);
+  await fsPatchDoc(
+    env,
+    saToken,
+    OPS_COLLECTIONS.AUDIT_LOGS,
+    auditId,
+    {
+      auditId,
+      dataEnv: targetEnv,
+      action: 'delete_reserve_fund_2027',
+      entityType: 'reserve_fund_2027',
+      entityId: code,
+      actorEmail: actorLabel,
+      actorStaffId: sanitizeOpsText(actor?.staffId || '', 32),
+      mode: hasHistory ? 'archived' : 'deleted',
+      hasHistory,
+      historyCount,
+      before: existing ? { label: existing.label, annualBudget: existing.annualBudget, archived: existing.archived === true, deleted: existing.deleted === true } : null,
+      after: { code, label: nextDoc.label, archived: nextDoc.archived, deleted: nextDoc.deleted, annualBudget: nextDoc.annualBudget ?? null },
+      createdAt: nowIso
+    },
+    null,
+    fetcher
+  ).catch(() => null);
+
+  clearReserveFund2027CacheForTest();
+
+  let sheetSync = { ok: false, synced: false, skipped: true, mutatedSheetB2: false, errorCode: 'SHEET_SYNC_SKIPPED' };
+  if (body?.syncSheet === true) {
+    const remainingActive = extractEnvYearReserveFundDocs(allRows, targetEnv, year, { includeArchived: false }).filter((f) => f.code !== code);
+    if (remainingActive.length > 0) {
+      sheetSync = await syncReserveFund2027ToGoogleSheet({
+        env,
+        config,
+        sheetId: body?.sheetId || '',
+        funds: remainingActive,
+        year,
+        isCreateNew: false,
+        fetcher,
+        getWriteToken: (e, f, scope) => getCachedGoogleSaAccessToken(e, scope || RESERVE_FUND_2027_SHEET_WRITE_SCOPE, f)
+      });
+    }
+  }
+
+  return jsonResponse(
+    {
+      ok: true,
+      action: 'delete_reserve_fund_2027',
+      dataEnv: targetEnv,
+      year,
+      code,
+      mode: hasHistory ? 'archived' : 'deleted',
+      hasHistory,
+      historyCount,
+      deleted: nextDoc.deleted === true,
+      archived: nextDoc.archived === true,
+      fund: nextDoc,
+      lockVersion: nextLockVersion,
       mutatedSheetB2: false,
       sheetSync
     },
@@ -14942,7 +15199,8 @@ export async function onRequestPost(context) {
   }
   const isReserveFundAction = action === 'reserve_fund_2027'
     || action === 'save_reserve_fund_2027'
-    || action === 'create_reserve_fund_2027';
+    || action === 'create_reserve_fund_2027'
+    || action === 'delete_reserve_fund_2027';
   if (containsForbiddenTemplateSheet(body, 0, env, isReserveFundAction)) {
     return jsonResponse(
       {
@@ -15064,6 +15322,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'create_reserve_fund_2027') {
       return await handleCreateReserveFund2027(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'delete_reserve_fund_2027') {
+      return await handleDeleteReserveFund2027(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, effectiveHeaders);
   } catch (err) {

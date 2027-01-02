@@ -93,12 +93,10 @@ const DEFAULT_DRAWER_RESERVE_FUNDS = Object.freeze([
 
 export function normalizeDrawerReserveFundsCatalog(rawItems = []) {
   const byCode = new Map();
-  for (const def of DEFAULT_DRAWER_RESERVE_FUNDS) {
-    byCode.set(def.code, { code: def.code, label: def.label });
-  }
   const src = Array.isArray(rawItems) ? rawItems : [];
   for (const it of src) {
     if (!it || typeof it !== 'object') continue;
+    if (it.archived === true || it.deleted === true) continue;
     const code = String(it.code || it.fundCode || it.reserveFundCode || '').trim().toUpperCase();
     if (!code || !/^DP-[A-Z0-9_-]{2,40}$/.test(code)) continue;
     const label = String(it.label || it.name || byCode.get(code)?.label || code).trim();
@@ -117,8 +115,7 @@ function getCurrentVnYearMonthDrawer(nowMs = Date.now()) {
 }
 
 export async function loadDynamicReserveFundsCatalog(client, { year, month } = {}) {
-  const fallback = normalizeDrawerReserveFundsCatalog([]);
-  if (!client || typeof client !== 'object') return fallback;
+  if (!client || typeof client !== 'object') return [];
   const vnNow = getCurrentVnYearMonthDrawer();
   const reqYear = Number(year) >= 2026 ? Math.floor(Number(year)) : Math.max(2027, vnNow.year);
   const reqMonth = (Number(month) >= 1 && Number(month) <= 12) ? Math.floor(Number(month)) : vnNow.month;
@@ -134,11 +131,11 @@ export async function loadDynamicReserveFundsCatalog(client, { year, month } = {
       : (Array.isArray(res?.items) ? res.items : []);
     return normalizeDrawerReserveFundsCatalog(items);
   } catch (_) {
-    return fallback;
+    return [];
   }
 }
 
-function populateReserveFundSelect(doc, selectEl, list = DEFAULT_DRAWER_RESERVE_FUNDS) {
+function populateReserveFundSelect(doc, selectEl, list = []) {
   if (!selectEl) return;
   const prev = String(selectEl.value || '').trim().toUpperCase();
   selectEl.innerHTML = '';
@@ -860,7 +857,7 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
       reserveFundCodeSelect = doc.createElement('select');
       reserveFundCodeSelect.className = 'ops-select';
       reserveFundCodeSelect.setAttribute('data-field', 'reserve-fund-code');
-      populateReserveFundSelect(doc, reserveFundCodeSelect, DEFAULT_DRAWER_RESERVE_FUNDS);
+      populateReserveFundSelect(doc, reserveFundCodeSelect, []);
       fReserveFund.appendChild(reserveFundCodeSelect);
       panel.appendChild(fReserveFund);
 
@@ -1985,7 +1982,7 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
     const opexReserveFundSel = doc.createElement('select');
     opexReserveFundSel.className = 'ops-select';
     opexReserveFundSel.setAttribute('data-field', 'reserve-fund-code');
-    populateReserveFundSelect(doc, opexReserveFundSel, DEFAULT_DRAWER_RESERVE_FUNDS);
+    populateReserveFundSelect(doc, opexReserveFundSel, []);
     fOpexReserveFund.appendChild(opexReserveFundSel);
     form.appendChild(fOpexReserveFund);
 

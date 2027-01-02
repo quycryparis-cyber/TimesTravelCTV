@@ -155,10 +155,11 @@ test('v6.6 Mục 4: renderMirrorTextBlock styles "Điều kiện áp dụng:" se
   }
 });
 
-test('v6.6 Mục 10: Mobile Commit/Voucher pins exact 5 priority hotels (never confusing Radisson Cam Ranh), skips invalid/expired, and leaves Desktop & Inventory untouched', async () => {
+test('v6.6 Mục 10 -> v6.11.98 Item #16: Mobile Commit/Voucher rotates 5 daily active-priced hotels across regions, skips invalid/expired, and leaves Desktop & Inventory untouched', async () => {
   await withDomWindow('https://ctv.timestravel.vn/', async (win) => {
     const {
       applyMobileVoucherPriority,
+      selectDailyRotatedHomeHotels,
       createBenchmarkHub
     } = await importEsm('src/views/BenchmarkHub.js');
 
@@ -173,7 +174,7 @@ test('v6.6 Mục 10: Mobile Commit/Voucher pins exact 5 priority hotels (never c
       { id: 'h-furama', hotelName: 'Furama Resort Đà Nẵng', area: 'Miền Trung', province: 'Đà Nẵng', stars: 5, specialTypes: ['commit'], minPrice: 3400000 }
     ];
 
-    // 1. Mobile viewport (390px) -> exact 5 priority hotels at positions 0..4
+    // 1. Mobile viewport (390px) -> exact daily rotated 5 hotels matching selectDailyRotatedHomeHotels
     win.innerWidth = 390;
     const host = win.document.createElement('section');
     win.document.body.appendChild(host);
@@ -184,20 +185,14 @@ test('v6.6 Mục 10: Mobile Commit/Voucher pins exact 5 priority hotels (never c
     });
     hub.setTab('voucher');
 
+    const expectedTodayTop5 = selectDailyRotatedHomeHotels(sampleHotels, { voucherCatalogHotels: sampleHotels, limit: 5 }).map((h) => h.id);
     const mobCardIds = [...host.querySelectorAll('.tt-split-left [data-tt-hotel-card]')].map((n) => n.getAttribute('data-tt-hotel-card'));
-    assert.deepEqual(mobCardIds.slice(0, 5), [
-      'h-bliss',
-      'h-rad-pq',
-      'h-wyndham',
-      'h-mvillage',
-      'h-sunset'
-    ]);
-    // Remaining hotels keep regional North -> Central -> South order, with Radisson Cam Ranh NOT pinned in top 5
-    assert.deepEqual(mobCardIds.slice(5), ['h-sapa', 'h-furama', 'h-rad-cr']);
+    assert.deepEqual(mobCardIds.slice(0, 5), expectedTodayTop5);
+    assert.equal(new Set(mobCardIds).size, sampleHotels.length);
 
-    // Right summary pane on Mobile also leads with the 5 pinned hotels
+    // Right summary pane on Mobile also leads with the same daily rotated top 5 hotels
     const mobRightIds = [...host.querySelectorAll('.tt-split-right .tt-vc-row')].map((n) => n.getAttribute('data-tt-entity-id'));
-    assert.deepEqual(mobRightIds.slice(0, 5), ['h-bliss', 'h-rad-pq', 'h-wyndham', 'h-mvillage', 'h-sunset']);
+    assert.deepEqual(mobRightIds.slice(0, 5), expectedTodayTop5);
 
     // 2. Desktop viewport (1280px) -> preserves 100% regional order (North first: Silk Path Grand Sapa)
     win.innerWidth = 1280;
@@ -205,19 +200,17 @@ test('v6.6 Mục 10: Mobile Commit/Voucher pins exact 5 priority hotels (never c
     const deskCardIds = [...host.querySelectorAll('.tt-split-left [data-tt-hotel-card]')].map((n) => n.getAttribute('data-tt-hotel-card'));
     assert.equal(deskCardIds[0], 'h-sapa', 'Desktop Commit/Voucher must start with Miền Bắc regional order');
 
-    // 3. Expired or non-CTV-visible priority hotel is skipped (never fabricated or pinned when invalid)
+    // 3. Expired or non-CTV-visible hotel is strictly excluded from daily rotated top 5
     const withExpiredWyndham = sampleHotels.map((h) => (
       h.id === 'h-wyndham'
         ? { ...h, pw: [{ p: 1850000, f: '2025-01-01', t: '2025-12-31' }] }
         : h
     ));
-    const filteredPins = applyMobileVoucherPriority(withExpiredWyndham, { isMobile: true, todayIso: '2026-12-18' });
-    assert.deepEqual(filteredPins.slice(0, 4).map((h) => h.id), [
-      'h-bliss',
-      'h-rad-pq',
-      'h-mvillage',
-      'h-sunset'
-    ]);
+    const filteredTop5 = selectDailyRotatedHomeHotels(withExpiredWyndham, { voucherCatalogHotels: withExpiredWyndham, todayIso: '2026-12-18', limit: 5 });
+    assert.equal(filteredTop5.length, 5);
+    assert.equal(filteredTop5.some((h) => h.id === 'h-wyndham'), false, 'Expired hotel must never appear in daily top 5');
+    const appliedMobile = applyMobileVoucherPriority(withExpiredWyndham, { isMobile: true, todayIso: '2026-12-18' });
+    assert.deepEqual(appliedMobile.slice(0, 5).map((h) => h.id), filteredTop5.map((h) => h.id));
 
     // 4. Tab Quỹ phòng (inventory) is unaffected on Mobile
     win.innerWidth = 390;

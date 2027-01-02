@@ -1388,9 +1388,17 @@ export function canAccessAttendanceRouteUi(actor, sysConfig = null) {
     return false;
   }
   const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
-  if (persona === 'ctv') return false;
-  // Strictly hide Chấm công (0-DOM) for NV006 Kế toán thuế
-  if (isTaxAccountantShellActor(actor) || String(actor.staffId || '').trim().toUpperCase() === 'NV006') {
+  if (persona === 'ctv' || persona === 'accountant_tax') return false;
+  // Strictly hide Chấm công (0-DOM) for NV006 / Kế toán thuế
+  const roleLower = String(actor.staffRole || actor.role || actor.opsRole || '').trim().toLowerCase();
+  const subroleLower = String(actor.accountingSubrole || '').trim().toLowerCase();
+  if (
+    isTaxAccountantShellActor(actor)
+    || actor.isTaxAccountant === true
+    || subroleLower === 'accountant_tax'
+    || roleLower === 'accountant_tax'
+    || String(actor.staffId || '').trim().toUpperCase() === 'NV006'
+  ) {
     return false;
   }
   const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
@@ -1444,8 +1452,7 @@ export function canAccessAttendanceRouteUi(actor, sysConfig = null) {
     || perms.col_CH !== undefined
   );
   if (hasExplicitFlags) return false;
-  if (persona && persona !== 'accountant_tax') return true;
-  if (actor.email || actor.isSuperAdmin === true || actor.isFounderViewer === true) return true;
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return true;
   return false;
 }
 
@@ -4450,6 +4457,26 @@ export async function openOpsWorkspace({
       helpSec.append(guideGrp, guideBtn);
       managePop.appendChild(helpSec);
     }
+
+    // Item #17: Subtle version footer inside /KLV Quản lý menu (visible after floating pill removal)
+    const existingVerEl = doc.querySelector('#tt-drawer-version, [data-app-version-slot][data-app-version]');
+    const existingVerTextMatch = String(existingVerEl?.textContent || '').match(/v(\d+\.\d+\.\d+[a-z0-9.-]*)/i);
+    const resolvedAppVer = String(
+      existingVerEl?.getAttribute?.('data-app-version')
+      || existingVerTextMatch?.[1]
+      || bootstrapData?.config?.appVersion
+      || bootstrapData?.appVersion
+      || doc?.defaultView?.APP_VERSION
+      || ''
+    ).trim().replace(/^v/i, '');
+    const klvVerSlot = doc.createElement('div');
+    klvVerSlot.className = 'tt-klv-version-slot';
+    klvVerSlot.setAttribute('data-app-version-slot', '1');
+    if (resolvedAppVer) klvVerSlot.setAttribute('data-app-version', resolvedAppVer);
+    klvVerSlot.style.cssText = 'font-size:11px;color:#5b6762;padding:6px 12px 4px;margin-top:4px;border-top:1px solid #eef2f0;font-weight:400;line-height:1.3;';
+    klvVerSlot.textContent = resolvedAppVer ? `Phiên bản v${resolvedAppVer}` : 'Phiên bản v...';
+    managePop.appendChild(klvVerSlot);
+
     manageBtn.classList.toggle('is-active', MANAGEMENT_ROUTE_SET.has(currentRoute));
   }
 
@@ -5202,13 +5229,15 @@ export async function openOpsWorkspace({
       deny.setAttribute('data-ops-access-denied', currentRoute);
       deny.textContent = currentRoute === 'staff'
         ? 'Tài khoản của bạn không có quyền truy cập mục Nhân viên nội bộ.'
-        : (currentRoute === 'commissions' || currentRoute === 'kpi'
-          ? 'Tài khoản của bạn không có quyền truy cập KPI & Hoa hồng.'
-          : (currentRoute === 'my-payslip'
-            && String(bootstrapData?.config?.activeDataEnv || '').trim().toLowerCase() === 'live'
-            && (bootstrapData?.config?.payrollEnabledLive === false || bootstrapData?.config?.payrollEnabledEffective === false)
-            ? 'Phân hệ Lương & Bảo hiểm đang tạm khóa trên Live chờ bổ sung cột CH:CL trên Sheet PHÂN QUYỀN và xác nhận của Founder.'
-            : 'Tài khoản của bạn không có quyền truy cập phân hệ này.'));
+        : (currentRoute === 'attendance'
+          ? 'Tài khoản của bạn không có quyền truy cập phân hệ Chấm công & Lịch trực.'
+          : (currentRoute === 'commissions' || currentRoute === 'kpi'
+            ? 'Tài khoản của bạn không có quyền truy cập KPI & Hoa hồng.'
+            : (currentRoute === 'my-payslip'
+              && String(bootstrapData?.config?.activeDataEnv || '').trim().toLowerCase() === 'live'
+              && (bootstrapData?.config?.payrollEnabledLive === false || bootstrapData?.config?.payrollEnabledEffective === false)
+              ? 'Phân hệ Lương & Bảo hiểm đang tạm khóa trên Live chờ bổ sung cột CH:CL trên Sheet PHÂN QUYỀN và xác nhận của Founder.'
+              : 'Tài khoản của bạn không có quyền truy cập phân hệ này.')));
       viewHost.appendChild(deny);
       if (currentRoute === 'staff' || isTaxAccountantShellActor(effectiveActor)) {
         const backDashBtn = doc.createElement('button');

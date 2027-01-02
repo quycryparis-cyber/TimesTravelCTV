@@ -103,28 +103,30 @@ test('v6.7 Release [2/6]: 7 PWA files synchronized to v6.7.0 and Dual-Remote Upd
   assert.ok(updatePs1.includes('push --force $rm'), 'UpdateWeb.ps1 must force-push all deploy remotes synchronously');
 });
 
-test('v6.7 Release [3/6]: Bottom-left version badge #tt-app-version-badge (v6.7.0) is unobtrusive & clear of .tt-ve-fab', () => {
+test('v6.7 Release [3/6]: Version renders inside Menu drawer slot (#tt-drawer-version, 0 floating bottom-left pill) & performHardUpdate preserves storage', () => {
   const pwaJs = read('assets/pwa.js');
   const pwaCss = read('assets/pwa.css');
-  const p4Css = read('assets/prompt4.css');
+  const idxHtml = read('index.html');
 
   assert.ok(pwaJs.includes('renderVersionBadge'), 'assets/pwa.js must define renderVersionBadge()');
-  assert.ok(pwaJs.includes("'tt-app-version-badge'"), 'assets/pwa.js must render #tt-app-version-badge');
-  assert.ok(pwaCss.includes('.tt-app-version-badge'), 'assets/pwa.css must style .tt-app-version-badge');
-  assert.ok(pwaCss.includes('left:10px') && pwaCss.includes('pointer-events:none'), 'Version badge must sit bottom-left with pointer-events:none');
-  assert.ok(pwaCss.includes('@media print{.tt-app-version-badge{display:none!important}}'), 'Version badge must hide when printing');
-  assert.ok(p4Css.includes('bottom:30px'), '.tt-ve-fab must sit above bottom-left version badge');
+  assert.ok(pwaJs.includes("'tt-drawer-version'") && pwaJs.includes('[data-app-version-slot]'), 'assets/pwa.js must populate #tt-drawer-version and [data-app-version-slot]');
+  assert.equal(pwaJs.includes('document.body.append(badge)'), false, 'assets/pwa.js must NOT inject floating #tt-app-version-badge into document.body');
+  assert.ok(idxHtml.includes('id="tt-drawer-version"') && idxHtml.includes('data-app-version-slot="1"'), 'index.html must include Menu drawer version slot');
+  assert.ok(pwaCss.includes('.tt-drawer-version'), 'assets/pwa.css must style .tt-drawer-version');
+  assert.ok(pwaCss.includes('.tt-app-version-badge{display:none!important}'), 'Retired floating .tt-app-version-badge must stay hidden');
+  assert.ok(pwaCss.includes('@media print{.tt-app-version-badge,.tt-drawer-version{display:none!important}}'), 'Version slot must hide when printing');
 
   // Verify DOM rendering on happy-dom
   const { Window } = loadHappyDom();
   const win = new Window({ url: 'https://ctv.timestravel.vn/' });
   const doc = win.document;
-  const badge = doc.createElement('div');
-  badge.id = 'tt-app-version-badge';
-  badge.className = 'tt-app-version-badge';
-  badge.textContent = 'v6.7.0';
-  doc.body.appendChild(badge);
-  assert.equal(doc.getElementById('tt-app-version-badge').textContent, 'v6.7.0');
+  const slot = doc.createElement('span');
+  slot.id = 'tt-drawer-version';
+  slot.className = 'tt-drawer-version';
+  slot.setAttribute('data-app-version-slot', '1');
+  slot.textContent = 'Phiên bản v6.11.97';
+  doc.body.appendChild(slot);
+  assert.equal(doc.getElementById('tt-drawer-version').textContent, 'Phiên bản v6.11.97');
   win.close();
 
   // Verify performHardUpdate preserves localStorage & IndexedDB (only clears SW & caches)

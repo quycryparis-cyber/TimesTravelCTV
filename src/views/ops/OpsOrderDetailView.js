@@ -2509,11 +2509,37 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     };
   }
 
+  function resolveGmailWebUrlFallback(it, result = {}) {
+    const sug = (it?.emailCodeSuggestion && typeof it.emailCodeSuggestion === 'object')
+      ? it.emailCodeSuggestion
+      : ((result?.emailCodeSuggestion && typeof result.emailCodeSuggestion === 'object') ? result.emailCodeSuggestion : null);
+    const direct = String(
+      result?.gmailWebUrl
+      || it?.gmailWebUrl
+      || sug?.gmailWebUrl
+      || ''
+    ).trim();
+    if (/^https:\/\/mail\.google\.com\//.test(direct)) return direct;
+    const tid = String(
+      result?.sourceThreadId
+      || result?.gmailThreadId
+      || sug?.sourceThreadId
+      || it?.sourceThreadId
+      || it?.gmailThreadId
+      || ''
+    ).trim();
+    if (tid && !tid.startsWith('pilot_thr_') && !tid.startsWith('sim_')) {
+      return `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(tid)}`;
+    }
+    return '';
+  }
+
   function resolveReplyStatusMeta(it) {
     const result = replyCheckResultByItem.get(it.itemId) || {};
     const codeUi = resolveItemCodeUi(it);
     const st = String(it?.itemStatus || '').trim().toLowerCase();
     const key = String(result.replyCheckStatus || it.replyCheckStatus || '').trim();
+    const gmailWebUrl = resolveGmailWebUrlFallback(it, result);
     if (st === 'waiting_supplier' && codeUi.suggested && codeUi.suggestedValue) {
       return {
         key: key || 'confirmed_with_code',
@@ -2521,7 +2547,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         bg: '#FEF3C7',
         fg: '#92400E',
         message: String(result.message || result.replyCheckMessage || '').trim(),
-        gmailWebUrl: String(result.gmailWebUrl || it.gmailWebUrl || '').trim()
+        gmailWebUrl
       };
     }
     const meta = REPLY_STATUS_META[key];
@@ -2530,7 +2556,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       key,
       ...meta,
       message: String(result.message || result.replyCheckMessage || '').trim(),
-      gmailWebUrl: String(result.gmailWebUrl || it.gmailWebUrl || '').trim()
+      gmailWebUrl
     };
   }
 
@@ -2545,7 +2571,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       sug?.receivedAt || it?.lastSupplierReplyAt || it?.supplierReplyAt || latestHist?.receivedAt || ''
     ).trim();
     const suggestedIso = String(
-      sug?.suggestedAt || sug?.extractedAt || latestHist?.suggestedAt || ''
+      sug?.aiSuggestedAt || sug?.suggestedAt || sug?.extractedAt || it?.aiSuggestedAt || latestHist?.suggestedAt || ''
     ).trim();
     const codeSrc = String(it?.supplierCodeSource || it?.codeSource || '').trim().toLowerCase();
     const isPendingSalesConfirm = codeSrc === 'email_suggested' || it?.codeSuggestionPending === true;
@@ -2554,13 +2580,25 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     ).trim();
     const verifiedSender = String(sug?.verifiedSenderEmail || latestHist?.from || '').trim();
     const evidenceSnippet = String(sug?.evidenceSnippet || latestHist?.evidenceSnippet || '').trim();
+    const gmailWebUrl = resolveGmailWebUrlFallback(it, result);
+    const aiActorName = String(
+      sug?.aiActorName || it?.aiActorName || latestHist?.aiActorName || 'AI hệ thống'
+    ).trim() || 'AI hệ thống';
+    const badgeLabel = String(
+      sug?.codeSuggestionBadge || it?.codeSuggestionBadge || 'AI gợi ý'
+    ).trim() || 'AI gợi ý';
     const hasEvidence = Boolean(
-      (sug && (sug.bestCode || sug.receivedAt || sug.suggestedAt || sug.extractedAt || sug.verifiedSenderEmail || sug.evidenceSnippet))
+      (sug && (sug.bestCode || sug.receivedAt || sug.suggestedAt || sug.aiSuggestedAt || sug.extractedAt || sug.verifiedSenderEmail || sug.evidenceSnippet || sug.gmailWebUrl || sug.sourceThreadId))
+      || it?.aiSuggestedAt
+      || it?.codeSuggestionBadge
       || (latestHist && (latestHist.receivedAt || latestHist.suggestedAt || latestHist.appliedAt))
     );
     const appliedFmt = formatVietnamHmDdMm(appliedIso);
     return {
       hasEvidence,
+      badgeLabel,
+      aiActorName,
+      gmailWebUrl,
       receivedLabel: formatVietnamHmDdMm(receivedIso) || '—',
       suggestedLabel: formatVietnamHmDdMm(suggestedIso) || '—',
       appliedLabel: appliedFmt
@@ -4054,12 +4092,61 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
         const meta = doc.createElement('div');
         meta.className = 'ops-cmt-meta';
+        const cChangeSource = String(cmt.changeSource || '').trim().toLowerCase();
+        const rawAuthor = String(cmt.authorName || cmt.authorEmail || '').trim();
+        const isGenericSystemAuthor = !rawAuthor || /^(system|hệ thống|auto)$/i.test(rawAuthor);
+        const isAiSuggestedComment = cType === 'ai_code_suggestion'
+          || cChangeSource === 'ai_suggested'
+          || cChangeSource === 'ai_accepted';
+        const isSystemComment = cChangeSource === 'system'
+          || (cType === 'system_diff' && !cChangeSource && isGenericSystemAuthor);
+        const isManualEditComment = !isAiSuggestedComment && !isSystemComment && (
+          cChangeSource === 'manual'
+          || cType === 'system_diff'
+        );
+
         const authorEl = doc.createElement('strong');
         authorEl.className = 'ops-cmt-author';
-        authorEl.textContent = cType === 'system_diff'
-          ? 'Tự động cập nhật'
-          : (cmt.authorName || cmt.authorEmail || 'Nhân sự');
+        if (isAiSuggestedComment) {
+          authorEl.textContent = 'AI gợi ý';
+          authorEl.setAttribute('data-comment-source', 'ai_suggested');
+        } else if (isSystemComment) {
+          authorEl.textContent = 'Tự động cập nhật';
+          authorEl.setAttribute('data-comment-source', 'system');
+        } else if (isManualEditComment) {
+          authorEl.textContent = `${rawAuthor || 'Nhân sự'} · Cập nhật thủ công`;
+          authorEl.setAttribute('data-comment-source', 'manual');
+        } else {
+          authorEl.textContent = rawAuthor || 'Nhân sự';
+        }
         meta.appendChild(authorEl);
+
+        if (isAiSuggestedComment) {
+          const cmtActor = String(cmt.aiActorName || cmt.authorName || 'AI hệ thống').trim();
+          if (cmtActor && cmtActor !== 'AI gợi ý') {
+            const actorTag = doc.createElement('span');
+            actorTag.className = 'ops-cmt-id';
+            actorTag.textContent = cmtActor;
+            meta.appendChild(actorTag);
+          }
+          const cmtDirectUrl = String(cmt.gmailWebUrl || '').trim();
+          const cmtTid = String(cmt.sourceThreadId || cmt.gmailThreadId || '').trim();
+          const cmtMailUrl = /^https:\/\/mail\.google\.com\//.test(cmtDirectUrl)
+            ? cmtDirectUrl
+            : (cmtTid && !cmtTid.startsWith('pilot_thr_') && !cmtTid.startsWith('sim_')
+              ? `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(cmtTid)}`
+              : '');
+          if (cmtMailUrl) {
+            const cmtLink = doc.createElement('a');
+            cmtLink.className = 'ops-btn ops-btn-outline ops-btn-sm';
+            cmtLink.setAttribute('href', cmtMailUrl);
+            cmtLink.setAttribute('target', '_blank');
+            cmtLink.setAttribute('rel', 'noopener noreferrer');
+            cmtLink.setAttribute('data-action', 'open-comment-gmail-source');
+            cmtLink.textContent = 'Mở thư gốc';
+            meta.appendChild(cmtLink);
+          }
+        }
 
         if (cmt.commentId) {
           const idTag = doc.createElement('span');
@@ -8708,13 +8795,38 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       bannersWrap.appendChild(suggestPill);
     }
 
-    // Mục 10: Bằng chứng 3 mốc thời gian (Nhận email NCC / AI gợi ý / Cập nhật CODE) + người gửi xác thực + trích đoạn gốc
+    // Mục 10: Bằng chứng AI gợi ý + actor AI + 3 mốc thời gian (Nhận email NCC / AI gợi ý / Cập nhật CODE) + link thư gốc
     const evidenceMeta = resolveAiCodeEvidenceMeta(item);
     if (evidenceMeta.hasEvidence && st !== 'cancelled') {
       const evBox = doc.createElement('div');
       evBox.className = 'ops-ai-code-evidence';
       evBox.setAttribute('data-ops-code-evidence', item.itemId);
-      evBox.style.cssText = 'font-size:12px;line-height:1.45;color:#334155;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:6px;padding:6px 10px;display:flex;flex-direction:column;gap:3px;';
+      evBox.style.cssText = 'font-size:12px;line-height:1.45;color:#334155;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:6px;padding:6px 10px;display:flex;flex-direction:column;gap:4px;';
+      const evHead = doc.createElement('div');
+      evHead.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;';
+      const aiBadge = doc.createElement('span');
+      aiBadge.className = 'ops-line-tag';
+      aiBadge.setAttribute('data-ops-ai-suggestion-badge', item.itemId);
+      aiBadge.style.cssText = 'background:#FEF3C7;color:#92400E;font-weight:700;';
+      aiBadge.textContent = evidenceMeta.badgeLabel || 'AI gợi ý';
+      evHead.appendChild(aiBadge);
+      const aiActorEl = doc.createElement('span');
+      aiActorEl.setAttribute('data-ops-ai-actor', item.itemId);
+      aiActorEl.style.cssText = 'color:#475569;font-weight:600;';
+      aiActorEl.textContent = evidenceMeta.aiActorName || 'AI hệ thống';
+      evHead.appendChild(aiActorEl);
+      if (/^https:\/\/mail\.google\.com\//.test(evidenceMeta.gmailWebUrl)) {
+        const evMailLink = doc.createElement('a');
+        evMailLink.className = 'ops-btn ops-btn-outline ops-btn-sm';
+        evMailLink.setAttribute('href', evidenceMeta.gmailWebUrl);
+        evMailLink.setAttribute('target', '_blank');
+        evMailLink.setAttribute('rel', 'noopener noreferrer');
+        evMailLink.setAttribute('data-action', 'open-gmail-thread');
+        evMailLink.setAttribute('data-ops-ai-source-link', item.itemId);
+        evMailLink.textContent = 'Mở thư gốc';
+        evHead.appendChild(evMailLink);
+      }
+      evBox.appendChild(evHead);
       const timelineEl = doc.createElement('div');
       timelineEl.setAttribute('data-ops-code-timeline', item.itemId);
       timelineEl.textContent = `Nhận email NCC: ${evidenceMeta.receivedLabel} · AI gợi ý: ${evidenceMeta.suggestedLabel} · Cập nhật CODE: ${evidenceMeta.appliedLabel}`;

@@ -63,6 +63,79 @@ const SYSTEM_MAILBOX_PRIORITY_EMAILS = Object.freeze([
   'founder@timestravel.vn'
 ]);
 
+const FRIENDLY_MAILBOX_NAMES = Object.freeze({
+  op: 'Op Timestravel',
+  ops: 'Ops Timestravel',
+  booking: 'Booking Timestravel',
+  noreply: 'Times Travel',
+  sales: 'Sales Timestravel',
+  founder: 'Founder Timestravel',
+  ceo: 'CEO Timestravel',
+  cskh: 'CSKH Timestravel',
+  ketoan: 'Kế Toán Timestravel',
+  touroperators: 'Tour Operators Timestravel',
+  dieuhanh: 'Điều Hành Timestravel',
+  ados: 'ADOS Timestravel',
+  smhn: 'Sales HN Timestravel',
+  ceohn: 'VP Hà Nội Timestravel'
+});
+
+function sanitizeFriendlyDisplayName(raw) {
+  return String(raw ?? '')
+    .replace(/[\r\n\x00-\x1F\x7F]+/g, ' ')
+    .replace(/["<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60);
+}
+
+function isUsableFriendlyDisplayName(rawName, email = '') {
+  const clean = sanitizeFriendlyDisplayName(rawName);
+  if (!clean || clean.length < 2 || clean.includes('@')) return false;
+  const localPart = String(email || '').trim().toLowerCase().split('@')[0] || '';
+  if (localPart && clean.toLowerCase() === localPart) return false;
+  return true;
+}
+
+export function deriveFriendlyMailboxName(companyEmail = '') {
+  const emailNorm = String(companyEmail || '').trim().toLowerCase();
+  if (!emailNorm || !emailNorm.includes('@')) return 'Times Travel';
+  const localPart = emailNorm.split('@')[0].trim().toLowerCase();
+  if (!localPart) return 'Times Travel';
+  if (FRIENDLY_MAILBOX_NAMES[localPart]) return FRIENDLY_MAILBOX_NAMES[localPart];
+  const words = localPart
+    .split(/[._-]+/)
+    .map((w) => w.trim())
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1));
+  if (!words.length) return 'Times Travel';
+  const joined = words.join(' ');
+  return /timestravel|times travel/i.test(joined) ? joined : `${joined} Timestravel`;
+}
+
+export function formatNotificationFromHeader(cred = {}) {
+  const email = normalizeSingleEmail(cred?.companyEmail || '');
+  if (!email) return '';
+  const candidates = [cred?.sendAsDisplayName, cred?.displayName, deriveFriendlyMailboxName(email)];
+  let chosen = '';
+  for (const cand of candidates) {
+    if (isUsableFriendlyDisplayName(cand, email)) {
+      chosen = sanitizeFriendlyDisplayName(cand);
+      break;
+    }
+  }
+  if (!chosen) return email;
+  if (/^[\x20-\x7E]+$/.test(chosen)) {
+    const needsQuote = /[()<>@,;:\\".[\]]/.test(chosen);
+    const formatted = needsQuote
+      ? `"${chosen.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+      : chosen;
+    return `${formatted} <${email}>`;
+  }
+  const encoded = encodeMimeUtf8Word(chosen).replace(/\r\n\s+/g, ' ');
+  return `${encoded} <${email}>`;
+}
+
 const STAMP_RAM_CACHE = new Map();
 const EMAIL_INFLIGHT_LOCKS = new Set();
 
@@ -925,8 +998,9 @@ export function dispatchCtvRequest3ChannelNotification(
           summaryText: payload.summaryText || '',
           linkedOrderCode: payload.linkedOrderCode || ''
         });
+        const formattedFrom = formatNotificationFromHeader(cred) || cred.companyEmail;
         const mime = buildStrictSingleRecipientMimeRaw({
-          from: cred.companyEmail,
+          from: formattedFrom,
           to: targetEmail,
           subject: emailContent.subject,
           bodyText: emailContent.bodyText,
@@ -941,11 +1015,12 @@ export function dispatchCtvRequest3ChannelNotification(
           {
             status: 'sent',
             from: cred.companyEmail,
+            fromHeader: formattedFrom,
             gmailMessageId: sentRes.id || '',
             gmailThreadId: sentRes.threadId || '',
             updatedAt: new Date().toISOString()
           },
-          ['status', 'from', 'gmailMessageId', 'gmailThreadId', 'updatedAt'],
+          ['status', 'from', 'fromHeader', 'gmailMessageId', 'gmailThreadId', 'updatedAt'],
           fetcher
         ).catch(() => null);
         deliveryLog.email = {
@@ -953,6 +1028,7 @@ export function dispatchCtvRequest3ChannelNotification(
           status: 'sent',
           sent: true,
           from: cred.companyEmail,
+          fromHeader: formattedFrom,
           mailboxTier: mailboxRes.reason,
           to: targetEmail,
           subject: mime.subject,

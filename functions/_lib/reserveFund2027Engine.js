@@ -374,34 +374,28 @@ function normalizeTxDirection(rawDir = 'OUT') {
   return BANK_TX_DIRECTIONS.OUT;
 }
 
-function buildEffectiveFundCatalog(annualBudgets = {}, fundsCatalog = []) {
-  const hasCustomCatalog = Array.isArray(fundsCatalog) && fundsCatalog.length > 0;
+function buildEffectiveFundCatalog(annualBudgets = {}, fundsCatalog = [], options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const hasPersistedCatalog = Array.isArray(fundsCatalog) && fundsCatalog.length > 0;
+  const onlyConfiguredOrPersisted = opts.onlyConfiguredOrPersisted === true;
   const budgetsByCode = normalizeAnnualBudgetsMap(annualBudgets, true);
   const catalogMap = new Map();
+  const tombstonedCodes = new Set();
 
-  // Always seed the 5 default funds first in stable order
-  RESERVE_FUND_CODES_5.forEach((def, idx) => {
-    catalogMap.set(def.code, {
-      code: def.code,
-      label: RESERVE_FUND_2027_DISPLAY_LABELS[def.code] || def.label,
-      annualBudget: budgetsByCode[def.code] ?? null,
-      fromMonth: 1,
-      toMonth: 12,
-      monthlyPlan: null,
-      lockedMonths: [],
-      lockVersion: 1,
-      isDefault: true,
-      sortOrder: idx + 1,
-      sheetRowNumber: 5 + idx
-    });
-  });
-
-  if (hasCustomCatalog) {
+  if (hasPersistedCatalog) {
     for (const raw of fundsCatalog) {
       if (!raw || typeof raw !== 'object') continue;
       const code = normalizeReserveFundCode(raw.code || raw.fundCode || '', { allowDynamic: true });
       if (!code) continue;
+      if (raw.archived === true || raw.deleted === true || raw.isDeleted === true) {
+        tombstonedCodes.add(code);
+        catalogMap.delete(code);
+        continue;
+      }
+      if (tombstonedCodes.has(code)) continue;
       const existing = catalogMap.get(code);
+      const defaultIdx = RESERVE_FUND_CODES_5.findIndex((d) => d.code === code);
+      const defaultLabel = RESERVE_FUND_2027_DISPLAY_LABELS[code] || RESERVE_FUND_CODES_5[defaultIdx]?.label || code;
       const fromMonth = Math.max(1, Math.min(12, Math.floor(Number(raw.fromMonth) || existing?.fromMonth || 1)));
       const toMonth = Math.max(fromMonth, Math.min(12, Math.floor(Number(raw.toMonth) || existing?.toMonth || 12)));
       const lockedMonths = normalizeLockedMonths(raw.lockedMonths ?? existing?.lockedMonths ?? []);
@@ -425,7 +419,7 @@ function buildEffectiveFundCatalog(annualBudgets = {}, fundsCatalog = []) {
 
       catalogMap.set(code, {
         code,
-        label: sanitizeOpsText(raw.label || raw.name || existing?.label || code, 80),
+        label: sanitizeOpsText(raw.label || raw.name || existing?.label || defaultLabel, 80),
         annualBudget: explicitAnnual,
         fromMonth,
         toMonth,
@@ -433,18 +427,57 @@ function buildEffectiveFundCatalog(annualBudgets = {}, fundsCatalog = []) {
         lockedMonths,
         lockVersion: Math.max(1, Math.floor(Number(raw.lockVersion) || existing?.lockVersion || 1)),
         isDefault: DEFAULT_FUND_CODE_SET.has(code),
-        sortOrder: Number.isFinite(Number(raw.sortOrder)) ? Number(raw.sortOrder) : (existing?.sortOrder || (catalogMap.size + 1)),
-        sheetRowNumber: Number.isFinite(Number(raw.sheetRowNumber)) ? Number(raw.sheetRowNumber) : (existing?.sheetRowNumber || (5 + catalogMap.size)),
+        sortOrder: Number.isFinite(Number(raw.sortOrder))
+          ? Number(raw.sortOrder)
+          : (existing?.sortOrder || (defaultIdx >= 0 ? (defaultIdx + 1) : (catalogMap.size + 1))),
+        sheetRowNumber: Number.isFinite(Number(raw.sheetRowNumber))
+          ? Number(raw.sheetRowNumber)
+          : (existing?.sheetRowNumber || (5 + catalogMap.size)),
         driftConflict: raw.driftConflict === true,
         driftStatus: raw.driftStatus || 'in_sync',
         updatedAt: sanitizeOpsText(raw.updatedAt || '', 40),
         updatedBy: sanitizeOpsText(raw.updatedBy || '', 120)
       });
     }
-  } else {
-    // Include any dynamic DP-* keys passed directly in annualBudgets
+  } else if (onlyConfiguredOrPersisted) {
+    // Strictly include only explicitly budgeted funds (NEVER auto-seed blank/unbudgeted defaults!)
     for (const [code, val] of Object.entries(budgetsByCode)) {
-      if (!catalogMap.has(code)) {
+      if (val === null || val <= 0) continue;
+      const defaultIdx = RESERVE_FUND_CODES_5.findIndex((d) => d.code === code);
+      const defaultLabel = RESERVE_FUND_2027_DISPLAY_LABELS[code] || RESERVE_FUND_CODES_5[defaultIdx]?.label || code;
+      catalogMap.set(code, {
+        code,
+        label: defaultLabel,
+        annualBudget: val,
+        fromMonth: 1,
+        toMonth: 12,
+        monthlyPlan: null,
+        lockedMonths: [],
+        lockVersion: 1,
+        isDefault: DEFAULT_FUND_CODE_SET.has(code),
+        sortOrder: defaultIdx >= 0 ? (defaultIdx + 1) : (catalogMap.size + 1),
+        sheetRowNumber: 5 + catalogMap.size
+      });
+    }
+  } else {
+    // Legacy backward compatibility when fundsCatalog is empty (e.g. direct unit tests / Sheet C5:C9 read-through before Firestore docs exist)
+    RESERVE_FUND_CODES_5.forEach((def, idx) => {
+      catalogMap.set(def.code, {
+        code: def.code,
+        label: RESERVE_FUND_2027_DISPLAY_LABELS[def.code] || def.label,
+        annualBudget: budgetsByCode[def.code] ?? null,
+        fromMonth: 1,
+        toMonth: 12,
+        monthlyPlan: null,
+        lockedMonths: [],
+        lockVersion: 1,
+        isDefault: true,
+        sortOrder: idx + 1,
+        sheetRowNumber: 5 + idx
+      });
+    });
+    for (const [code, val] of Object.entries(budgetsByCode)) {
+      if (!catalogMap.has(code) && val !== null && val > 0) {
         catalogMap.set(code, {
           code,
           label: code,
@@ -476,14 +509,35 @@ export function computeReserveFund2027Report({
   actualTxRows = [],
   year = 2027,
   month = null,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  onlyConfiguredOrPersisted = false
 } = {}) {
   const vnNow = getVnDateParts(nowMs);
   const defaultMonth = Math.max(1, Math.min(12, Number(vnNow?.mm) || 1));
   const selectedYear = Math.max(2026, Math.min(2099, Math.floor(Number(year) || 2027)));
   const selectedMonth = Math.max(1, Math.min(12, Math.floor(Number(month) || defaultMonth)));
   const targetYm = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
-  const catalog = buildEffectiveFundCatalog(annualBudgets, fundsCatalog);
+  const catalog = buildEffectiveFundCatalog(annualBudgets, fundsCatalog, { onlyConfiguredOrPersisted });
+
+  // Track archived/deleted catalog metadata so historical transactions remain preserved without re-seeding active list
+  const archivedMetaByCode = new Map();
+  if (Array.isArray(fundsCatalog)) {
+    for (const raw of fundsCatalog) {
+      if (!raw || typeof raw !== 'object') continue;
+      if (raw.archived === true || raw.deleted === true || raw.isDeleted === true) {
+        const c = normalizeReserveFundCode(raw.code || raw.fundCode || '', { allowDynamic: true });
+        if (c) {
+          archivedMetaByCode.set(c, {
+            code: c,
+            label: sanitizeOpsText(raw.label || raw.name || RESERVE_FUND_2027_DISPLAY_LABELS[c] || c, 80),
+            archived: true,
+            deleted: raw.deleted === true
+          });
+        }
+      }
+    }
+  }
+  const archivedByCode = {};
 
   const byCode = {};
   for (const def of catalog) {
@@ -562,7 +616,9 @@ export function computeReserveFund2027Report({
       accrualMinusSpend: budgetConfigured ? accruedYtd : null,
       hasUnbudgetedSpendAlert: false,
       hasHistory: false,
-      canDelete: !def.isDefault,
+      canDelete: true,
+      canArchive: false,
+      deleteActionMode: 'delete',
       monthlyBreakdown: monthlyBuckets,
       transactions: []
     };
@@ -603,20 +659,11 @@ export function computeReserveFund2027Report({
     for (const sp of splits) {
       if (sp?.isBooking2026 === true || sp?.isPureBooking2026 === true || Number(sp?.bookingYear) === 2026) continue;
       const code = normalizeReserveFundCode(sp?.code || sp?.reserveFundCode || sp?.fundCode || '', { allowDynamic: true });
-      if (!code || !byCode[code]) continue;
+      if (!code) continue;
       const amt = Math.max(0, Math.round(Number(sp?.amountVnd ?? sp?.amount) || 0));
       if (amt <= 0) continue;
 
-      const rec = byCode[code];
-      const bucket = rec.monthlyBreakdown[parsedDate.month - 1];
-      if (dir === BANK_TX_DIRECTIONS.IN) {
-        rec.actualIn += amt;
-        if (bucket) bucket.actualIn += amt;
-      } else {
-        rec.actualOut += amt;
-        if (bucket) bucket.actualOut += amt;
-      }
-      rec.transactions.push({
+      const txEntry = {
         txId: String(rawTx.txId || rawTx.voucherNo || rawTx.ledgerEntryId || rawTx.id || ''),
         txDate: parsedDate.date,
         ym: parsedDate.ym,
@@ -626,7 +673,41 @@ export function computeReserveFund2027Report({
         signedSpend: dir === BANK_TX_DIRECTIONS.OUT ? amt : -amt,
         accountGroup: String(rawTx.fundAccountGroup || rawTx.accountGroup || ''),
         description: sanitizeOpsText(rawTx.description || rawTx.reason || rawTx.note || '', 200)
-      });
+      };
+
+      const rec = byCode[code];
+      if (rec) {
+        const bucket = rec.monthlyBreakdown[parsedDate.month - 1];
+        if (dir === BANK_TX_DIRECTIONS.IN) {
+          rec.actualIn += amt;
+          if (bucket) bucket.actualIn += amt;
+        } else {
+          rec.actualOut += amt;
+          if (bucket) bucket.actualOut += amt;
+        }
+        rec.transactions.push(txEntry);
+      } else {
+        // Preserve 100% of historical transactions for archived/deleted funds without resurrecting into active items
+        if (!archivedByCode[code]) {
+          const meta = archivedMetaByCode.get(code);
+          archivedByCode[code] = {
+            code,
+            label: meta?.label || RESERVE_FUND_2027_DISPLAY_LABELS[code] || code,
+            archived: true,
+            deleted: meta?.deleted === true,
+            actualIn: 0,
+            actualOut: 0,
+            actualNetSpend: 0,
+            spentYtd: 0,
+            hasHistory: true,
+            transactions: []
+          };
+        }
+        const arch = archivedByCode[code];
+        if (dir === BANK_TX_DIRECTIONS.IN) arch.actualIn += amt;
+        else arch.actualOut += amt;
+        arch.transactions.push(txEntry);
+      }
     }
   }
 
@@ -637,13 +718,16 @@ export function computeReserveFund2027Report({
   let totalActualNetSpend = 0;
   let totalRemainingBudget = 0;
   let unbudgetedActualSpendVnd = 0;
+  let archivedActualNetSpendVnd = 0;
 
   const items = catalog.map((def) => {
     const rec = byCode[def.code];
     rec.actualNetSpend = rec.actualOut - rec.actualIn;
     rec.spentYtd = rec.actualNetSpend;
     rec.hasHistory = rec.transactions.length > 0;
-    rec.canDelete = !rec.isDefault && !rec.hasHistory;
+    rec.canDelete = !rec.hasHistory;
+    rec.canArchive = rec.hasHistory;
+    rec.deleteActionMode = rec.hasHistory ? 'archive' : 'delete';
 
     let runningSpend = 0;
     for (const b of rec.monthlyBreakdown) {
@@ -674,6 +758,17 @@ export function computeReserveFund2027Report({
     return rec;
   });
 
+  const archivedItems = Object.values(archivedByCode).map((arch) => {
+    arch.actualNetSpend = arch.actualOut - arch.actualIn;
+    arch.spentYtd = arch.actualNetSpend;
+    arch.transactions.sort((a, b) => b.txDate.localeCompare(a.txDate) || a.txId.localeCompare(b.txId));
+    totalActualIn += arch.actualIn;
+    totalActualOut += arch.actualOut;
+    totalActualNetSpend += arch.actualNetSpend;
+    archivedActualNetSpendVnd += arch.actualNetSpend;
+    return arch;
+  });
+
   return {
     year: selectedYear,
     month: selectedMonth,
@@ -688,6 +783,8 @@ export function computeReserveFund2027Report({
     fundCount: items.length,
     items,
     byCode,
+    archivedItems,
+    archivedByCode,
     totals: {
       totalAnnualBudget,
       totalPlannedBudget: totalAnnualBudget,
@@ -698,7 +795,8 @@ export function computeReserveFund2027Report({
       totalActualNetSpend,
       totalSpentYtd: totalActualNetSpend,
       totalRemainingBudget,
-      unbudgetedActualSpendVnd
+      unbudgetedActualSpendVnd,
+      archivedActualNetSpendVnd
     }
   };
 }
@@ -716,9 +814,10 @@ export function computeReserveFundAccrualForPeriod({
   periodType = 'month',
   year = 2027,
   month = null,
-  quarter = null
+  quarter = null,
+  onlyConfiguredOrPersisted = false
 } = {}) {
-  const catalog = buildEffectiveFundCatalog(annualBudgets, fundsCatalog);
+  const catalog = buildEffectiveFundCatalog(annualBudgets, fundsCatalog, { onlyConfiguredOrPersisted });
   const pType = String(periodType || 'month').trim().toLowerCase();
   let startMonth = 1;
   let endMonth = 12;

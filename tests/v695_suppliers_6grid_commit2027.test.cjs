@@ -685,7 +685,7 @@ test('v6.9.5 [3/6] commit2027Engine: manifest + 1 fsBatchGetDocs (>1250 orders, 
 
   // Call get_commit_2027_board as Founder
   const res = await supMod.onRequestPost({
-    request: makeReq(founderJwt, { action: 'get_commit_2027_board', year: 2027 }),
+    request: makeReq(founderJwt, { action: 'get_commit_2027_board', year: 2027, includePendingCodeOrders: false }),
     env,
     fetcher: plat.fetcher
   });
@@ -750,7 +750,7 @@ test('v6.9.5 [3/6] commit2027Engine: manifest + 1 fsBatchGetDocs (>1250 orders, 
   for (const failCode of [403, 500]) {
     mockSheetStatus = failCode;
     const degRes = await supMod.onRequestPost({
-      request: makeReq(founderJwt, { action: 'get_commit_2027_board', forceRefresh: true, year: 2027 }),
+      request: makeReq(founderJwt, { action: 'get_commit_2027_board', forceRefresh: true, year: 2027, includePendingCodeOrders: false }),
       env,
       fetcher: plat.fetcher
     });

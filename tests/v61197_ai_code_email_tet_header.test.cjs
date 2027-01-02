@@ -826,14 +826,14 @@ test('v6.11.97 [TC04] Mục 11b GMAIL_REQUIRED_SCOPES has gmail.settings.basic &
   assert.equal(emailMod.formatRfc2822FromHeader('op@timestravel.vn', 'op@timestravel.vn'), 'op@timestravel.vn');
 
   // 3) resolveSenderFromHeader when Send-As fails (403 old token without gmail.settings.basic)
-  //    AND cred.displayName was legacy "Op Timestravel" or "op" -> MUST return bare "op@timestravel.vn"!
+  //    AND staff profile has no displayName -> falls back to "Op Timestravel <op@timestravel.vn>" with sendAsConsentHint=true!
   const envNoScope = await setupMailEnv({
     sendAsByEmail: { 'op@timestravel.vn': { status: 403 } },
     credDisplayName: 'Op Timestravel',
     credSendAsDisplayName: '',
     actorName: ''
   });
-  const resBare1 = await emailMod.resolveSenderFromHeader({
+  const resFallback1 = await emailMod.resolveSenderFromHeader({
     env: envNoScope.plat.env,
     saToken: 'mock-sa',
     cred: { companyEmail: 'op@timestravel.vn', displayName: 'Op Timestravel', sendAsDisplayName: '' },
@@ -841,14 +841,15 @@ test('v6.11.97 [TC04] Mục 11b GMAIL_REQUIRED_SCOPES has gmail.settings.basic &
     accessToken: 'gm-old-token-no-settings-scope',
     fetcher: envNoScope.plat.fetcher
   });
-  assert.equal(resBare1.fromHeader, 'op@timestravel.vn', 'Must emit bare email when SendAs unavailable (NEVER synthetic Op Timestravel)');
-  assert.equal(resBare1.displayName, '');
+  assert.equal(resFallback1.fromHeader, 'Op Timestravel <op@timestravel.vn>', 'Must emit branded desk fallback instead of bare email when SendAs unavailable');
+  assert.equal(resFallback1.displayName, 'Op Timestravel');
+  assert.equal(resFallback1.sendAsConsentHint, true);
 
-  const resBare2 = await emailMod.resolveSenderFromHeader({
+  const resFallback2 = await emailMod.resolveSenderFromHeader({
     cred: { companyEmail: 'op@timestravel.vn', displayName: 'op' },
     actor: { email: 'op@timestravel.vn', name: 'op' }
   });
-  assert.equal(resBare2.fromHeader, 'op@timestravel.vn', 'Must NEVER emit bare "op <...>" or "Op Timestravel"');
+  assert.equal(resFallback2.fromHeader, 'Op Timestravel <op@timestravel.vn>', 'Must NEVER emit bare "op <...>"; falls back to Op Timestravel');
 
   // 4) When Gmail Send-As returns real configured name -> preserve intact!
   const envRealSendAs = await setupMailEnv({
@@ -993,7 +994,7 @@ test('v6.11.97 [TC06] Mục 11b handleSendCancelReplyAll blocks canRequestCancel
   assert.equal(okEnv.plat.gmailSent.length, 1);
 
   const mime = okEnv.plat.gmailSent[0].mimeText;
-  assert.equal(extractHeaderValue(mime, 'From'), 'op@timestravel.vn', '#HUY must not force synthetic Op Timestravel');
+  assert.equal(extractHeaderValue(mime, 'From'), 'Op Timestravel <op@timestravel.vn>', '#HUY must use branded Op Timestravel fallback when SendAs unavailable');
   assert.equal(extractHeaderValue(mime, 'Reply-To'), 'op@timestravel.vn', '#HUY must set Reply-To');
   assert.ok(extractHeaderValue(mime, 'Cc').includes('founder@timestravel.vn'), '#HUY must enforce founder CC');
   assert.ok(mime.includes('Content-ID: <timestravel-tet-mai-2027>'), '#HUY must embed inline Tet header image CID');
