@@ -1195,6 +1195,183 @@ export function canAccessKpiMenuRoute(actor) {
   );
 }
 
+const OPS_ORDER_CODE_DEEPLINK_RE = /^[A-Za-z0-9_-]{3,48}$/;
+const OPS_COMMENT_ID_DEEPLINK_RE = /^[A-Za-z0-9_-]{3,64}$/;
+const CANONICAL_OPS_ORIGIN = 'https://ctv.timestravel.vn';
+
+export function buildCanonicalOpsOrderUrl(orderCode, { origin = CANONICAL_OPS_ORIGIN, comment = '' } = {}) {
+  const cleanOrder = String(orderCode || '').trim().toUpperCase();
+  if (!OPS_ORDER_CODE_DEEPLINK_RE.test(cleanOrder)) return '';
+  const baseOrigin = String(origin || CANONICAL_OPS_ORIGIN).trim().replace(/\/+$/, '') || CANONICAL_OPS_ORIGIN;
+  const qs = new URLSearchParams();
+  qs.set('order', cleanOrder);
+  const cleanComment = String(comment || '').trim();
+  if (OPS_COMMENT_ID_DEEPLINK_RE.test(cleanComment)) {
+    qs.set('comment', cleanComment);
+  }
+  return `${baseOrigin}/KLV?${qs.toString()}`;
+}
+
+export function parseOpsOrderDeepLink(input = null) {
+  try {
+    let loc = null;
+    if (typeof input === 'string' && input.trim()) {
+      loc = new URL(input.trim(), CANONICAL_OPS_ORIGIN);
+    } else if (input && typeof input === 'object') {
+      loc = input;
+    } else {
+      loc = globalThis?.window?.location || globalThis?.location || {};
+    }
+    const pathname = String(loc.pathname || '');
+    const search = String(loc.search || '');
+    const hash = String(loc.hash || '');
+    const sp = new URLSearchParams(search);
+    let rawOrder = String(sp.get('order') || sp.get('orderCode') || sp.get('order_code') || '').trim();
+    let rawComment = String(sp.get('comment') || sp.get('commentId') || '').trim();
+    let source = rawOrder ? (sp.has('order') ? 'query_order' : 'query_orderCode') : '';
+
+    if (hash) {
+      const cleanHash = hash.replace(/^#\/?/, '');
+      const qIdx = cleanHash.indexOf('?');
+      const hashPath = qIdx >= 0 ? cleanHash.slice(0, qIdx) : cleanHash;
+      const hashQuery = qIdx >= 0 ? cleanHash.slice(qIdx + 1) : '';
+      const hashMatch = /^ops\/order\/([^/?#]+)/i.exec(hashPath);
+      if (hashMatch && hashMatch[1]) {
+        let decoded = '';
+        try {
+          decoded = decodeURIComponent(hashMatch[1]).trim();
+        } catch (_) {
+          decoded = String(hashMatch[1]).trim();
+        }
+        if (!rawOrder && decoded) {
+          rawOrder = decoded;
+          source = 'hash_ops_order';
+        }
+      }
+      if (hashQuery) {
+        const hsp = new URLSearchParams(hashQuery);
+        if (!rawOrder) {
+          rawOrder = String(hsp.get('order') || hsp.get('orderCode') || hsp.get('order_code') || '').trim();
+          if (rawOrder) source = 'hash_query';
+        }
+        if (!rawComment) {
+          rawComment = String(hsp.get('comment') || hsp.get('commentId') || '').trim();
+        }
+      }
+    }
+
+    const order = OPS_ORDER_CODE_DEEPLINK_RE.test(rawOrder) ? rawOrder.toUpperCase() : '';
+    const comment = OPS_COMMENT_ID_DEEPLINK_RE.test(rawComment) ? rawComment : '';
+    const isKlvPath = /^\/klv\/?$/i.test(pathname);
+    return {
+      isOrderDeepLink: Boolean(order),
+      isKlvEntry: Boolean(isKlvPath || order),
+      path: '/KLV',
+      order,
+      orderCode: order,
+      comment,
+      source: order ? source : '',
+      canonicalUrl: order ? buildCanonicalOpsOrderUrl(order, { comment }) : ''
+    };
+  } catch (_) {
+    return {
+      isOrderDeepLink: false,
+      isKlvEntry: false,
+      path: '/KLV',
+      order: '',
+      orderCode: '',
+      comment: '',
+      source: '',
+      canonicalUrl: ''
+    };
+  }
+}
+
+export function isOrderAccessForbiddenError(err) {
+  if (!err || typeof err !== 'object') {
+    return /403|forbidden|khong co quyen|không có quyền/i.test(String(err || ''));
+  }
+  const status = Number(err.status ?? err.httpStatus ?? err.payload?.status ?? 0);
+  if (status === 403) return true;
+  const code = String(err.code || err.error || err.payload?.error || err.payload?.code || '').trim().toUpperCase();
+  if (
+    code === 'FORBIDDEN'
+    || code === 'ORDER_FORBIDDEN'
+    || code === 'ORDER_ACCESS_FORBIDDEN'
+    || code === 'ORDER_SCOPE_FORBIDDEN'
+    || code === 'OPS_ORDER_FORBIDDEN'
+    || code === 'SALES_SCOPE_FORBIDDEN'
+    || code.endsWith('_FORBIDDEN')
+  ) {
+    return true;
+  }
+  const msg = String(err.message || err.payload?.message || '').trim();
+  return /khong co quyen|không có quyền|forbidden/i.test(msg);
+}
+
+export function renderOrderAccessDeniedView(host, doc, {
+  orderCode = '',
+  err = null,
+  onBackToOrders = null,
+  onBackToDashboard = null
+} = {}) {
+  if (!host || !doc) return;
+  const cleanCode = String(orderCode || '').trim().toUpperCase();
+  host.innerHTML = '';
+
+  const card = doc.createElement('section');
+  card.className = 'ops-alert ops-alert-red';
+  card.setAttribute('role', 'alert');
+  card.setAttribute('data-ops-order-forbidden', '1');
+  if (cleanCode) card.setAttribute('data-ops-order-code', cleanCode);
+
+  const title = doc.createElement('h2');
+  title.className = 'ops-page-title';
+  title.style.margin = '0 0 8px 0';
+  title.style.fontSize = '16px';
+  title.textContent = 'Không có quyền xem đơn hàng';
+
+  const desc = doc.createElement('p');
+  desc.style.margin = '0 0 12px 0';
+  const rawErrMsg = String(err?.payload?.message || err?.message || '').trim();
+  const hasFriendlyViMsg = /không có quyền|khong co quyen/i.test(rawErrMsg) && !/stack|error:|http\s*403/i.test(rawErrMsg);
+  desc.textContent = hasFriendlyViMsg
+    ? (cleanCode && !rawErrMsg.toUpperCase().includes(cleanCode)
+      ? `${rawErrMsg} (Mã đơn: ${cleanCode}).`
+      : rawErrMsg)
+    : (cleanCode
+      ? `Bạn không có quyền xem đơn hàng ${cleanCode}. Đơn hàng này không thuộc phạm vi phụ trách hoặc quyền truy cập của tài khoản hiện tại.`
+      : 'Bạn không có quyền xem đơn hàng này. Đơn hàng không thuộc phạm vi phụ trách của tài khoản hiện tại.');
+
+  const actions = doc.createElement('div');
+  actions.style.display = 'flex';
+  actions.style.flexWrap = 'wrap';
+  actions.style.gap = '8px';
+
+  if (typeof onBackToOrders === 'function') {
+    const ordersBtn = doc.createElement('button');
+    ordersBtn.type = 'button';
+    ordersBtn.className = 'ops-btn ops-btn-primary';
+    ordersBtn.setAttribute('data-ops-order-forbidden-back', 'orders');
+    ordersBtn.textContent = 'Về danh sách đơn';
+    ordersBtn.addEventListener('click', () => onBackToOrders());
+    actions.appendChild(ordersBtn);
+  }
+  if (typeof onBackToDashboard === 'function') {
+    const dashBtn = doc.createElement('button');
+    dashBtn.type = 'button';
+    dashBtn.className = 'ops-btn ops-btn-outline';
+    dashBtn.setAttribute('data-ops-order-forbidden-back', 'dashboard');
+    dashBtn.textContent = 'Về Dashboard';
+    dashBtn.addEventListener('click', () => onBackToDashboard());
+    actions.appendChild(dashBtn);
+  }
+
+  card.append(title, desc);
+  if (actions.childNodes.length > 0) card.appendChild(actions);
+  host.appendChild(card);
+}
+
 export function canAccessAttendanceRouteUi(actor, sysConfig = null) {
   const cfg = sysConfig && typeof sysConfig === 'object' ? sysConfig : null;
   if (cfg) {
@@ -1214,7 +1391,14 @@ export function canAccessAttendanceRouteUi(actor, sysConfig = null) {
   }
   const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
   const rawScope = String(actor.attendanceViewScope ?? perms.attendanceViewScope ?? perms.col_CA ?? '').trim().toLowerCase();
-  const hasScope = Boolean(rawScope && rawScope !== 'none' && rawScope !== 'không' && rawScope !== 'khong');
+  const hasScope = Boolean(
+    rawScope
+    && rawScope !== 'none'
+    && rawScope !== 'không'
+    && rawScope !== 'khong'
+    && rawScope !== 'không xem'
+    && rawScope !== 'khong xem'
+  );
   const hasDuty = Boolean(
     actor.canViewDutySchedule === true
     || actor.canManageDutySchedule === true
@@ -1233,12 +1417,27 @@ export function canAccessAttendanceRouteUi(actor, sysConfig = null) {
     || perms.col_CE === true
     || perms.col_CF === true
   );
-  if (hasDuty || hasScope || hasAttendAction) return true;
+  const payrollGateDisabledLive = Boolean(
+    cfg
+    && String(cfg.activeDataEnv || '').trim().toLowerCase() === 'live'
+    && (cfg.payrollEnabledLive === false || cfg.payrollEnabledEffective === false)
+  );
+  const hasCompanyPayroll = Boolean(
+    !payrollGateDisabledLive
+    && (
+      actor.canViewCompanyPayroll === true
+      || perms.canViewCompanyPayroll === true
+      || perms.col_CH === true
+    )
+  );
+  if (hasDuty || hasScope || hasAttendAction || hasCompanyPayroll) return true;
   const hasExplicitFlags = (
     actor.canViewDutySchedule !== undefined
     || actor.attendanceViewScope !== undefined
+    || actor.canViewCompanyPayroll !== undefined
     || perms.col_BB !== undefined
     || perms.col_CA !== undefined
+    || perms.col_CH !== undefined
   );
   if (hasExplicitFlags) return false;
   if (persona && persona !== 'accountant_tax') return true;
@@ -5112,7 +5311,56 @@ export async function openOpsWorkspace({
       } else if (currentRoute === 'email-preview') {
         maybeCleanup = await renderOpsEmailPreviewView(viewHost, ctx, routeParams);
       } else if (currentRoute === 'order-detail') {
-        maybeCleanup = await renderOpsOrderDetailView(viewHost, ctx, routeParams);
+        const cleanOrderCode = String(routeParams?.orderCode || routeParams?.order || '').trim().toUpperCase();
+        const orderDetailParams = cleanOrderCode && !routeParams?.orderCode
+          ? { ...routeParams, orderCode: cleanOrderCode }
+          : routeParams;
+        if (cleanOrderCode && typeof client?.getOrderDetail === 'function') {
+          let prefetchedRes = null;
+          let prefetchedErr = null;
+          try {
+            prefetchedRes = await client.getOrderDetail(cleanOrderCode);
+          } catch (ordErr) {
+            prefetchedErr = ordErr;
+          }
+          if (seq !== routeSeq || isClosed) return;
+          const forbiddenErr = prefetchedErr
+            ? (isOrderAccessForbiddenError(prefetchedErr) ? prefetchedErr : null)
+            : (prefetchedRes && prefetchedRes.ok === false && isOrderAccessForbiddenError(prefetchedRes) ? prefetchedRes : null);
+          if (forbiddenErr) {
+            renderOrderAccessDeniedView(viewHost, doc, {
+              orderCode: cleanOrderCode,
+              err: forbiddenErr,
+              onBackToOrders: () => navigate('orders'),
+              onBackToDashboard: () => navigate('dashboard')
+            });
+            ensureBottomNavIntegrity();
+            syncLiveStatusPill();
+            syncTetWelcomeBannerVisibility();
+            mainEl.scrollTop = 0;
+            return;
+          }
+          let consumedPrefetch = false;
+          const wrappedGetOrderDetail = async (code, ...rest) => {
+            const reqCode = String(code || '').trim().toUpperCase();
+            if (!consumedPrefetch && reqCode === cleanOrderCode) {
+              consumedPrefetch = true;
+              if (prefetchedErr) throw prefetchedErr;
+              return prefetchedRes;
+            }
+            return client.getOrderDetail(code, ...rest);
+          };
+          const wrappedClient = new Proxy(client, {
+            get(target, prop) {
+              if (prop === 'getOrderDetail') return wrappedGetOrderDetail;
+              const val = Reflect.get(target, prop, target);
+              return typeof val === 'function' ? val.bind(target) : val;
+            }
+          });
+          maybeCleanup = await renderOpsOrderDetailView(viewHost, { ...ctx, client: wrappedClient }, orderDetailParams);
+        } else {
+          maybeCleanup = await renderOpsOrderDetailView(viewHost, ctx, orderDetailParams);
+        }
       } else if (currentRoute === 'orders') {
         const mod = await import('./OpsOrderListView.js');
         if (seq !== routeSeq || isClosed) return;
@@ -5418,6 +5666,14 @@ export async function openOpsWorkspace({
     if (isClosed) return;
     const rawHash = String(globalThis?.window?.location?.hash || '').trim();
     if (!rawHash) return;
+    const deepOrder = parseOpsOrderDeepLink({ pathname: '', search: '', hash: rawHash });
+    if (deepOrder.order) {
+      navigate('order-detail', {
+        orderCode: deepOrder.order,
+        ...(deepOrder.comment ? { commentId: deepOrder.comment, openComments: true } : {})
+      }, { replaceHistory: true });
+      return;
+    }
     const hashRoute = normalizeRoute(rawHash);
     if (hashRoute === 'staff' || hashRoute === 'customers' || !canAccessOpsRoute(hashRoute, effectiveActor, bootstrapData?.config)) {
       navigate(hashRoute, {}, { replaceHistory: true });
@@ -5686,12 +5942,22 @@ export async function openOpsWorkspace({
             ...(targetReqId ? { requestId: targetReqId, openCtvRequestId: targetReqId } : {})
           });
         } else {
-          const rawInitialHash = String(globalThis?.window?.location?.hash || '').trim();
+          const winLoc = doc.defaultView?.location || globalThis?.window?.location || globalThis?.location || null;
+          const deepOrderFromUrl = winLoc ? parseOpsOrderDeepLink(winLoc) : { order: '', comment: '' };
+          const rawInitialHash = String(winLoc?.hash || '').trim();
           const hashTarget = rawInitialHash ? normalizeRoute(rawInitialHash) : '';
-          const resolvedInitialRoute = (normalizeRoute(initialRoute) === 'dashboard' && (hashTarget === 'staff' || hashTarget === 'customers'))
-            ? hashTarget
-            : initialRoute;
-          await navigate(resolvedInitialRoute, params);
+          if (normalizeRoute(initialRoute) === 'dashboard' && deepOrderFromUrl.order) {
+            await navigate('order-detail', {
+              ...params,
+              orderCode: deepOrderFromUrl.order,
+              ...(deepOrderFromUrl.comment ? { commentId: deepOrderFromUrl.comment, openComments: true } : {})
+            });
+          } else {
+            const resolvedInitialRoute = (normalizeRoute(initialRoute) === 'dashboard' && (hashTarget === 'staff' || hashTarget === 'customers'))
+              ? hashTarget
+              : initialRoute;
+            await navigate(resolvedInitialRoute, params);
+          }
           if (!isClosed && params?.openDisbursementModal === 'approval' && params?.proposalNo) {
             routeNotificationDeepLink({
               kind: 'disbursement_proposal_submitted',

@@ -31,6 +31,7 @@ import {
   TAX_ACCOUNTANT_STAFF_ID,
   PAYMENT_ACCOUNTANT_STAFF_ID,
   PHAN_QUYEN_LIVE_SYNC_DEFAULT_LOCKED,
+  PHAN_QUYEN_91_COL_COUNT,
   STAFF_IDENTITY_FAST_MAP_DOC_ID,
   NV007_ATTENDANCE_PAYROLL_MIRROR_FIELDS,
   buildDeterministicNotificationId,
@@ -119,7 +120,8 @@ const NON_BYPASSABLE_STRICT_PERM_KEYS = new Set([
   'canAdjustAnnualLeave', 'col_CF',
   'canManagePayrollRules', 'col_CI',
   'canDraftPayroll', 'col_CJ',
-  'canClosePayroll', 'col_CK'
+  'canClosePayroll', 'col_CK',
+  'canCancelRefundOrder', 'col_CM'
 ]);
 
 /**
@@ -239,6 +241,17 @@ function hydrateAttendanceAndPayrollRbacFields(rec = null, perms = {}, opts = {}
     canViewPersonalPayslip = fb.canViewPersonalPayslip;
   }
 
+  const rawCm = readExplicitBool('canCancelRefundOrder', 'col_CM');
+  const hasLiveCmHeader = Boolean(
+    r?.hasLiveCmHeader === true
+    || p.hasLiveCmHeader === true
+    || Number(r?.rbacColumnCount || p.rbacColumnCount || 0) >= PHAN_QUYEN_91_COL_COUNT
+  );
+  const hasExplicitCm = hasLiveCmHeader || rawCm !== undefined;
+  const canCancelRefundOrder = hasExplicitCm
+    ? Boolean(active && rawCm === true)
+    : undefined;
+
   const hydratedFields = {
     attendanceViewScope,
     canMarkAttendance,
@@ -257,7 +270,9 @@ function hydrateAttendanceAndPayrollRbacFields(rec = null, perms = {}, opts = {}
     canDraftPayroll,
     canClosePayroll,
     canViewPersonalPayslip,
-    canViewOwnPayslip: canViewPersonalPayslip
+    canViewOwnPayslip: canViewPersonalPayslip,
+    hasLiveCmHeader,
+    ...(hasExplicitCm ? { canCancelRefundOrder, canApproveCancel: canCancelRefundOrder } : {})
   };
 
   const hydratedPerms = {
@@ -293,7 +308,9 @@ function hydrateAttendanceAndPayrollRbacFields(rec = null, perms = {}, opts = {}
     col_CK: canClosePayroll,
     canViewPersonalPayslip,
     canViewOwnPayslip: canViewPersonalPayslip,
-    col_CL: canViewPersonalPayslip
+    col_CL: canViewPersonalPayslip,
+    hasLiveCmHeader,
+    ...(hasExplicitCm ? { canCancelRefundOrder, col_CM: canCancelRefundOrder, canApproveCancel: canCancelRefundOrder } : {})
   };
 
   return { hydratedFields, hydratedPerms };
@@ -940,7 +957,27 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     };
   }
   const adminDoc = await fsGetDoc(env, saToken, 'portal_admins', email, fetcher).catch(() => null);
-  const rec = adminDoc?.data || null;
+  let rec = adminDoc?.data || null;
+
+  // v6.11.95: Founder Pair Lookup Fallback (NV001: book.timestravel@gmail.com <-> founder@timestravel.vn)
+  // If one Founder account has no portal_admins doc (or lacks rbacSource), read the paired Founder doc
+  // so book.timestravel@gmail.com receives 1:1 BB..CM flags from NV001 without ever opening write bypasses.
+  if (
+    (email === 'book.timestravel@gmail.com' || email === 'founder@timestravel.vn')
+    && (!rec || !String(rec.rbacSource || '').trim())
+  ) {
+    const pairEmail = email === 'book.timestravel@gmail.com' ? 'founder@timestravel.vn' : 'book.timestravel@gmail.com';
+    const pairDoc = await fsGetDoc(env, saToken, 'portal_admins', pairEmail, fetcher).catch(() => null);
+    if (pairDoc?.data && (String(pairDoc.data.rbacSource || '').trim() || !rec)) {
+      rec = {
+        ...pairDoc.data,
+        ...(rec && typeof rec === 'object' && rec.uid ? { uid: rec.uid } : {}),
+        email,
+        linkedKlvEmail: pairEmail,
+        staffId: pairDoc.data.staffId || rec?.staffId || 'NV001'
+      };
+    }
+  }
 
   // v6.8.6 (#32): Pilot-only Accountant role for Lan Anh (dieuhanh.timestravel@gmail.com)
   // Lazy-loads ops_system_config/default ONLY for this specific email (0 extra subrequests for other users).
@@ -1244,6 +1281,9 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     isTaxAccountant
   });
 
+  const hasBaseCm = Boolean(baseAttendPayrollFields.hasLiveCmHeader || baseAttendPayrollPerms.col_CM !== undefined);
+  const baseActive = rec ? rec.active !== false : true;
+
   let actor = {
     uid: verified.uid,
     email,
@@ -1307,7 +1347,9 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     canViewFinancialColumns: !isTaxAccountant && !isPaymentAccountant && (isSuperAdmin || isGeneralAccountant || isManager || isCeo),
     canLockOrder: isSuperAdmin || isGeneralAccountant || (!isTaxAccountant && !isPaymentAccountant && !isCeo && (perms.canLockOrder === true || perms.ops_commissions === true || canApproveCommission)) || (isCeo && perms.canLockOrder === true),
     canApproveCommission,
-    canApproveCancel: isSuperAdmin || isGeneralAccountant || (!isTaxAccountant && !isPaymentAccountant && perms.canApproveCancel === true),
+    canApproveCancel: hasBaseCm
+      ? Boolean(baseActive && baseAttendPayrollPerms.col_CM === true)
+      : (isSuperAdmin || isGeneralAccountant || (!isTaxAccountant && !isPaymentAccountant && perms.canApproveCancel === true)),
     canRequestCancel: isSuperAdmin || perms.canRequestCancel !== false,
     canSendSupplierEmail: Boolean(
       isSuperAdmin
@@ -1403,6 +1445,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     const resolvedStaffId75 = staffIdUpper
       || String(rec.staffId || '').toUpperCase()
       || ((isPhuongLinhAdosEmail || isPhuongLinhAgmEmail) ? PAYMENT_ACCOUNTANT_STAFF_ID : '');
+    const active75 = rec.active !== false && rec.loginLocked !== true && p75.canLoginKlv !== false;
     const {
       hydratedFields: attendPayroll75,
       hydratedPerms: hydratedPerms75
@@ -1410,10 +1453,11 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       staffId: resolvedStaffId75,
       email,
       branchCode: formatCanonicalBranchCode(rec.branchCode || rec.branch || branchCode || ''),
-      active: rec.active !== false && rec.loginLocked !== true && p75.canLoginKlv !== false,
+      active: active75,
       isPilotFallbackLanAnh: false,
       isTaxAccountant: isTax75
     });
+    const hasCm75 = Boolean(attendPayroll75.hasLiveCmHeader || hydratedPerms75.col_CM !== undefined);
 
     actor = {
       ...actor,
@@ -1464,7 +1508,9 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       canMutateFinanceVouchers: Boolean(p75.canCreateReceiptVoucher === true || p75.canCreatePaymentVoucher === true || p75.canReconcileBank === true),
       canCollectReconcile: p75.canReconcileBank === true,
       canLockOrder: p75.canLockUnlockOrder === true,
-      canApproveCancel: Boolean(isSuperAdmin75 || p75.canLockUnlockOrder === true),
+      canApproveCancel: hasCm75
+        ? Boolean(active75 && hydratedPerms75.col_CM === true)
+        : Boolean(isSuperAdmin75 || p75.canLockUnlockOrder === true),
       canDeleteOrder: Boolean(isSuperAdmin75),
       canApproveCommission: p75.canApproveCommission === true,
       canExportReports: p75.canExportReports === true,

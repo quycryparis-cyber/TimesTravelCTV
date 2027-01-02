@@ -58,11 +58,16 @@ import {
   PHAN_QUYEN_90_COLUMNS,
   PHAN_QUYEN_90_COL_COUNT,
   PHAN_QUYEN_90_RANGE,
+  PHAN_QUYEN_91_COLUMNS,
+  PHAN_QUYEN_91_COL_COUNT,
+  PHAN_QUYEN_91_RANGE,
   PHAN_QUYEN_ATTENDANCE_COLS_CA_CG,
   PHAN_QUYEN_PAYROLL_COLS_CH_CL,
+  PHAN_QUYEN_CANCEL_REFUND_COL_CM,
   PHAN_QUYEN_CANONICAL_RBAC_SOURCE,
   PHAN_QUYEN_SCHEMA_VERSION_85,
   PHAN_QUYEN_SCHEMA_VERSION_90,
+  PHAN_QUYEN_SCHEMA_VERSION_91,
   NV007_ATTENDANCE_PAYROLL_MIRROR_FIELDS,
   PHAN_QUYEN_ALL_DETAIL_FLAGS,
   PHAN_QUYEN_COL_COUNT,
@@ -150,8 +155,10 @@ export const PHAN_QUYEN_WRITABLE_CHECKBOX_COLS = new Set([
 ]);
 export const PHAN_QUYEN_85_90_WRITABLE_CHECKBOX_COLS = new Set([
   'CB', 'CD', 'CE', 'CF',
-  'CH', 'CI', 'CJ', 'CK', 'CL'
+  'CH', 'CI', 'CJ', 'CK', 'CL',
+  'CM'
 ]);
+export const PHAN_QUYEN_91_WRITABLE_CHECKBOX_COLS = PHAN_QUYEN_85_90_WRITABLE_CHECKBOX_COLS;
 export const PHAN_QUYEN_WRITABLE_DROPDOWN_COLS = new Set(['CA', 'CC', 'CG']);
 
 export const CTV_11_PERM_TO_PHAN_QUYEN_MAP = Object.freeze([
@@ -512,6 +519,7 @@ export const PHAN_QUYEN_RANGE_A_BX = PHAN_QUYEN_76_RANGE;
 export const PHAN_QUYEN_RANGE_A_BZ = PHAN_QUYEN_78_RANGE;
 export const PHAN_QUYEN_RANGE_A_CG = PHAN_QUYEN_85_RANGE;
 export const PHAN_QUYEN_RANGE_A_CL = PHAN_QUYEN_90_RANGE;
+export const PHAN_QUYEN_RANGE_A_CM = PHAN_QUYEN_91_RANGE;
 export const PHAN_QUYEN_MAX_COLS = 64;
 export const PHAN_QUYEN_66_MAX_COLS = PHAN_QUYEN_COL_COUNT;
 export const PHAN_QUYEN_75_MAX_COLS = PHAN_QUYEN_75_COL_COUNT;
@@ -519,6 +527,7 @@ export const PHAN_QUYEN_76_MAX_COLS = PHAN_QUYEN_76_COL_COUNT;
 export const PHAN_QUYEN_78_MAX_COLS = PHAN_QUYEN_78_COL_COUNT;
 export const PHAN_QUYEN_85_MAX_COLS = PHAN_QUYEN_85_COL_COUNT;
 export const PHAN_QUYEN_90_MAX_COLS = PHAN_QUYEN_90_COL_COUNT;
+export const PHAN_QUYEN_91_MAX_COLS = PHAN_QUYEN_91_COL_COUNT;
 export {
   PHAN_QUYEN_78_RANGE,
   PHAN_QUYEN_78_COL_COUNT,
@@ -529,8 +538,12 @@ export {
   PHAN_QUYEN_90_RANGE,
   PHAN_QUYEN_90_COL_COUNT,
   PHAN_QUYEN_90_COLUMNS,
+  PHAN_QUYEN_91_RANGE,
+  PHAN_QUYEN_91_COL_COUNT,
+  PHAN_QUYEN_91_COLUMNS,
   PHAN_QUYEN_ATTENDANCE_COLS_CA_CG,
   PHAN_QUYEN_PAYROLL_COLS_CH_CL,
+  PHAN_QUYEN_CANCEL_REFUND_COL_CM,
   NV007_ATTENDANCE_PAYROLL_MIRROR_FIELDS,
   detectCrossTabStatusConflictsForStaff,
   evaluateStaffIdentityForM03Kpi,
@@ -1496,31 +1509,41 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
   const prefer78 = opts?.prefer78 === true;
   const prefer85 = opts?.prefer85 === true;
   const prefer90 = opts?.prefer90 === true;
+  const prefer91 = opts?.prefer91 === true;
   if (!list.length) {
-    const emptySchema = prefer90
-      ? PHAN_QUYEN_SCHEMA_VERSION_90
-      : (prefer85 ? PHAN_QUYEN_SCHEMA_VERSION_85 : (prefer78 ? 'phan_quyen_78col_a_bz' : 'phan_quyen_75col_a_bw'));
-    const emptyRange = prefer90
-      ? PHAN_QUYEN_90_RANGE
-      : (prefer85 ? PHAN_QUYEN_85_RANGE : (prefer78 ? PHAN_QUYEN_78_RANGE : PHAN_QUYEN_76_RANGE));
-    const emptyCount = prefer90
-      ? PHAN_QUYEN_90_COL_COUNT
-      : (prefer85 ? PHAN_QUYEN_85_COL_COUNT : (prefer78 ? PHAN_QUYEN_78_COL_COUNT : PHAN_QUYEN_76_COL_COUNT));
-    const emptyCols = prefer90
-      ? PHAN_QUYEN_90_COLUMNS
-      : (prefer85 ? PHAN_QUYEN_85_COLUMNS : (prefer78 ? PHAN_QUYEN_78_COLUMNS : PHAN_QUYEN_75_COLUMNS));
+    const emptySchema = prefer91
+      ? PHAN_QUYEN_SCHEMA_VERSION_91
+      : (prefer90
+        ? PHAN_QUYEN_SCHEMA_VERSION_90
+        : (prefer85 ? PHAN_QUYEN_SCHEMA_VERSION_85 : (prefer78 ? 'phan_quyen_78col_a_bz' : 'phan_quyen_75col_a_bw')));
+    const emptyRange = prefer91
+      ? PHAN_QUYEN_91_RANGE
+      : (prefer90
+        ? PHAN_QUYEN_90_RANGE
+        : (prefer85 ? PHAN_QUYEN_85_RANGE : (prefer78 ? PHAN_QUYEN_78_RANGE : PHAN_QUYEN_76_RANGE)));
+    const emptyCount = prefer91
+      ? PHAN_QUYEN_91_COL_COUNT
+      : (prefer90
+        ? PHAN_QUYEN_90_COL_COUNT
+        : (prefer85 ? PHAN_QUYEN_85_COL_COUNT : (prefer78 ? PHAN_QUYEN_78_COL_COUNT : PHAN_QUYEN_76_COL_COUNT)));
+    const emptyCols = prefer91
+      ? PHAN_QUYEN_91_COLUMNS
+      : (prefer90
+        ? PHAN_QUYEN_90_COLUMNS
+        : (prefer85 ? PHAN_QUYEN_85_COLUMNS : (prefer78 ? PHAN_QUYEN_78_COLUMNS : PHAN_QUYEN_75_COLUMNS)));
     return {
       schemaVersion: emptySchema,
       range: emptyRange,
       expectedColCount: emptyCount,
-      maxRange: PHAN_QUYEN_90_RANGE,
-      maxColCount: PHAN_QUYEN_90_COL_COUNT,
+      maxRange: PHAN_QUYEN_91_RANGE,
+      maxColCount: PHAN_QUYEN_91_COL_COUNT,
       hasLiveCaCgHeaders: false,
       hasLiveChClHeaders: false,
+      hasLiveCmHeader: false,
       actualColCount: 0,
       headerRowNumber: 0,
       headerRowIndex: -1,
-      headerMap: { byKey: {}, byCol: {}, headerByCol: {}, columnCount: 0, actualColCount: 0, hasLiveCaCgHeaders: false, hasLiveChClHeaders: false },
+      headerMap: { byKey: {}, byCol: {}, headerByCol: {}, columnCount: 0, actualColCount: 0, hasLiveCaCgHeaders: false, hasLiveChClHeaders: false, hasLiveCmHeader: false },
       columns: emptyCols,
       rows: [],
       rescuedRows: [],
@@ -1540,7 +1563,7 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
   const byCol = { ...(rawHeaderMap.byCol || {}) };
   const headerByCol = { ...(rawHeaderMap.headerByCol || {}) };
 
-  // Secondary dynamic header discovery for minor Vietnamese header wording variants of BY/BZ, CA:CG & CH:CL (NEVER touches Col R!)
+  // Secondary dynamic header discovery for minor Vietnamese header wording variants of BY/BZ, CA:CG, CH:CL & CM (NEVER touches Col R!)
   for (let i = 0; i < headerRow.length; i += 1) {
     const rawH = String(headerRow[i] ?? '').trim();
     if (!rawH) continue;
@@ -1553,6 +1576,10 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
       byKey.canClassifyCashflow = i;
       byCol.BZ = i;
       headerByCol.BZ = rawH;
+    } else if (byKey.canCancelRefundOrder === undefined && /(?:huy\s*hoan\s*huy|duyet\s*huy\s*hoan\s*huy|hoan\s*huy\s*don)/.test(foldedH)) {
+      byKey.canCancelRefundOrder = i;
+      byCol.CM = i;
+      headerByCol.CM = rawH;
     }
   }
   const hasLiveCaCgHeaders = Boolean(
@@ -1563,6 +1590,12 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
     rawHeaderMap.hasLiveChClHeaders === true
     || PHAN_QUYEN_PAYROLL_COLS_CH_CL.filter((c) => Boolean(headerByCol[c.col])).length >= 3
   );
+  const hasLiveCmHeader = Boolean(
+    rawHeaderMap.hasLiveCmHeader === true
+    || Boolean(headerByCol.CM)
+    || byKey.canCancelRefundOrder !== undefined
+    || byCol.CM !== undefined
+  );
   const headerMap = {
     byKey,
     byCol,
@@ -1570,7 +1603,8 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
     columnCount: rawHeaderMap.columnCount || headerRow.length,
     actualColCount: rawHeaderMap.actualColCount || headerRow.length,
     hasLiveCaCgHeaders,
-    hasLiveChClHeaders
+    hasLiveChClHeaders,
+    hasLiveCmHeader
   };
   const idxOf = (key, col, fallbackIdx) => (
     byKey[key] !== undefined ? byKey[key] : (byCol[col] !== undefined ? byCol[col] : fallbackIdx)
@@ -1601,6 +1635,7 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
   let hasExplicit78Values = false;
   let hasExplicit85Values = false;
   let hasExplicit90Values = false;
+  let hasExplicit91Values = false;
 
   const parseSingle75Row = (row, sheetRowNumber, { rescuedAboveHeader = false } = {}) => {
     if (!Array.isArray(row) || !row.length) return null;
@@ -1675,6 +1710,13 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
         if (String(row[colPos] ?? '').trim() !== '') hasExplicit90Values = true;
       }
     }
+    const cancelRefundFlags = {};
+    const colPosCm = idxOf('canCancelRefundOrder', 'CM', -1);
+    if (colPosCm >= 0 && colPosCm < row.length) {
+      cancelRefundFlags.CM = row[colPosCm];
+      cancelRefundFlags.canCancelRefundOrder = row[colPosCm];
+      if (String(row[colPosCm] ?? '').trim() !== '') hasExplicit91Values = true;
+    }
 
     const perm75 = resolveEffectivePhanQuyen75Permissions({
       staffId: resolvedStaffId,
@@ -1688,10 +1730,12 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
       detailFlags,
       specialFlags,
       attendanceFlags,
-      payrollFlags
+      payrollFlags,
+      cancelRefundFlags
     }, {
       hasLiveCaCgHeaders,
-      hasLiveChClHeaders
+      hasLiveChClHeaders,
+      hasLiveCmHeader
     });
 
     const costCenterOffice = normalizeCostCenterOfficeCode(branchCode);
@@ -1702,6 +1746,8 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
       rbacColumnCount: perm75.rbacColumnCount || PHAN_QUYEN_78_COL_COUNT,
       hasLiveCaCgHeaders: perm75.hasLiveCaCgHeaders,
       hasLiveChClHeaders: perm75.hasLiveChClHeaders,
+      hasLiveCmHeader: perm75.hasLiveCmHeader,
+      ...(perm75.hasLiveCmHeader ? { canCancelRefundOrder: perm75.canCancelRefundOrder, col_CM: perm75.canCancelRefundOrder } : {}),
       sourceTab: PHAN_QUYEN_TAB_NAME,
       rowNumber: sheetRowNumber,
       sheetRowNumber,
@@ -1767,6 +1813,7 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
       specialFlags,
       attendanceFlags,
       payrollFlags,
+      cancelRefundFlags,
       effectiveGroups: perm75.effectiveGroups,
       effectiveSpecials: perm75.effectiveSpecials,
       effectivePermissions: perm75.effective,
@@ -1830,27 +1877,38 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
   const rescuedBySheetRow = new Map(finalRows.map((r) => [r.sheetRowNumber, r]));
   const finalRescuedRows = rescuedRows.map((r) => rescuedBySheetRow.get(r.sheetRowNumber) || r);
 
-  const is90Active = Boolean(prefer90 || hasLiveChClHeaders || hasExplicit90Values);
-  const is85Active = Boolean(!is90Active && (prefer85 || hasLiveCaCgHeaders || hasExplicit85Values));
-  const is78Active = Boolean(!is90Active && !is85Active && (prefer78 || hasExplicit78Values));
-  const activeSchemaVersion = is90Active
-    ? PHAN_QUYEN_SCHEMA_VERSION_90
-    : (is85Active ? PHAN_QUYEN_SCHEMA_VERSION_85 : (is78Active ? 'phan_quyen_78col_a_bz' : 'phan_quyen_75col_a_bw'));
-  const activeRange = is90Active
-    ? PHAN_QUYEN_90_RANGE
-    : (is85Active ? PHAN_QUYEN_85_RANGE : (is78Active ? PHAN_QUYEN_78_RANGE : PHAN_QUYEN_76_RANGE));
-  const activeColCount = is90Active
-    ? PHAN_QUYEN_90_COL_COUNT
-    : (is85Active ? PHAN_QUYEN_85_COL_COUNT : (is78Active ? PHAN_QUYEN_78_COL_COUNT : PHAN_QUYEN_76_COL_COUNT));
-  const activeColumns = is90Active
-    ? PHAN_QUYEN_90_COLUMNS
-    : (is85Active ? PHAN_QUYEN_85_COLUMNS : (is78Active ? PHAN_QUYEN_78_COLUMNS : PHAN_QUYEN_76_COLUMNS));
+  const is91Active = Boolean(prefer91 || hasLiveCmHeader || hasExplicit91Values);
+  const is90Active = Boolean(!is91Active && (prefer90 || hasLiveChClHeaders || hasExplicit90Values));
+  const is85Active = Boolean(!is91Active && !is90Active && (prefer85 || hasLiveCaCgHeaders || hasExplicit85Values));
+  const is78Active = Boolean(!is91Active && !is90Active && !is85Active && (prefer78 || hasExplicit78Values));
+  const activeSchemaVersion = is91Active
+    ? PHAN_QUYEN_SCHEMA_VERSION_91
+    : (is90Active
+      ? PHAN_QUYEN_SCHEMA_VERSION_90
+      : (is85Active ? PHAN_QUYEN_SCHEMA_VERSION_85 : (is78Active ? 'phan_quyen_78col_a_bz' : 'phan_quyen_75col_a_bw')));
+  const activeRange = is91Active
+    ? PHAN_QUYEN_91_RANGE
+    : (is90Active
+      ? PHAN_QUYEN_90_RANGE
+      : (is85Active ? PHAN_QUYEN_85_RANGE : (is78Active ? PHAN_QUYEN_78_RANGE : PHAN_QUYEN_76_RANGE)));
+  const activeColCount = is91Active
+    ? PHAN_QUYEN_91_COL_COUNT
+    : (is90Active
+      ? PHAN_QUYEN_90_COL_COUNT
+      : (is85Active ? PHAN_QUYEN_85_COL_COUNT : (is78Active ? PHAN_QUYEN_78_COL_COUNT : PHAN_QUYEN_76_COL_COUNT)));
+  const activeColumns = is91Active
+    ? PHAN_QUYEN_91_COLUMNS
+    : (is90Active
+      ? PHAN_QUYEN_90_COLUMNS
+      : (is85Active ? PHAN_QUYEN_85_COLUMNS : (is78Active ? PHAN_QUYEN_78_COLUMNS : PHAN_QUYEN_76_COLUMNS)));
   const rowsWithSchema = finalRows.map((r) => ({
     ...r,
     schemaVersion: activeSchemaVersion,
-    rbacSchemaVersion: is90Active
-      ? PHAN_QUYEN_SCHEMA_VERSION_90
-      : (is85Active ? PHAN_QUYEN_SCHEMA_VERSION_85 : 'phan_quyen_78col_a_bz'),
+    rbacSchemaVersion: is91Active
+      ? PHAN_QUYEN_SCHEMA_VERSION_91
+      : (is90Active
+        ? PHAN_QUYEN_SCHEMA_VERSION_90
+        : (is85Active ? PHAN_QUYEN_SCHEMA_VERSION_85 : 'phan_quyen_78col_a_bz')),
     rbacColumnCount: Math.max(PHAN_QUYEN_78_COL_COUNT, activeColCount)
   }));
 
@@ -1858,10 +1916,11 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
     schemaVersion: activeSchemaVersion,
     range: activeRange,
     expectedColCount: activeColCount,
-    maxRange: PHAN_QUYEN_90_RANGE,
-    maxColCount: PHAN_QUYEN_90_COL_COUNT,
+    maxRange: PHAN_QUYEN_91_RANGE,
+    maxColCount: PHAN_QUYEN_91_COL_COUNT,
     hasLiveCaCgHeaders,
     hasLiveChClHeaders,
+    hasLiveCmHeader,
     actualColCount: headerMap.actualColCount || headerRow.length,
     headerRowNumber: headerIdx + 1,
     headerRowIndex: headerIdx,
@@ -1877,7 +1936,7 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
 }
 
 /**
- * Explicit 78-column (A:BZ) PHÂN QUYỀN parser entry point (Thẻ 32 M07) — auto-expands to A:CG (85) / A:CL (90) when present.
+ * Explicit 78-column (A:BZ) PHÂN QUYỀN parser entry point (Thẻ 32 M07) — auto-expands to A:CG (85) / A:CL (90) / A:CM (91) when present.
  */
 export function parsePhanQuyen78SheetValues(values = [], opts = {}) {
   return parsePhanQuyen75SheetValues(values, { ...(opts || {}), prefer78: true });
@@ -1889,6 +1948,10 @@ export function parsePhanQuyen85SheetValues(values = [], opts = {}) {
 
 export function parsePhanQuyen90SheetValues(values = [], opts = {}) {
   return parsePhanQuyen75SheetValues(values, { ...(opts || {}), prefer90: true });
+}
+
+export function parsePhanQuyen91SheetValues(values = [], opts = {}) {
+  return parsePhanQuyen75SheetValues(values, { ...(opts || {}), prefer91: true });
 }
 
 /**
@@ -4853,6 +4916,7 @@ export async function onRequestPost(context) {
       || preAction === 'sync_phan_quyen_78'
       || preAction === 'sync_phan_quyen_85'
       || preAction === 'sync_phan_quyen_90'
+      || preAction === 'sync_phan_quyen_91'
       || preAction === 'pull_pending_sheet_writeback'
       || preAction === 'ack_sheet_writeback'
     )
@@ -4873,6 +4937,7 @@ export async function onRequestPost(context) {
         || preAction === 'sync_phan_quyen_78'
         || preAction === 'sync_phan_quyen_85'
         || preAction === 'sync_phan_quyen_90'
+        || preAction === 'sync_phan_quyen_91'
       ) {
         const config = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'live' }));
         const targetEnv = body?.targetEnv === 'pilot' ? 'pilot' : (config?.activeDataEnv === 'live' ? 'live' : 'live');
@@ -4970,6 +5035,7 @@ export async function onRequestPost(context) {
       || action === 'sync_phan_quyen_78'
       || action === 'sync_phan_quyen_85'
       || action === 'sync_phan_quyen_90'
+      || action === 'sync_phan_quyen_91'
     ) {
       const resolvedEnv = config?.activeDataEnv === 'live' ? 'live' : 'pilot';
       return await handleSyncPhanQuyen75(env, auth.saToken, auth.actor, config, body, resolvedEnv, fetcher, corsHeaders);
@@ -5262,7 +5328,12 @@ async function handlePreviewPhanQuyen66(env, saToken, actor, config, body, fetch
       departed: previewRows.filter((r) => r.isDeparted || r.isFrozenHist).length
     };
 
-    const columnDescriptors76 = PHAN_QUYEN_75_COLUMNS.map((c) => ({
+    const columnDescriptors76 = (parsed76.hasLiveCmHeader
+      ? PHAN_QUYEN_91_COLUMNS
+      : (parsed76.hasLiveChClHeaders
+        ? PHAN_QUYEN_90_COLUMNS
+        : (parsed76.hasLiveCaCgHeaders ? PHAN_QUYEN_85_COLUMNS : PHAN_QUYEN_75_COLUMNS))
+    ).map((c) => ({
       ...c,
       detectedHeader: parsed76.headerMap?.headerByCol?.[c.col] || c.header
     }));
@@ -5274,9 +5345,17 @@ async function handlePreviewPhanQuyen66(env, saToken, actor, config, body, fetch
       sourceMode,
       sheetId,
       tabTitle,
-      range: actualColCount >= 78 ? 'A:BZ' : (actualColCount >= 76 ? 'A:BX' : 'A:BW'),
+      range: actualColCount >= 91
+        ? PHAN_QUYEN_91_RANGE
+        : (actualColCount >= 90
+          ? PHAN_QUYEN_90_RANGE
+          : (actualColCount >= 85 ? PHAN_QUYEN_85_RANGE : (actualColCount >= 78 ? 'A:BZ' : (actualColCount >= 76 ? 'A:BX' : 'A:BW')))),
       columnCount: actualColCount,
-      schemaVersion: actualColCount >= 78 ? 'phan_quyen_78col_a_bz' : (actualColCount >= 76 ? 'phan_quyen_76col_a_bx' : 'phan_quyen_75col_a_bw'),
+      schemaVersion: actualColCount >= 91
+        ? PHAN_QUYEN_SCHEMA_VERSION_91
+        : (actualColCount >= 90
+          ? PHAN_QUYEN_SCHEMA_VERSION_90
+          : (actualColCount >= 85 ? PHAN_QUYEN_SCHEMA_VERSION_85 : (actualColCount >= 78 ? 'phan_quyen_78col_a_bz' : (actualColCount >= 76 ? 'phan_quyen_76col_a_bx' : 'phan_quyen_75col_a_bw')))),
       liveSyncActive,
       lastLiveSyncedAt: latestLiveSyncedAt,
       liveSyncLocked: liveSyncActive ? false : liveSyncLocked,
@@ -5391,6 +5470,32 @@ export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existin
     zeroWipeWarnings.push('ZERO_WIPE_PRESERVED_CH_CL_PARTIAL_PAYLOAD');
   }
 
+  const incomingHasCm = Boolean(
+    r.hasLiveCmHeader === true
+    || r.canCancelRefundOrder !== undefined
+    || eff.canCancelRefundOrder !== undefined
+    || eff.col_CM !== undefined
+  );
+  const prevHasLiveCm = Boolean(
+    prev && (
+      prev.hasLiveCmHeader === true
+      || prevPerms.hasLiveCmHeader === true
+      || Number(prev.rbacColumnCount || 0) >= PHAN_QUYEN_91_COL_COUNT
+      || typeof prev.canCancelRefundOrder === 'boolean'
+      || typeof prevPerms.col_CM === 'boolean'
+    )
+  );
+  const preservePrevCm = Boolean(!incomingHasCm && prevHasLiveCm);
+  if (preservePrevCm) {
+    zeroWipeWarnings.push('ZERO_WIPE_PRESERVED_CM_PARTIAL_PAYLOAD');
+  }
+  const resolvedHasCm = incomingHasCm || preservePrevCm;
+  const canCancelRefundOrder = resolvedHasCm
+    ? (preservePrevCm
+      ? Boolean(prev.canCancelRefundOrder === true || prevPerms.canCancelRefundOrder === true || prevPerms.col_CM === true)
+      : Boolean(r.canCancelRefundOrder ?? eff.canCancelRefundOrder ?? eff.col_CM))
+    : undefined;
+
   const attendanceViewScope = preservePrevCaCg
     ? normalizeAttendanceViewScope(prev.attendanceViewScope ?? prevPerms.attendanceViewScope ?? prevPerms.col_CA)
     : normalizeAttendanceViewScope(r.attendanceViewScope ?? eff.attendanceViewScope ?? eff.col_CA);
@@ -5489,6 +5594,8 @@ export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existin
     canViewPersonalPayslip,
     canViewOwnPayslip: canViewPersonalPayslip,
     col_CL: canViewPersonalPayslip,
+    hasLiveCmHeader: resolvedHasCm,
+    ...(resolvedHasCm ? { canCancelRefundOrder, col_CM: canCancelRefundOrder, canApproveCancel: canCancelRefundOrder } : {}),
     canManageConnectionSecrets: false,
     canSyncLiveRbac: false
   };
@@ -5566,12 +5673,16 @@ export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existin
 
   const resolvedHasChCl = incomingHasChCl || preservePrevChCl;
   const resolvedHasCaCg = incomingHasCaCg || preservePrevCaCg;
-  const resolvedColCount = resolvedHasChCl
-    ? PHAN_QUYEN_90_COL_COUNT
-    : (resolvedHasCaCg ? PHAN_QUYEN_85_COL_COUNT : PHAN_QUYEN_78_COL_COUNT);
-  const resolvedSchemaVersion = resolvedHasChCl
-    ? PHAN_QUYEN_SCHEMA_VERSION_90
-    : (resolvedHasCaCg ? PHAN_QUYEN_SCHEMA_VERSION_85 : 'phan_quyen_78col_a_bz');
+  const resolvedColCount = resolvedHasCm
+    ? PHAN_QUYEN_91_COL_COUNT
+    : (resolvedHasChCl
+      ? PHAN_QUYEN_90_COL_COUNT
+      : (resolvedHasCaCg ? PHAN_QUYEN_85_COL_COUNT : PHAN_QUYEN_78_COL_COUNT));
+  const resolvedSchemaVersion = resolvedHasCm
+    ? PHAN_QUYEN_SCHEMA_VERSION_91
+    : (resolvedHasChCl
+      ? PHAN_QUYEN_SCHEMA_VERSION_90
+      : (resolvedHasCaCg ? PHAN_QUYEN_SCHEMA_VERSION_85 : 'phan_quyen_78col_a_bz'));
 
   const active = isProtected ? true : Boolean(r.loginAllowed && r.isWorking && !r.isPaused && !r.isDeparted);
   return {
@@ -5610,6 +5721,8 @@ export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existin
     canViewOwnPayslip: canViewPersonalPayslip,
     hasLiveCaCgHeaders: resolvedHasCaCg,
     hasLiveChClHeaders: resolvedHasChCl,
+    hasLiveCmHeader: resolvedHasCm,
+    ...(resolvedHasCm ? { canCancelRefundOrder, canApproveCancel: canCancelRefundOrder } : {}),
     ...(zeroWipeWarnings.length ? { zeroWipeWarnings } : {}),
     status: r.status || '',
     employmentStatus: r.employmentStatus || (active ? 'active' : 'paused'),
@@ -5630,6 +5743,48 @@ export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existin
 
 const NV007_PRIMARY_EMAIL = 'ados@timestravel.vn';
 const NV007_MIRROR_EMAIL = 'agm.timestravel@gmail.com';
+const FOUNDER_PRIMARY_KLV_EMAIL = 'founder@timestravel.vn';
+const FOUNDER_MIRROR_CTV_EMAIL = 'book.timestravel@gmail.com';
+
+export function resolveFounderPairMirrorTarget(staffId = '', klvEmail = '', ctvEmail = '') {
+  const sid = String(staffId || '').trim().toUpperCase();
+  const klv = String(klvEmail || '').trim().toLowerCase();
+  const ctv = String(ctvEmail || '').trim().toLowerCase();
+  if (
+    klv === FOUNDER_PRIMARY_KLV_EMAIL
+    && (ctv === FOUNDER_MIRROR_CTV_EMAIL || sid === 'NV001')
+  ) {
+    return FOUNDER_MIRROR_CTV_EMAIL;
+  }
+  if (
+    klv === FOUNDER_MIRROR_CTV_EMAIL
+    && (ctv === FOUNDER_PRIMARY_KLV_EMAIL || sid === 'NV001')
+  ) {
+    return FOUNDER_PRIMARY_KLV_EMAIL;
+  }
+  return '';
+}
+
+export function buildFounderPairMirrorAdminDoc(primaryAdminDoc = {}, existingMirror = null, mirrorEmail = FOUNDER_MIRROR_CTV_EMAIL, nowIso = new Date().toISOString()) {
+  const src = primaryAdminDoc && typeof primaryAdminDoc === 'object' ? primaryAdminDoc : {};
+  const prev = existingMirror && typeof existingMirror === 'object' ? existingMirror : {};
+  const cleanMirror = String(mirrorEmail || FOUNDER_MIRROR_CTV_EMAIL).trim().toLowerCase();
+  const primaryEmail = String(src.email || FOUNDER_PRIMARY_KLV_EMAIL).trim().toLowerCase();
+  return {
+    ...prev,
+    ...src,
+    email: cleanMirror,
+    linkedKlvEmail: primaryEmail,
+    staffId: src.staffId || 'NV001',
+    stableKey: src.stableKey || src.staffId || 'NV001',
+    permissions: {
+      ...(src.permissions && typeof src.permissions === 'object' ? src.permissions : {})
+    },
+    founderPairMirroredFrom: primaryEmail,
+    founderPairMirroredAt: nowIso,
+    updatedAt: nowIso
+  };
+}
 
 export function buildNv007MirrorPayloadFromPrimary(primaryAdminDoc = {}, existingMirror = null, mirrorEmail = NV007_MIRROR_EMAIL, nowIso = new Date().toISOString()) {
   const src = primaryAdminDoc && typeof primaryAdminDoc === 'object' ? primaryAdminDoc : {};
@@ -6148,6 +6303,10 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
       canViewOwnPayslip: builtAdminDoc?.canViewPersonalPayslip ?? Boolean(r.canViewPersonalPayslip),
       hasLiveCaCgHeaders: Boolean(builtAdminDoc?.hasLiveCaCgHeaders ?? r.hasLiveCaCgHeaders),
       hasLiveChClHeaders: Boolean(builtAdminDoc?.hasLiveChClHeaders ?? r.hasLiveChClHeaders),
+      hasLiveCmHeader: Boolean(builtAdminDoc?.hasLiveCmHeader ?? r.hasLiveCmHeader),
+      ...(Boolean(builtAdminDoc?.hasLiveCmHeader ?? r.hasLiveCmHeader)
+        ? { canCancelRefundOrder: Boolean(builtAdminDoc?.canCancelRefundOrder ?? r.canCancelRefundOrder) }
+        : {}),
       needsEmailSupplement: r.needsEmailSupplement,
       crossTabStatusConflict: Boolean(r.crossTabStatusConflict),
       crossTabStatusConflicts: Array.isArray(r.crossTabStatusConflicts) ? r.crossTabStatusConflicts : [],
@@ -6223,6 +6382,16 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
 
     await fsPatchDoc(env, saToken, 'portal_admins', r.klvEmail, builtAdminDoc, Object.keys(builtAdminDoc), fetcher);
     syncedAdmins += 1;
+
+    // v6.11.95: Mirror NV001 Founder pair 1:1 (founder@timestravel.vn <-> book.timestravel@gmail.com)
+    // so book.timestravel@gmail.com receives exact BB..CM flags without ever granting write bypasses.
+    const founderMirrorEmail = resolveFounderPairMirrorTarget(sid, r.klvEmail, r.ctvEmail);
+    if (founderMirrorEmail && founderMirrorEmail !== r.klvEmail) {
+      const existingFounderMirror = adminByEmail.get(founderMirrorEmail)?.data || null;
+      const founderMirrorDoc = buildFounderPairMirrorAdminDoc(builtAdminDoc, existingFounderMirror, founderMirrorEmail, nowIso);
+      await fsPatchDoc(env, saToken, 'portal_admins', founderMirrorEmail, founderMirrorDoc, Object.keys(founderMirrorDoc), fetcher);
+      syncedAdmins += 1;
+    }
   }
 
   // Single-source fast lookup sync for portal_staff_codes/{CODE} from tab "MÃ GIỚI THIỆU"
@@ -6384,6 +6553,7 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
     columnCount: Math.max(PHAN_QUYEN_78_COL_COUNT, parsed.headerMap.columnCount || 0),
     hasLiveCaCgHeaders: parsed.hasLiveCaCgHeaders === true,
     hasLiveChClHeaders: parsed.hasLiveChClHeaders === true,
+    hasLiveCmHeader: parsed.hasLiveCmHeader === true,
     totalParsedRows: parsed.rows.length,
     rescuedRowsCount: parsed.rescuedRows.length,
     semanticStoppedAtRow: parsed.semanticStoppedAtRow,
@@ -6645,6 +6815,23 @@ async function handleGetFounderRbacMatrix(env, saToken, actor, config, body, fet
       CK: rowCanClosePayroll,
       CL: rowCanViewPersonalPayslip
     };
+    const rowHasLiveCmHeader = Boolean(
+      adm?.hasLiveCmHeader === true
+      || p.hasLiveCmHeader === true
+      || perms.hasLiveCmHeader === true
+      || Number(adm?.rbacColumnCount || p.rbacColumnCount || 0) >= PHAN_QUYEN_91_COL_COUNT
+      || typeof adm?.canCancelRefundOrder === 'boolean'
+      || typeof perms.col_CM === 'boolean'
+    );
+    const rowCanCancelRefundOrder = Boolean(
+      adm?.canCancelRefundOrder === true
+      || perms.canCancelRefundOrder === true
+      || perms.col_CM === true
+      || p.canCancelRefundOrder === true
+    );
+    const cancelRefundFlags = {
+      CM: rowCanCancelRefundOrder
+    };
 
     const grantedCount = allFlagDefs.filter((d) => (detailFlags[d.col] === true || specialFlags[d.col] === true)).length
       + (groups.I ? 1 : 0);
@@ -6682,6 +6869,8 @@ async function handleGetFounderRbacMatrix(env, saToken, actor, config, body, fet
       rbacColumnCount: Number(adm?.rbacColumnCount || p.rbacColumnCount || 0) || PHAN_QUYEN_78_COL_COUNT,
       hasLiveCaCgHeaders: Boolean(adm?.hasLiveCaCgHeaders === true || p.hasLiveCaCgHeaders === true || Number(adm?.rbacColumnCount || p.rbacColumnCount || 0) >= PHAN_QUYEN_85_COL_COUNT),
       hasLiveChClHeaders: Boolean(adm?.hasLiveChClHeaders === true || p.hasLiveChClHeaders === true || rowPayrollRbacSource === 'sheet_ch_cl' || Number(adm?.rbacColumnCount || p.rbacColumnCount || 0) >= PHAN_QUYEN_90_COL_COUNT),
+      hasLiveCmHeader: rowHasLiveCmHeader,
+      canCancelRefundOrder: rowCanCancelRefundOrder,
       isCheckboxRbac: isCheckboxRbacSource(adm?.rbacSource || p.rbacSource || ''),
       crossTabStatusConflict: p.crossTabStatusConflict === true,
       reconcileErrors: sanitizeOpsText(p.reconcileErrors || '', 400),
@@ -6706,6 +6895,7 @@ async function handleGetFounderRbacMatrix(env, saToken, actor, config, body, fet
       specialFlags,
       attendanceFlags,
       payrollFlags,
+      cancelRefundFlags,
       grantedCount,
       totalFlagsCount: allFlagDefs.length + 1
     }));
@@ -6731,6 +6921,7 @@ async function handleGetFounderRbacMatrix(env, saToken, actor, config, body, fet
       at: d.at || d.createdAt || ''
     }));
 
+  const matrixHasCm = staffRows.some((r) => r.hasLiveCmHeader === true || Number(r.rbacColumnCount || 0) >= PHAN_QUYEN_91_COL_COUNT);
   const matrixHasChCl = staffRows.some((r) => r.hasLiveChClHeaders === true || Number(r.rbacColumnCount || 0) >= PHAN_QUYEN_90_COL_COUNT);
   const matrixHasCaCg = staffRows.some((r) => (
     r.hasLiveCaCgHeaders === true
@@ -6738,12 +6929,16 @@ async function handleGetFounderRbacMatrix(env, saToken, actor, config, body, fet
     || (r.attendanceViewScope && r.attendanceViewScope !== 'none')
     || (r.attendanceOffice && r.attendanceOffice !== 'NONE')
   ));
-  const matrixColCount = matrixHasChCl
-    ? PHAN_QUYEN_90_COL_COUNT
-    : (matrixHasCaCg ? PHAN_QUYEN_85_COL_COUNT : PHAN_QUYEN_75_COLUMNS.length);
-  const matrixRange = matrixColCount >= PHAN_QUYEN_90_COL_COUNT
-    ? PHAN_QUYEN_90_RANGE
-    : (matrixColCount >= PHAN_QUYEN_85_COL_COUNT ? PHAN_QUYEN_85_RANGE : (matrixColCount >= 78 ? 'A:BZ' : 'A:BX'));
+  const matrixColCount = matrixHasCm
+    ? PHAN_QUYEN_91_COL_COUNT
+    : (matrixHasChCl
+      ? PHAN_QUYEN_90_COL_COUNT
+      : (matrixHasCaCg ? PHAN_QUYEN_85_COL_COUNT : PHAN_QUYEN_75_COLUMNS.length));
+  const matrixRange = matrixColCount >= PHAN_QUYEN_91_COL_COUNT
+    ? PHAN_QUYEN_91_RANGE
+    : (matrixColCount >= PHAN_QUYEN_90_COL_COUNT
+      ? PHAN_QUYEN_90_RANGE
+      : (matrixColCount >= PHAN_QUYEN_85_COL_COUNT ? PHAN_QUYEN_85_RANGE : (matrixColCount >= 78 ? 'A:BZ' : 'A:BX')));
   const liveSafetyGates = config?.liveSafetyGates || resolveLiveSafetyGates(config, dataEnv);
 
   return jsonResponse({
@@ -6754,6 +6949,7 @@ async function handleGetFounderRbacMatrix(env, saToken, actor, config, body, fet
     range: matrixRange,
     hasLiveCaCgHeaders: matrixHasCaCg,
     hasLiveChClHeaders: matrixHasChCl,
+    hasLiveCmHeader: matrixHasCm,
     liveSafetyGates,
     directoryUpdatedAt: String(pubDirDoc?.data?.updatedAt || privDirDoc?.data?.updatedAt || ''),
     flagCatalog: {
@@ -6761,7 +6957,8 @@ async function handleGetFounderRbacMatrix(env, saToken, actor, config, body, fet
       children: PHAN_QUYEN_75_CHILD_FLAGS,
       specials: PHAN_QUYEN_75_SPECIAL_FLAGS,
       attendance: PHAN_QUYEN_ATTENDANCE_COLS_CA_CG,
-      payroll: PHAN_QUYEN_PAYROLL_COLS_CH_CL
+      payroll: PHAN_QUYEN_PAYROLL_COLS_CH_CL,
+      cancelRefund: [PHAN_QUYEN_CANCEL_REFUND_COL_CM]
     },
     staff: staffRows,
     auditLogs
@@ -6835,8 +7032,18 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
   const specialFlagsIn = (body?.specialFlags && typeof body.specialFlags === 'object') ? body.specialFlags : {};
   const attendanceFlagsIn = (body?.attendanceFlags && typeof body.attendanceFlags === 'object') ? body.attendanceFlags : {};
   const payrollFlagsIn = (body?.payrollFlags && typeof body.payrollFlags === 'object') ? body.payrollFlags : {};
+  const cancelRefundFlagsIn = (body?.cancelRefundFlags && typeof body.cancelRefundFlags === 'object')
+    ? { ...body.cancelRefundFlags }
+    : {};
+  if (cancelRefundFlagsIn.CM === undefined && body?.canCancelRefundOrder !== undefined) {
+    cancelRefundFlagsIn.CM = Boolean(body.canCancelRefundOrder);
+  }
+  if (cancelRefundFlagsIn.CM === undefined && specialFlagsIn.CM !== undefined) {
+    cancelRefundFlagsIn.CM = Boolean(specialFlagsIn.CM);
+  }
   const hasExplicitAttendanceIn = Object.keys(attendanceFlagsIn).length > 0;
   const hasExplicitPayrollIn = Object.keys(payrollFlagsIn).length > 0;
+  const hasExplicitCmIn = Object.keys(cancelRefundFlagsIn).length > 0;
   const supportEmailIn = sanitizeOpsText(body?.supportEmail || prevProf?.supportEmail || '', 160).toLowerCase();
 
   const perm75 = resolveEffectivePhanQuyen75Permissions({
@@ -6851,10 +7058,12 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
     detailFlags: detailFlagsIn,
     specialFlags: specialFlagsIn,
     attendanceFlags: attendanceFlagsIn,
-    payrollFlags: payrollFlagsIn
+    payrollFlags: payrollFlagsIn,
+    cancelRefundFlags: cancelRefundFlagsIn
   }, {
     hasLiveCaCgHeaders: hasExplicitAttendanceIn,
-    hasLiveChClHeaders: hasExplicitPayrollIn
+    hasLiveChClHeaders: hasExplicitPayrollIn,
+    hasLiveCmHeader: hasExplicitCmIn
   });
 
   const costCenterOffice = normalizeCostCenterOfficeCode(body?.costCenterOffice || branchCode || prevProf?.costCenterOffice);
@@ -6883,6 +7092,8 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
     dataScope,
     hasLiveCaCgHeaders: perm75.hasLiveCaCgHeaders,
     hasLiveChClHeaders: perm75.hasLiveChClHeaders,
+    hasLiveCmHeader: perm75.hasLiveCmHeader,
+    ...(perm75.hasLiveCmHeader ? { canCancelRefundOrder: perm75.canCancelRefundOrder } : {}),
     attendanceViewScope: perm75.attendanceViewScope,
     canMarkAttendance: perm75.canMarkAttendance,
     attendanceMarkOffice: perm75.attendanceMarkOffice,
@@ -6957,6 +7168,8 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
     canViewOwnPayslip: perm75.canViewPersonalPayslip,
     hasLiveCaCgHeaders: perm75.hasLiveCaCgHeaders,
     hasLiveChClHeaders: perm75.hasLiveChClHeaders,
+    hasLiveCmHeader: perm75.hasLiveCmHeader,
+    ...(perm75.hasLiveCmHeader ? { canCancelRefundOrder: perm75.canCancelRefundOrder } : {}),
     sheetOrder: nextSheetOrder,
     rbacSource: PHAN_QUYEN_CANONICAL_RBAC_SOURCE,
     rbacSchemaVersion: perm75.rbacSchemaVersion,
@@ -7035,6 +7248,12 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
     await fsPatchDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, targetProfileDocId, nextProfile, Object.keys(nextProfile), fetcher);
     if (klvEmail && savedAdminDoc) {
       await fsPatchDoc(env, saToken, 'portal_admins', klvEmail, savedAdminDoc, Object.keys(savedAdminDoc), fetcher);
+      const founderMirrorEmail = resolveFounderPairMirrorTarget(staffId, klvEmail, ctvEmail);
+      if (founderMirrorEmail && founderMirrorEmail !== klvEmail) {
+        const existingFounderMirror = adminByEmail.get(founderMirrorEmail) || null;
+        const founderMirrorDoc = buildFounderPairMirrorAdminDoc(savedAdminDoc, existingFounderMirror, founderMirrorEmail, nowIso);
+        await fsPatchDoc(env, saToken, 'portal_admins', founderMirrorEmail, founderMirrorDoc, Object.keys(founderMirrorDoc), fetcher);
+      }
     }
   }
 
@@ -7136,6 +7355,9 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
       if (PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(pr.col) || PHAN_QUYEN_85_90_WRITABLE_CHECKBOX_COLS.has(pr.col)) {
         cellPatches[pr.col] = Boolean(payrollFlagsIn[pr.col]);
       }
+    }
+    if ('CM' in cancelRefundFlagsIn) {
+      cellPatches.CM = Boolean(cancelRefundFlagsIn.CM);
     }
     sheetWriteback = await writePhanQuyenRowBackToSheet(env, saToken, {
       staffId,
@@ -7422,7 +7644,7 @@ export async function writePhanQuyenRowBackToSheet(env, saToken, opts = {}, fetc
 
   try {
     const sheetsTok = await getCachedGoogleSaAccessToken(env, SHEETS_WRITE_SCOPE, fetcher);
-    const readRange = `'${PHAN_QUYEN_TAB_NAME}'!A1:CL120`;
+    const readRange = `'${PHAN_QUYEN_TAB_NAME}'!A1:CM120`;
     const readRes = await fetcher(
       `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(readRange)}?valueRenderOption=FORMULA`,
       { headers: { Authorization: `Bearer ${sheetsTok}` } }

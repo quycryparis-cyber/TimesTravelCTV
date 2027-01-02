@@ -1,7 +1,7 @@
 {
-  "version": "6.11.94",
-  "releasedAt": "2027-01-02T02:20:00Z",
-  "build": "v6.11.94-pro-1",
-  "notes": "v6.11.94 (Sửa trọn bộ 11 hạng mục phản hồi bản v6.11.93 từ Chị Linh): Tách tuyệt đối dòng tiền chi ra khỏi Phiếu thu chờ & chặn 409 + phân loại Nạp quỹ NCC (AG); đổi vị trí menu Chấm công (ô 6) & gộp Phiếu lương của tôi vào Chấm công; 01/01=NL & lịch chưa công bố hiện Chưa công bố; khóa cứng Founder chỉ xem ở Lương & BH (CI/CJ/CK chỉ Lan Anh), sạch chữ null & mặc định Cố định cho nhóm không chấm công; chuẩn hóa dán sao kê/QR Tingee/Booking 2026 AN:AO; đẩy Trích dự phòng lên trước VII. Lỗ/Lãi + nhãn Tạm tính; đồng bộ NV021 Sales Executive; tính đêm phòng NCC ngay khi lưu đơn hợp lệ; sync tên 2 Azerai; đổi Header Tết liền nền 750x200 + viền vàng #D6AB61 + sửa tên người gửi From; kiểm tra chuông CTV & modal ? mobile.",
-  "updatedAt": "2027-01-02T09:20:00+07:00"
+  "version": "6.11.95",
+  "releasedAt": "2027-01-02T03:00:00Z",
+  "build": "v6.11.95-pro-1",
+  "notes": "v6.11.95 (Khắc phục dứt điểm phản hồi kiểm thử live bản v6.11.94 từ Chị Linh): Sửa tận gốc menu Chấm công trên iPhone/Desktop Founder (bổ sung Founder Pair Lookup & Mirror 1:1 portal_admins/book.timestravel@gmail.com <-> founder@timestravel.vn + mở menu Chấm công theo quyền CA/CH không phụ thuộc CB/CG), gắn tab Lương & Bảo hiểm ngay trong Chấm công (Founder chỉ xem, 0 Công của tôi, 0 nút ghi), nâng cấp động Sheet PHÂN QUYỀN lên 91 cột A:CM (khóa cứng Hủy/Hoàn hủy đơn chỉ NV001 Founder & NV005 Lan Anh ở máy chủ), chuẩn hóa 3 dạng đường dẫn mở thẳng booking (/KLV?order=, /?orderCode=, /#ops/order/) bảo toàn qua đăng nhập và chặn 403 Sales vượt phạm vi.",
+  "updatedAt": "2027-01-02T10:00:00+07:00"
 }

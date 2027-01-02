@@ -2543,9 +2543,12 @@ export const PHAN_QUYEN_85_RANGE = 'A:CG';
 export const PHAN_QUYEN_85_COL_COUNT = 85;
 export const PHAN_QUYEN_90_RANGE = 'A:CL';
 export const PHAN_QUYEN_90_COL_COUNT = 90;
+export const PHAN_QUYEN_91_RANGE = 'A:CM';
+export const PHAN_QUYEN_91_COL_COUNT = 91;
 export const PHAN_QUYEN_CANONICAL_RBAC_SOURCE = 'phan_quyen_75col_a_bw';
 export const PHAN_QUYEN_SCHEMA_VERSION_85 = 'phan_quyen_85col_a_cg';
 export const PHAN_QUYEN_SCHEMA_VERSION_90 = 'phan_quyen_90col_a_cl';
+export const PHAN_QUYEN_SCHEMA_VERSION_91 = 'phan_quyen_91col_a_cm';
 export const PHAN_QUYEN_SCHEMA_VERSION_85_90 = 'phan_quyen_85_90col_v1';
 export const PHAN_QUYEN_CHECKBOX_RBAC_SOURCES = Object.freeze([
   'phan_quyen_75col_a_bw',
@@ -2553,6 +2556,7 @@ export const PHAN_QUYEN_CHECKBOX_RBAC_SOURCES = Object.freeze([
   'phan_quyen_78col_a_bz',
   'phan_quyen_85col_a_cg',
   'phan_quyen_90col_a_cl',
+  'phan_quyen_91col_a_cm',
   'phan_quyen_85_90col_v1'
 ]);
 
@@ -2573,6 +2577,18 @@ export const PHAN_QUYEN_PAYROLL_COLS_CH_CL = Object.freeze([
   Object.freeze({ index: 88, col: 'CK', key: 'canClosePayroll', label: 'Chốt bảng lương', kind: 'boolean', independent: true }),
   Object.freeze({ index: 89, col: 'CL', key: 'canViewPersonalPayslip', aliasKey: 'canViewOwnPayslip', label: 'Xem phiếu lương cá nhân', kind: 'boolean', independent: true })
 ]);
+
+export const PHAN_QUYEN_CANCEL_REFUND_COL_CM = Object.freeze({
+  col: 'CM',
+  index: 90,
+  key: 'canCancelRefundOrder',
+  label: 'Hủy / Hoàn hủy đơn',
+  header: 'Hủy / Hoàn hủy đơn',
+  type: 'checkbox',
+  kind: 'boolean',
+  layer: 'cancel_refund_rbac',
+  independent: true
+});
 
 // Whitelist of EXACTLY 17 fields allowed to mirror from NV007 (ados@) to agm.timestravel@gmail.com
 // in 1 atomic 3-doc transaction — NEVER copies staffRole / dataScope / orderScope / col_BL!
@@ -2758,6 +2774,20 @@ export const PHAN_QUYEN_90_COLUMNS = Object.freeze([
     layer: 'payroll_rbac',
     kind: d.kind
   }))
+]);
+
+export const PHAN_QUYEN_91_COLUMNS = Object.freeze([
+  ...PHAN_QUYEN_90_COLUMNS,
+  Object.freeze({
+    col: 'CM',
+    index: 90,
+    key: 'canCancelRefundOrder',
+    label: 'Hủy / Hoàn hủy đơn',
+    header: 'Hủy / Hoàn hủy đơn',
+    type: 'checkbox',
+    kind: 'boolean',
+    layer: 'cancel_refund_rbac'
+  })
 ]);
 
 function foldPhanQuyenHeaderToken(raw) {
@@ -2977,7 +3007,15 @@ export function resolvePhanQuyen75HeaderMap(headerRow = []) {
     ['chot bang luong', { key: 'canClosePayroll', col: 'CK' }],
     ['chot luong', { key: 'canClosePayroll', col: 'CK' }],
     ['xem phieu luong ca nhan', { key: 'canViewPersonalPayslip', col: 'CL' }],
-    ['phieu luong ca nhan', { key: 'canViewPersonalPayslip', col: 'CL' }]
+    ['phieu luong ca nhan', { key: 'canViewPersonalPayslip', col: 'CL' }],
+    // v6.11.95: Column CM (index 90) — Cancel / Uncancel Order permission
+    ['huy hoan huy don', { key: 'canCancelRefundOrder', col: 'CM' }],
+    ['huy hoan huy', { key: 'canCancelRefundOrder', col: 'CM' }],
+    ['huy va hoan huy don', { key: 'canCancelRefundOrder', col: 'CM' }],
+    ['duyet huy hoan huy', { key: 'canCancelRefundOrder', col: 'CM' }],
+    ['duyet huy hoan huy don', { key: 'canCancelRefundOrder', col: 'CM' }],
+    ['hoan huy don', { key: 'canCancelRefundOrder', col: 'CM' }],
+    ['cancel refund order', { key: 'canCancelRefundOrder', col: 'CM' }]
   ]);
 
   const dynamicPrefixMatchers = [
@@ -2987,7 +3025,9 @@ export function resolvePhanQuyen75HeaderMap(headerRow = []) {
     ['lap va dieu chinh ban luong', { key: 'canDraftPayroll', col: 'CJ' }],
     ['lap bang luong du kien', { key: 'canDraftPayroll', col: 'CJ' }],
     ['chot bang luong', { key: 'canClosePayroll', col: 'CK' }],
-    ['xem phieu luong ca nhan', { key: 'canViewPersonalPayslip', col: 'CL' }]
+    ['xem phieu luong ca nhan', { key: 'canViewPersonalPayslip', col: 'CL' }],
+    ['huy hoan huy', { key: 'canCancelRefundOrder', col: 'CM' }],
+    ['duyet huy hoan huy', { key: 'canCancelRefundOrder', col: 'CM' }]
   ];
 
   // Disambiguate duplicated headers between Group (P/Q/R) and Child (AQ/AR/AZ):
@@ -3030,8 +3070,8 @@ export function resolvePhanQuyen75HeaderMap(headerRow = []) {
       if (byKey[matched.key] === undefined) byKey[matched.key] = i;
       if (byCol[matched.col] === undefined) byCol[matched.col] = i;
       headerByCol[matched.col] = rawCell;
-    } else if (PHAN_QUYEN_90_COLUMNS[i]) {
-      const c = PHAN_QUYEN_90_COLUMNS[i];
+    } else if (PHAN_QUYEN_91_COLUMNS[i]) {
+      const c = PHAN_QUYEN_91_COLUMNS[i];
       if (byCol[c.col] === undefined) byCol[c.col] = i;
       if (i >= 78 && byKey[c.key] === undefined) byKey[c.key] = i;
       headerByCol[c.col] = rawCell;
@@ -3042,6 +3082,7 @@ export function resolvePhanQuyen75HeaderMap(headerRow = []) {
   const chClDetectedCount = PHAN_QUYEN_PAYROLL_COLS_CH_CL.filter((c) => Boolean(headerByCol[c.col])).length;
   const hasLiveCaCgHeaders = caCgDetectedCount >= 4;
   const hasLiveChClHeaders = chClDetectedCount >= 3;
+  const hasLiveCmHeader = Boolean(headerByCol.CM || byKey.canCancelRefundOrder !== undefined || byCol.CM !== undefined);
 
   return {
     byKey,
@@ -3050,7 +3091,8 @@ export function resolvePhanQuyen75HeaderMap(headerRow = []) {
     columnCount: row.length,
     actualColCount: row.length,
     hasLiveCaCgHeaders,
-    hasLiveChClHeaders
+    hasLiveChClHeaders,
+    hasLiveCmHeader
   };
 }
 
@@ -3163,6 +3205,7 @@ export function resolveEffectivePhanQuyen75Permissions(row = {}, opts = {}) {
   const specials = (src.specialFlags && typeof src.specialFlags === 'object') ? src.specialFlags : {};
   const attendanceMap = (src.attendanceFlags && typeof src.attendanceFlags === 'object') ? src.attendanceFlags : {};
   const payrollMap = (src.payrollFlags && typeof src.payrollFlags === 'object') ? src.payrollFlags : {};
+  const cancelRefundMap = (src.cancelRefundFlags && typeof src.cancelRefundFlags === 'object') ? src.cancelRefundFlags : {};
 
   const isLoginF = parseSheetBoolStrict(groups.F ?? src.F);
   const isApprovedS = parseSheetBoolStrict(groups.S ?? src.S ?? src.chotQuyen);
@@ -3300,6 +3343,27 @@ export function resolveEffectivePhanQuyen75Permissions(row = {}, opts = {}) {
   effective.canViewOwnPayslip = canViewPersonalPayslip;
   effective.col_CL = canViewPersonalPayslip;
 
+  // v6.11.95: Column CM (index 90) — Cancel / Uncancel Order permission (strictly independent of AQ canLockUnlockOrder)
+  const rawCmVal = cancelRefundMap.CM
+    ?? cancelRefundMap.canCancelRefundOrder
+    ?? specials.CM
+    ?? specials.canCancelRefundOrder
+    ?? details.CM
+    ?? details.canCancelRefundOrder
+    ?? src.CM
+    ?? src.col_CM
+    ?? src.canCancelRefundOrder;
+  const detectedCm = rawCmVal !== undefined;
+  const hasLiveCmHeader = options.hasLiveCmHeader !== undefined ? Boolean(options.hasLiveCmHeader) : detectedCm;
+  const canCancelRefundOrder = hasLiveCmHeader
+    ? Boolean(baseEligible && parseSheetBoolStrict(rawCmVal))
+    : undefined;
+  if (hasLiveCmHeader) {
+    effective.canCancelRefundOrder = canCancelRefundOrder;
+    effective.col_CM = canCancelRefundOrder;
+    effective.canApproveCancel = canCancelRefundOrder;
+  }
+
   // Founder-locked safety invariants:
   // - AI/Gmail (R + AZ) NEVER grants connection secrets or Live RBAC sync
   // - BW (Master CRM management) requires BP + BW (or explicit BW with active session)
@@ -3307,12 +3371,16 @@ export function resolveEffectivePhanQuyen75Permissions(row = {}, opts = {}) {
   effective.canSyncLiveRbac = false;
   effective.canManageMasterCrm = Boolean(effective.canManageMasterCrm && effective.canReadCompanyCrm);
 
-  const rbacSchemaVersion = hasLiveChClHeaders
-    ? PHAN_QUYEN_SCHEMA_VERSION_90
-    : (hasLiveCaCgHeaders ? PHAN_QUYEN_SCHEMA_VERSION_85 : 'phan_quyen_78col_a_bz');
-  const rbacColumnCount = hasLiveChClHeaders
-    ? PHAN_QUYEN_90_COL_COUNT
-    : (hasLiveCaCgHeaders ? PHAN_QUYEN_85_COL_COUNT : PHAN_QUYEN_78_COL_COUNT);
+  const rbacSchemaVersion = hasLiveCmHeader
+    ? PHAN_QUYEN_SCHEMA_VERSION_91
+    : (hasLiveChClHeaders
+      ? PHAN_QUYEN_SCHEMA_VERSION_90
+      : (hasLiveCaCgHeaders ? PHAN_QUYEN_SCHEMA_VERSION_85 : 'phan_quyen_78col_a_bz'));
+  const rbacColumnCount = hasLiveCmHeader
+    ? PHAN_QUYEN_91_COL_COUNT
+    : (hasLiveChClHeaders
+      ? PHAN_QUYEN_90_COL_COUNT
+      : (hasLiveCaCgHeaders ? PHAN_QUYEN_85_COL_COUNT : PHAN_QUYEN_78_COL_COUNT));
 
   return {
     schemaVersion: PHAN_QUYEN_CANONICAL_RBAC_SOURCE,
@@ -3321,6 +3389,8 @@ export function resolveEffectivePhanQuyen75Permissions(row = {}, opts = {}) {
     rbacColumnCount,
     hasLiveCaCgHeaders,
     hasLiveChClHeaders,
+    hasLiveCmHeader,
+    ...(hasLiveCmHeader ? { canCancelRefundOrder, col_CM: canCancelRefundOrder } : {}),
     staffId,
     stableKey,
     klvEmail,

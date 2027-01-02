@@ -1,10 +1,10 @@
 /**
- * TimesTravelCTV v6.11.92 — Dynamic 85-90 Column PHÂN QUYỀN (A:CG / A:CL) Real-Time Auto-Sync Apps Script
+ * TimesTravelCTV v6.11.95 — Dynamic 85-91 Column PHÂN QUYỀN (A:CG / A:CL / A:CM) Real-Time Auto-Sync Apps Script
  * Spreadsheet: THÔNG TIN NHÂN VIÊN TIMES TRAVEL (1juM5OYRNt3qdn-octltaa4UtN1662DtBv_aOslxO7R0)
  *
  * Complies 100% with Global Rule #8 (SwarmPro) & Laws DB01/DB11:
  *  1. Lock Isolation: Uses CacheService document lease mutex + DocumentLock (NEVER competes with ScriptLock).
- *  2. Fast Pre-Filter: Ignores edits outside watched tabs in <20ms with 0 locks; watches dynamically up to A:CG (85) / A:CL (90) cols.
+ *  2. Fast Pre-Filter: Ignores edits outside watched tabs in <20ms with 0 locks; watches dynamically up to A:CG (85) / A:CL (90) / A:CM (91) cols.
  *  3. Anti-Queue-Stall: PropertiesService durable queue + 15s debounce + tryLock(25000) + 60s one-shot retry.
  *  4. Version-Agnostic Minimal Triggers: 1 onEdit + 1 onChange + 1 hourly check (installPhanQuyen75Triggers).
  *  5. Safe Read-Back Timestamp: Writes sync timestamp ONLY to Column AJ (ĐỒNG BỘ WEB LÚC) after HTTP 200 OK,
@@ -38,9 +38,11 @@ var PQ75_DEFAULT_ENDPOINT = 'https://ctv.timestravel.vn/api/ops-staff';
 var PQ78_MIN_COLS = 78;
 var PQ85_MIN_COLS = 85;
 var PQ90_MIN_COLS = 90;
+var PQ91_MIN_COLS = 91;
 var PQ78_RANGE_LABEL = 'A:BZ';
 var PQ85_RANGE_LABEL = 'A:CG';
 var PQ90_RANGE_LABEL = 'A:CL';
+var PQ91_RANGE_LABEL = 'A:CM';
 var PQ78_PROTECTED_COL_R = 18; // Column R (AI / Gmail) — strictly read-only, never touched
 var PQ78_PROTECTED_COL_BK = 63; // Column BK (Founder protected region) — strictly read-only
 var PQ78_PROTECTED_COL_BL = 64; // Column BL (Founder protected region) — strictly read-only
@@ -53,7 +55,8 @@ var PQ78_WRITABLE_CHECKBOX_COLS = {
   BM: true, BN: true, BO: true, BP: true, BQ: true, BR: true, BS: true, BT: true, BU: true, BV: true,
   BW: true, BX: true, BY: true, BZ: true,
   CB: true, CD: true, CE: true, CF: true,
-  CH: true, CI: true, CJ: true, CK: true, CL: true
+  CH: true, CI: true, CJ: true, CK: true, CL: true,
+  CM: true
 };
 var PQ85_WRITABLE_DROPDOWN_COLS = { CA: true, CC: true, CG: true };
 
@@ -215,18 +218,26 @@ function syncPhanQuyen75ToLiveWebNow() {
   }
 
   var pqMaxCols = (typeof pqSheet.getMaxColumns === 'function') ? pqSheet.getMaxColumns() : 0;
-  var pqLastCol = (pqMaxCols === 0 || pqMaxCols >= PQ85_MIN_COLS)
-    ? Math.max(85, pqSheet.getLastColumn())
-    : Math.max(78, pqSheet.getLastColumn());
+  var pqLastCol = (pqMaxCols === 0 || pqMaxCols >= PQ91_MIN_COLS)
+    ? Math.max(PQ91_MIN_COLS, pqSheet.getLastColumn())
+    : (pqMaxCols >= PQ90_MIN_COLS
+      ? Math.max(PQ90_MIN_COLS, pqSheet.getLastColumn())
+      : (pqMaxCols >= PQ85_MIN_COLS
+        ? Math.max(PQ85_MIN_COLS, pqSheet.getLastColumn())
+        : Math.max(PQ78_MIN_COLS, pqSheet.getLastColumn())));
   if (pqMaxCols > 0 && pqLastCol > pqMaxCols) {
     pqLastCol = pqMaxCols;
   }
-  var pqActiveRange = pqLastCol >= PQ90_MIN_COLS
-    ? PQ90_RANGE_LABEL
-    : (pqLastCol >= PQ85_MIN_COLS ? PQ85_RANGE_LABEL : PQ78_RANGE_LABEL);
-  var pqActiveSchemaVersion = pqLastCol >= PQ90_MIN_COLS
-    ? 'phan_quyen_90col_a_cl'
-    : (pqLastCol >= PQ85_MIN_COLS ? 'phan_quyen_85col_a_cg' : 'phan_quyen_78col_a_bz');
+  var pqActiveRange = pqLastCol >= PQ91_MIN_COLS
+    ? PQ91_RANGE_LABEL
+    : (pqLastCol >= PQ90_MIN_COLS
+      ? PQ90_RANGE_LABEL
+      : (pqLastCol >= PQ85_MIN_COLS ? PQ85_RANGE_LABEL : PQ78_RANGE_LABEL));
+  var pqActiveSchemaVersion = pqLastCol >= PQ91_MIN_COLS
+    ? 'phan_quyen_91col_a_cm'
+    : (pqLastCol >= PQ90_MIN_COLS
+      ? 'phan_quyen_90col_a_cl'
+      : (pqLastCol >= PQ85_MIN_COLS ? 'phan_quyen_85col_a_cg' : 'phan_quyen_78col_a_bz'));
   var pqLastRow = Math.min(250, Math.max(40, pqSheet.getLastRow()));
   var pqValues = pqSheet.getRange(1, 1, pqLastRow, pqLastCol).getValues();
   var ttValues = [];

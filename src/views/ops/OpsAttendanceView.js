@@ -38,6 +38,7 @@ export const ATTENDANCE_TAB_DEFS_UI = Object.freeze({
   duty: Object.freeze({ key: 'duty', labelDesktop: 'Lịch trực', labelMobile: 'Lịch trực' }),
   leave: Object.freeze({ key: 'leave', labelDesktop: 'Phép năm', labelMobile: 'Phép năm' }),
   reconcile: Object.freeze({ key: 'reconcile', labelDesktop: 'Đối soát & chốt công', labelMobile: 'Chốt công' }),
+  company_payroll: Object.freeze({ key: 'company_payroll', labelDesktop: 'Lương & Bảo hiểm', labelMobile: 'Lương & BH' }),
   my_payslip: Object.freeze({ key: 'my_payslip', labelDesktop: 'Phiếu lương của tôi', labelMobile: 'Phiếu lương' })
 });
 
@@ -162,6 +163,18 @@ function canViewPersonalPayslipTabUi(actor, sysConfig = null) {
   );
 }
 
+function canViewCompanyPayrollTabUi(actor, sysConfig = null) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.active === false || actor.departed === true || actor.isDeleted === true || actor.loginLocked === true) return false;
+  if (String(actor.pilotPersonaActive || '').trim().toLowerCase() === 'ctv') return false;
+  if (isTaxAccountantUi(actor)) return false;
+  const cfg = sysConfig && typeof sysConfig === 'object' ? sysConfig : null;
+  if (cfg && String(cfg.activeDataEnv || '').trim().toLowerCase() === 'live') {
+    if (cfg.payrollEnabledLive === false || cfg.payrollEnabledEffective === false) return false;
+  }
+  return Boolean(readBoolFlagUi(actor, 'canViewCompanyPayroll', 'col_CH'));
+}
+
 export function resolveAttendanceTabsUi(actor, sysConfig = null) {
   if (!actor || typeof actor !== 'object') return [];
   if (actor.active === false || actor.departed === true || actor.isDeleted === true || actor.loginLocked === true) return [];
@@ -178,8 +191,9 @@ export function resolveAttendanceTabsUi(actor, sysConfig = null) {
   const canReconcile = readBoolFlagUi(actor, 'canReconcileAttendance', 'col_CD');
   const canClose = readBoolFlagUi(actor, 'canCloseCompanyAttendance', 'col_CE');
   const canAdjustLeave = readBoolFlagUi(actor, 'canAdjustAnnualLeave', 'col_CF');
+  const canCompanyPayroll = canViewCompanyPayrollTabUi(actor, sysConfig);
 
-  if (!canViewDuty && scope === 'none' && !canMark && !canReconcile && !canClose && !canAdjustLeave) {
+  if (!canViewDuty && scope === 'none' && !canMark && !canReconcile && !canClose && !canAdjustLeave && !canCompanyPayroll) {
     return [];
   }
 
@@ -198,6 +212,9 @@ export function resolveAttendanceTabsUi(actor, sysConfig = null) {
   }
   if (canReconcile || canClose) {
     tabs.push('reconcile');
+  }
+  if (canCompanyPayroll) {
+    tabs.push('company_payroll');
   }
   if (canViewPersonalPayslipTabUi(actor, sysConfig)) {
     tabs.push('my_payslip');
@@ -1107,16 +1124,16 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
 
   let isDestroyed = false;
   let loadSeq = 0;
-  let myPayslipCleanup = null;
-  let myPayslipMountSeq = 0;
+  let embeddedPayrollCleanup = null;
+  let embeddedPayrollMountSeq = 0;
   const tabSeq = { my_attendance: 0, daily: 0, monthly: 0, leave: 0, reconcile: 0 };
 
-  function unmountMyPayslipSubView() {
-    myPayslipMountSeq += 1;
-    if (typeof myPayslipCleanup === 'function') {
-      try { myPayslipCleanup(); } catch { /* noop */ }
+  function unmountEmbeddedPayrollSubView() {
+    embeddedPayrollMountSeq += 1;
+    if (typeof embeddedPayrollCleanup === 'function') {
+      try { embeddedPayrollCleanup(); } catch { /* noop */ }
     }
-    myPayslipCleanup = null;
+    embeddedPayrollCleanup = null;
   }
 
   const sysConfig = ctx?.sysConfig || ctx?.bootstrap?.config || null;
@@ -1457,6 +1474,18 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
 
       const cap = res?.capabilities || res?.actor || {};
       const payrollGateEnabled = res?.gates?.payrollEnabledEffective !== false;
+      const mergedActorForPayroll = {
+        ...initialActor,
+        ...cap,
+        permissions: {
+          ...(initialActor?.permissions && typeof initialActor.permissions === 'object' ? initialActor.permissions : {}),
+          ...(cap?.permissions && typeof cap.permissions === 'object' ? cap.permissions : {})
+        }
+      };
+      const canSeeCompanyPayroll = Boolean(
+        payrollGateEnabled
+        && canViewCompanyPayrollTabUi(mergedActorForPayroll, sysConfig)
+      );
       const canSeePayslip = Boolean(
         payrollGateEnabled
         && (cap.canViewPersonalPayslip === true
@@ -1465,6 +1494,11 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       );
       if (Array.isArray(cap.tabs)) {
         const baseTabs = cap.tabs.filter((k) => Boolean(ATTENDANCE_TAB_DEFS_UI[k]));
+        if (canSeeCompanyPayroll && !baseTabs.includes('company_payroll')) {
+          const payslipIdx = baseTabs.indexOf('my_payslip');
+          if (payslipIdx >= 0) baseTabs.splice(payslipIdx, 0, 'company_payroll');
+          else baseTabs.push('company_payroll');
+        }
         if (canSeePayslip && baseTabs.length > 0 && !baseTabs.includes('my_payslip')) {
           baseTabs.push('my_payslip');
         }
@@ -1476,6 +1510,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       state.capabilities = {
         ...state.capabilities,
         ...cap,
+        canViewCompanyPayroll: canSeeCompanyPayroll,
         canEditDutySchedule: Boolean(cap.canEditDutySchedule ?? state.canEditDuty),
         canMarkAttendance: Boolean(cap.canMarkAttendance ?? state.capabilities.canMarkAttendance),
         canReconcileAttendance: Boolean(cap.canReconcileAttendance ?? state.capabilities.canReconcileAttendance),
@@ -5657,40 +5692,54 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     if (state.activeTab === 'monthly') return 'Tổng hợp công cả tháng theo văn phòng';
     if (state.activeTab === 'leave') return 'Quản lý quỹ phép năm dương lịch (01/01–31/12)';
     if (state.activeTab === 'reconcile') return 'Đối soát 3 văn phòng và chốt công vĩnh viễn';
+    if (state.activeTab === 'company_payroll') return 'Bảng lương, bảo hiểm xã hội và quy tắc lương toàn công ty';
     if (state.activeTab === 'my_payslip') return 'Xem phiếu lương cá nhân sau khi kỳ lương đã chốt';
     return 'Lịch làm việc và chấm công văn phòng';
   }
 
-  function renderMyPayslipEmbeddedTab(shell) {
+  function renderEmbeddedPayrollTab(shell, mode) {
+    const isCompany = mode === 'company';
+    const targetTabKey = isCompany ? 'company_payroll' : 'my_payslip';
     const host = doc.createElement('div');
-    host.className = 'ops-att-my-payslip-host';
-    host.setAttribute('data-ops-att-my-payslip-host', '1');
-    host.textContent = 'Đang tải Phiếu lương của tôi...';
+    host.className = isCompany ? 'ops-att-company-payroll-host' : 'ops-att-my-payslip-host';
+    host.setAttribute(isCompany ? 'data-ops-att-company-payroll-host' : 'data-ops-att-my-payslip-host', '1');
+    host.textContent = isCompany ? 'Đang tải Lương & Bảo hiểm...' : 'Đang tải Phiếu lương của tôi...';
     shell.appendChild(host);
 
-    const seq = ++myPayslipMountSeq;
+    const seq = ++embeddedPayrollMountSeq;
     import('./OpsPayrollInsuranceView.js')
       .then((mod) => {
-        if (isDestroyed || seq !== myPayslipMountSeq || state.activeTab !== 'my_payslip') return null;
+        if (isDestroyed || seq !== embeddedPayrollMountSeq || state.activeTab !== targetTabKey) return null;
         const fn = mod?.mountOpsPayrollInsuranceView || mod?.renderOpsPayrollInsuranceView || mod?.default;
         if (typeof fn !== 'function') throw new Error('PAYROLL_VIEW_UNAVAILABLE');
-        return fn(host, ctx, { mode: 'personal_only', initialTab: 'my_payslip', initialYm: state.ym });
+        return fn(
+          host,
+          { ...ctx, actor: state.actor || ctx?.actor },
+          isCompany
+            ? { mode: 'company', initialTab: 'payroll', initialYm: state.ym }
+            : { mode: 'personal_only', initialTab: 'my_payslip', initialYm: state.ym }
+        );
       })
       .then((cleanup) => {
-        if (typeof cleanup === 'function') {
-          if (isDestroyed || seq !== myPayslipMountSeq || state.activeTab !== 'my_payslip') {
-            try { cleanup(); } catch { /* noop */ }
+        const cleanupFn = typeof cleanup === 'function'
+          ? cleanup
+          : (cleanup && typeof cleanup.destroy === 'function' ? () => cleanup.destroy() : null);
+        if (cleanupFn) {
+          if (isDestroyed || seq !== embeddedPayrollMountSeq || state.activeTab !== targetTabKey) {
+            try { cleanupFn(); } catch { /* noop */ }
           } else {
-            myPayslipCleanup = cleanup;
+            embeddedPayrollCleanup = cleanupFn;
           }
         }
       })
       .catch((err) => {
-        if (isDestroyed || seq !== myPayslipMountSeq || state.activeTab !== 'my_payslip') return;
+        if (isDestroyed || seq !== embeddedPayrollMountSeq || state.activeTab !== targetTabKey) return;
         host.innerHTML = '';
         const errBox = doc.createElement('div');
         errBox.className = 'ops-att-banner ops-att-banner--error';
-        errBox.textContent = `Không thể tải Phiếu lương của tôi (${err?.message || 'lỗi tải module'}).`;
+        errBox.textContent = isCompany
+          ? `Không thể tải Lương & Bảo hiểm (${err?.message || 'lỗi tải module'}).`
+          : `Không thể tải Phiếu lương của tôi (${err?.message || 'lỗi tải module'}).`;
         host.appendChild(errBox);
       });
   }
@@ -5698,7 +5747,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
   function render() {
     if (isDestroyed || !container) return;
 
-    unmountMyPayslipSubView();
+    unmountEmbeddedPayrollSubView();
 
     // Preserve horizontal/vertical scroll inside monthly grid & outer scroll container
     const prevGrid = container.querySelector('[data-ops-att-monthly-grid="1"]');
@@ -5847,8 +5896,10 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       renderLeaveTab(shell);
     } else if (state.activeTab === 'reconcile') {
       renderReconcileTab(shell);
+    } else if (state.activeTab === 'company_payroll') {
+      renderEmbeddedPayrollTab(shell, 'company');
     } else if (state.activeTab === 'my_payslip') {
-      renderMyPayslipEmbeddedTab(shell);
+      renderEmbeddedPayrollTab(shell, 'personal_only');
     }
 
     page.appendChild(shell);
@@ -5878,7 +5929,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
   return {
     destroy() {
       isDestroyed = true;
-      unmountMyPayslipSubView();
+      unmountEmbeddedPayrollSubView();
       closePreviewModal();
       if (doc && typeof doc.removeEventListener === 'function') {
         doc.removeEventListener('keydown', handleDocKeyDown);

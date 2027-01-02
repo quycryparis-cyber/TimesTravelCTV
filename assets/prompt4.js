@@ -56,28 +56,64 @@ function loadPwaDraftBridge(){
 }
 loadPwaDraftBridge();
 
-const isKlvEntryMode=()=>Boolean(document.documentElement?.dataset?.entry==='klv'||/^\/klv\/?$/i.test(String(location?.pathname||'')));
-function parseKlvQueryTarget(){
+const KLV_ORDER_CODE_RE=/^[A-Za-z0-9_-]{3,48}$/;
+const KLV_COMMENT_ID_RE=/^[A-Za-z0-9_-]{3,64}$/;
+
+export function parseKlvQueryTarget(locInput=null){
  try{
-  const sp=new URLSearchParams(String(location?.search||''));
-  const rawOrder=String(sp.get('order')||'').trim();
-  const rawComment=String(sp.get('comment')||'').trim();
+  const loc=locInput&&typeof locInput==='object'
+   ?locInput
+   :(typeof locInput==='string'&&locInput.trim()
+    ?new URL(locInput.trim(),'https://ctv.timestravel.vn')
+    :(globalThis.location||{}));
+  const sp=new URLSearchParams(String(loc?.search||''));
+  let rawOrder=String(sp.get('order')||sp.get('orderCode')||sp.get('order_code')||'').trim();
+  let rawComment=String(sp.get('comment')||sp.get('commentId')||'').trim();
+  const hashStr=String(loc?.hash||'');
+  if(hashStr){
+   const cleanHash=hashStr.replace(/^#\/?/,'');
+   const qIdx=cleanHash.indexOf('?');
+   const hashPath=qIdx>=0?cleanHash.slice(0,qIdx):cleanHash;
+   const hashQuery=qIdx>=0?cleanHash.slice(qIdx+1):'';
+   const hashMatch=/^ops\/order\/([^/?#]+)/i.exec(hashPath);
+   if(hashMatch&&hashMatch[1]){
+    let decoded='';
+    try{decoded=decodeURIComponent(hashMatch[1]).trim();}catch(_){decoded=String(hashMatch[1]).trim();}
+    if(!rawOrder&&decoded)rawOrder=decoded;
+   }
+   if(hashQuery){
+    const hsp=new URLSearchParams(hashQuery);
+    if(!rawOrder)rawOrder=String(hsp.get('order')||hsp.get('orderCode')||hsp.get('order_code')||'').trim();
+    if(!rawComment)rawComment=String(hsp.get('comment')||hsp.get('commentId')||'').trim();
+   }
+  }
   return {
    path:'/KLV',
-   order:/^[A-Za-z0-9_-]{3,48}$/.test(rawOrder)?rawOrder.toUpperCase():'',
-   comment:/^[A-Za-z0-9_-]{3,64}$/.test(rawComment)?rawComment:'',
+   order:KLV_ORDER_CODE_RE.test(rawOrder)?rawOrder.toUpperCase():'',
+   comment:KLV_COMMENT_ID_RE.test(rawComment)?rawComment:'',
    ts:Date.now()
   };
  }catch(_){return {path:'/KLV',order:'',comment:'',ts:Date.now()};}
 }
-function saveKlvPendingTarget(target,uidHint=''){
+export function isKlvEntryMode(locInput=null,docInput=null){
+ const doc=docInput||globalThis.document;
+ const loc=locInput&&typeof locInput==='object'
+  ?locInput
+  :(typeof locInput==='string'&&locInput.trim()
+   ?(()=>{try{return new URL(locInput.trim(),'https://ctv.timestravel.vn');}catch(_){return {};}})()
+   :(globalThis.location||{}));
+ if(!locInput&&doc?.documentElement?.dataset?.entry==='klv')return true;
+ if(/^\/klv\/?$/i.test(String(loc?.pathname||'')))return true;
+ return Boolean(parseKlvQueryTarget(loc).order);
+}
+export function saveKlvPendingTarget(target,uidHint=''){
  try{
   const t=target&&typeof target==='object'?target:parseKlvQueryTarget();
   const now=Date.now();
   const cleanTarget={
    path:'/KLV',
-   order:/^[A-Za-z0-9_-]{3,48}$/.test(String(t.order||''))?String(t.order).toUpperCase():'',
-   comment:/^[A-Za-z0-9_-]{3,64}$/.test(String(t.comment||''))?String(t.comment):'',
+   order:KLV_ORDER_CODE_RE.test(String(t.order||''))?String(t.order).toUpperCase():'',
+   comment:KLV_COMMENT_ID_RE.test(String(t.comment||''))?String(t.comment):'',
    ts:now
   };
   const serialized=JSON.stringify(cleanTarget);
@@ -99,14 +135,14 @@ function saveKlvPendingTarget(target,uidHint=''){
   }
  }catch(_){}
 }
-function readKlvPendingTarget(uidHint=''){
+export function readKlvPendingTarget(uidHint=''){
  const normalizeParsed=(parsed)=>{
   if(!parsed||parsed.path!=='/KLV')return null;
   if(Number.isFinite(parsed.ts)&&Date.now()-parsed.ts>KLV_TARGET_TTL_MS)return null;
   return {
    path:'/KLV',
-   order:/^[A-Za-z0-9_-]{3,48}$/.test(String(parsed.order||''))?String(parsed.order).toUpperCase():'',
-   comment:/^[A-Za-z0-9_-]{3,64}$/.test(String(parsed.comment||''))?String(parsed.comment):''
+   order:KLV_ORDER_CODE_RE.test(String(parsed.order||''))?String(parsed.order).toUpperCase():'',
+   comment:KLV_COMMENT_ID_RE.test(String(parsed.comment||''))?String(parsed.comment):''
   };
  };
  try{
@@ -144,7 +180,7 @@ function readKlvPendingTarget(uidHint=''){
   return null;
  }
 }
-function clearKlvPendingTarget(){
+export function clearKlvPendingTarget(){
  try{sessionStorage.removeItem(KLV_PENDING_TARGET_KEY);}catch(_){}
  try{sessionStorage.removeItem('tt-klv-pending-target');}catch(_){}
  try{localStorage.removeItem(KLV_PENDING_MIRROR_KEY);}catch(_){}
@@ -153,9 +189,19 @@ function clearKlvPendingTarget(){
   try{b.clearKlvPendingTargetMirror();}catch(_){}
  }
 }
-if(/^\/klv\/?$/i.test(String(location?.pathname||''))){
+const __bootKlvPath=/^\/klv\/?$/i.test(String(location?.pathname||''));
+const __bootKlvTarget=parseKlvQueryTarget();
+if(__bootKlvPath||__bootKlvTarget.order){
  document.documentElement.dataset.entry='klv';
- saveKlvPendingTarget(parseKlvQueryTarget());
+ saveKlvPendingTarget(__bootKlvTarget);
+ if(!__bootKlvPath&&__bootKlvTarget.order){
+  try{
+   const qs=new URLSearchParams();
+   qs.set('order',__bootKlvTarget.order);
+   if(__bootKlvTarget.comment)qs.set('comment',__bootKlvTarget.comment);
+   history.replaceState(history.state,'','/KLV?'+qs.toString());
+  }catch(_){}
+ }
 }else{
  const __pendingKlv=readKlvPendingTarget();
  const __hasGoogleRedirect=(()=>{try{return Boolean(sessionStorage.getItem('tt_google_mode'));}catch(_){return false;}})();
@@ -2271,6 +2317,13 @@ function restoreLocation(ev){
 }
 window.addEventListener('popstate',restoreLocation);
 window.addEventListener('hashchange',()=>{
+ const klvTarget=parseKlvQueryTarget();
+ if(klvTarget.order){
+  document.documentElement.dataset.entry='klv';
+  saveKlvPendingTarget(klvTarget);
+  runKlvEntryFlow(fbUserState);
+  return;
+ }
  const dl=parseDeepLinkHash(location.hash);
  if(dl){
   savePendingDeepLink(dl);

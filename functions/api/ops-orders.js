@@ -877,8 +877,31 @@ function canActorViewOrder(actor, order, opts = {}) {
   return canActorViewScopedRecord(actor, normalized, opts);
 }
 
+function hasExplicitCmCancelPolicy(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  return Boolean(
+    actor.hasLiveCmHeader === true
+    || actor.permissions?.hasLiveCmHeader === true
+    || actor.permissions?.col_CM !== undefined
+    || actor.canCancelRefundOrder !== undefined
+  );
+}
+
+function hasStrictCmCancelGrant(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.active === false) return false;
+  return Boolean(
+    actor.permissions?.col_CM === true
+    || actor.canCancelRefundOrder === true
+  );
+}
+
 function canActorConfirmCancel(actor) {
   if (!actor || isPilotPersonaReadOnly(actor)) return false;
+  if (hasExplicitCmCancelPolicy(actor)) {
+    // v6.11.95 (Col CM): Strict server-side guard — NEVER bypassed by isSuperAdmin when col_CM === false
+    return hasStrictCmCancelGrant(actor);
+  }
   if (isCheckboxRbacSource(actor.rbacSource)) {
     return Boolean(actor.isSuperAdmin === true || actor.canApproveCancel === true || actor.permissions?.canApproveCancel === true);
   }
@@ -7493,6 +7516,18 @@ async function handleWithdrawCancel(env, saToken, actor, body, fetcher, corsHead
 
 async function handleRejectCancel(env, saToken, actor, body, fetcher, corsHeaders) {
   if (!canActorConfirmCancel(actor)) {
+    if (hasExplicitCmCancelPolicy(actor)) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'CANCEL_REFUND_FORBIDDEN',
+          missingPermission: 'canCancelRefundOrder',
+          message: 'Tài khoản không có quyền Hủy / Hoàn hủy đơn (cột CM).'
+        },
+        403,
+        corsHeaders
+      );
+    }
     return assertActorPermissionOr403(
       actor,
       'canApproveCancel',
@@ -7607,6 +7642,18 @@ async function handleRejectCancel(env, saToken, actor, body, fetcher, corsHeader
 
 async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeaders, nowMs = Date.now()) {
   if (!canActorConfirmCancel(actor)) {
+    if (hasExplicitCmCancelPolicy(actor)) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'CANCEL_REFUND_FORBIDDEN',
+          missingPermission: 'canCancelRefundOrder',
+          message: 'Tài khoản không có quyền Hủy / Hoàn hủy đơn (cột CM).'
+        },
+        403,
+        corsHeaders
+      );
+    }
     return assertActorPermissionOr403(
       actor,
       'canApproveCancel',
@@ -8200,6 +8247,10 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
 
 function canActorUncancelOrder(actor) {
   if (!actor || typeof actor !== 'object' || isPilotPersonaReadOnly(actor)) return false;
+  if (hasExplicitCmCancelPolicy(actor)) {
+    // v6.11.95 (Col CM): Strict server-side guard — NEVER bypassed by isSuperAdmin when col_CM === false
+    return hasStrictCmCancelGrant(actor);
+  }
   if (actor.isSuperAdmin === true) return true;
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   if (role === 'founder' || role === 'super_admin') return true;
@@ -8264,6 +8315,18 @@ function isActiveCustomerRefundVoucherForUncancel(v = {}) {
  */
 async function handleUncancelOrder(env, saToken, actor, body, fetcher, corsHeaders, nowMs = Date.now()) {
   if (!canActorUncancelOrder(actor)) {
+    if (hasExplicitCmCancelPolicy(actor)) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'CANCEL_REFUND_FORBIDDEN',
+          missingPermission: 'canCancelRefundOrder',
+          message: 'Tài khoản không có quyền Hủy / Hoàn hủy đơn (cột CM).'
+        },
+        403,
+        corsHeaders
+      );
+    }
     return jsonResponse(
       {
         ok: false,
