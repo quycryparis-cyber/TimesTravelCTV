@@ -1036,17 +1036,42 @@ export async function onRequestPost(context) {
         };
       }
       const existingCanonicalLock = canonicalLockDocName ? snap1.get(canonicalLockDocName) : null;
-      if (existingCanonicalLock?.exists && existingCanonicalLock.data && existingCanonicalLock.data.voucherType === VOUCHER_TYPES.RECEIPT) {
+      const existingCanonType = String(existingCanonicalLock?.data?.voucherType || '').trim().toUpperCase();
+      const existingCanonVoucherNo = String(
+        existingCanonicalLock?.data?.voucherNo
+        || existingCanonicalLock?.data?.ptcVoucherNo
+        || ''
+      ).trim().toUpperCase();
+      const isBlockingCanonicalLock = Boolean(
+        existingCanonicalLock?.exists
+        && existingCanonicalLock.data
+        && (
+          existingCanonType === VOUCHER_TYPES.RECEIPT
+          || existingCanonType === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT
+          || existingCanonType === 'PTC'
+          || existingCanonType === 'PENDING_RECEIPT'
+          || existingCanonType === 'BOOKING_2026'
+          || existingCanonVoucherNo.startsWith('PT')
+          || existingCanonicalLock.data.isPureBooking2026 === true
+          || existingCanonicalLock.data.booking2026Classification === 'PURE_2026'
+        )
+      );
+      if (isBlockingCanonicalLock) {
         tx.flush();
+        const canonicalOutcome = existingCanonType === 'BOOKING_2026' || existingCanonicalLock.data.isPureBooking2026 === true
+          ? 'CANONICAL_LOCK_BOOKING_2026_SKIPPED'
+          : (existingCanonType === 'PTC' || existingCanonType === 'PENDING_RECEIPT' || existingCanonVoucherNo.startsWith('PTC')
+            ? 'CANONICAL_LOCK_EXISTING_PTC_SKIPPED'
+            : 'CANONICAL_LOCK_DUPLICATE_SKIPPED');
         return {
           code: '02',
           message: 'Duplicate',
           idempotent: true,
           lockKey,
           canonicalTxLockId,
-          routingOutcome: 'CANONICAL_LOCK_DUPLICATE_SKIPPED',
-          voucherNo: existingCanonicalLock.data.voucherNo || '',
-          voucherType: existingCanonicalLock.data.voucherType || VOUCHER_TYPES.RECEIPT,
+          routingOutcome: canonicalOutcome,
+          voucherNo: existingCanonicalLock.data.voucherNo || existingCanonicalLock.data.ptcVoucherNo || '',
+          voucherType: existingCanonType || VOUCHER_TYPES.RECEIPT,
           tingeeBillId: existingCanonicalLock.data.tingeeBillId || tingeeBillId,
           tingeeTransactionId: existingCanonicalLock.data.tingeeTransactionId || tingeeTransactionId,
           bankStatementCode: existingCanonicalLock.data.bankStatementCode || bankStatementCode,

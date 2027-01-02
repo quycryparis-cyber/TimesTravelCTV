@@ -22,7 +22,8 @@ export const TET_EMAIL_FRAME_BORDER_COLOR = '#D6AB61';
 export const TET_EMAIL_SIGNATURE_SLOT_MARKER = '<!-- tt-tet-sig-slot -->';
 
 // Approved seamless full-width festive header HTML matching Header-Tet-LIEN-NEN-1621.png (Desktop 640px & Mobile 360px/390px)
-export const TET_EMAIL_HEADER_HTML = "<table role=\"presentation\" width=\"100%\" border=\"0\" cellspacing=\"0\" cellpadding=\"0\" bgcolor=\"#7B1326\" style=\"width:100%;max-width:640px;border-collapse:separate;border-spacing:0;background-color:#7B1326;border:1px solid #D6AB61;border-bottom:0;border-radius:8px 8px 0 0;overflow:hidden;font-family:Arial,Helvetica,sans-serif;\"><tr><td align=\"center\" valign=\"middle\" bgcolor=\"#7B1326\" style=\"padding:0;margin:0;line-height:0;font-size:0;background-color:#7B1326;border-radius:7px 7px 0 0;\"><a href=\"https://timestravel.vn\" target=\"_blank\" rel=\"noopener noreferrer\" style=\"display:block;text-decoration:none;border:0;\"><img src=\"cid:timestravel-tet-mai-2027\" width=\"640\" alt=\"TIMES TRAVEL · CHÀO XUÂN ĐINH MÙI · 2027 · timestravel.vn\" style=\"display:block;width:100%;max-width:640px;height:auto;border:0;outline:none;text-decoration:none;border-radius:7px 7px 0 0;background-color:#7B1326;color:#FFF8E9;font-family:Arial,Helvetica,sans-serif;font-size:18px;font-weight:bold;line-height:1.4;\"/></a></td></tr></table>";
+// Borderless inner banner so a single outer gold-bordered table (#D6AB61) wraps Header + Body + Signature without seam/drift.
+export const TET_EMAIL_HEADER_HTML = "<table role=\"presentation\" width=\"100%\" border=\"0\" cellspacing=\"0\" cellpadding=\"0\" bgcolor=\"#7B1326\" style=\"width:100%;border-collapse:collapse;border:0;background-color:#7B1326;font-family:Arial,Helvetica,sans-serif;\"><tr><td align=\"center\" valign=\"middle\" bgcolor=\"#7B1326\" style=\"padding:0;margin:0;line-height:0;font-size:0;background-color:#7B1326;border:0;\"><a href=\"https://timestravel.vn\" target=\"_blank\" rel=\"noopener noreferrer\" style=\"display:block;text-decoration:none;border:0;\"><img src=\"cid:timestravel-tet-mai-2027\" width=\"640\" alt=\"TIMES TRAVEL · CHÀO XUÂN ĐINH MÙI · 2027 · timestravel.vn\" style=\"width:100%;display:block;height:auto;border:0;outline:none;text-decoration:none;background-color:#7B1326;color:#FFF8E9;font-family:Arial,Helvetica,sans-serif;font-size:18px;font-weight:bold;line-height:1.4;\"/></a></td></tr></table>";
 
 // Exact lossless base64 of assets/tet-mai-vang-header.png (Header-Tet-LIEN-NEN-1621.png, 750x200, 98349 bytes)
 export const TET_EMAIL_HEADER_PNG_BASE64 = [
@@ -1388,23 +1389,26 @@ export function wrapPlainEmailWithTetHeaderHtml(plainText, { imageSrc = `cid:${T
   const normalized = String(plainText ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const bodyHtmlContent = escapeHtmlText(normalized).replace(/\n/g, '<br>');
   return [
-    '<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" data-tt-tet-frame="1" style="width:100%;max-width:640px;border-collapse:separate;border-spacing:0;font-family:Arial,Helvetica,sans-serif;">',
-    `<tr><td style="padding:0;">${headerHtml}</td></tr>`,
-    `<tr><td data-tt-tet-body="1" style="background-color:#FFFFFF;border:1px solid ${TET_EMAIL_FRAME_BORDER_COLOR};border-top:0;border-radius:0 0 8px 8px;padding:20px 22px 22px 22px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.58;color:#111827;">${bodyHtmlContent}${TET_EMAIL_SIGNATURE_SLOT_MARKER}</td></tr>`,
+    `<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" data-tt-tet-frame="1" style="width:100%;max-width:640px;border-collapse:separate;border-spacing:0;background-color:#FFFFFF;border:1px solid ${TET_EMAIL_FRAME_BORDER_COLOR};border-radius:8px;overflow:hidden;font-family:Arial,Helvetica,sans-serif;">`,
+    `<tr><td bgcolor="#7B1326" style="padding:0;margin:0;line-height:0;font-size:0;background-color:#7B1326;border:0;">${headerHtml}</td></tr>`,
+    `<tr><td data-tt-tet-body="1" style="background-color:#FFFFFF;border:0;padding:20px 22px 22px 22px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.58;color:#111827;">${bodyHtmlContent}${TET_EMAIL_SIGNATURE_SLOT_MARKER}</td></tr>`,
     '</table>'
   ].join('');
 }
 
 /**
- * Upgrades the customer confirmation card border to match the delicate gold border (#D6AB61)
- * connecting seamlessly with the Tet header.
+ * Ensures the customer confirmation card uses a single unified gold outer border (#D6AB61)
+ * enclosing Header + Body + Signature without split inner borders.
  */
 export function applyTetGoldFrameBorderToCustomerHtml(html) {
   const raw = String(html ?? '');
   if (!raw) return raw;
+  if (raw.includes('data-tt-tet-frame="1"') && raw.includes(`border:1px solid ${TET_EMAIL_FRAME_BORDER_COLOR}`)) {
+    return raw;
+  }
   return raw.replace(
     /class="tt-card-pad"\s+style="background:#FFFFFF;border:1px solid #E5E7EB;border-top:0;border-radius:0 0 10px 10px;/i,
-    `class="tt-card-pad" style="background:#FFFFFF;border:1px solid ${TET_EMAIL_FRAME_BORDER_COLOR};border-top:0;border-radius:0 0 8px 8px;`
+    `class="tt-card-pad" style="background:#FFFFFF;border:0;`
   );
 }
 

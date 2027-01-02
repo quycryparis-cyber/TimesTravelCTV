@@ -1,7 +1,7 @@
 {
-  "version": "6.11.96",
-  "releasedAt": "2027-01-02T03:06:00Z",
-  "build": "v6.11.96-pro-1",
-  "notes": "v6.11.96 (Hotfix hiển thị bảng Chi chờ đối soát trên tab Phiếu chi): Sửa lỗi dùng nhầm doc.createElement thay cho el() khiến 3 cột Loại chi (gồm Nạp quỹ NCC cho AG29), Nội dung sao kê và Số tiền chi (11.840.000đ..92.286.338đ) bị trống trên bảng Chi chờ đối soát thực tế.",
-  "updatedAt": "2027-01-02T10:06:00+07:00"
+  "version": "6.11.97",
+  "releasedAt": "2027-01-02T05:50:00Z",
+  "build": "v6.11.97-pro-1",
+  "notes": "v6.11.97 (Nghiệm thu 12/12 hạng mục phản hồi Thẻ 37 từ v6.11.96): tách Thu chờ vs Chi chờ khỏi 145.557.338đ; Sản lượng NCC lên đủ 11 đêm; Chấm công phân biệt '?' chưa công bố và '–' nghỉ theo lịch; Lương & BH hiện 'Chưa đủ dữ liệu' thay 0đ + sửa 409 STALE_VERSION; Báo cáo tổng hợp gắn cờ Tạm tính; Đối soát 2026 AN:AO hai chiều; Dán sao kê / QR Tingee chống trùng; Hoa hồng 1 nguồn ưu tiên Lan Anh 1%; AI CODE tự nhận nền + 3 mốc; Hủy đơn chặn Sales 403; Header Tết liền nền + 1 khung viền vàng #D6AB61 & tên From Gmail; CTV đồng bộ tên NCC mới; Deep-link booking phạm vi Sales/Book KLV.",
+  "updatedAt": "2027-01-02T12:50:00+07:00"
 }

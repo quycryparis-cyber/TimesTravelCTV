@@ -461,7 +461,18 @@ export class OpsClient {
   }
 
   // Config & Index + Go-Live 7 Gates (v6.8.2 / v6.8.29 notificationThresholds / v6.11.10 companyBrandLogo)
-  getBootstrap() { return this._request('/api/ops-config', { method: 'POST', body: { action: 'bootstrap' } }); }
+  async getBootstrap() {
+    try {
+      return await this._request('/api/ops-config', { method: 'POST', body: { action: 'bootstrap' } });
+    } catch (err) {
+      const errCode = String(err?.code || err?.payload?.error || err?.payload?.code || '').trim();
+      if (err?.status === 403 && errCode === 'PILOT_PERSONA_DISABLED_ON_LIVE' && (getPilotPersona() || getPilotTestMode())) {
+        setPilotPersona('');
+        return await this._request('/api/ops-config', { method: 'POST', body: { action: 'bootstrap' } });
+      }
+      throw err;
+    }
+  }
   getSystemConfig() { return this._request('/api/ops-config', { method: 'POST', body: { action: 'get_config' } }); }
   saveCompanyBrandLogo(payload = {}) {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};

@@ -108,6 +108,37 @@ function formatSupplierReplyHm(rawIso) {
   }
 }
 
+export function formatVietnamHmDdMm(rawIso) {
+  const s = String(rawIso || '').trim();
+  if (!s) return '';
+  const dt = new Date(s);
+  if (Number.isNaN(dt.getTime())) return '';
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      hour: '2-digit',
+      minute: '2-digit',
+      day: '2-digit',
+      month: '2-digit',
+      hour12: false
+    }).formatToParts(dt);
+    const hh = parts.find((p) => p.type === 'hour')?.value || '';
+    const mm = parts.find((p) => p.type === 'minute')?.value || '';
+    const dd = parts.find((p) => p.type === 'day')?.value || '';
+    const mo = parts.find((p) => p.type === 'month')?.value || '';
+    return hh && mm && dd && mo ? `${hh}:${mm} ${dd}/${mo}` : '';
+  } catch (_) {
+    return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')} ${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(2, '0')}`;
+  }
+}
+
+const AUTO_SYNC_SUPPLIER_REPLIES_COOLDOWN_MS = 45_000;
+const autoSyncSupplierRepliesLastRunByOrder = new Map();
+
+export function resetAutoSyncSupplierRepliesCooldown() {
+  autoSyncSupplierRepliesLastRunByOrder.clear();
+}
+
 function resolveOrderPayerNamesLabel(ord = {}) {
   const explicit = String(ord?.payerNamesLabel || ord?.payerEntityDisplay || '').trim();
   if (explicit) return explicit;
@@ -2480,7 +2511,19 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
   function resolveReplyStatusMeta(it) {
     const result = replyCheckResultByItem.get(it.itemId) || {};
+    const codeUi = resolveItemCodeUi(it);
+    const st = String(it?.itemStatus || '').trim().toLowerCase();
     const key = String(result.replyCheckStatus || it.replyCheckStatus || '').trim();
+    if (st === 'waiting_supplier' && codeUi.suggested && codeUi.suggestedValue) {
+      return {
+        key: key || 'confirmed_with_code',
+        label: 'Có CODE gợi ý · Chờ Sales xác nhận',
+        bg: '#FEF3C7',
+        fg: '#92400E',
+        message: String(result.message || result.replyCheckMessage || '').trim(),
+        gmailWebUrl: String(result.gmailWebUrl || it.gmailWebUrl || '').trim()
+      };
+    }
     const meta = REPLY_STATUS_META[key];
     if (!meta) return null;
     return {
@@ -2489,6 +2532,126 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       message: String(result.message || result.replyCheckMessage || '').trim(),
       gmailWebUrl: String(result.gmailWebUrl || it.gmailWebUrl || '').trim()
     };
+  }
+
+  function resolveAiCodeEvidenceMeta(it) {
+    const result = replyCheckResultByItem.get(it?.itemId) || {};
+    const sug = (it?.emailCodeSuggestion && typeof it.emailCodeSuggestion === 'object')
+      ? it.emailCodeSuggestion
+      : ((result?.emailCodeSuggestion && typeof result.emailCodeSuggestion === 'object') ? result.emailCodeSuggestion : null);
+    const hist = Array.isArray(it?.supplierCodeHistory) ? it.supplierCodeHistory : [];
+    const latestHist = hist.length > 0 ? hist[hist.length - 1] : null;
+    const receivedIso = String(
+      sug?.receivedAt || it?.lastSupplierReplyAt || it?.supplierReplyAt || latestHist?.receivedAt || ''
+    ).trim();
+    const suggestedIso = String(
+      sug?.suggestedAt || sug?.extractedAt || latestHist?.suggestedAt || ''
+    ).trim();
+    const codeSrc = String(it?.supplierCodeSource || it?.codeSource || '').trim().toLowerCase();
+    const isPendingSalesConfirm = codeSrc === 'email_suggested' || it?.codeSuggestionPending === true;
+    const appliedIso = String(
+      sug?.appliedAt || latestHist?.appliedAt || (it?.supplierCodeRef ? it?.supplierCodeUpdatedAt : '') || ''
+    ).trim();
+    const verifiedSender = String(sug?.verifiedSenderEmail || latestHist?.from || '').trim();
+    const evidenceSnippet = String(sug?.evidenceSnippet || latestHist?.evidenceSnippet || '').trim();
+    const hasEvidence = Boolean(
+      (sug && (sug.bestCode || sug.receivedAt || sug.suggestedAt || sug.extractedAt || sug.verifiedSenderEmail || sug.evidenceSnippet))
+      || (latestHist && (latestHist.receivedAt || latestHist.suggestedAt || latestHist.appliedAt))
+    );
+    const appliedFmt = formatVietnamHmDdMm(appliedIso);
+    return {
+      hasEvidence,
+      receivedLabel: formatVietnamHmDdMm(receivedIso) || '—',
+      suggestedLabel: formatVietnamHmDdMm(suggestedIso) || '—',
+      appliedLabel: appliedFmt
+        ? (isPendingSalesConfirm ? `${appliedFmt} (Chờ xác nhận)` : appliedFmt)
+        : 'Chờ xác nhận',
+      verifiedSender,
+      evidenceSnippet
+    };
+  }
+
+  function hasRealGmailThreadWaitingCode(it) {
+    if (!it || typeof it !== 'object') return false;
+    const st = String(it.itemStatus || '').trim().toLowerCase();
+    if (st !== 'waiting_supplier') return false;
+    const existingRef = String(it.supplierCodeRef || '').trim();
+    const existingCodes = Array.isArray(it.supplierCodes) ? it.supplierCodes.filter((c) => String(c || '').trim()) : [];
+    if (existingRef || existingCodes.length > 0) return false;
+    const gThr = String(it.gmailThreadId || '').trim();
+    if (!gThr || gThr.startsWith('pilot_thr_') || gThr.startsWith('sim_')) return false;
+    if (String(it.lastDeliveryMode || it.deliveryMode || '').toUpperCase() === 'PILOT_SIMULATED') return false;
+    return true;
+  }
+
+  function maybeAutoSyncSupplierRepliesInBackground() {
+    if (destroyed || !order || !order.orderCode) return;
+    if (isPersonaReadOnlyActor() || Boolean(order.isLocked) || !canCheckSupplierReplies()) return;
+    const syncFn = typeof ctx.client?.syncSupplierReplies === 'function'
+      ? (p) => ctx.client.syncSupplierReplies(p)
+      : (typeof ctx.client?.checkSupplierReplies === 'function'
+        ? (p) => ctx.client.checkSupplierReplies(p)
+        : null);
+    if (!syncFn) return;
+    const waitingTargets = items.filter(hasRealGmailThreadWaitingCode);
+    if (!waitingTargets.length) return;
+    const orderKey = String(order.orderCode).trim().toUpperCase();
+    const nowMs = Date.now();
+    const lastTs = autoSyncSupplierRepliesLastRunByOrder.get(orderKey) || 0;
+    if (nowMs - lastTs < AUTO_SYNC_SUPPLIER_REPLIES_COOLDOWN_MS) return;
+    autoSyncSupplierRepliesLastRunByOrder.set(orderKey, nowMs);
+
+    Promise.resolve()
+      .then(() => syncFn({ orderCode: orderKey }))
+      .then((res) => {
+        if (destroyed || !order || String(order.orderCode).trim().toUpperCase() !== orderKey) return;
+        const rows = Array.isArray(res?.results)
+          ? res.results
+          : (Array.isArray(res?.items) ? res.items : []);
+        let hasNewCodeOrSuggestion = false;
+        for (const r of rows) {
+          const id = String(r?.itemId || '').trim();
+          if (!id) continue;
+          replyCheckResultByItem.set(id, r);
+          const targetIt = items.find((x) => x.itemId === id);
+          const nextCode = String(
+            r?.supplierCodeRef || r?.suggestedSupplierCode || r?.emailCodeSuggestion?.bestCode || ''
+          ).trim();
+          if (nextCode || r?.replyCheckStatus === 'confirmed_with_code' || r?.emailCodeSuggestion?.bestCode) {
+            hasNewCodeOrSuggestion = true;
+            if (targetIt) {
+              if (r?.emailCodeSuggestion && typeof r.emailCodeSuggestion === 'object') {
+                targetIt.emailCodeSuggestion = r.emailCodeSuggestion;
+              }
+              if (r?.suggestedSupplierCode) targetIt.suggestedSupplierCode = r.suggestedSupplierCode;
+              if (r?.supplierCodeRef && !targetIt.supplierCodeRef) {
+                targetIt.supplierCodeRef = r.supplierCodeRef;
+                targetIt.supplierCodes = [r.supplierCodeRef];
+                targetIt.supplierCodeSource = r.codeSource || 'email_suggested';
+                targetIt.codeSource = r.codeSource || 'email_suggested';
+                targetIt.codeSuggestionBadge = 'Gợi ý';
+              }
+              if (r?.replyCheckStatus) targetIt.replyCheckStatus = r.replyCheckStatus;
+              if (r?.lastSupplierReplyAt || r?.emailCodeSuggestion?.receivedAt) {
+                targetIt.lastSupplierReplyAt = r.lastSupplierReplyAt || r.emailCodeSuggestion?.receivedAt;
+              }
+            }
+          }
+        }
+        if (hasNewCodeOrSuggestion || Number(res?.updatedCount) > 0) {
+          const activeEl = doc.activeElement;
+          const typingInCard = Boolean(
+            activeEl && wrap.contains(activeEl) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName)
+          );
+          if (!typingInCard) {
+            renderAll();
+          }
+          if (!typingInCard && !activeModalEl && Number(res?.updatedCount) > 0) {
+            fetchDetail({ skipAutoSync: true }).catch(() => null);
+          }
+        }
+      })
+      .catch(() => null);
   }
 
   function resolveItemCommitInfo(it) {
@@ -5783,11 +5946,20 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     inlineVatInputsRef = [];
     m01FinRefs = null;
 
+    const hasWaitingItemWithAiCodeSuggestion = items.some((it) => {
+      if (!it || String(it.itemStatus || '').trim().toLowerCase() !== 'waiting_supplier') return false;
+      const cui = resolveItemCodeUi(it);
+      return Boolean(cui.suggested && cui.suggestedValue);
+    });
+
     const resolvedStatusLabel = (() => {
       if (cancelDisplay.isApprovedCancelled) return 'Đã hủy';
       if (cancelDisplay.isPendingCancel) return 'Chờ duyệt hủy';
       if (cancelDisplay.isPartialCancelled) return 'Hủy một phần';
       if (calc.isPendingPrice) return 'Chờ giá bán';
+      if (orderStatusNorm === 'waiting_supplier' && hasWaitingItemWithAiCodeSuggestion) {
+        return 'Có CODE gợi ý · Chờ Sales xác nhận';
+      }
       if (orderStatusNorm === 'unpaid' || orderStatusNorm === 'pending_payment') return 'Chưa thanh toán';
       if (orderStatusNorm === 'paid') return 'Đã thanh toán';
       if (STATUS_LABELS[orderStatusNorm]) return STATUS_LABELS[orderStatusNorm];
@@ -8237,6 +8409,13 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       huyBadge.className = 'ops-status-badge ops-status-waiting_supplier';
       huyBadge.textContent = 'Chờ duyệt #HUY';
       titleRowSvc.appendChild(huyBadge);
+    } else if (st === 'waiting_supplier' && isCodeSuggestedBadgeActive) {
+      const sugStBadge = doc.createElement('span');
+      sugStBadge.className = 'ops-status-badge ops-status-waiting_supplier';
+      sugStBadge.setAttribute('data-ops-ai-code-status', item.itemId);
+      sugStBadge.style.cssText = 'background:#FEF3C7;color:#92400E;border:1px solid #F59E0B;';
+      sugStBadge.textContent = 'Có CODE gợi ý · Chờ Sales xác nhận';
+      titleRowSvc.appendChild(sugStBadge);
     }
 
     let desktopCenterSlot = null;
@@ -8527,6 +8706,29 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
       suggestPill.append(accAiBtn, disAiBtn);
       bannersWrap.appendChild(suggestPill);
+    }
+
+    // Mục 10: Bằng chứng 3 mốc thời gian (Nhận email NCC / AI gợi ý / Cập nhật CODE) + người gửi xác thực + trích đoạn gốc
+    const evidenceMeta = resolveAiCodeEvidenceMeta(item);
+    if (evidenceMeta.hasEvidence && st !== 'cancelled') {
+      const evBox = doc.createElement('div');
+      evBox.className = 'ops-ai-code-evidence';
+      evBox.setAttribute('data-ops-code-evidence', item.itemId);
+      evBox.style.cssText = 'font-size:12px;line-height:1.45;color:#334155;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:6px;padding:6px 10px;display:flex;flex-direction:column;gap:3px;';
+      const timelineEl = doc.createElement('div');
+      timelineEl.setAttribute('data-ops-code-timeline', item.itemId);
+      timelineEl.textContent = `Nhận email NCC: ${evidenceMeta.receivedLabel} · AI gợi ý: ${evidenceMeta.suggestedLabel} · Cập nhật CODE: ${evidenceMeta.appliedLabel}`;
+      evBox.appendChild(timelineEl);
+      if (evidenceMeta.verifiedSender || evidenceMeta.evidenceSnippet) {
+        const srcLine = doc.createElement('div');
+        srcLine.style.color = '#475569';
+        const parts = [];
+        if (evidenceMeta.verifiedSender) parts.push(`Người gửi xác thực: ${evidenceMeta.verifiedSender}`);
+        if (evidenceMeta.evidenceSnippet) parts.push(`Trích đoạn: "${evidenceMeta.evidenceSnippet.slice(0, 140)}"`);
+        srcLine.textContent = parts.join(' · ');
+        evBox.appendChild(srcLine);
+      }
+      bannersWrap.appendChild(evBox);
     }
 
     if (codeUi.conflictCode) {
@@ -12719,7 +12921,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     });
   }
 
-  async function fetchDetail() {
+  async function fetchDetail({ skipAutoSync = false } = {}) {
     if (!orderCode) {
       wrap.innerHTML = '';
       const err = doc.createElement('div');
@@ -12830,6 +13032,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       renderAll();
       fetchComments({ markRead: commentsOpen });
       fetchLinkedVouchers();
+      if (!skipAutoSync) {
+        maybeAutoSyncSupplierRepliesInBackground();
+      }
     } catch (err) {
       if (destroyed) return;
       wrap.innerHTML = '';

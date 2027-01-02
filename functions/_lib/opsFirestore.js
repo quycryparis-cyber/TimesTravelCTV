@@ -17,6 +17,7 @@ import {
   toFirestoreValue,
   isAllowedPilotPersona,
   isAutoRevokeProtectedEmail,
+  FOUNDER_PAIR_EMAILS,
   readPilotPersonaHeader,
   readPilotTestModeHeader,
   PILOT_TEST_MODES
@@ -931,7 +932,8 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     return { ok: false, status: 401, error: 'INVALID_TOKEN' };
   }
   const email = verified.email.toLowerCase();
-  const isSuperAdmin = verified.isSuperAdmin === true || email === SUPER_ADMIN_EMAIL || email === 'quycryparis@gmail.com';
+  const isFounderPair = FOUNDER_PAIR_EMAILS.includes(email);
+  const isSuperAdmin = verified.isSuperAdmin === true || isFounderPair || email === SUPER_ADMIN_EMAIL || email === 'quycryparis@gmail.com';
   const saToken = await getSaToken(env, fetcher);
   const resolvedLockEnv = await resolveActiveDataEnvCachedEdge(env, fetcher).catch(() => 'pilot');
   const lockCheck = await assertNotLoginLockedEdge(
@@ -948,34 +950,79 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     };
   }
   if (lockCheck.locked) {
-    return {
-      ok: false,
-      status: 403,
-      error: 'ACCOUNT_LOGIN_LOCKED',
-      message: lockCheck.reason,
-      clearCookieHeader: lockCheck.clearCookieHeader
-    };
+    // v6.11.97 (Mục 12): Only exempt legacy auto-revoke/sheet-sync locks for protected Founder pair emails;
+    // NEVER bypass manual admin security locks, minIatSec revocation, or CTV per-doc locks.
+    const isStaleAutoRevokeLock = Boolean(
+      isFounderPair
+      && isAutoRevokeProtectedEmail(email)
+      && !lockCheck.ctvUid
+      && /(?:auto[_ -]?revoke|auto[_ -]?lock|email_changed_keep_staff_id|ph[aâ]n\s*quy[eề]n|t[uự]\s*[dđ][oộ]ng\s*thu\s*h[oồ]i)/i.test(String(lockCheck.reason || ''))
+    );
+    if (!isStaleAutoRevokeLock) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'ACCOUNT_LOGIN_LOCKED',
+        message: lockCheck.reason,
+        clearCookieHeader: lockCheck.clearCookieHeader
+      };
+    }
   }
   const adminDoc = await fsGetDoc(env, saToken, 'portal_admins', email, fetcher).catch(() => null);
   let rec = adminDoc?.data || null;
 
-  // v6.11.95: Founder Pair Lookup Fallback (NV001: book.timestravel@gmail.com <-> founder@timestravel.vn)
-  // If one Founder account has no portal_admins doc (or lacks rbacSource), read the paired Founder doc
-  // so book.timestravel@gmail.com receives 1:1 BB..CM flags from NV001 without ever opening write bypasses.
-  if (
-    (email === 'book.timestravel@gmail.com' || email === 'founder@timestravel.vn')
-    && (!rec || !String(rec.rbacSource || '').trim())
-  ) {
-    const pairEmail = email === 'book.timestravel@gmail.com' ? 'founder@timestravel.vn' : 'book.timestravel@gmail.com';
-    const pairDoc = await fsGetDoc(env, saToken, 'portal_admins', pairEmail, fetcher).catch(() => null);
-    if (pairDoc?.data && (String(pairDoc.data.rbacSource || '').trim() || !rec)) {
-      rec = {
-        ...pairDoc.data,
-        ...(rec && typeof rec === 'object' && rec.uid ? { uid: rec.uid } : {}),
-        email,
-        linkedKlvEmail: pairEmail,
-        staffId: pairDoc.data.staffId || rec?.staffId || 'NV001'
+  // v6.11.97 (Mục 12): Founder Pair Unified Merge (NV001: book.timestravel@gmail.com <-> founder@timestravel.vn)
+  // Always compare both Founder pair docs and pick the newer / CM-capable RBAC snapshot so CA..CM flags
+  // stay 100% consistent across book.timestravel@gmail.com and founder@timestravel.vn (zero stale drift).
+  if (isFounderPair) {
+    const pairEmail = FOUNDER_PAIR_EMAILS.find((em) => em !== email) || '';
+    const pairDoc = pairEmail
+      ? await fsGetDoc(env, saToken, 'portal_admins', pairEmail, fetcher).catch(() => null)
+      : null;
+    const pairData = pairDoc?.data && typeof pairDoc.data === 'object' ? pairDoc.data : null;
+    if (pairData) {
+      const hasCheckboxSrc = (d) => Boolean(d && isCheckboxRbacSource(d.rbacSource));
+      const hasCmMeta = (d) => Boolean(
+        d?.hasLiveCmHeader === true
+        || d?.permissions?.hasLiveCmHeader === true
+        || Number(d?.rbacColumnCount || d?.permissions?.rbacColumnCount || 0) >= PHAN_QUYEN_91_COL_COUNT
+        || d?.permissions?.col_CM !== undefined
+        || d?.canCancelRefundOrder !== undefined
+      );
+      const parseSyncMs = (d) => {
+        const raw = d?.rbacSyncedFromSheetAt || d?.syncedFromSheetAt || d?.updatedAt || '';
+        const ms = raw ? Date.parse(String(raw)) : NaN;
+        return Number.isFinite(ms) ? ms : 0;
       };
+      const ownHasSrc = hasCheckboxSrc(rec);
+      const pairHasSrc = hasCheckboxSrc(pairData);
+      const ownHasCm = hasCmMeta(rec);
+      const pairHasCm = hasCmMeta(pairData);
+      const ownSyncMs = parseSyncMs(rec);
+      const pairSyncMs = parseSyncMs(pairData);
+      const pairWins = !rec
+        || (!ownHasSrc && pairHasSrc)
+        || (ownHasSrc === pairHasSrc && !ownHasCm && pairHasCm)
+        || (ownHasSrc === pairHasSrc && ownHasCm === pairHasCm && pairSyncMs > ownSyncMs);
+      if (pairWins) {
+        const ownPerms = rec?.permissions && typeof rec.permissions === 'object' ? rec.permissions : {};
+        const pairPerms = pairData.permissions && typeof pairData.permissions === 'object' ? pairData.permissions : {};
+        rec = {
+          ...(rec && typeof rec === 'object' ? rec : {}),
+          ...pairData,
+          ...(rec && typeof rec === 'object' && rec.uid ? { uid: rec.uid } : {}),
+          email,
+          linkedKlvEmail: pairEmail,
+          staffId: pairData.staffId || rec?.staffId || 'NV001',
+          permissions: { ...ownPerms, ...pairPerms }
+        };
+      } else if (rec && typeof rec === 'object') {
+        rec = {
+          ...rec,
+          linkedKlvEmail: rec.linkedKlvEmail || pairEmail,
+          staffId: rec.staffId || pairData.staffId || 'NV001'
+        };
+      }
     }
   }
 
@@ -1389,7 +1436,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
   // v6.11.21 / v6.11.34: 1:1 Checkbox-driven RBAC hydration when portal_admins record was synced from 75/76-column PHÂN QUYỀN (A:BW / A:BX).
   // Tick => TRUE, Untick => FALSE immediately with ZERO legacy 11-role hardcoded override!
   if (rec && isCheckboxRbacSource(rec.rbacSource)) {
-    const isFounderRoot75 = email === 'founder@timestravel.vn' || email === 'book.timestravel@gmail.com';
+    const isFounderRoot75 = FOUNDER_PAIR_EMAILS.includes(email);
     const isProtected = isAutoRevokeProtectedEmail(email);
     if (!isFounderRoot75 && (rec.active === false || rec.loginLocked === true || perms.canLoginKlv === false)) {
       return {
@@ -1782,6 +1829,30 @@ export function canActorViewScopedRecord(actor, record, opts = {}) {
     || actor.isTaxAccountant === true
     || (actor.isAccountant === true && actor.isPaymentAccountant !== true && actor.canViewAllOrders !== false)
   );
+  // v6.11.97 (Mục 12): Under Checkbox RBAC, strictly enforce actor.dataScope (all / branch / own) —
+  // NEVER let actor.isOperator (from AY/BA checkboxes) bypass dataScope !== 'all' to view other Sales' orders!
+  if (isCheckboxRbacSource(actor.rbacSource)) {
+    if (actor.isSuperAdmin || canBroadAccountantView) {
+      return true;
+    }
+    const scope = String(actor.dataScope || 'own').trim().toLowerCase();
+    if (scope === 'all') {
+      return actor.canViewAllOrders !== false;
+    }
+    if (scope === 'branch') {
+      const actorBranch = formatCanonicalBranchCode(actor.branchCode || actor.branch || '');
+      const recordBranch = resolveScopedRecordBranchCode(record, opts);
+      if (!actorBranch || !recordBranch) return false;
+      return recordBranch === actorBranch;
+    }
+    if (!actorEmail) return false;
+    const ownerEmail = String(record.salesEmail || record.ownerEmail || record.createdByEmail || '').trim().toLowerCase();
+    const actorUid = String(actor.uid || '').trim();
+    const ownerUid = String(record.salesUid || record.ownerUid || record.createdByUid || '').trim();
+    if (ownerEmail && ownerEmail === actorEmail) return true;
+    if (actorUid && ownerUid && actorUid === ownerUid) return true;
+    return false;
+  }
   if (actor.isSuperAdmin || canBroadAccountantView || (actor.canViewAllBranches && actor.canViewAllOrders !== false) || actor.isOperator) {
     return true;
   }

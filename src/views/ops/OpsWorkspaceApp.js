@@ -1113,7 +1113,11 @@ export function canAccessFinanceSubTab(subTab, actor) {
     if (k === 'reports' || k === 'reserve_funds' || k === 'reserve-funds') {
       return Boolean(actor.canExportReports === true || actor.canViewPersonalReports === true || actor.canViewCtvVoucherReport === true || actor.canCollectReconcile === true);
     }
-    if (k === 'payroll' || k === 'director_debt' || k === 'director-debt') {
+    if (k === 'payroll') {
+      const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+      return Boolean(actor.canViewCompanyPayroll === true || perms.canViewCompanyPayroll === true || perms.col_CH === true);
+    }
+    if (k === 'director_debt' || k === 'director-debt') {
       return Boolean(actor.isSuperAdmin === true || actor.canCreatePaymentVoucher === true || actor.canApproveDisbursement === true);
     }
     return true;

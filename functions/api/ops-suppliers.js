@@ -25,6 +25,7 @@ import {
   jsonResponse
 } from '../_lib/edgeAuth.js';
 import { writeSupplierEmailToNguonHangSheet } from './catalog-writeback.js';
+import { invalidatePublicEdgeCaches, bumpCatalogEdgeEpoch } from './catalog-edge.js';
 import {
   COMMIT_2027_SHEET_ID,
   COMMIT_POOL_CONTRIBUTION_MODES,
@@ -3310,7 +3311,214 @@ async function handleSyncKsToanQuocColS(env, saToken, actor, body, fetcher, cors
  * - Sets `emailVerified: true` ONLY when Col G is `Đã xác minh`; still imports `Cần rà email` / `Chờ xác minh`
  *   with `emailVerified: false` so Web reflects Phòng SP's latest Sheet edits 1:1.
  */
-async function handleSyncEmailNccFromSheet(env, saToken, actor, body, fetcher, corsHeaders) {
+function findRenameMatchForPortalVaultEntry(entry, renamedSuppliers = [], docIdHint = '') {
+  if (!entry || typeof entry !== 'object' || !Array.isArray(renamedSuppliers) || renamedSuppliers.length === 0) {
+    return null;
+  }
+  const entryIds = new Set(
+    [docIdHint, entry.facilityId, entry.catalogHotelId, entry.hotelId, entry.id]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const entryCodes = new Set(
+    [entry.supplierCode, entry.code]
+      .map((v) => String(v || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  const entryNameNorm = normalizeCatalogMatchName(entry.name || entry.hotelName || '');
+
+  for (const r of renamedSuppliers) {
+    const rIds = [r.facilityId, r.catalogHotelId].map((v) => String(v || '').trim().toLowerCase()).filter(Boolean);
+    if (rIds.some((id) => entryIds.has(id))) return r;
+  }
+  for (const r of renamedSuppliers) {
+    const rCode = String(r.supplierCode || '').trim().toUpperCase();
+    if (rCode && entryCodes.has(rCode)) return r;
+  }
+  if (entryNameNorm) {
+    for (const r of renamedSuppliers) {
+      const candidateOldNames = [r.oldName, ...(Array.isArray(r.previousNames) ? r.previousNames : [])]
+        .map((n) => normalizeCatalogMatchName(n || ''))
+        .filter(Boolean);
+      if (candidateOldNames.includes(entryNameNorm)) return r;
+    }
+  }
+  return null;
+}
+
+/**
+ * v6.11.97 (Mục 11c): Zero-Wipe sync of renamed suppliers (e.g. Azerai -> KE GA BAY RESORT & SPA 5*,
+ * LA RESIDENCE HOTEL & SPA) into CTV portal_vault/{vaultKey}/meta/index (itemsJson) and
+ * portal_vault/{vaultKey}/hotels/{facilityId} (productJson), then bump catalog_edge_epoch:v1
+ * and invalidate Cloudflare Public Edge Caches.
+ */
+async function syncRenamedSuppliersToPortalVault({
+  env,
+  saToken,
+  renamedSuppliers = [],
+  nowIso,
+  fetcher = fetch,
+  edgeCache = null
+}) {
+  const result = {
+    attempted: false,
+    updatedIndexCount: 0,
+    updatedHotelIds: [],
+    edgeEpoch: '',
+    skippedReason: ''
+  };
+  if (!Array.isArray(renamedSuppliers) || renamedSuppliers.length === 0) {
+    result.skippedReason = 'NO_RENAMED_SUPPLIERS';
+    return result;
+  }
+  const vaultKey = String(env?.CTV_VAULT_KEY || '').trim();
+  if (!vaultKey) {
+    result.skippedReason = 'NO_VAULT_KEY';
+    return result;
+  }
+  result.attempted = true;
+
+  const metaCol = `portal_vault/${encodeURIComponent(vaultKey)}/meta`;
+  const hotelsCol = `portal_vault/${encodeURIComponent(vaultKey)}/hotels`;
+  const candidateHotelIds = new Set();
+  for (const r of renamedSuppliers) {
+    const fId = cleanOpsDocId(r.facilityId || '', 96);
+    const cId = cleanOpsDocId(r.catalogHotelId || '', 96);
+    if (fId) candidateHotelIds.add(fId);
+    if (cId) candidateHotelIds.add(cId);
+  }
+
+  let indexDoc = null;
+  let nextIndexDoc = null;
+  let stampDoc = null;
+  try {
+    [indexDoc, stampDoc] = await Promise.all([
+      fsGetDoc(env, saToken, metaCol, 'index', fetcher).catch(() => null),
+      fsGetDoc(env, saToken, metaCol, 'stamp', fetcher).catch(() => null)
+    ]);
+  } catch {
+    result.skippedReason = 'VAULT_READ_FAILED';
+    return result;
+  }
+
+  if (indexDoc?.data && typeof indexDoc.data.itemsJson === 'string' && indexDoc.data.itemsJson.trim()) {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(indexDoc.data.itemsJson);
+    } catch {
+      parsed = null;
+    }
+    const isArrRoot = Array.isArray(parsed);
+    const arrKey = !isArrRoot && parsed && typeof parsed === 'object'
+      ? (Array.isArray(parsed.items) ? 'items' : (Array.isArray(parsed.hotels) ? 'hotels' : ''))
+      : '';
+    const sourceList = isArrRoot ? parsed : (arrKey ? parsed[arrKey] : null);
+
+    // Zero-Wipe guard: ONLY rewrite itemsJson if parsed into a valid non-empty array!
+    if (Array.isArray(sourceList) && sourceList.length > 0) {
+      let changedCount = 0;
+      const nextList = sourceList.map((item) => {
+        if (!item || typeof item !== 'object') return item;
+        const match = findRenameMatchForPortalVaultEntry(item, renamedSuppliers);
+        if (!match || !match.newName) return item;
+        const matchedHid = cleanOpsDocId(item.id || item.facilityId || item.hotelId || '', 96);
+        if (matchedHid) candidateHotelIds.add(matchedHid);
+        if (String(item.name || '').trim() === match.newName) return item;
+        changedCount += 1;
+        return {
+          ...item,
+          name: match.newName
+        };
+      });
+
+      if (changedCount > 0 && nextList.length === sourceList.length) {
+        const nextPayload = isArrRoot ? nextList : { ...parsed, [arrKey]: nextList };
+        result.updatedIndexCount = changedCount;
+        nextIndexDoc = {
+          ...indexDoc.data,
+          itemsJson: JSON.stringify(nextPayload),
+          updatedAt: nowIso,
+          revision: nowIso
+        };
+      }
+    }
+  }
+
+  const stagedHotelUpdates = [];
+  const hotelIdsToCheck = Array.from(candidateHotelIds).slice(0, 40);
+  for (const hotelId of hotelIdsToCheck) {
+    const hotelDoc = await fsGetDoc(env, saToken, hotelsCol, hotelId, fetcher).catch(() => null);
+    if (!hotelDoc?.data || typeof hotelDoc.data.productJson !== 'string' || !hotelDoc.data.productJson.trim()) {
+      continue;
+    }
+    let parsedProd = null;
+    try {
+      parsedProd = JSON.parse(hotelDoc.data.productJson);
+    } catch {
+      parsedProd = null;
+    }
+    // Zero-Wipe guard: ONLY rewrite productJson if parsed into a valid non-empty plain object!
+    if (!parsedProd || typeof parsedProd !== 'object' || Array.isArray(parsedProd) || Object.keys(parsedProd).length === 0) {
+      continue;
+    }
+    const match = findRenameMatchForPortalVaultEntry(parsedProd, renamedSuppliers, hotelId);
+    if (!match || !match.newName) continue;
+    const prodNameChanged = String(parsedProd.name || '').trim() !== match.newName;
+    const docNameChanged = hotelDoc.data.name !== undefined && String(hotelDoc.data.name || '').trim() !== match.newName;
+    if (!prodNameChanged && !docNameChanged) continue;
+
+    const nextProd = {
+      ...parsedProd,
+      name: match.newName
+    };
+    stagedHotelUpdates.push({
+      hotelId,
+      nextDoc: {
+        ...hotelDoc.data,
+        productJson: JSON.stringify(nextProd),
+        ...(hotelDoc.data.name !== undefined ? { name: match.newName } : {}),
+        updatedAt: nowIso,
+        revision: nowIso
+      }
+    });
+  }
+
+  if (nextIndexDoc || stagedHotelUpdates.length > 0) {
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      if (nextIndexDoc) {
+        tx.set(metaCol, 'index', nextIndexDoc);
+      }
+      for (const h of stagedHotelUpdates) {
+        tx.set(hotelsCol, h.hotelId, h.nextDoc);
+      }
+      if (stampDoc?.data && typeof stampDoc.data === 'object' && Object.keys(stampDoc.data).length > 0) {
+        tx.set(metaCol, 'stamp', {
+          ...stampDoc.data,
+          updatedAt: nowIso,
+          revision: nowIso
+        });
+      }
+    }, { fetcher });
+
+    result.updatedHotelIds = stagedHotelUpdates.map((h) => h.hotelId);
+    const [edgeEpoch] = await Promise.all([
+      bumpCatalogEdgeEpoch(env?.TT_SEC_KV, Date.now()),
+      invalidatePublicEdgeCaches({
+        edgeCache,
+        vaultKey,
+        allIndex: true,
+        allHotels: true
+      })
+    ]);
+    result.edgeEpoch = String(edgeEpoch || '');
+  } else {
+    result.skippedReason = 'NO_MATCHING_VAULT_CHANGES';
+  }
+
+  return result;
+}
+
+async function handleSyncEmailNccFromSheet(env, saToken, actor, body, fetcher, corsHeaders, edgeCache = null) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
   if (roBlock) return roBlock;
   if (!canManageSuppliers(actor)) {
@@ -3360,6 +3568,7 @@ async function handleSyncEmailNccFromSheet(env, saToken, actor, body, fetcher, c
 
   const nowIso = new Date().toISOString();
   const updatesByCode = new Map();
+  const renamedSuppliers = [];
   const skippedMismatch = [];
 
   for (let i = 1; i < emailValues.length; i += 1) {
@@ -3427,8 +3636,19 @@ async function handleSyncEmailNccFromSheet(env, saToken, actor, body, fetcher, c
     if (curTo === nextTo && sameCc && sameCcText && sameStatus && sameName) continue;
 
     const prevNames = Array.isArray(cur.previousNames) ? [...cur.previousNames] : [];
-    if (curName && nextName && curName !== nextName && !prevNames.includes(curName)) {
+    const nameChanged = Boolean(curName && nextName && curName !== nextName);
+    if (nameChanged && !prevNames.includes(curName)) {
       prevNames.push(curName);
+    }
+    if (nameChanged) {
+      renamedSuppliers.push({
+        supplierCode: canonicalCode,
+        facilityId: cleanOpsDocId(cur.facilityId || fid || '', 96),
+        catalogHotelId: cleanOpsDocId(cur.catalogHotelId || '', 96),
+        oldName: curName,
+        newName: nextName,
+        previousNames: prevNames.slice(-10)
+      });
     }
 
     updatesByCode.set(canonicalCode, {
@@ -3455,6 +3675,8 @@ async function handleSyncEmailNccFromSheet(env, saToken, actor, body, fetcher, c
 
   const updates = Array.from(updatesByCode.values());
 
+  let portalVaultSync = { attempted: false, updatedIndexCount: 0, updatedHotelIds: [], edgeEpoch: '', skippedReason: dryRun ? 'DRY_RUN' : 'NO_RENAMED_SUPPLIERS' };
+
   if (!dryRun && updates.length > 0) {
     // Commit in batches of 400 docs per Firestore transaction
     for (let start = 0; start < updates.length; start += 400) {
@@ -3469,9 +3691,19 @@ async function handleSyncEmailNccFromSheet(env, saToken, actor, body, fetcher, c
           entityType: 'supplier_email_sync',
           entityId: sheetId,
           dataEnv: 'live',
-          detail: { updatedCount: slice.length, skippedMismatchCount: skippedMismatch.length }
+          detail: { updatedCount: slice.length, skippedMismatchCount: skippedMismatch.length, renamedCount: renamedSuppliers.length }
         });
       }, { fetcher });
+    }
+    if (renamedSuppliers.length > 0) {
+      portalVaultSync = await syncRenamedSuppliersToPortalVault({
+        env,
+        saToken,
+        renamedSuppliers,
+        nowIso,
+        fetcher,
+        edgeCache
+      });
     }
   }
 
@@ -3480,6 +3712,8 @@ async function handleSyncEmailNccFromSheet(env, saToken, actor, body, fetcher, c
     dryRun,
     emailTabTitle,
     updatedCount: updates.length,
+    renamedCount: renamedSuppliers.length,
+    portalVaultSync,
     skippedMismatchCount: skippedMismatch.length,
     updatedCodes: updates.map((u) => u.supplierCode),
     skippedMismatch,
@@ -19916,7 +20150,7 @@ export async function onRequestPost(context) {
       return await handleSyncKsToanQuocByIdWeb(env, auth.saToken, auth.actor, body, fetcher, corsHeaders, { forceDryRun: false });
     }
     if (action === 'sync_email_ncc_from_sheet') {
-      return await handleSyncEmailNccFromSheet(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+      return await handleSyncEmailNccFromSheet(env, auth.saToken, auth.actor, body, fetcher, corsHeaders, context.edgeCache || null);
     }
     if (action === 'get_pricing_email_audit') {
       return await handleGetPricingEmailAudit(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);

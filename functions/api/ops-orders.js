@@ -600,9 +600,16 @@ function buildStaffBranchByEmailMap(staffDirectory) {
 }
 
 function isBranchScopedManager(actor) {
+  if (!actor) return false;
+  if (isCheckboxRbacSource(actor.rbacSource)) {
+    return Boolean(
+      !actor.isSuperAdmin
+      && !actor.isAccountant
+      && String(actor.dataScope || '').trim().toLowerCase() === 'branch'
+    );
+  }
   return Boolean(
-    actor
-    && actor.isManager
+    actor.isManager
     && !actor.isSuperAdmin
     && !actor.isAccountant
     && !actor.canViewAllBranches
@@ -1886,7 +1893,7 @@ async function applySupplierVouchersToItemsInTx(tx, env, {
   return out;
 }
 
-function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supplierLookup = null, nowIso }) {
+function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supplierLookup = null, nowIso, allowCancelStatusTransition = false }) {
   const prev = existing && typeof existing === 'object' ? existing : {};
   const serviceType = normalizeServiceType(raw.serviceType ?? prev.serviceType, 'hotel');
   const supplierCode = cleanOpsDocId(raw.supplierCode ?? prev.supplierCode ?? '', 40).toUpperCase();
@@ -2019,6 +2026,21 @@ function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supp
     : buildSupplierVoucherEmailLine(preservedVouchers);
 
   const validStatuses = Object.values(OPS_ITEM_STATUSES);
+  const prevStatus = String(prev.itemStatus || '').trim().toLowerCase();
+  const hasExplicitStatus = raw.itemStatus !== undefined && raw.itemStatus !== null && String(raw.itemStatus).trim() !== '';
+  const explicitRequestedStatus = hasExplicitStatus ? String(raw.itemStatus).trim().toLowerCase() : '';
+  if (!allowCancelStatusTransition) {
+    // v6.11.97 (Mục 11a): Strictly block cancel/uncancel status transitions through upsert/normalize — MUST use confirm_cancel / uncancel_order (col CM).
+    if (
+      (explicitRequestedStatus === OPS_ITEM_STATUSES.CANCELLED && prevStatus !== OPS_ITEM_STATUSES.CANCELLED)
+      || (prevStatus === OPS_ITEM_STATUSES.CANCELLED && hasExplicitStatus && explicitRequestedStatus !== OPS_ITEM_STATUSES.CANCELLED)
+    ) {
+      throw Object.assign(
+        new Error('Không được hủy hoặc hoàn hủy dịch vụ qua lưu sửa đơn. Mọi thao tác hủy / hoàn hủy bắt buộc đi qua confirm_cancel / uncancel_order (cột CM).'),
+        { status: 403, code: 'CANCEL_REFUND_FORBIDDEN', extra: { missingPermission: 'canCancelRefundOrder' } }
+      );
+    }
+  }
   const requestedStatus = String(raw.itemStatus ?? prev.itemStatus ?? OPS_ITEM_STATUSES.DRAFT_UNSENT).trim().toLowerCase();
   const itemStatus = validStatuses.includes(requestedStatus) ? requestedStatus : OPS_ITEM_STATUSES.DRAFT_UNSENT;
 
@@ -6267,6 +6289,22 @@ async function handleUpsertItem(env, saToken, actor, body, fetcher, corsHeaders)
   if (!rawItem) {
     return jsonResponse({ ok: false, error: 'ITEM_PAYLOAD_REQUIRED' }, 400, corsHeaders);
   }
+  // v6.11.97 (Mục 11a): Hard block setting itemStatus='cancelled' via upsert_item (must go through confirm_cancel / uncancel_order gated by col CM).
+  const rawRequestedItemStatus = rawItem.itemStatus !== undefined && rawItem.itemStatus !== null
+    ? String(rawItem.itemStatus).trim().toLowerCase()
+    : '';
+  if (rawRequestedItemStatus === OPS_ITEM_STATUSES.CANCELLED) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'CANCEL_REFUND_FORBIDDEN',
+        missingPermission: 'canCancelRefundOrder',
+        message: 'Không được hủy dịch vụ qua upsert_item. Mọi thao tác hủy / hoàn hủy bắt buộc đi qua confirm_cancel / uncancel_order (cột CM).'
+      },
+      403,
+      corsHeaders
+    );
+  }
   const roomsErr = validateItemsRoomsCountOrError([rawItem], corsHeaders);
   if (roomsErr) return roomsErr;
   const nowIso = new Date().toISOString();
@@ -6304,6 +6342,16 @@ async function handleUpsertItem(env, saToken, actor, body, fetcher, corsHeaders)
     }
 
     const prevItem = existingIdx >= 0 ? items[existingIdx] : null;
+    const prevItemStatus = String(prevItem?.itemStatus || '').trim().toLowerCase();
+    if (
+      rawRequestedItemStatus === OPS_ITEM_STATUSES.CANCELLED
+      || (prevItemStatus === OPS_ITEM_STATUSES.CANCELLED && rawRequestedItemStatus && rawRequestedItemStatus !== OPS_ITEM_STATUSES.CANCELLED)
+    ) {
+      throw Object.assign(
+        new Error('Không được hủy hoặc hoàn hủy dịch vụ qua upsert_item. Mọi thao tác hủy / hoàn hủy bắt buộc đi qua confirm_cancel / uncancel_order (cột CM).'),
+        { status: 403, code: 'CANCEL_REFUND_FORBIDDEN', extra: { missingPermission: 'canCancelRefundOrder' } }
+      );
+    }
     const prevItemsById = new Map(prevItem ? [[itemId, prevItem]] : []);
     await assertCatalogSuppliersForItemsInTx(env, saToken, fetcher, {
       body,

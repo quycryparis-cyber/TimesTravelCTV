@@ -1695,45 +1695,78 @@ export function computePayrollRunSummary(lines = [], obligations = []) {
     ...paid
   };
 
-  const canClose = (
+  const hasIncompleteRules = (
+    missingRuleCount > 0
+    || invalidSegmentsCount > 0
+    || missingOtRuleCount > 0
+  );
+  const hasUnenteredInsurance = unenteredInsuranceCount > 0;
+  const isSummaryComplete = (
     list.length > 0
-    && missingRuleCount === 0
-    && invalidSegmentsCount === 0
-    && missingOtRuleCount === 0
-    && unenteredInsuranceCount === 0
+    && !hasIncompleteRules
+    && !hasUnenteredInsurance
     && incompleteMoneyCount === 0
   );
 
-  // IMG_46 exact 5 reconciliation summary rows
+  const canClose = isSummaryComplete;
+
+  const grossIncomplete = list.length === 0 || hasIncompleteRules || incompleteMoneyCount > 0;
+  const insIncomplete = list.length === 0 || hasUnenteredInsurance;
+  const netIncomplete = grossIncomplete || insIncomplete;
+
+  const displayTotals = {
+    grossSalaryVnd: grossIncomplete ? null : totals.grossSalaryVnd,
+    employeeInsuranceVnd: insIncomplete ? null : totals.employeeInsuranceVnd,
+    employerInsuranceVnd: insIncomplete ? null : totals.employerInsuranceVnd,
+    companyInsuranceExpenseVnd: insIncomplete ? null : totals.companyInsuranceExpenseVnd,
+    agencyInsurancePayableVnd: insIncomplete ? null : totals.agencyInsurancePayableVnd,
+    netPayVnd: netIncomplete ? null : totals.netPayVnd,
+    totalCompanyCostVnd: netIncomplete ? null : totals.totalCompanyCostVnd,
+    verifiedPaidSalaryVnd: totals.verifiedPaidSalaryVnd,
+    verifiedPaidInsuranceVnd: totals.verifiedPaidInsuranceVnd,
+    verifiedPaidPitVnd: totals.verifiedPaidPitVnd
+  };
+
+  // IMG_46 exact 5 reconciliation summary rows (preserve numeric amountVnd for backward compat + displayAmountVnd/isIncomplete)
   const reconciliationRows = [
     {
       key: 'gross_salary',
       label: 'Lương trước khấu trừ',
       amountVnd: totals.grossSalaryVnd,
+      displayAmountVnd: displayTotals.grossSalaryVnd,
+      isIncomplete: grossIncomplete,
       note: 'Tổng cột J (Lương theo công / cố định + phụ cấp + làm thêm)'
     },
     {
       key: 'company_insurance',
       label: 'BH doanh nghiệp chịu',
       amountVnd: totals.companyInsuranceExpenseVnd,
+      displayAmountVnd: displayTotals.companyInsuranceExpenseVnd,
+      isIncomplete: insIncomplete,
       note: 'BH doanh nghiệp đóng (+ phần NLĐ nếu công ty trả thay)'
     },
     {
       key: 'net_pay',
       label: 'Tiền lương thực lĩnh',
       amountVnd: totals.netPayVnd,
+      displayAmountVnd: displayTotals.netPayVnd,
+      isIncomplete: netIncomplete,
       note: 'Tổng cột M (J - BH NLĐ - trừ khác)'
     },
     {
       key: 'agency_insurance',
       label: 'BH phải nộp (DN + NLĐ)',
       amountVnd: totals.agencyInsurancePayableVnd,
+      displayAmountVnd: displayTotals.agencyInsurancePayableVnd,
+      isIncomplete: insIncomplete,
       note: 'Tổng phải nộp cơ quan BHXH (DN + NLĐ + điều chỉnh)'
     },
     {
       key: 'total_company_cost',
       label: 'Tổng chi phí lương + BH DN',
       amountVnd: totals.totalCompanyCostVnd,
+      displayAmountVnd: displayTotals.totalCompanyCostVnd,
+      isIncomplete: netIncomplete,
       note: 'J + BH DN chịu (không tính trùng BH NLĐ)'
     }
   ];
@@ -1741,12 +1774,17 @@ export function computePayrollRunSummary(lines = [], obligations = []) {
   return {
     totalLines: list.length,
     totals,
+    displayTotals,
     byCostUnit,
     missingRuleCount,
     invalidSegmentsCount,
     missingOtRuleCount,
     unenteredInsuranceCount,
+    incompleteMoneyCount,
     overStandardDaysCount,
+    hasIncompleteRules,
+    hasUnenteredInsurance,
+    isSummaryComplete,
     canClose,
     reconciliationRows
   };

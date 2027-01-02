@@ -1593,11 +1593,35 @@ export function partitionReconcilePendingFeedsUi({
     ...unallocInTxs.map((tx) => ({ kind: 'gd', tx }))
   ];
 
+  // v6.11.97 (Mục 4): Strictly separated pending IN vs pending OUT totals (NEVER sum IN + OUT!)
+  const pendingInGdCount = unallocInTxs.length;
+  const pendingInPtcCount = ptcList.length;
+  const pendingInGdAmt = unallocInTxs.reduce((s, t) => s + Math.max(0, Math.round(Number(t?.remainingAmount) || 0)), 0);
+  const pendingInPtcAmt = ptcList.reduce((s, v) => {
+    if (v?.remainingAmount !== undefined && v?.remainingAmount !== null) {
+      return s + Math.max(0, Math.round(Number(v.remainingAmount) || 0));
+    }
+    const gross = Math.max(0, Math.round(Number(v?.amount) || 0));
+    const b26 = Math.max(0, Math.round(Number(v?.booking2026AmountVnd) || 0));
+    const alloc = Math.max(0, Math.round(Number(v?.allocatedAmount) || 0));
+    return s + Math.max(0, gross - b26 - alloc);
+  }, 0);
+  const pendingInAmt = pendingInGdAmt + pendingInPtcAmt;
+  const pendingOutCount = pendingOutflowTxs.length;
+  const pendingOutAmt = pendingOutflowTxs.reduce((s, t) => s + Math.max(0, Math.round(Number(t?.remainingAmount) || 0)), 0);
+
   return {
     ptcList,
     unallocInTxs,
     ptcFeedAll,
     pendingOutflowTxs,
+    pendingInGdCount,
+    pendingInPtcCount,
+    pendingInGdAmt,
+    pendingInPtcAmt,
+    pendingInAmt,
+    pendingOutCount,
+    pendingOutAmt,
     unallocTxsAll: [...unallocInTxs, ...pendingOutflowTxs]
   };
 }
@@ -1678,12 +1702,39 @@ function formatVnd(amount, { showPlus = false } = {}) {
   return `${sign}${digits}đ`;
 }
 
-function parseMoney(raw) {
-  const s = String(raw ?? '').trim().replace(/[đdVNĐvnd\s]/g, '');
+export function parseMoney(raw) {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? Math.round(raw) : NaN;
+  }
+  const s0 = String(raw ?? '').trim();
+  if (!s0) return NaN;
+  if (/^\d{1,2}[/-]\d{1,2}[/-]\d{2,4}/.test(s0) || /^\d{4}-\d{2}-\d{2}/.test(s0)) return NaN;
+  let s = s0.replace(/[đĐ]|vnd/gi, '').replace(/\s+/g, '').replace(/[^0-9.,+-]/g, '');
+  if (!s || s === '-' || s === '+' || s === '.' || s === ',') return NaN;
+  let sign = 1;
+  if (s.startsWith('-')) {
+    sign = -1;
+    s = s.slice(1);
+  } else if (s.startsWith('+')) {
+    s = s.slice(1);
+  }
   if (!s) return NaN;
-  const normalized = s.replace(/\./g, '').replace(/,/g, '');
-  const n = Number(normalized);
-  return Number.isFinite(n) ? Math.round(n) : NaN;
+  // VN dot-thousands with optional decimal comma: 11.840.000 | 11.840.000,00 | 21.000
+  if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(s)) {
+    s = s.replace(/\./g, '').replace(/,\d{1,2}$/, '');
+  } else if (/^\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(s)) {
+    // US comma-thousands with optional decimal dot: 92,286,338 | 92,286,338.00 | 21,000
+    s = s.replace(/,/g, '').replace(/\.\d{1,2}$/, '');
+  } else if (/^\d+,\d{1,2}$/.test(s)) {
+    // Plain decimal comma: 11840000,00
+    s = s.replace(',', '.');
+  } else if (/^\d+\.\d{1,2}$/.test(s)) {
+    // Plain decimal dot: 11840000.00
+  } else {
+    s = s.replace(/[.,](?=\d{3}(?:\D|$))/g, '').replace(/,/g, '');
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? Math.round(n * sign) : NaN;
 }
 
 function todayIso() {
@@ -1697,12 +1748,17 @@ function formatDateVi(raw) {
   return `${m[3]}/${m[2]}/${m[1]}`;
 }
 
-function normalizeDateToIso(raw) {
+export function normalizeDateToIso(raw) {
   const s = String(raw || '').trim();
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
-  const dmy = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(s);
+  const iso = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/.exec(s);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const dmy = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:$|[T\s])/.exec(s);
   if (dmy) {
     return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  }
+  const dmyAnywhere = /(?:^|\s)(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:$|[T\s])/.exec(s);
+  if (dmyAnywhere) {
+    return `${dmyAnywhere[3]}-${dmyAnywhere[2].padStart(2, '0')}-${dmyAnywhere[1].padStart(2, '0')}`;
   }
   return todayIso();
 }
@@ -2005,14 +2061,80 @@ function splitDelimitedLine(line, delimiter) {
 
 /**
  * Parse pasted bank statement CSV / Excel TSV text into structured bank transactions.
- * Format: Date, Direction (IN/OUT), Amount, BankAccount, TxRef, Description
+ * Supports flexible multi-column tables with headers (MB/VCB/Excel/Reconcile 2027) as well as
+ * classic 2..6 column headerless pastes, preserving original rawTxDateTime & bank txRef verbatim.
  */
+function foldStatementHeaderVi(raw) {
+  return String(raw ?? '')
+    .toLowerCase()
+    .replace(/[àáạảãâầấậẩẫăằắặẳẵ]/g, 'a')
+    .replace(/[èéẹẻẽêềếệểễ]/g, 'e')
+    .replace(/[ìíịỉĩ]/g, 'i')
+    .replace(/[òóọỏõôồốộổỗơờớợởỡ]/g, 'o')
+    .replace(/[ùúụủũưừứựửữ]/g, 'u')
+    .replace(/[ỳýỵỷỹ]/g, 'y')
+    .replace(/đ/g, 'd')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function detectStatementHeaderMap(cols) {
+  if (!Array.isArray(cols) || cols.length < 2) return null;
+  const map = {
+    dateIdx: -1,
+    dirIdx: -1,
+    amountIdx: -1,
+    debitIdx: -1,
+    creditIdx: -1,
+    bankAccIdx: -1,
+    txRefIdx: -1,
+    descIdx: -1,
+    payerIdx: -1
+  };
+  let hits = 0;
+  for (let i = 0; i < cols.length; i += 1) {
+    const h = foldStatementHeaderVi(cols[i]);
+    if (!h) continue;
+    if (map.dateIdx < 0 && (h === 'ngay' || h.includes('ngay giao dich') || h.includes('ngay gd') || h === 'date' || h === 'txdate' || h.includes('ngay hach toan'))) {
+      map.dateIdx = i;
+      hits += 1;
+    } else if (map.debitIdx < 0 && (h.includes('ghi no') || h.includes('phat sinh no') || h === 'chi' || h.includes('so tien chi') || h === 'debit')) {
+      map.debitIdx = i;
+      hits += 1;
+    } else if (map.creditIdx < 0 && (h.includes('ghi co') || h.includes('phat sinh co') || h === 'thu' || h.includes('so tien thu') || h === 'credit')) {
+      map.creditIdx = i;
+      hits += 1;
+    } else if (map.dirIdx < 0 && (h === 'chieu' || h === 'direction' || h === 'thu/chi' || h === 'loai gd' || h === 'loai')) {
+      map.dirIdx = i;
+      hits += 1;
+    } else if (map.amountIdx < 0 && (h === 'so tien' || h === 'amount' || h.includes('so tien (vnd)'))) {
+      map.amountIdx = i;
+      hits += 1;
+    } else if (map.txRefIdx < 0 && (h.includes('ma but toan') || h.includes('so but toan') || h.includes('so tham chieu') || h.includes('ma tham chieu') || h === 'txref' || h === 'ref' || h === 'ma gd' || h.includes('ma giao dich'))) {
+      map.txRefIdx = i;
+      hits += 1;
+    } else if (map.descIdx < 0 && (h.includes('noi dung') || h.includes('dien giai') || h.includes('mo ta') || h === 'description' || h === 'memo')) {
+      map.descIdx = i;
+      hits += 1;
+    } else if (map.bankAccIdx < 0 && (h.includes('tai khoan') || h.includes('so tk') || h === 'nguon' || h === 'bankaccount')) {
+      map.bankAccIdx = i;
+      hits += 1;
+    } else if (map.payerIdx < 0 && (h.includes('doi tac') || h.includes('nguoi chuyen') || h.includes('thu huong') || h.includes('doi ung') || h === 'payer')) {
+      map.payerIdx = i;
+      hits += 1;
+    }
+  }
+  const hasMoneyCol = map.amountIdx >= 0 || map.debitIdx >= 0 || map.creditIdx >= 0;
+  return (hits >= 2 && (hasMoneyCol || map.dateIdx >= 0)) ? map : null;
+}
+
 export function parseBankStatementLines(rawText, { defaultBankAccount = '', defaultDirection = 'IN' } = {}) {
   const lines = String(rawText || '')
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
   const parsed = [];
+  let headerMap = null;
 
   for (let idx = 0; idx < lines.length; idx += 1) {
     const line = lines[idx];
@@ -2020,38 +2142,96 @@ export function parseBankStatementLines(rawText, { defaultBankAccount = '', defa
     const cols = splitDelimitedLine(line, delim);
     if (cols.length < 2) continue;
 
-    const firstLower = cols[0].toLowerCase();
-    if (idx === 0 && (firstLower.includes('ngày') || firstLower === 'date' || firstLower === 'txdate')) {
-      continue;
+    if (idx === 0) {
+      const detected = detectStatementHeaderMap(cols);
+      if (detected) {
+        headerMap = detected;
+        continue;
+      }
+      const firstLower = cols[0].toLowerCase();
+      if (firstLower.includes('ngày') || firstLower === 'date' || firstLower === 'txdate') {
+        continue;
+      }
     }
 
+    let rawTxDateTime = '';
     let txDate = todayIso();
     let direction = defaultDirection;
     let amount = NaN;
     let bankAccount = defaultBankAccount;
     let txRef = '';
     let description = '';
+    let bankPayerName = '';
 
-    if (cols.length >= 6) {
-      txDate = normalizeDateToIso(cols[0]);
+    if (headerMap) {
+      rawTxDateTime = headerMap.dateIdx >= 0 ? String(cols[headerMap.dateIdx] || '').trim() : '';
+      txDate = rawTxDateTime ? normalizeDateToIso(rawTxDateTime) : todayIso();
+      if (headerMap.debitIdx >= 0 || headerMap.creditIdx >= 0) {
+        const debitVal = headerMap.debitIdx >= 0 ? parseMoney(cols[headerMap.debitIdx]) : NaN;
+        const creditVal = headerMap.creditIdx >= 0 ? parseMoney(cols[headerMap.creditIdx]) : NaN;
+        const hasDebit = Number.isFinite(debitVal) && Math.abs(debitVal) > 0;
+        const hasCredit = Number.isFinite(creditVal) && Math.abs(creditVal) > 0;
+        if (hasCredit && !hasDebit) {
+          direction = 'IN';
+          amount = Math.abs(creditVal);
+        } else if (hasDebit && !hasCredit) {
+          direction = 'OUT';
+          amount = Math.abs(debitVal);
+        } else if (headerMap.amountIdx >= 0) {
+          amount = parseMoney(cols[headerMap.amountIdx]);
+          direction = normalizeDirection(headerMap.dirIdx >= 0 ? cols[headerMap.dirIdx] : '', amount);
+        }
+      } else if (headerMap.amountIdx >= 0) {
+        amount = parseMoney(cols[headerMap.amountIdx]);
+        direction = normalizeDirection(headerMap.dirIdx >= 0 ? cols[headerMap.dirIdx] : '', amount);
+      }
+      bankAccount = (headerMap.bankAccIdx >= 0 ? cols[headerMap.bankAccIdx] : '') || defaultBankAccount;
+      txRef = headerMap.txRefIdx >= 0 ? String(cols[headerMap.txRefIdx] || '').trim() : '';
+      description = headerMap.descIdx >= 0 ? String(cols[headerMap.descIdx] || '').trim() : '';
+      bankPayerName = headerMap.payerIdx >= 0 ? String(cols[headerMap.payerIdx] || '').trim() : '';
+    } else if (
+      cols.length >= 10
+      && (/^\d{1,2}[/-]\d{1,2}[/-]\d{4}/.test(String(cols[2] || '').trim()) || /^\d{4}-\d{2}-\d{2}/.test(String(cols[2] || '').trim()))
+    ) {
+      // Standard 10+ col Reconcile 2027 paste (C=Date, E=Debit, F=Credit, H=Payer, I=Description, J=TxRef)
+      rawTxDateTime = String(cols[2] || '').trim();
+      txDate = normalizeDateToIso(rawTxDateTime);
+      const debitVal = parseMoney(cols[4]);
+      const creditVal = parseMoney(cols[5]);
+      if (Number.isFinite(creditVal) && Math.abs(creditVal) > 0 && !(Number.isFinite(debitVal) && Math.abs(debitVal) > 0)) {
+        direction = 'IN';
+        amount = Math.abs(creditVal);
+      } else if (Number.isFinite(debitVal) && Math.abs(debitVal) > 0 && !(Number.isFinite(creditVal) && Math.abs(creditVal) > 0)) {
+        direction = 'OUT';
+        amount = Math.abs(debitVal);
+      }
+      bankPayerName = String(cols[7] || '').trim();
+      description = String(cols[8] || '').trim();
+      txRef = String(cols[9] || '').trim();
+    } else if (cols.length >= 6) {
+      rawTxDateTime = String(cols[0] || '').trim();
+      txDate = normalizeDateToIso(rawTxDateTime);
       amount = parseMoney(cols[2]);
       direction = normalizeDirection(cols[1], amount);
       bankAccount = cols[3] || defaultBankAccount;
-      txRef = cols[4] || '';
+      txRef = String(cols[4] || '').trim();
       description = cols.slice(5).join(' ');
     } else if (cols.length === 5) {
-      txDate = normalizeDateToIso(cols[0]);
+      rawTxDateTime = String(cols[0] || '').trim();
+      txDate = normalizeDateToIso(rawTxDateTime);
       amount = parseMoney(cols[2]);
       direction = normalizeDirection(cols[1], amount);
-      txRef = cols[3] || '';
+      txRef = String(cols[3] || '').trim();
       description = cols[4] || '';
     } else if (cols.length === 4) {
-      txDate = normalizeDateToIso(cols[0]);
+      rawTxDateTime = String(cols[0] || '').trim();
+      txDate = normalizeDateToIso(rawTxDateTime);
       amount = parseMoney(cols[2]);
       direction = normalizeDirection(cols[1], amount);
       description = cols[3] || '';
     } else if (cols.length === 3) {
-      txDate = normalizeDateToIso(cols[0]);
+      rawTxDateTime = String(cols[0] || '').trim();
+      txDate = normalizeDateToIso(rawTxDateTime);
       const maybeAmt = parseMoney(cols[1]);
       if (Number.isFinite(maybeAmt) && maybeAmt !== 0) {
         amount = maybeAmt;
@@ -2072,11 +2252,13 @@ export function parseBankStatementLines(rawText, { defaultBankAccount = '', defa
 
     parsed.push({
       txDate,
+      rawTxDateTime: rawTxDateTime || txDate,
       direction,
       amount: absAmt,
       bankAccount: String(bankAccount || defaultBankAccount || 'Tài khoản chính').trim(),
       txRef: String(txRef || `STMT-${txDate.replace(/-/g, '')}-${idx + 1}`).trim(),
-      description: String(description || 'Sao kê ngân hàng').trim()
+      description: String(description || 'Sao kê ngân hàng').trim(),
+      ...(bankPayerName ? { bankPayerName } : {})
     });
   }
 
@@ -9447,7 +9629,15 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         )
       : [];
     const unallocTxs = partitionedFeeds.unallocTxsAll;
-    const totalUnallocAmt = unallocTxs.reduce((s, t) => s + t.remainingAmount, 0);
+    const {
+      pendingInGdCount,
+      pendingInPtcCount,
+      pendingInGdAmt,
+      pendingInPtcAmt,
+      pendingInAmt,
+      pendingOutCount,
+      pendingOutAmt
+    } = partitionedFeeds;
     const openReviewItems = getOpenReviewQueueItems();
     const openReviewCount = openReviewItems.length;
 
@@ -10226,37 +10416,81 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     row3.appendChild(filtAnchor);
     compactHeader.appendChild(row3);
 
-    // ROW 4: Slim 4-Cell KPI Strip (02-Thu-chi-desktop-gon.png: Chờ đối soát | Tiền chưa phân bổ | Chờ chuyển | Đã chi xác nhận)
+    // ROW 4: Slim KPI Strip — strictly separated Thu chờ vs Chi chờ (NEVER sums IN + OUT!)
     const kpiStrip = el(doc, 'div', 'ops-vch-kpi-strip-4');
-    kpiStrip.setAttribute('data-vch-kpi-strip', '4');
+    kpiStrip.setAttribute('data-vch-kpi-strip', canSeeActualPaid ? '5' : '2');
+    kpiStrip.style.gridTemplateColumns = 'repeat(auto-fit, minmax(170px, 1fr))';
+
+    const totalPendingGdAll = pendingInGdCount + (canSeeActualPaid ? pendingOutCount : 0);
+    let pendingSummaryValText = '0 phiếu';
+    if (pendingInPtcCount > 0 && totalPendingGdAll > 0) {
+      pendingSummaryValText = `${pendingInPtcCount} phiếu · ${totalPendingGdAll} GD`;
+    } else if (pendingInPtcCount > 0) {
+      pendingSummaryValText = `${pendingInPtcCount} phiếu`;
+    } else if (totalPendingGdAll > 0) {
+      pendingSummaryValText = canSeeActualPaid && pendingOutCount > 0
+        ? `${totalPendingGdAll} GD (${pendingInGdCount} thu · ${pendingOutCount} chi)`
+        : `${pendingInGdCount} GD thu`;
+    }
 
     const kpiPtcBtn = el(doc, 'button', 'ops-vch-kpi-cell');
     kpiPtcBtn.type = 'button';
     kpiPtcBtn.setAttribute('data-kpi-card', 'pending-ptc');
+    kpiPtcBtn.setAttribute('data-kpi-ptc-count', String(pendingInPtcCount));
+    kpiPtcBtn.setAttribute('data-kpi-gd-in-count', String(pendingInGdCount));
+    kpiPtcBtn.setAttribute('data-kpi-gd-out-count', String(canSeeActualPaid ? pendingOutCount : 0));
     kpiPtcBtn.append(
       el(doc, 'span', 'ops-vch-kpi-cell-lbl', 'Chờ đối soát'),
-      el(doc, 'strong', 'ops-vch-kpi-cell-val', `${ptcList.length} phiếu`)
+      el(doc, 'strong', 'ops-vch-kpi-cell-val', pendingSummaryValText)
     );
     kpiPtcBtn.addEventListener('click', () => {
       setThuchiTab('PTC');
+      resetAllVisibleLimits();
       render();
     });
 
-    const kpiGdBtn = el(doc, 'button', 'ops-vch-kpi-cell');
-    kpiGdBtn.type = 'button';
-    kpiGdBtn.setAttribute('data-kpi-card', 'unallocated-gd');
-    kpiGdBtn.append(
-      el(doc, 'span', 'ops-vch-kpi-cell-lbl', 'Tiền chưa phân bổ'),
-      el(doc, 'strong', 'ops-vch-kpi-cell-val', `${formatVndCommaNumber(totalUnallocAmt)}đ`)
+    const pendingInSubText = (pendingInGdCount > 0 && pendingInPtcCount > 0)
+      ? `${pendingInGdCount} GD (${formatVndCommaNumber(pendingInGdAmt)}đ) · ${pendingInPtcCount} phiếu PTC`
+      : `${pendingInGdCount} GD · ${pendingInPtcCount} phiếu PTC`;
+    const kpiInBtn = el(doc, 'button', 'ops-vch-kpi-cell');
+    kpiInBtn.type = 'button';
+    kpiInBtn.setAttribute('data-kpi-card', 'unallocated-gd');
+    kpiInBtn.setAttribute('data-kpi-role', 'pending-in');
+    kpiInBtn.setAttribute('data-kpi-amount', String(pendingInAmt));
+    kpiInBtn.setAttribute('data-kpi-gd-count', String(pendingInGdCount));
+    kpiInBtn.setAttribute('data-kpi-ptc-count', String(pendingInPtcCount));
+    kpiInBtn.append(
+      el(doc, 'span', 'ops-vch-kpi-cell-lbl', 'Thu chờ'),
+      el(doc, 'strong', 'ops-vch-kpi-cell-val is-forest', `${formatVndCommaNumber(pendingInAmt)}đ`),
+      el(doc, 'span', 'ops-vch-cell-sub', pendingInSubText)
     );
-    kpiGdBtn.addEventListener('click', () => {
-      thuchiTab = 'UNALLOCATED';
+    kpiInBtn.addEventListener('click', () => {
+      setThuchiTab('PTC');
+      resetAllVisibleLimits();
       render();
     });
 
-    kpiStrip.append(kpiPtcBtn, kpiGdBtn);
+    kpiStrip.append(kpiPtcBtn, kpiInBtn);
 
     if (canSeeActualPaid) {
+      const kpiOutBtn = el(doc, 'button', 'ops-vch-kpi-cell');
+      kpiOutBtn.type = 'button';
+      kpiOutBtn.setAttribute('data-kpi-card', 'pending-outflow');
+      kpiOutBtn.setAttribute('data-kpi-role', 'pending-out');
+      kpiOutBtn.setAttribute('data-kpi-amount', String(pendingOutAmt));
+      kpiOutBtn.setAttribute('data-kpi-gd-count', String(pendingOutCount));
+      kpiOutBtn.append(
+        el(doc, 'span', 'ops-vch-kpi-cell-lbl', 'Chi chờ'),
+        el(doc, 'strong', 'ops-vch-kpi-cell-val is-amber', `${formatVndCommaNumber(pendingOutAmt)}đ`),
+        el(doc, 'span', 'ops-vch-cell-sub', `${pendingOutCount} GD`)
+      );
+      kpiOutBtn.addEventListener('click', () => {
+        setThuchiTab('PC');
+        pcStatusFilter = 'PENDING_OUTFLOW';
+        resetAllVisibleLimits();
+        render();
+      });
+
       const kpiWaitPcBtn = el(doc, 'button', 'ops-vch-kpi-cell');
       kpiWaitPcBtn.type = 'button';
       kpiWaitPcBtn.setAttribute('data-kpi-card', 'pending-transfer-pc');
@@ -10287,7 +10521,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         render();
       });
 
-      kpiStrip.append(kpiWaitPcBtn, kpiPaidPcBtn);
+      kpiStrip.append(kpiOutBtn, kpiWaitPcBtn, kpiPaidPcBtn);
     }
 
     compactHeader.appendChild(kpiStrip);
@@ -10447,6 +10681,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       // DESKTOP 8-COLUMN TABLE (C01: Phiếu thu chờ)
       const desktopWrap = el(doc, 'div', 'ops-vch-desktop-only');
       const tableCard = el(doc, 'div', 'ops-vch-table-card');
+      tableCard.style.overflowX = 'auto';
       const table = el(doc, 'table', 'ops-vch-table');
       table.setAttribute('data-vch-desktop-table', 'PTC');
       const thead = doc.createElement('thead');
@@ -10455,6 +10690,12 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         const th = doc.createElement('th');
         th.textContent = h;
         if (idx === 5) th.className = 'is-num';
+        if (idx === 3) th.style.maxWidth = '210px';
+        if (idx === 6) {
+          th.style.minWidth = '132px';
+          th.style.whiteSpace = 'nowrap';
+        }
+        if (idx === 7) th.style.minWidth = '112px';
         trh.appendChild(th);
       });
       thead.appendChild(trh);
@@ -10883,6 +11124,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       // DESKTOP 8-COLUMN TABLE (C02: Phiếu thu | C03: Phiếu chi)
       const desktopWrap = el(doc, 'div', 'ops-vch-desktop-only');
       const tableCard = el(doc, 'div', 'ops-vch-table-card');
+      tableCard.style.overflowX = 'auto';
       const table = el(doc, 'table', 'ops-vch-table');
       table.setAttribute('data-vch-desktop-table', thuchiTab);
       const thead = doc.createElement('thead');
@@ -10894,6 +11136,12 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         const th = doc.createElement('th');
         th.textContent = h;
         if (idx === 5) th.className = 'is-num';
+        if (idx === 3) th.style.maxWidth = '210px';
+        if (idx === 6) {
+          th.style.minWidth = '132px';
+          th.style.whiteSpace = 'nowrap';
+        }
+        if (idx === 7) th.style.minWidth = '112px';
         trh.appendChild(th);
       });
       thead.appendChild(trh);
@@ -11102,6 +11350,8 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         );
         outSec.appendChild(outHead);
 
+        const outTableCard = el(doc, 'div', 'ops-vch-table-card');
+        outTableCard.style.overflowX = 'auto';
         const outTable = el(doc, 'table', 'ops-vch-table');
         outTable.setAttribute('data-pending-outflow-table', 'true');
         const outThead = doc.createElement('thead');
@@ -11110,6 +11360,12 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           const th = doc.createElement('th');
           th.textContent = h;
           if (idx === 5) th.className = 'is-num';
+          if (idx === 3) th.style.maxWidth = '210px';
+          if (idx === 6) {
+            th.style.minWidth = '132px';
+            th.style.whiteSpace = 'nowrap';
+          }
+          if (idx === 7) th.style.minWidth = '112px';
           outTrh.appendChild(th);
         });
         outThead.appendChild(outTrh);
@@ -11173,7 +11429,8 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           outTbody.appendChild(tr);
         }
         outTable.appendChild(outTbody);
-        outSec.appendChild(outTable);
+        outTableCard.appendChild(outTable);
+        outSec.appendChild(outTableCard);
         container.appendChild(outSec);
       }
 

@@ -235,7 +235,8 @@ test('T37-B1 [TC04] KT37.07: Approved Tet Email Header PNG CHOT 14:23 (360x200, 
   assert.equal(sha, '1c0431372b3e41951fc52a598cd7f53b5df7c3a54c93797590d5d22e24b7bc5c');
   assert.ok(tetHdr.TET_EMAIL_HEADER_HTML.includes('bgcolor="#7B1326"'));
   assert.ok(tetHdr.TET_EMAIL_HEADER_HTML.includes('width="640"'));
-  assert.ok(tetHdr.TET_EMAIL_HEADER_HTML.includes('#D6AB61'));
+  assert.ok(tetHdr.TET_EMAIL_HEADER_HTML.includes('border:0'));
+  assert.ok(tetHdr.wrapPlainEmailWithTetHeaderHtml('Test').includes('data-tt-tet-frame="1"') && tetHdr.TET_EMAIL_FRAME_BORDER_COLOR === '#D6AB61');
 
   // Zero Unicode Emoji & Zero External CDN across all Batch 1/4 UI files
   const uiFiles = [

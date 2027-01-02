@@ -36,7 +36,7 @@ export function buildTetEmailHeaderPreviewHtml({ imageSrc = TET_EMAIL_HEADER_PRE
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
-  return `<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" bgcolor="#7B1326" style="width:100%;max-width:640px;border-collapse:separate;border-spacing:0;background-color:#7B1326;border:1px solid #D6AB61;border-bottom:0;border-radius:8px 8px 0 0;overflow:hidden;font-family:Arial,Helvetica,sans-serif;"><tr><td align="center" valign="middle" bgcolor="#7B1326" style="padding:0;margin:0;line-height:0;font-size:0;background-color:#7B1326;border-radius:7px 7px 0 0;"><a href="https://timestravel.vn" target="_blank" rel="noopener noreferrer" style="display:block;text-decoration:none;border:0;"><img src="${safeSrc}" width="640" alt="TIMES TRAVEL · CHÀO XUÂN ĐINH MÙI · 2027 · timestravel.vn" style="display:block;width:100%;max-width:640px;height:auto;border:0;outline:none;text-decoration:none;border-radius:7px 7px 0 0;background-color:#7B1326;color:#FFF8E9;font-family:Arial,Helvetica,sans-serif;font-size:18px;font-weight:bold;line-height:1.4;"/></a></td></tr></table>`;
+  return `<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" bgcolor="#7B1326" style="width:100%;border-collapse:collapse;border:0;background-color:#7B1326;font-family:Arial,Helvetica,sans-serif;"><tr><td align="center" valign="middle" bgcolor="#7B1326" style="padding:0;margin:0;line-height:0;font-size:0;background-color:#7B1326;border:0;"><a href="https://timestravel.vn" target="_blank" rel="noopener noreferrer" style="display:block;text-decoration:none;border:0;"><img src="${safeSrc}" width="640" alt="TIMES TRAVEL · CHÀO XUÂN ĐINH MÙI · 2027 · timestravel.vn" style="width:100%;display:block;height:auto;border:0;outline:none;text-decoration:none;background-color:#7B1326;color:#FFF8E9;font-family:Arial,Helvetica,sans-serif;font-size:18px;font-weight:bold;line-height:1.4;"/></a></td></tr></table>`;
 }
 
 function createTetEmailHeaderPreviewBanner(doc, flowKey) {
@@ -3523,9 +3523,9 @@ export function buildCustomerChotHtmlPreview({
     : '';
 
   const bodyHtml = [
-    '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:640px;margin:0 auto;border-collapse:separate;border-spacing:0;font-family:Arial,Helvetica,sans-serif;color:#1F2937;">',
-    `<tr><td style="padding:0;">${buildTetEmailHeaderPreviewHtml()}</td></tr>`,
-    '<tr><td style="background:#FFFFFF;border:1px solid #D6AB61;border-top:0;border-radius:0 0 8px 8px;padding:20px 24px 24px;">',
+    '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" data-tt-tet-frame="1" style="width:100%;max-width:640px;margin:0 auto;border-collapse:separate;border-spacing:0;border:1px solid #D6AB61;border-radius:8px;overflow:hidden;background:#FFFFFF;font-family:Arial,Helvetica,sans-serif;color:#1F2937;">',
+    `<tr><td style="padding:0;margin:0;line-height:0;font-size:0;background:#7B1326;">${buildTetEmailHeaderPreviewHtml()}</td></tr>`,
+    '<tr><td style="background:#FFFFFF;border:0;padding:20px 24px 24px;">',
     `<div style="font-size:24px;font-weight:800;color:#134E3A;margin:0 0 10px;">${escapeHtmlAttrAndText(title)}</div>`,
     `<div style="font-size:13.5px;line-height:1.55;color:#374151;margin-bottom:16px;">${escapeHtmlAttrAndText(greetingLine)}<br>${escapeHtmlAttrAndText(introText)}</div>`,
     allHotelBlocksHtml,

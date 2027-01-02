@@ -553,6 +553,13 @@ const RESERVE_FUND_M02_CSS = `
 .ops-ur-meta-strip { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; background: #F5F9F6; border: 1px solid #DCE7E0; border-radius: 10px; padding: 7px 12px; font-size: 12px; color: #334E44; }
 .ops-ur-axes-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .ops-ur-axis-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: #FFFFFF; border: 1px solid #D4DFD9; font-size: 11.5px; font-weight: 600; color: #164637; }
+.ops-ur-warnings-banner { display: flex; flex-direction: column; gap: 6px; background: #FFFBEB; border: 1px solid #FDE68A; border-radius: 10px; padding: 9px 12px; font-size: 12.5px; color: #78350F; }
+.ops-ur-warnings-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ops-ur-warnings-title { font-weight: 800; color: #92400E; font-size: 12.5px; }
+.ops-ur-warnings-list { display: flex; flex-direction: column; gap: 4px; margin: 0; padding-left: 18px; }
+.ops-ur-warning-item { line-height: 1.4; }
+.ops-ur-warning-item.is-warn { font-weight: 600; color: #92400E; }
+.ops-ur-warning-item.is-info { color: #78350F; }
 .ops-ur-v3v10-card, .ops-ur-rf-link-card { background: #FFFFFF; border: 1px solid #DDE5E0; border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
 .ops-ur-v3v10-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 @media (min-width: 768px) { .ops-ur-v3v10-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
@@ -1464,15 +1471,26 @@ export function formatUnifiedProjectedNote(report = {}, activeColKey = 'TOTAL') 
       v5Count = Math.max(0, Math.round(Number(fromV3V10)));
     }
   }
+  const warningsList = Array.isArray(safe.dataChecks?.warnings)
+    ? safe.dataChecks.warnings
+    : (Array.isArray(safe.warnings) ? safe.warnings : []);
   if (v5Count === null) {
-    const missWarn = Array.isArray(safe.warnings) ? safe.warnings.find((w) => w && w.code === 'MISSING_NET') : null;
+    const missWarn = warningsList.find((w) => w && w.code === 'MISSING_NET');
     if (missWarn && Number.isFinite(Number(missWarn.count))) {
       v5Count = Math.max(0, Math.round(Number(missWarn.count)));
     }
   }
+  const hasMissingPayrollData = Boolean(
+    safe.projectedStatus?.hasMissingPayrollData === true
+    || safe.payrollSummary?.hasMissingPayrollData === true
+    || warningsList.some((w) => w && w.code === 'MISSING_PAYROLL_DATA')
+  );
   const cleanCount = Math.max(0, Number(v5Count) || 0);
-  const text = cleanCount > 0 ? `Tạm tính · còn ${cleanCount} đơn Chờ NET` : 'Tạm tính';
-  return { v5Count: cleanCount, isProvisional: true, text };
+  const parts = ['Tạm tính'];
+  if (cleanCount > 0) parts.push(`còn ${cleanCount} đơn Chờ NET`);
+  if (hasMissingPayrollData) parts.push('Thiếu dữ liệu lương/BH');
+  const text = parts.join(' · ');
+  return { v5Count: cleanCount, hasMissingPayrollData, isProvisional: true, text };
 }
 
 /**
@@ -1570,11 +1588,14 @@ export function exportUnifiedSummaryReportXlsx({
     };
     const { preRows, postRows } = splitUnifiedGroupRowsForDisplay(g);
     for (const pr of preRows) {
+      if (resolvedMode === 'projected' && pr.key === 'reserve_fund_actual_spend') continue;
+      if (resolvedMode === 'actual' && pr.key === 'reserve_fund_accrual') continue;
       pushRow(`   ${pr.label}`, pr.actual, pr.projected);
     }
     pushRow(g.label || g.id, g.actual, g.projected);
     for (const sr of postRows) {
       if (g.id === 'GROUP_I_REVENUE' && sr.key !== 'office_income') continue;
+      if (resolvedMode === 'projected' && sr.key === 'reserve_fund_variance') continue;
       pushRow(`   ${sr.label}`, sr.actual, sr.projected);
     }
   }
@@ -2348,7 +2369,7 @@ const OVERVIEW_OFFICE_OPTIONS = Object.freeze([
   { key: 'HQ', label: 'Trụ sở' }
 ]);
 
-function normalizeHubSummary(res = {}) {
+export function normalizeHubSummary(res = {}) {
   const s = (res && typeof res === 'object') ? (res.summary || res.data || res) : {};
   const counts = (s.counts && typeof s.counts === 'object') ? s.counts : s;
 
@@ -2376,11 +2397,67 @@ function normalizeHubSummary(res = {}) {
     || counts.mbAutoReceiptLiveEnabled === true
     || res?.mbAutoReceiptLiveEnabled === true
   );
+
+  // Mục 4 (v6.11.97): Strictly separate pending IN (GD + PTC) vs pending OUT (GD), with full backward compatibility
+  const hasSplitPendingInOut = [
+    counts.pendingInGdCount, s.pendingInGdCount, res?.pendingInGdCount,
+    counts.pendingInGdAmount, s.pendingInGdAmount, res?.pendingInGdAmount,
+    counts.pendingInPtcCount, s.pendingInPtcCount, res?.pendingInPtcCount,
+    counts.pendingInPtcAmount, s.pendingInPtcAmount, res?.pendingInPtcAmount,
+    counts.pendingOutGdCount, s.pendingOutGdCount, res?.pendingOutGdCount,
+    counts.pendingOutGdAmount, s.pendingOutGdAmount, res?.pendingOutGdAmount
+  ].some((v) => v !== undefined && v !== null);
+
+  const pendingInGdCount = Math.max(0, Number(
+    counts.pendingInGdCount
+    ?? s.pendingInGdCount
+    ?? res?.pendingInGdCount
+    ?? 0
+  ) || 0);
+  const pendingInGdAmount = Math.max(0, Number(
+    s.pendingInGdAmount
+    ?? counts.pendingInGdAmount
+    ?? res?.pendingInGdAmount
+    ?? 0
+  ) || 0);
+  const pendingInPtcCount = Math.max(0, Number(
+    counts.pendingInPtcCount
+    ?? s.pendingInPtcCount
+    ?? res?.pendingInPtcCount
+    ?? pendingReceiptsCount
+    ?? 0
+  ) || 0);
+  const pendingInPtcAmount = Math.max(0, Number(
+    s.pendingInPtcAmount
+    ?? counts.pendingInPtcAmount
+    ?? res?.pendingInPtcAmount
+    ?? 0
+  ) || 0);
+  const pendingOutGdCount = Math.max(0, Number(
+    counts.pendingOutGdCount
+    ?? s.pendingOutGdCount
+    ?? res?.pendingOutGdCount
+    ?? 0
+  ) || 0);
+  const pendingOutGdAmount = Math.max(0, Number(
+    s.pendingOutGdAmount
+    ?? counts.pendingOutGdAmount
+    ?? res?.pendingOutGdAmount
+    ?? 0
+  ) || 0);
+  const pendingInTotalCount = pendingInGdCount + pendingInPtcCount;
+  const pendingInAmount = Math.max(0, Number(
+    s.pendingInAmount
+    ?? counts.pendingInAmount
+    ?? res?.pendingInAmount
+    ?? (pendingInGdAmount + pendingInPtcAmount)
+  ) || 0);
+
   const unallocatedTxCount = Math.max(0, Number(
     counts.unallocatedTxCount
     ?? counts.unallocatedGdCount
     ?? counts.unallocatedCount
-    ?? 0
+    ?? (hasSplitPendingInOut ? (pendingInGdCount + pendingOutGdCount) : 0)
   ) || 0);
   const unallocatedAmount = Math.max(0, Number(
     s.unallocatedAmount
@@ -2455,6 +2532,15 @@ function normalizeHubSummary(res = {}) {
     mbAutoReceiptLiveEnabled,
     unallocatedTxCount,
     unallocatedAmount,
+    hasSplitPendingInOut,
+    pendingInGdCount,
+    pendingInGdAmount,
+    pendingInPtcCount,
+    pendingInPtcAmount,
+    pendingInTotalCount,
+    pendingInAmount,
+    pendingOutGdCount,
+    pendingOutGdAmount,
     reviewQueueCount,
     pendingVatCount,
     pendingCommissionCount,
@@ -6440,6 +6526,42 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       metaStrip.appendChild(axesPills);
       wrap.appendChild(metaStrip);
 
+      // Mục 7 (v6.11.97): Render active report warnings banner right at the top of Báo cáo tổng hợp
+      // (highlights Chờ NET & Thiếu dữ liệu lương/BH clearly so missing costs are NEVER silently treated as 0đ)
+      const rawWarnings = Array.isArray(report.dataChecks?.warnings)
+        ? report.dataChecks.warnings
+        : (Array.isArray(report.warnings) ? report.warnings : []);
+      const hasMissingPayrollWarning = rawWarnings.some((w) => w && w.code === 'MISSING_PAYROLL_DATA');
+      const bannerWarnings = rawWarnings.filter((w) => {
+        if (!w || !w.message) return false;
+        // Avoid duplicating draft payroll text when MISSING_PAYROLL_DATA already explains it
+        if (w.code === 'PAYROLL_DRAFT_PENDING' && hasMissingPayrollWarning) return false;
+        return true;
+      });
+      if (hasData && bannerWarnings.length > 0) {
+        const warnBanner = el(doc, 'div', 'ops-ur-warnings-banner');
+        warnBanner.setAttribute('data-unified-warnings-banner', 'true');
+        warnBanner.setAttribute('role', 'status');
+        const wHead = el(doc, 'div', 'ops-ur-warnings-head');
+        wHead.appendChild(el(doc, 'span', 'ops-ur-warnings-title', `Lưu ý kiểm tra số liệu (${bannerWarnings.length})`));
+        const wLink = el(doc, 'button', 'ops-ur-drill-link', 'Xem Kiểm tra số liệu \u203a');
+        wLink.type = 'button';
+        wLink.setAttribute('data-action', 'open-unified-datachecks-from-banner');
+        wLink.addEventListener('click', () => openUnifiedDataChecksModal(report));
+        wHead.appendChild(wLink);
+        warnBanner.appendChild(wHead);
+
+        const wList = el(doc, 'ul', 'ops-ur-warnings-list');
+        for (const w of bannerWarnings) {
+          const sevCls = w.severity === 'info' ? 'is-info' : 'is-warn';
+          const li = el(doc, 'li', `ops-ur-warning-item ${sevCls}`, w.message);
+          if (w.code) li.setAttribute('data-unified-warning-code', String(w.code));
+          wList.appendChild(li);
+        }
+        warnBanner.appendChild(wList);
+        wrap.appendChild(warnBanner);
+      }
+
       // Compute 4 KPI cards values from groups (respecting office filter)
       const gById = new Map(groups.map((g) => [g.id, g]));
       const g1 = gById.get('GROUP_I_REVENUE');
@@ -6618,8 +6740,14 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         const isVii = g.id === 'GROUP_VII_COMPANY_NET_PL';
         const { preRows, postRows } = splitUnifiedGroupRowsForDisplay(g);
 
-        // Item #7 (v6.11.94): Render Trích dự phòng & Thực chi quỹ dự phòng STRICTLY BEFORE VII. Lỗ / Lãi công ty
-        for (const pr of preRows) {
+        // Item #7 (v6.11.94 + v6.11.97): Render Trích dự phòng & Thực chi quỹ dự phòng STRICTLY BEFORE VII. Lỗ / Lãi công ty,
+        // and hide non-mode '—' reserve rows (hide Thực chi quỹ DP in Dự kiến; hide Trích dự phòng in Thực tế).
+        const visiblePreRows = preRows.filter((pr) => {
+          if (mode === 'projected' && pr.key === 'reserve_fund_actual_spend') return false;
+          if (mode === 'actual' && pr.key === 'reserve_fund_accrual') return false;
+          return true;
+        });
+        for (const pr of visiblePreRows) {
           const preTr = el(doc, 'tr', 'is-sub-row is-pre-vii-row');
           preTr.setAttribute('data-unified-subrow', pr.key);
           preTr.setAttribute('data-pre-vii-row', 'true');
@@ -6648,6 +6776,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         tbody.appendChild(tr);
 
         for (const sr of postRows) {
+          if (mode === 'projected' && sr.key === 'reserve_fund_variance') continue;
           // For I. Thu: show Thu văn phòng sub-row cleanly when > 0 so office income is transparent without cluttering B01 when 0
           if (g.id === 'GROUP_I_REVENUE') {
             if (sr.key !== 'office_income') continue;
@@ -6765,8 +6894,13 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         for (const g of groups) {
           const isVii = g.id === 'GROUP_VII_COMPANY_NET_PL';
           const { preRows: mSinglePreRows } = splitUnifiedGroupRowsForDisplay(g);
-          if (isVii && mSinglePreRows.length > 0) {
-            for (const pr of mSinglePreRows) {
+          const visibleMobSinglePreRows = mSinglePreRows.filter((pr) => {
+            if (mode === 'projected' && pr.key === 'reserve_fund_actual_spend') return false;
+            if (mode === 'actual' && pr.key === 'reserve_fund_accrual') return false;
+            return true;
+          });
+          if (isVii && visibleMobSinglePreRows.length > 0) {
+            for (const pr of visibleMobSinglePreRows) {
               const pSrc = mode === 'projected' ? pr.projected : pr.actual;
               const pv = pSrc?.[activeColKey] ?? null;
               const pRow = el(doc, 'div', 'ops-ur-mobile-row is-m-sub-row is-pre-vii-row');
@@ -8228,6 +8362,46 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     // =========================================================================
     const ovMetrics = extractOverviewMetricsFromUnifiedReport(overviewState.reportData, overviewState.office);
 
+    const pendingCashTasks = summary.hasSplitPendingInOut
+      ? [
+          {
+            key: 'pending_in',
+            label: 'Thu chờ đối soát',
+            count: summary.pendingInTotalCount,
+            meta: [
+              `${summary.pendingInGdCount} GD`,
+              `${summary.pendingInPtcCount} phiếu`,
+              ...(summary.pendingInAmount > 0 ? [formatVnd(summary.pendingInAmount)] : [])
+            ].join(' · '),
+            onClick: () => openSection('reconcile', { subTab: 'reconcile_2027', tab: 'PTC' })
+          },
+          {
+            key: 'pending_out',
+            label: 'Chi chờ đối soát',
+            count: summary.pendingOutGdCount,
+            meta: [
+              `${summary.pendingOutGdCount} GD`,
+              ...(summary.pendingOutGdAmount > 0 ? [formatVnd(summary.pendingOutGdAmount)] : [])
+            ].join(' · '),
+            onClick: () => openSection('reconcile', { subTab: 'reconcile_2027', tab: 'PC', quickFilter: 'PENDING_OUTFLOW' })
+          }
+        ]
+      : [
+          {
+            key: 'ptc',
+            label: 'Phiếu thu chờ (PTC)',
+            count: summary.pendingReceiptsCount,
+            onClick: () => openSection('reconcile', { subTab: 'reconcile_2027', tab: 'PTC' })
+          },
+          {
+            key: 'gd',
+            label: 'Tiền chưa phân bổ (GD)',
+            count: summary.unallocatedTxCount,
+            meta: summary.unallocatedAmount > 0 ? formatVnd(summary.unallocatedAmount) : '',
+            onClick: () => openSection('reconcile', { subTab: 'reconcile_2027', tab: 'UNALLOCATED' })
+          }
+        ];
+
     const commonTaskBreakdown = [
       {
         key: 'recheck',
@@ -8235,19 +8409,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         count: summary.recheckOrdersCount,
         onClick: () => callHostNavigate('orders', { needFixOnly: true })
       },
-      {
-        key: 'ptc',
-        label: 'Phiếu thu chờ (PTC)',
-        count: summary.pendingReceiptsCount,
-        onClick: () => openSection('reconcile', { subTab: 'reconcile_2027', tab: 'PTC' })
-      },
-      {
-        key: 'gd',
-        label: 'Tiền chưa phân bổ (GD)',
-        count: summary.unallocatedTxCount,
-        meta: summary.unallocatedAmount > 0 ? formatVnd(summary.unallocatedAmount) : '',
-        onClick: () => openSection('reconcile', { subTab: 'reconcile_2027', tab: 'UNALLOCATED' })
-      },
+      ...pendingCashTasks,
       {
         key: 'review_queue',
         label: 'Hàng chờ đối soát',

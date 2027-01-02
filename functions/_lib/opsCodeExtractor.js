@@ -285,8 +285,12 @@ export function classifySupplierEmailIntent(latestText = '', subject = '') {
   const signals = [];
 
   // 1. Strong confirmation patterns (hotel/booking confirmation code or explicit confirmed room)
-  const hasExplicitConfirmLabel = /(?:ma\s*xac\s*nhan(?:\s*dat\s*phong|\s*booking)?|ma\s*dat\s*phong\s*khach\s*san|booking\s*confirmation|confirmation\s*(?:no|number|code|#|ref|id)|reservation\s*(?:no|number|code|#|ref|id)|hotel\s*(?:confirmation|booking)\s*(?:no|number|ref|code|#)|booking\s*(?:no|number|code|#|ref|reference|id)|\bpnr\b)/i.test(foldedAll);
-  const hasConfirmVerb = /(?:da\s*xac\s*nhan(?:\s*(?:dat\s*phong|booking|phong))?|xac\s*nhan\s*(?:dat\s*phong|booking|giu\s*phong\s*thanh\s*cong)|dat\s*phong\s*thanh\s*cong|booking\s*(?:is\s*)?confirmed|reservation\s*(?:is\s*)?confirmed|we\s+(?:are\s+pleased\s+to\s+|are\s+happy\s+to\s+)?confirm\s+(?:your\s+)?(?:room|booking|reservation)|pleased\s+to\s+confirm|confirmed\s+under\s+code|confirm\s+your\s+room\s+reservation)/i.test(foldedAll);
+  // Scrub transfer-memo / bank / promo lines before checking bare "code:" so payment remittance memos (DE_10) never masquerade as confirmation codes
+  const foldedForBareCode = foldedAll
+    .replace(/(?:noi\s*dung\s*(?:ck|chuyen\s*khoan)|transfer\s*(?:memo|content|remark)|remittance\s*info|ma\s*giam\s*gia|promo\s*code|voucher\s*code|coupon\s*code)[^\n]*/g, ' ');
+  const hasExplicitConfirmLabel = /(?:ma\s*xac\s*nhan(?:\s*dat\s*phong|\s*booking)?|ma\s*dat\s*phong(?:\s*khach\s*san)?|ma\s*booking|code\s*dat\s*phong|gui\s*(?:lai\s*)?(?:code(?:\s*(?:dat\s*phong|booking|xac\s*nhan))?|xac\s*nhan(?:\s*(?:dat\s*phong|booking|phong))?)\s*[:：#\-]?\s*(?:party\s+\d|(?!times(?:bk|td|dvl)|ptc?\d|pc\d|dnc\d|ota\d|tet\d|swift)[a-z0-9][a-z0-9\-/]*\d)|booking\s*confirmation|confirmation\s*(?:no|number|code|#|ref|id)|reservation\s*(?:no|number|code|#|ref|id)|hotel\s*(?:confirmation|booking)\s*(?:no|number|ref|code|#)|booking\s*(?:no|number|code|#|ref|reference|id)|\bpnr\b)/i.test(foldedAll);
+  const hasBareCodeLabel = /(?<!promo\s)(?<!voucher\s)(?<!coupon\s)(?<!discount\s)\bcode\s*[:：#]\s*(?:party\s+\d|(?!times(?:bk|td|dvl)|ptc?\d|pc\d|dnc\d|ota\d|tet\d|swift)[a-z0-9][a-z0-9\-/]*\d)/i.test(foldedForBareCode);
+  const hasConfirmVerb = /(?:da\s*xac\s*nhan(?:\s*(?:dat\s*phong|booking|phong))?|xac\s*nhan\s*(?:dat\s*phong|booking|phong|giu\s*phong\s*thanh\s*cong)|gui\s*xac\s*nhan\s*[:：#\-]|dat\s*phong\s*thanh\s*cong|booking\s*(?:is\s*)?confirmed|reservation\s*(?:is\s*)?confirmed|we\s+(?:are\s+pleased\s+to\s+|are\s+happy\s+to\s+)?confirm\s+(?:your\s+)?(?:room|booking|reservation)|pleased\s+to\s+confirm|confirmed\s+under\s+code|confirm\s+your\s+room\s+reservation)/i.test(foldedAll);
 
   // 2. Cancel / Hold / Waitlist / Sold Out cues (checked on policy-scrubbed text!)
   const hasCancelCue = /(?:da\s*huy(?:\s*(?:dat\s*phong|booking|phong))?|huy\s*(?:dat\s*phong|booking|don)|xac\s*nhan\s*huy|booking\s*(?:has\s*been\s*)?cancel(?:l)?ed|reservation\s*(?:has\s*been\s*)?cancel(?:l)?ed|cancellation\s*(?:confirmation|notice|number)|cancelled\s+successfully|tu\s*choi\s*(?:dat\s*phong|booking)|het\s*phong|khong\s*con\s*phong|fully\s*booked|sold\s*out)/i.test(foldedNoPolicy);
@@ -338,9 +342,10 @@ export function classifySupplierEmailIntent(latestText = '', subject = '') {
     };
   }
 
-  // D. Explicit confirmation
-  if (hasExplicitConfirmLabel || hasConfirmVerb) {
+  // D. Explicit confirmation (or bare "Code: <CODE>" when no payment/cancel/quote intent matched)
+  if (hasExplicitConfirmLabel || hasBareCodeLabel || hasConfirmVerb) {
     if (hasExplicitConfirmLabel) signals.push('explicit_confirmation_label');
+    if (hasBareCodeLabel) signals.push('bare_code_label');
     if (hasConfirmVerb) signals.push('explicit_confirmation_verb');
     return {
       intent: SUPPLIER_EMAIL_INTENTS.CONFIRMATION,
@@ -489,7 +494,12 @@ function isExcludedSupplierCodeCandidate(candidate, lineText = '', label = '', o
 const GROUP_A_LABELS = [
   'mã\\s*xác\\s*nhận\\s*đặt\\s*phòng',
   'mã\\s*đặt\\s*phòng\\s*khách\\s*sạn',
+  'mã\\s*đặt\\s*phòng',
   'mã\\s*xác\\s*nhận\\s*booking',
+  'mã\\s*booking',
+  'code\\s*đặt\\s*phòng',
+  'gửi\\s*xác\\s*nhận(?:\\s*(?:đặt\\s*phòng|booking|phòng))?',
+  'xác\\s*nhận\\s*(?:đặt\\s*phòng|booking|phòng)',
   'mã\\s*xác\\s*nhận',
   'hotel\\s*confirmation\\s*(?:no\\.?|number|code|#|ref\\.?)?',
   'hotel\\s*booking\\s*(?:ref\\.?|reference|no\\.?|number|code|#)',
@@ -502,6 +512,7 @@ const GROUP_A_LABELS = [
 
 const GROUP_B_LABELS = [
   'mã\\s*đơn\\s*hàng\\s*khách\\s*sạn',
+  'gửi\\s*(?:lại\\s*)?code(?:\\s*(?:đặt\\s*phòng|booking|xác\\s*nhận))?',
   'booking\\s*id',
   'reservation\\s*id',
   'confirmation\\s*id',
@@ -511,7 +522,7 @@ const GROUP_B_LABELS = [
   '\\bref\\.(?!\\s*to)'
 ];
 
-const REFERENCED_OTHER_BOOKING_RE = /(?:tham\s*chieu|don\s*(?:cu|truoc|khac)|booking\s*(?:cu|truoc|khac)|previous\s*(?:booking|reservation|confirmation|code)|old\s*(?:booking|reservation|code)|instead\s*of|thay\s*(?:cho|the)|khac\s*voi|reference\s*to|lien\s*quan\s*den\s*don|other\s*booking|another\s*booking|cancelled\s*booking|canceled\s*booking|don\s*da\s*huy)/i;
+const REFERENCED_OTHER_BOOKING_RE = /(?:tham\s*chieu|don\s*(?:cu|truoc|khac)|booking\s*(?:cu|truoc|khac)|xep\s*gan(?:\s*nhom)?|gan\s*(?:nhom\s*)?(?:booking|don|ma\s*dat\s*phong|phong|code)|ghep\s*gan|cung\s*tang\s*voi|lien\s*ket\s*voi|previous\s*(?:booking|reservation|confirmation|code)|old\s*(?:booking|reservation|code)|instead\s*of|thay\s*(?:cho|the)|khac\s*voi|reference\s*to|lien\s*quan\s*den\s*don|other\s*booking|another\s*booking|cancelled\s*booking|canceled\s*booking|don\s*da\s*huy)/i;
 
 const CURRENT_BOOKING_BOOST_RE = /(?:xac\s*nhan\s*(?:moi|chinh\s*thuc|cho\s*don\s*nay)|new\s*(?:confirmation|booking|code)|current\s*booking|confirmed\s*(?:under|as|with)|ma\s*xac\s*nhan\s*(?:moi|dat\s*phong))/i;
 
@@ -687,7 +698,17 @@ export function extractSupplierCodeCandidates(latestText = '', html = '', subjec
     const ctxStart = Math.max(0, matchIndex - 90);
     const ctxEnd = Math.min(searchSpace.length, matchIndex + matchedText.length + 90);
     const contextWindow = searchSpace.slice(ctxStart, ctxEnd).replace(/\s+/g, ' ').trim();
-    const beforeSnippet = searchSpace.slice(Math.max(lineStart, matchIndex - 50), matchIndex + matchedText.length).trim();
+    const rawPreBefore = searchSpace.slice(Math.max(lineStart, matchIndex - 50), matchIndex);
+    const lastClauseBreak = Math.max(
+      rawPreBefore.lastIndexOf(','),
+      rawPreBefore.lastIndexOf(';'),
+      rawPreBefore.lastIndexOf('.'),
+      rawPreBefore.lastIndexOf('!'),
+      rawPreBefore.lastIndexOf('?'),
+      rawPreBefore.lastIndexOf('|')
+    );
+    const clauseBefore = lastClauseBreak >= 0 ? rawPreBefore.slice(lastClauseBreak + 1) : rawPreBefore;
+    const beforeSnippet = `${clauseBefore}${matchedText}`.trim();
 
     const code = cleanCandidateToken(rawToken, opts);
     if (!code) return;
@@ -698,7 +719,7 @@ export function extractSupplierCodeCandidates(latestText = '', html = '', subjec
       return;
     }
 
-    const isReferencedOther = REFERENCED_OTHER_BOOKING_RE.test(beforeSnippet);
+    const isReferencedOther = REFERENCED_OTHER_BOOKING_RE.test(foldAscii(beforeSnippet));
 
     const existingRec = seenCodes.get(code);
     if (existingRec) {
@@ -748,9 +769,17 @@ export function extractSupplierCodeCandidates(latestText = '', html = '', subjec
   }
 
   // Pass 3: Natural confirmation phrasing ("We confirm your room reservation under code K123")
-  const naturalRe = /(?:confirm(?:ed|ing)?|xác\s*nhận)[^\n.]{0,65}?\b(?:under\s+code|with\s+code|booking\s+code|confirmation\s+code|mã\s*xác\s*nhận|mã\s*code|code)\s*[:：#\-]?\s*((?:Party\s+)?[A-Za-z0-9][A-Za-z0-9\-/]{1,24})/giu;
+  const naturalRe = /(?:confirm(?:ed|ing)?|xác\s*nhận|gửi(?:\s*lại)?)[^\n.]{0,65}?\b(?:under\s+code|with\s+code|booking\s+code|confirmation\s+code|mã\s*xác\s*nhận|mã\s*đặt\s*phòng|mã\s*booking|code\s*đặt\s*phòng|mã\s*code|code)\s*[:：#\-]?\s*((?:Party\s+)?[A-Za-z0-9][A-Za-z0-9\-/]{1,24})/giu;
   while ((m = naturalRe.exec(searchSpace)) !== null) {
     recordCandidate(m[1], 'B', 'natural_confirm_phrase', m.index, m[0]);
+  }
+
+  // Pass 3b: Vietnamese direct space/colon confirmation phrasing ("Em xác nhận booking BK1376875", "Em gửi code BK1376875", "Gửi xác nhận: BK1376875", "gần booking BK9999999")
+  const vnDirectRe = /(?:gửi\s*(?:lại\s*)?(?:mã\s*đặt\s*phòng|mã\s*booking|code(?:\s*(?:đặt\s*phòng|booking|xác\s*nhận))?|xác\s*nhận(?:\s*(?:đặt\s*phòng|booking|phòng))?)|(?:đã\s*)?xác\s*nhận\s*(?:đặt\s*phòng|booking|phòng)|mã\s*đặt\s*phòng|mã\s*booking|code\s*đặt\s*phòng|\bbooking)\s*(?:[:：#\-–—]\s*|\s+)((?:Party\s+\d[A-Za-z0-9\-/]{1,20})|(?:[A-Za-z0-9][A-Za-z0-9\-/]*\d[A-Za-z0-9\-/]{0,23}))/giu;
+  while ((m = vnDirectRe.exec(searchSpace)) !== null) {
+    const matchedPrefix = m[0].slice(0, m[0].length - m[1].length).trim();
+    const isBareBooking = /^booking$/i.test(matchedPrefix.replace(/[:：#\-–—\s]+$/g, ''));
+    recordCandidate(m[1], isBareBooking ? 'B' : 'A', matchedPrefix || 'vn_direct_confirm', m.index, m[0]);
   }
 
   // Pass 4: Disambiguate multi-code candidates using service context

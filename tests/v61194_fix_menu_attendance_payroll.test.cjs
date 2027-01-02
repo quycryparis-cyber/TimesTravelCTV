@@ -825,9 +825,9 @@ test('MUC #4 [2/2]: OpsPayrollInsuranceView renders 23 rows with ZERO "null"/"un
   assert.ok(fullText.includes('Thiếu quy tắc lương'), 'Missing rule rows MUST display "Thiếu quy tắc lương"');
   assert.ok(fullText.includes('Không chấm công'), 'Non-attendance staff MUST display "Không chấm công"');
 
-  // Verify KPI cards show "—" when all 23 lines are missing rules (NOT fake 0đ!)
+  // Verify KPI cards show "Chưa đủ dữ liệu" when all 23 lines are missing rules (NOT fake 0đ or —!)
   const kpiVals = Array.from(host.querySelectorAll('.ops-prl-kpi-value')).map((el) => el.textContent.trim());
-  assert.deepEqual(kpiVals, ['—', '—', '—', '—'], 'All-missing-rule KPI cards MUST display "—" instead of fake 0đ');
+  assert.deepEqual(kpiVals, ['Chưa đủ dữ liệu', 'Chưa đủ dữ liệu', 'Chưa đủ dữ liệu', 'Chưa đủ dữ liệu'], 'All-missing-rule KPI cards MUST display "Chưa đủ dữ liệu" instead of fake 0đ');
 
   // Verify Founder (CH=true only) sees ZERO write buttons
   assert.equal(host.querySelector('[data-action="close-payroll-run"]'), null, 'Founder MUST NOT see Chốt bảng lương');

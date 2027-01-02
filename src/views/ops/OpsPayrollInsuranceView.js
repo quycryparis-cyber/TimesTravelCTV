@@ -473,13 +473,16 @@ function extractPayrollPermissions(bootstrap, actor) {
     CL: pick('canViewPersonalPayslip', 'CL', 'col_CL')
       || Boolean(bootstrap?.permissions?.canViewOwnPayslip === true || bootstrap?.canViewOwnPayslip === true || actor?.canViewOwnPayslip === true),
     // Strict RBAC: Founder (CH=true only) is strictly READ-ONLY and CANNOT record payments.
+    // Non-Founder requires explicit CJ/CK or PHÂN QUYỀN col_BL/canManagePaymentUnc (no subrole bypass).
     canRecordPayment: explicitRecordPay !== null
       ? explicitRecordPay
       : Boolean(
-        (!isFounderLike && actor?.canManagePaymentUnc === true)
-        || String(actor?.accountingSubrole || '').toLowerCase() === 'accountant_payment'
-        || cj
-        || ck
+        !isFounderLike && (
+          cj
+          || ck
+          || (actor?.canManagePaymentUnc !== false && ap.canManagePaymentUnc !== false && ap.col_BL !== false
+            && (actor?.canManagePaymentUnc === true || ap.canManagePaymentUnc === true || ap.col_BL === true))
+        )
       )
   };
 }
@@ -838,8 +841,13 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
         ? res.rows
         : (Array.isArray(res?.insuranceRows) ? res.insuranceRows : (Array.isArray(res?.items) ? res.items : []));
       state.insuranceRows = rows;
-      if (res?.runStatus || res?.run) {
-        state.run = res.run || { ...(state.run || {}), status: res.runStatus };
+      if (res?.runStatus || res?.run || res?.version !== undefined || res?.payrollVersion !== undefined) {
+        state.run = res.run || {
+          ...(state.run || {}),
+          ...(res?.runStatus ? { status: res.runStatus } : {}),
+          ...(res?.version !== undefined ? { version: res.version } : {}),
+          ...(res?.payrollVersion !== undefined ? { payrollVersion: res.payrollVersion } : {})
+        };
       }
       if (res?.summary) state.summary = res.summary;
       state.insuranceOriginal = new Map();
@@ -1099,11 +1107,11 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
   function openClosePayrollConfirmModal() {
     if (!state.perms.CK || state.isReadOnly || isRunClosed() || state.summary?.canClose !== true) return;
     const totals = state.summary?.totals || {};
-    const expectedVersion = Number(state.run?.payrollVersion || 1);
+    const expectedVersion = Number(state.run?.version ?? state.run?.payrollVersion ?? 1);
 
     openModalFrame(
       `Chốt bảng lương tháng ${formatYmVi(state.ym)}`,
-      `Phiên bản v${expectedVersion} - Khóa bất biến sau khi chốt`,
+      `Phiên bản v${state.run?.payrollVersion || 1} (cập nhật #${expectedVersion}) - Khóa bất biến sau khi chốt`,
       (body) => {
         const warn = el(doc, 'div', 'ops-prl-banner ops-prl-banner--amber');
         warn.textContent = 'Sau khi chốt: bảng lương khóa bất biến, phát hành Phiếu lương cá nhân (CL) và sinh Đề nghị chi (ĐNC) ở trạng thái Chờ duyệt (actualPaid = 0, không ghi Đã chi ảo). Sai sót phát sinh sau này xử lý bằng Điều chỉnh chênh lệch kỳ sau.';
@@ -1591,12 +1599,15 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
     bar.append(buildMonthInput(), buildOfficeSelect(), buildSearchInput());
     bar.appendChild(el(doc, 'div', 'ops-prl-toolbar-spacer'));
 
-    const exportBtn = el(doc, 'button', 'ops-prl-btn');
-    exportBtn.type = 'button';
-    exportBtn.disabled = state.busy;
-    exportBtn.append(makeSvgIcon(doc, 'download', 14), el(doc, 'span', '', 'Xuất Excel'));
-    exportBtn.addEventListener('click', handleExportExcel);
-    bar.appendChild(exportBtn);
+    if (state.perms.CH) {
+      const exportBtn = el(doc, 'button', 'ops-prl-btn');
+      exportBtn.type = 'button';
+      exportBtn.setAttribute('data-action', 'export-payroll-excel');
+      exportBtn.disabled = state.busy;
+      exportBtn.append(makeSvgIcon(doc, 'download', 14), el(doc, 'span', '', 'Xuất Excel'));
+      exportBtn.addEventListener('click', handleExportExcel);
+      bar.appendChild(exportBtn);
+    }
 
     if (!closed && state.perms.CJ && !state.isReadOnly) {
       const syncBtn = el(doc, 'button', 'ops-prl-btn ops-prl-btn--ghost');
@@ -1626,7 +1637,7 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
     }
 
     // ONLY CK (Lan Anh) gets `Chốt bảng lương` — NO Founder approval button (IMG_47 obsolete!)
-    if (state.perms.CK) {
+    if (state.perms.CK && !state.isReadOnly) {
       const closeBtn = el(doc, 'button', 'ops-prl-btn ops-prl-btn--primary', closed ? 'Đã chốt bảng lương' : 'Chốt bảng lương');
       closeBtn.type = 'button';
       closeBtn.setAttribute('data-action', 'close-payroll-run');
@@ -1639,32 +1650,64 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
     }
     container.appendChild(bar);
 
-    // 4 KPI Cards
-    const allMissingRules = state.lines.length > 0 && Number(s.missingRuleCount || 0) >= state.lines.length;
+    // 4 KPI Cards — show "Chưa đủ dữ liệu" (with missing counts) instead of misleading 0đ / —
+    const totalStaffCount = state.lines.length;
+    const missingRulesCount = Number(s.missingRuleCount || 0) + Number(s.invalidSegmentsCount || 0);
+    const missingOtCount = Number(s.missingOtRuleCount || 0);
+    const unenteredInsCount = Number(s.unenteredInsuranceCount || 0);
+    const hasIncompleteRules = Boolean(
+      s.hasIncompleteRules ?? (missingRulesCount > 0 || missingOtCount > 0)
+    );
+    const hasUnenteredIns = Boolean(
+      s.hasUnenteredInsurance ?? (unenteredInsCount > 0)
+    );
+    const isGrossIncomplete = totalStaffCount === 0 || hasIncompleteRules || s.displayTotals?.grossSalaryVnd === null;
+    const isInsIncomplete = totalStaffCount === 0 || hasUnenteredIns || s.displayTotals?.employeeInsuranceVnd === null;
+    const isNetIncomplete = isGrossIncomplete || isInsIncomplete || s.displayTotals?.netPayVnd === null;
+
+    const ruleSubLabel = totalStaffCount === 0
+      ? 'Chưa có dữ liệu kỳ lương'
+      : (missingRulesCount > 0
+        ? `thiếu ${missingRulesCount}/${totalStaffCount} quy tắc`
+        : (missingOtCount > 0 ? `thiếu ${missingOtCount}/${totalStaffCount} quy tắc OT` : `${totalStaffCount} nhân sự`));
+    const insSubLabel = totalStaffCount === 0
+      ? 'Chưa có dữ liệu kỳ lương'
+      : (unenteredInsCount > 0 ? `chưa nhập ${unenteredInsCount}/${totalStaffCount} BH` : 'Khấu trừ cột K (nhập tay)');
+    const netIncompleteParts = [];
+    if (missingRulesCount > 0) netIncompleteParts.push(`thiếu ${missingRulesCount}/${totalStaffCount} quy tắc`);
+    else if (missingOtCount > 0) netIncompleteParts.push(`thiếu ${missingOtCount}/${totalStaffCount} quy tắc OT`);
+    if (unenteredInsCount > 0) netIncompleteParts.push(`chưa nhập ${unenteredInsCount}/${totalStaffCount} BH`);
+    const netSubLabel = totalStaffCount === 0
+      ? 'Chưa có dữ liệu kỳ lương'
+      : (netIncompleteParts.length > 0 ? netIncompleteParts.join(' · ') : 'Tổng cột M');
+    const compInsSubLabel = totalStaffCount === 0
+      ? 'Chưa có dữ liệu kỳ lương'
+      : (unenteredInsCount > 0 ? `chưa nhập ${unenteredInsCount}/${totalStaffCount} BH` : 'DN đóng (+ trả thay nếu có)');
+
     const kpiGrid = el(doc, 'div', 'ops-prl-kpi-grid');
     [
       {
         label: closed ? 'Lương gộp đã chốt' : 'Lương gộp tạm tính',
-        value: allMissingRules ? '—' : formatVnd(totals.grossSalaryVnd ?? 0),
-        sub: allMissingRules ? `Thiếu quy tắc lương (${s.missingRuleCount}/${state.lines.length} NV)` : `${state.lines.length} nhân sự`,
+        value: isGrossIncomplete ? 'Chưa đủ dữ liệu' : formatVnd(totals.grossSalaryVnd ?? 0),
+        sub: ruleSubLabel,
         cls: ''
       },
       {
         label: 'BH người lao động',
-        value: allMissingRules ? '—' : formatVnd(totals.employeeInsuranceVnd ?? 0),
-        sub: 'Khấu trừ cột K (nhập tay)',
+        value: isInsIncomplete ? 'Chưa đủ dữ liệu' : formatVnd(totals.employeeInsuranceVnd ?? 0),
+        sub: insSubLabel,
         cls: ''
       },
       {
         label: closed ? 'Thực lĩnh đã chốt' : 'Thực lĩnh tạm tính',
-        value: allMissingRules ? '—' : formatVnd(totals.netPayVnd ?? 0),
-        sub: allMissingRules ? 'Chưa thiết lập quy tắc lương' : 'Tổng cột M',
+        value: isNetIncomplete ? 'Chưa đủ dữ liệu' : formatVnd(totals.netPayVnd ?? 0),
+        sub: netSubLabel,
         cls: 'is-blush'
       },
       {
         label: 'BH công ty chịu',
-        value: allMissingRules ? '—' : formatVnd(totals.companyInsuranceExpenseVnd ?? 0),
-        sub: 'DN đóng (+ trả thay nếu có)',
+        value: isInsIncomplete ? 'Chưa đủ dữ liệu' : formatVnd(totals.companyInsuranceExpenseVnd ?? 0),
+        sub: compInsSubLabel,
         cls: 'is-highlight'
       }
     ].forEach((k) => {
@@ -1849,7 +1892,7 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
       });
       container.appendChild(mList);
 
-      if (state.perms.CK) {
+      if (state.perms.CK && !state.isReadOnly) {
         const mSticky = el(doc, 'div', 'ops-prl-mobile-sticky-cta');
         const mCloseBtn = el(doc, 'button', 'ops-prl-btn ops-prl-btn--primary', closed ? 'Đã chốt bảng lương' : 'Chốt bảng lương');
         mCloseBtn.type = 'button';
@@ -1909,16 +1952,72 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
     rh.appendChild(rhr);
 
     const rb = el(doc, 'tbody');
+    const totalN = Number(summary?.totalLines ?? state.lines.length ?? 0);
+    const missR = Number(summary?.missingRuleCount || 0) + Number(summary?.invalidSegmentsCount || 0);
+    const missOt = Number(summary?.missingOtRuleCount || 0);
+    const missIns = Number(summary?.unenteredInsuranceCount || 0);
+    const recGrossIncomplete = totalN === 0
+      || Boolean(summary?.hasIncompleteRules ?? (missR > 0 || missOt > 0))
+      || summary?.displayTotals?.grossSalaryVnd === null;
+    const recInsIncomplete = totalN === 0
+      || Boolean(summary?.hasUnenteredInsurance ?? (missIns > 0))
+      || summary?.displayTotals?.companyInsuranceExpenseVnd === null;
+    const recNetIncomplete = recGrossIncomplete || recInsIncomplete || summary?.displayTotals?.netPayVnd === null;
+
+    const ruleHint = missR > 0 ? `thiếu ${missR}/${totalN} quy tắc` : (missOt > 0 ? `thiếu ${missOt}/${totalN} quy tắc OT` : '');
+    const insHint = missIns > 0 ? `chưa nhập ${missIns}/${totalN} BH` : '';
+    const bothHint = [ruleHint, insHint].filter(Boolean).join(' · ');
+
     [
-      { label: 'Lương trước khấu trừ', cost: formatVnd(totals.grossSalaryVnd ?? 0), rem: '—', paid: '—', isTotal: false },
-      { label: 'BH doanh nghiệp chịu', cost: formatVnd(totals.companyInsuranceExpenseVnd ?? 0), rem: '—', paid: '—', isTotal: false },
-      { label: 'Tiền lương thực lĩnh', cost: '—', rem: formatVnd(Math.max(0, netTotal - verifiedSal)), paid: formatVnd(verifiedSal), isTotal: false },
-      { label: 'BH phải nộp (DN + NLĐ)', cost: '—', rem: formatVnd(Math.max(0, agencyInsTotal - verifiedIns)), paid: formatVnd(verifiedIns), isTotal: false },
-      { label: 'Tổng chi phí lương + BH DN', cost: formatVnd(totals.totalCompanyCostVnd ?? 0), rem: '—', paid: '—', isTotal: true }
+      {
+        label: 'Lương trước khấu trừ',
+        sub: recGrossIncomplete ? ruleHint : '',
+        cost: recGrossIncomplete ? 'Chưa đủ dữ liệu' : formatVnd(totals.grossSalaryVnd ?? 0),
+        rem: '—',
+        paid: '—',
+        isTotal: false
+      },
+      {
+        label: 'BH doanh nghiệp chịu',
+        sub: recInsIncomplete ? insHint : '',
+        cost: recInsIncomplete ? 'Chưa đủ dữ liệu' : formatVnd(totals.companyInsuranceExpenseVnd ?? 0),
+        rem: '—',
+        paid: '—',
+        isTotal: false
+      },
+      {
+        label: 'Tiền lương thực lĩnh',
+        sub: recNetIncomplete ? bothHint : '',
+        cost: '—',
+        rem: recNetIncomplete ? 'Chưa đủ dữ liệu' : formatVnd(Math.max(0, netTotal - verifiedSal)),
+        paid: (recNetIncomplete && verifiedSal === 0) ? 'Chưa đủ dữ liệu' : formatVnd(verifiedSal),
+        isTotal: false
+      },
+      {
+        label: 'BH phải nộp (DN + NLĐ)',
+        sub: recInsIncomplete ? insHint : '',
+        cost: '—',
+        rem: recInsIncomplete ? 'Chưa đủ dữ liệu' : formatVnd(Math.max(0, agencyInsTotal - verifiedIns)),
+        paid: (recInsIncomplete && verifiedIns === 0) ? 'Chưa đủ dữ liệu' : formatVnd(verifiedIns),
+        isTotal: false
+      },
+      {
+        label: 'Tổng chi phí lương + BH DN',
+        sub: recNetIncomplete ? bothHint : '',
+        cost: recNetIncomplete ? 'Chưa đủ dữ liệu' : formatVnd(totals.totalCompanyCostVnd ?? 0),
+        rem: '—',
+        paid: '—',
+        isTotal: true
+      }
     ].forEach((r) => {
       const tr = el(doc, 'tr', r.isTotal ? 'is-total-row' : '');
+      const tdLbl = el(doc, 'td');
+      tdLbl.appendChild(el(doc, 'span', '', r.label));
+      if (r.sub) {
+        tdLbl.appendChild(el(doc, 'span', 'ops-prl-staff-sub', r.sub));
+      }
       tr.append(
-        el(doc, 'td', '', r.label),
+        tdLbl,
         el(doc, 'td', 'is-num', r.cost),
         el(doc, 'td', 'is-num', r.rem),
         el(doc, 'td', 'is-num', r.paid),
@@ -2024,59 +2123,89 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
 
     // Live KPI totals calculated from current drafts (updated in-place on typing without stealing focus)
     const kpiNodes = {};
+    const kpiSubNodes = {};
+    const kpiDefaultSubs = {
+      company: 'DN đóng (+ trả thay nếu có)',
+      employee: 'Trừ cột K bảng lương',
+      agency: 'DN + NLĐ + điều chỉnh',
+      paid: 'Có mã sao kê ngân hàng'
+    };
+    let saveBtn = null;
     const refreshInsuranceLiveUi = () => {
       let c = 0;
       let e = 0;
       let a = 0;
       let p = 0;
+      let unentered = 0;
+      const totalIns = state.insuranceRows.length;
       state.insuranceRows.forEach((r) => {
         const sid = String(r.staffId || '').trim().toUpperCase();
         const calc = computeInsRowDisplay(r, state.insuranceDrafts.get(sid));
-        if (calc.companyExpense !== null) c += calc.companyExpense;
-        if (calc.employeeDeduct !== null) e += calc.employeeDeduct;
-        if (calc.agencyTotal !== null) a += calc.agencyTotal;
+        if (calc.statusCode === 'UNENTERED' || calc.companyExpense === null || calc.employeeDeduct === null || calc.agencyTotal === null) {
+          unentered += 1;
+        } else {
+          c += calc.companyExpense;
+          e += calc.employeeDeduct;
+          a += calc.agencyTotal;
+        }
         p += calc.paid;
       });
-      if (kpiNodes.company) kpiNodes.company.textContent = formatVnd(c);
-      if (kpiNodes.employee) kpiNodes.employee.textContent = formatVnd(e);
-      if (kpiNodes.agency) kpiNodes.agency.textContent = formatVnd(a);
-      if (kpiNodes.paid) kpiNodes.paid.textContent = formatVnd(p);
-      const dirtyNow = getDirtyInsuranceEntries();
-      saveBtn.textContent = dirtyNow.length > 0 ? `Lưu thay đổi (${dirtyNow.length})` : 'Lưu thay đổi';
-      saveBtn.disabled = !canEdit || dirtyNow.length === 0 || state.busy;
+      const insIncomplete = totalIns === 0 || unentered > 0;
+      const incompleteSub = totalIns === 0 ? 'Chưa có dữ liệu bảo hiểm' : `chưa nhập ${unentered}/${totalIns} BH`;
+      if (kpiNodes.company) kpiNodes.company.textContent = insIncomplete ? 'Chưa đủ dữ liệu' : formatVnd(c);
+      if (kpiNodes.employee) kpiNodes.employee.textContent = insIncomplete ? 'Chưa đủ dữ liệu' : formatVnd(e);
+      if (kpiNodes.agency) kpiNodes.agency.textContent = insIncomplete ? 'Chưa đủ dữ liệu' : formatVnd(a);
+      if (kpiNodes.paid) kpiNodes.paid.textContent = (insIncomplete && p === 0) ? 'Chưa đủ dữ liệu' : formatVnd(p);
+      ['company', 'employee', 'agency', 'paid'].forEach((k) => {
+        if (kpiSubNodes[k]) {
+          kpiSubNodes[k].textContent = (insIncomplete && (k !== 'paid' || p === 0)) ? incompleteSub : kpiDefaultSubs[k];
+        }
+      });
+      if (saveBtn) {
+        const dirtyNow = getDirtyInsuranceEntries();
+        saveBtn.textContent = dirtyNow.length > 0 ? `Lưu thay đổi (${dirtyNow.length})` : 'Lưu thay đổi';
+        saveBtn.disabled = !canEdit || dirtyNow.length === 0 || state.busy;
+      }
     };
 
     const bar = el(doc, 'div', 'ops-prl-toolbar');
     bar.append(buildMonthInput(), buildOfficeSelect(), buildSearchInput());
     bar.appendChild(el(doc, 'div', 'ops-prl-toolbar-spacer'));
 
-    const exportBtn = el(doc, 'button', 'ops-prl-btn');
-    exportBtn.type = 'button';
-    exportBtn.disabled = state.busy;
-    exportBtn.append(makeSvgIcon(doc, 'download', 14), el(doc, 'span', '', 'Xuất Excel'));
-    exportBtn.addEventListener('click', handleExportExcel);
-    bar.appendChild(exportBtn);
+    if (state.perms.CH) {
+      const exportBtn = el(doc, 'button', 'ops-prl-btn');
+      exportBtn.type = 'button';
+      exportBtn.setAttribute('data-action', 'export-payroll-excel');
+      exportBtn.disabled = state.busy;
+      exportBtn.append(makeSvgIcon(doc, 'download', 14), el(doc, 'span', '', 'Xuất Excel'));
+      exportBtn.addEventListener('click', handleExportExcel);
+      bar.appendChild(exportBtn);
+    }
 
-    const saveBtn = el(doc, 'button', 'ops-prl-btn ops-prl-btn--primary',
-      dirtyEntries.length > 0 ? `Lưu thay đổi (${dirtyEntries.length})` : 'Lưu thay đổi');
-    saveBtn.type = 'button';
-    saveBtn.setAttribute('data-action', 'save-insurance-batch');
-    saveBtn.disabled = !canEdit || dirtyEntries.length === 0 || state.busy;
-    saveBtn.addEventListener('click', handleSaveInsuranceBatch);
-    bar.appendChild(saveBtn);
+    if (canEdit) {
+      saveBtn = el(doc, 'button', 'ops-prl-btn ops-prl-btn--primary',
+        dirtyEntries.length > 0 ? `Lưu thay đổi (${dirtyEntries.length})` : 'Lưu thay đổi');
+      saveBtn.type = 'button';
+      saveBtn.setAttribute('data-action', 'save-insurance-batch');
+      saveBtn.disabled = dirtyEntries.length === 0 || state.busy;
+      saveBtn.addEventListener('click', handleSaveInsuranceBatch);
+      bar.appendChild(saveBtn);
+    }
     container.appendChild(bar);
 
     const kpiGrid = el(doc, 'div', 'ops-prl-kpi-grid');
     [
-      { key: 'company', label: 'BH doanh nghiệp chịu', sub: 'DN đóng (+ trả thay nếu có)', cls: '' },
-      { key: 'employee', label: 'BH khấu trừ NLĐ', sub: 'Trừ cột K bảng lương', cls: '' },
-      { key: 'agency', label: 'Cần nộp cơ quan BH', sub: 'DN + NLĐ + điều chỉnh', cls: 'is-blush' },
-      { key: 'paid', label: 'Đã nộp (đối soát)', sub: 'Có mã sao kê ngân hàng', cls: 'is-highlight' }
+      { key: 'company', label: 'BH doanh nghiệp chịu', sub: kpiDefaultSubs.company, cls: '' },
+      { key: 'employee', label: 'BH khấu trừ NLĐ', sub: kpiDefaultSubs.employee, cls: '' },
+      { key: 'agency', label: 'Cần nộp cơ quan BH', sub: kpiDefaultSubs.agency, cls: 'is-blush' },
+      { key: 'paid', label: 'Đã nộp (đối soát)', sub: kpiDefaultSubs.paid, cls: 'is-highlight' }
     ].forEach((k) => {
       const card = el(doc, 'div', `ops-prl-kpi-card ${k.cls}`.trim());
-      const valEl = el(doc, 'strong', 'ops-prl-kpi-value', '0đ');
+      const valEl = el(doc, 'strong', 'ops-prl-kpi-value', 'Chưa đủ dữ liệu');
+      const subEl = el(doc, 'span', 'ops-prl-kpi-sub', k.sub);
       kpiNodes[k.key] = valEl;
-      card.append(el(doc, 'span', 'ops-prl-kpi-label', k.label), valEl, el(doc, 'span', 'ops-prl-kpi-sub', k.sub));
+      kpiSubNodes[k.key] = subEl;
+      card.append(el(doc, 'span', 'ops-prl-kpi-label', k.label), valEl, subEl);
       kpiGrid.appendChild(card);
     });
     container.appendChild(kpiGrid);

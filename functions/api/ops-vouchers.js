@@ -4779,9 +4779,17 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
   ]);
 
   let pendingPtcCount = 0;
+  let pendingInPtcCount = 0;
+  let pendingInPtcAmount = 0;
   let qrAutoReceiptCount = 0;
   const pendingPtcNos = new Set();
   const linkedGdIdsOfPendingPtc = new Set();
+  const bankTxByIdMap = new Map();
+  for (const row of (bankTxList?.docs || [])) {
+    const t = row?.data || {};
+    const tid = String(t.txId || row.id || '').trim();
+    if (tid) bankTxByIdMap.set(tid, t);
+  }
   for (const row of (voucherList?.docs || [])) {
     const v = row?.data || {};
     if (isPaymentHubRecord(v)) continue;
@@ -4792,26 +4800,55 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
       if (canActorViewVoucher(actor, v, scopeOpts)) qrAutoReceiptCount += 1;
     }
     if (vt !== EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT) continue;
-    if (String(v.status || '').toLowerCase() !== 'pending') continue;
-    if (!canActorViewVoucher(actor, v, scopeOpts)) continue;
-    pendingPtcCount += 1;
-    if (vNo) pendingPtcNos.add(vNo);
+    const vSt = String(v.status || '').toLowerCase();
+    if (vSt !== 'pending') continue;
+    if (isPureBooking2026Record(v) || vSt === 'classified_booking_2026') continue;
     const linkedGd = String(v.linkedBankTxId || v.bankTxId || '').trim();
+    const linkedTxObj = linkedGd ? bankTxByIdMap.get(linkedGd) : null;
+    if (isOutflowVoucherOrTxRecord(v) || (linkedTxObj && isOutflowVoucherOrTxRecord(linkedTxObj))) continue;
+    if (linkedTxObj && (isPureBooking2026Record(linkedTxObj) || String(linkedTxObj.status || '').toLowerCase() === 'classified_booking_2026')) continue;
+    if (!canActorViewVoucher(actor, v, scopeOpts)) continue;
+    const grossPtcAmt = Math.max(0, Math.round(Number(v.amount) || 0));
+    const b26Slice = getBooking2026SliceVnd(v, grossPtcAmt);
+    const ptcAlloc = Math.max(0, Math.round(Number(v.allocatedAmount) || 0));
+    const ptcRem = v.remainingAmount !== undefined && v.remainingAmount !== null
+      ? Math.max(0, Math.round(Number(v.remainingAmount) || 0))
+      : Math.max(0, grossPtcAmt - b26Slice - ptcAlloc);
+    pendingPtcCount += 1;
+    pendingInPtcCount += 1;
+    pendingInPtcAmount += ptcRem;
+    if (vNo) pendingPtcNos.add(vNo);
     if (linkedGd) linkedGdIdsOfPendingPtc.add(linkedGd);
   }
 
   let unallocatedGdCount = 0;
+  let pendingInGdCount = 0;
+  let pendingInGdAmount = 0;
+  let pendingOutGdCount = 0;
+  let pendingOutGdAmount = 0;
   if (canSeeActual) {
     for (const row of (bankTxList?.docs || [])) {
       const t = row?.data || {};
       const txId = String(t.txId || row.id || '').trim();
       if ((t.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
-      // Anti-triple-count: exclude GDxxxx already tracked by a pending PTC
+      if (isPureBooking2026Record(t) || String(t.status || '').toLowerCase() === 'classified_booking_2026') continue;
+      const amt = Math.max(0, Math.round(Number(t.amount) || 0));
+      const b26Slice = getBooking2026SliceVnd(t, amt);
+      const alloc = Math.max(0, Math.round(Number(t.allocatedAmount) || 0));
+      const rem = Math.max(0, amt - b26Slice - alloc);
+      if (rem <= 0) continue;
+      if (isOutflowVoucherOrTxRecord(t)) {
+        pendingOutGdCount += 1;
+        pendingOutGdAmount += rem;
+        unallocatedGdCount += 1;
+        continue;
+      }
+      // Anti-triple-count: exclude IN GDxxxx already tracked by a pending PTC
       if (txId && linkedGdIdsOfPendingPtc.has(txId)) continue;
       if (t.linkedPtcVoucherNo && pendingPtcNos.has(String(t.linkedPtcVoucherNo).trim())) continue;
-      const amt = Math.max(0, Math.round(Number(t.amount) || 0));
-      const alloc = Math.max(0, Math.round(Number(t.allocatedAmount) || 0));
-      if (amt - alloc > 0) unallocatedGdCount += 1;
+      pendingInGdCount += 1;
+      pendingInGdAmount += rem;
+      unallocatedGdCount += 1;
     }
   }
 
@@ -4980,6 +5017,12 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
     supplierFundOffsetGroup: OPS_SUPPLIER_FUND_OFFSET_GROUP,
     summary: {
       pendingPtcCount,
+      pendingInPtcCount,
+      pendingInPtcAmount,
+      pendingInGdCount,
+      pendingInGdAmount,
+      pendingOutGdCount,
+      pendingOutGdAmount,
       qrAutoReceiptCount,
       unallocatedGdCount,
       reconcileReviewCount,
@@ -5000,6 +5043,12 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
     paymentDueReminders24h: paymentDueReminder24h.reminders,
     cancelledOrdersSummary,
     pendingPtcCount,
+    pendingInPtcCount,
+    pendingInPtcAmount,
+    pendingInGdCount,
+    pendingInGdAmount,
+    pendingOutGdCount,
+    pendingOutGdAmount,
     qrAutoReceiptCount,
     unallocatedGdCount,
     reconcileReviewCount,

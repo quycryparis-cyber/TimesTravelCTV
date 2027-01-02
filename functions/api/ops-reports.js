@@ -1663,6 +1663,8 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
   // Confirmed but unallocated bank/fund transactions (filtered by statementDate + fundAccountGroup + testData, 0 double-count with vouchers)
   let unallocatedConfirmedIn = 0;
   let unallocatedConfirmedOut = 0;
+  let unallocatedConfirmedInCount = 0;
+  let unallocatedConfirmedOutCount = 0;
   let unallocatedConfirmedCount = 0;
   let excludedTestBankTxCount = 0;
 
@@ -1749,8 +1751,13 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
       if (fundAccountGroup !== 'ALL' && txFundGroup !== fundAccountGroup) continue;
 
       unallocatedConfirmedCount += 1;
-      if (dir === 'OUT') unallocatedConfirmedOut += effectiveRem;
-      else unallocatedConfirmedIn += effectiveRem;
+      if (dir === 'OUT') {
+        unallocatedConfirmedOutCount += 1;
+        unallocatedConfirmedOut += effectiveRem;
+      } else {
+        unallocatedConfirmedInCount += 1;
+        unallocatedConfirmedIn += effectiveRem;
+      }
     }
   }
 
@@ -1983,12 +1990,16 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
       orderActualReceived: verifiedOrderCashIn,
       nonOrderReceiptTotal: verifiedNonOrderCashIn,
       unallocatedConfirmedIn,
+      unallocatedConfirmedInCount,
+      unallocatedConfirmedInAmount: unallocatedConfirmedIn,
       actualPaid: confirmedCashOut,
       confirmedCashOut,
       orderActualPaid: verifiedOrderCashOut,
       operatingExpensePaid: verifiedOpexCashOut,
       nonOrderPaymentTotal: verifiedNonOrderOtherCashOut,
       unallocatedConfirmedOut,
+      unallocatedConfirmedOutCount,
+      unallocatedConfirmedOutAmount: unallocatedConfirmedOut,
       booking2026InVnd,
       booking2026OutVnd,
       booking2026NetVnd,
@@ -2002,6 +2013,7 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
       verifiedVouchersCount: verifiedBankVouchers.length,
       byFundAccountGroup: verifiedCashflowBySource,
       unallocatedConfirmedCount,
+      unallocatedConfirmedNetAmount: unallocatedConfirmedIn - unallocatedConfirmedOut,
       unallocatedConfirmedAmount: unallocatedConfirmedIn - unallocatedConfirmedOut,
       excludedFundTransferCount,
       excludedFundTransferTotal,
@@ -2015,7 +2027,14 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
       netCashFlow: null,
       fundAccountGroup,
       dateBasis: 'statement_tx_date',
+      unallocatedConfirmedIn: 0,
+      unallocatedConfirmedInCount: 0,
+      unallocatedConfirmedInAmount: 0,
+      unallocatedConfirmedOut: 0,
+      unallocatedConfirmedOutCount: 0,
+      unallocatedConfirmedOutAmount: 0,
       unallocatedConfirmedCount: 0,
+      unallocatedConfirmedNetAmount: 0,
       unallocatedConfirmedAmount: 0,
       excludedFundTransferCount: 0,
       excludedPendingReceiptCount: 0
@@ -8056,6 +8075,14 @@ export function computeUnifiedSummaryReport({
 
   const seenVoucherIds = new Set();
   const seenOutflowTxKeys = new Set();
+  const voucherLinkedBankTxIds = new Set();
+  const reserveFundCountedBankTxIds = new Set();
+  const markBankTxKey = (targetSet, ...rawKeys) => {
+    for (const rk of rawKeys) {
+      const norm = String(rk || '').trim().toUpperCase();
+      if (norm) targetSet.add(norm);
+    }
+  };
   for (const raw of (Array.isArray(vouchers) ? vouchers : [])) {
     if (!raw || typeof raw !== 'object') continue;
     const v = raw.data && typeof raw.data === 'object' ? { voucherId: raw.id, ...raw.data } : raw;
@@ -8149,6 +8176,13 @@ export function computeUnifiedSummaryReport({
         bankTxById
       });
 
+      const hasMultiPeriodAlloc = !isPure2026Voucher
+        && v2027FullAmt > 0
+        && !isOrderCash
+        && !isReserveFund
+        && Array.isArray(v.allocationSchedule)
+        && v.allocationSchedule.length > 1;
+
       let paidUpToEnd = 0;
       let paidInPeriod = 0;
       let remainingPc2026Slice = isPure2026Voucher ? Infinity : vBooking2026SliceFull;
@@ -8159,6 +8193,7 @@ export function computeUnifiedSummaryReport({
           if (seenOutflowTxKeys.has(globalTxKey)) continue;
           seenOutflowTxKeys.add(globalTxKey);
         }
+        markBankTxKey(voucherLinkedBankTxIds, ev.txKey, v.bankTxId, v.linkedBankTxId, v.reconciledBankTxId, v.reconcileTxId, v.txId);
         const ev2026Amt = isPure2026Voucher ? ev.amountVnd : Math.min(ev.amountVnd, remainingPc2026Slice);
         if (!isPure2026Voucher) remainingPc2026Slice -= ev2026Amt;
         const ev2027Amt = Math.max(0, ev.amountVnd - ev2026Amt);
@@ -8205,6 +8240,7 @@ export function computeUnifiedSummaryReport({
 
         if (isReserveFund) {
           if (cashPos === 'IN' && matchesOffice(colKey)) {
+            markBankTxKey(reserveFundCountedBankTxIds, ev.txKey, v.bankTxId, v.linkedBankTxId, v.reconciledBankTxId, v.reconcileTxId, v.txId);
             recordReserveFundActualTx(v, 'OUT', ev2027Amt, cashDate, ev.accountGroup || v.accountGroup || v.fundAccountGroup);
           }
           continue;
@@ -8233,13 +8269,14 @@ export function computeUnifiedSummaryReport({
             isOfficeIncome: false,
             isUnpaidAccrual: false,
             isOtherCost,
+            isMultiPeriodAllocated: hasMultiPeriodAlloc,
             note: sanitizeOpsText(v.reason || v.note || '', 120)
           });
         }
       }
 
       // M17: Track prepaid multi-period allocationSchedule (e.g. SMS/rent paid upfront, allocated across benefit months)
-      if (!isPure2026Voucher && v2027FullAmt > 0 && !isOrderCash && !isReserveFund && matchesOffice(colKey) && Array.isArray(v.allocationSchedule) && v.allocationSchedule.length > 1) {
+      if (hasMultiPeriodAlloc && matchesOffice(colKey)) {
         let allocInPeriod = 0;
         for (const step of v.allocationSchedule) {
           const stepYm = String(step?.ym || '').trim().slice(0, 7);
@@ -8256,6 +8293,8 @@ export function computeUnifiedSummaryReport({
             categoryLabel: catObj?.label || catId || 'Chi phí phân bổ trả trước',
             allocatedInPeriodVnd: allocInPeriod,
             totalVoucherAmountVnd: v2027FullAmt,
+            paidUpToEndVnd: paidUpToEnd,
+            isOtherCost,
             benefitMonth: String(v.benefitMonth || v.allocationStartMonth || ''),
             statementDate: String(v.statementDate || ''),
             note: sanitizeOpsText(v.reason || v.note || '', 120)
@@ -8284,6 +8323,7 @@ export function computeUnifiedSummaryReport({
               isOfficeIncome: false,
               isUnpaidAccrual: true,
               isOtherCost,
+              isMultiPeriodAllocated: hasMultiPeriodAlloc,
               note: sanitizeOpsText(v.reason || v.note || '', 120)
             });
           }
@@ -8329,6 +8369,8 @@ export function computeUnifiedSummaryReport({
 
     if (isReserveFund) {
       if (cashPos === 'IN' && matchesOffice(colKey)) {
+        markBankTxKey(voucherLinkedBankTxIds, linkedTxId, v.bankTxId, v.linkedBankTxId, v.txId);
+        markBankTxKey(reserveFundCountedBankTxIds, linkedTxId, v.bankTxId, v.linkedBankTxId, v.txId);
         recordReserveFundActualTx(v, 'IN', v2027FullAmt, cashDate, v.accountGroup || v.fundAccountGroup);
       }
       continue;
@@ -8410,6 +8452,48 @@ export function computeUnifiedSummaryReport({
     }
 
     if (isPure2026Tx) continue;
+
+    // Mục 7 (v6.11.97): Include bankTransactions tagged with reserveFundCode (Sheet col AJ) that have NOT yet been linked to a PC in VOUCHERS_CASH
+    // Strictly deduplicated by bankTxId / linkedVoucherNo to guarantee 0% double-count & 0% double-deduction!
+    const txRawReserveCode = tx.reserveFundCode || tx.dpCode || tx.fundCode || tx.dpFundCode || '';
+    const txCat30 = String(tx.reconcileCategory30 || tx.category30 || tx.categoryId || '').trim().toUpperCase();
+    const isTxReserveFund = Boolean(txRawReserveCode || txCat30 === 'QUY_DU_PHONG');
+    if (isTxReserveFund && matchesOffice(txOffice)) {
+      const txKeyUpper = txId.toUpperCase();
+      const txDocKeyUpper = String(tx.id || '').trim().toUpperCase();
+      const txLinkedVNo = String(tx.linkedVoucherNo || tx.voucherNo || '').trim().toUpperCase();
+      const alreadyHandledByVoucher = Boolean(
+        (txKeyUpper && (reserveFundCountedBankTxIds.has(txKeyUpper) || voucherLinkedBankTxIds.has(txKeyUpper)))
+        || (txDocKeyUpper && (reserveFundCountedBankTxIds.has(txDocKeyUpper) || voucherLinkedBankTxIds.has(txDocKeyUpper)))
+        || (txLinkedVNo && seenVoucherIds.has(txLinkedVNo))
+      );
+      if (!alreadyHandledByVoucher) {
+        const tx2027Amt = Math.max(0, txAmt - tx2026Slice);
+        if (tx2027Amt > 0) {
+          const txDir = String(tx.direction || 'OUT').trim().toUpperCase() === 'IN' ? 'IN' : 'OUT';
+          const txAcc = tx.accountGroup || tx.fundAccountGroup || 'COMPANY_BANK';
+          markBankTxKey(reserveFundCountedBankTxIds, txKeyUpper, txDocKeyUpper);
+          recordCashflowAccount(txAcc, txDir, tx2027Amt);
+          allReconciledCashInPeriod.push({
+            voucherNo: txLinkedVNo || '',
+            bankTxId: txId,
+            direction: txDir,
+            amountVnd: tx2027Amt,
+            cashDate: txDate,
+            office: txOffice,
+            accountGroup: normalizeFundAccountGroup(txAcc),
+            categoryId: 'QUY_DU_PHONG',
+            reserveFundCode: normalizeReserveFundCode(txRawReserveCode, { allowDynamic: true }) || 'DP-KHAC',
+            isOfficeIncome: false,
+            orderCode: '',
+            note: sanitizeOpsText(tx.reason || tx.note || tx.description || 'Chi quỹ dự phòng (sao kê AJ)', 120)
+          });
+          recordReserveFundActualTx(tx, txDir, tx2027Amt, txDate, txAcc);
+        }
+      }
+      continue;
+    }
+
     if (tx2026Slice > 0 && txAmt > 0 && (Math.max(0, Math.round(Number(tx.allocatedAmount) || 0)) + tx2026Slice) >= txAmt) {
       continue;
     }
@@ -8930,7 +9014,9 @@ export function computeUnifiedSummaryReport({
           addUnifiedCol(g2RemPayActual, colKey, nv.amountVnd);
           addUnifiedCol(g2RemPayProj, colKey, nv.amountVnd);
           addUnifiedCol(g2TotalActual, colKey, nv.amountVnd);
-          addUnifiedCol(g2TotalProj, colKey, nv.amountVnd);
+          if (!nv.isMultiPeriodAllocated) {
+            addUnifiedCol(g2TotalProj, colKey, nv.amountVnd);
+          }
           addUnifiedCol(pendingDisbursementByCol, colKey, nv.amountVnd);
           const unpaidOtherItem = {
             kind: 'unpaid_other_cost',
@@ -8951,7 +9037,9 @@ export function computeUnifiedSummaryReport({
           drilldownByGroup.GROUP_II_COSTS_REMAINING_PAYABLE.push({ ...unpaidOtherItem, amountVnd: nv.amountVnd });
         } else {
           addUnifiedCol(g6Actual, colKey, nv.amountVnd);
-          addUnifiedCol(g6Proj, colKey, nv.amountVnd);
+          if (!nv.isMultiPeriodAllocated) {
+            addUnifiedCol(g6Proj, colKey, nv.amountVnd);
+          }
           drilldownByGroup.GROUP_VI_OTHER_COSTS.push({
             voucherNo: nv.voucherNo,
             office: colKey,
@@ -8966,19 +9054,25 @@ export function computeUnifiedSummaryReport({
         // Operating cost -> Group II (Đã chi or Còn phải chi)
         // M16/M17 + v6.11.68 Priority #1: Unreconciled/unpaid PC (`isUnpaidAccrual === true`, e.g. PC0001-03 chờ chuyển)
         // stays ONLY in Còn phải chi & separate pendingDisbursement disclosure — NEVER subtracted from Actual OR Projected Profit!
+        // v6.11.97 (Mục 7): Multi-period prepaid PC (`isMultiPeriodAllocated === true`) keeps 100% cash paid in Actual/Cashflow,
+        // while Projected period cost (`opexProjByCol` / `g2TotalProj`) is attributed strictly by `allocationSchedule` below!
         if (nv.isUnpaidAccrual) {
           addUnifiedCol(g2RemPayActual, colKey, nv.amountVnd);
           addUnifiedCol(g2RemPayProj, colKey, nv.amountVnd);
           addUnifiedCol(g2TotalActual, colKey, nv.amountVnd);
-          addUnifiedCol(g2TotalProj, colKey, nv.amountVnd);
+          if (!nv.isMultiPeriodAllocated) {
+            addUnifiedCol(g2TotalProj, colKey, nv.amountVnd);
+          }
           addUnifiedCol(pendingDisbursementByCol, colKey, nv.amountVnd);
         } else {
           addUnifiedCol(g2PaidActual, colKey, nv.amountVnd);
-          addUnifiedCol(g2PaidProj, colKey, nv.amountVnd);
           addUnifiedCol(g2TotalActual, colKey, nv.amountVnd);
-          addUnifiedCol(g2TotalProj, colKey, nv.amountVnd);
           addUnifiedCol(opexActualByCol, colKey, nv.amountVnd);
-          addUnifiedCol(opexProjByCol, colKey, nv.amountVnd);
+          if (!nv.isMultiPeriodAllocated) {
+            addUnifiedCol(g2PaidProj, colKey, nv.amountVnd);
+            addUnifiedCol(g2TotalProj, colKey, nv.amountVnd);
+            addUnifiedCol(opexProjByCol, colKey, nv.amountVnd);
+          }
         }
         const opexItem = {
           kind: 'operating_cost',
@@ -8994,13 +9088,52 @@ export function computeUnifiedSummaryReport({
           modeScope: nv.isUnpaidAccrual ? 'remaining_payable' : 'actual',
           note: nv.note
         };
-        drilldownByGroup.GROUP_II_COSTS_PROJECTED.push(opexItem);
+        if (!nv.isMultiPeriodAllocated || nv.isUnpaidAccrual) {
+          drilldownByGroup.GROUP_II_COSTS_PROJECTED.push(opexItem);
+        }
         if (nv.isUnpaidAccrual) {
           pendingDisbursementItems.push({ ...opexItem, amountVnd: nv.amountVnd });
           drilldownByGroup.GROUP_II_COSTS_REMAINING_PAYABLE.push({ ...opexItem, amountVnd: nv.amountVnd });
         } else {
           drilldownByGroup.GROUP_II_COSTS_ACTUAL.push({ ...opexItem, amountVnd: nv.amountVnd, remainingPayableVnd: 0 });
         }
+      }
+    }
+  }
+
+  // 4a. v6.11.97 (Mục 7): Attribute prepaid multi-period `allocationSchedule` strictly to each benefit period's Projected OpEx
+  // (while `cashflowByAccount` & `g2PaidActual` keep 100% of bank statement cash on statementDate!)
+  if (canViewFinancialColumns && prepaidAllocatedExpensesInPeriod.length > 0) {
+    for (const pe of prepaidAllocatedExpensesInPeriod) {
+      const allocAmt = Math.max(0, Math.round(Number(pe.allocatedInPeriodVnd) || 0));
+      if (allocAmt <= 0) continue;
+      hasAnyActivity = true;
+      const peCol = pe.office || 'HQ';
+      if (pe.isOtherCost) {
+        addUnifiedCol(g6Proj, peCol, allocAmt);
+      } else {
+        addUnifiedCol(opexProjByCol, peCol, allocAmt);
+        addUnifiedCol(g2TotalProj, peCol, allocAmt);
+        const paidPortion = Math.min(allocAmt, Math.max(0, Math.round(Number(pe.paidUpToEndVnd) || 0)));
+        if (paidPortion > 0) {
+          addUnifiedCol(g2PaidProj, peCol, paidPortion);
+        }
+        drilldownByGroup.GROUP_II_COSTS_PROJECTED.push({
+          kind: 'prepaid_allocated_expense',
+          voucherNo: pe.voucherNo,
+          office: peCol,
+          cashDate: pe.statementDate || range.start,
+          categoryId: pe.categoryId,
+          categoryLabel: pe.categoryLabel,
+          paidVnd: paidPortion,
+          remainingPayableVnd: Math.max(0, allocAmt - paidPortion),
+          totalVnd: allocAmt,
+          amountVnd: allocAmt,
+          totalVoucherAmountVnd: pe.totalVoucherAmountVnd,
+          isPaidReconciled: paidPortion >= allocAmt,
+          modeScope: 'projected',
+          note: pe.note || `Phân bổ chi phí trả trước kỳ ${range.periodKey}`
+        });
       }
     }
   }
@@ -9399,15 +9532,18 @@ export function computeUnifiedSummaryReport({
   const valOrNull = (row) => (hasData && canViewFinancialColumns ? { ...row } : makeNullFiveColRow());
   const countOrNull = (row) => (hasData ? { ...row } : makeNullFiveColRow());
 
+  const hasMissingPayrollData = Boolean(canViewFinancialColumns && payrollAccrual.closedRunsCount === 0);
   const v5PendingTotal = hasData ? (Number(v5Row.TOTAL) || 0) : 0;
-  const projectedNoteText = v5PendingTotal > 0
-    ? `Tạm tính · còn ${v5PendingTotal} đơn Chờ NET`
-    : 'Tạm tính';
+  const projectedNoteParts = ['Tạm tính'];
+  if (v5PendingTotal > 0) projectedNoteParts.push(`còn ${v5PendingTotal} đơn Chờ NET`);
+  if (hasMissingPayrollData) projectedNoteParts.push('Thiếu dữ liệu lương/BH');
+  const projectedNoteText = projectedNoteParts.join(' · ');
   const projectedStatus = {
     isProvisional: true,
     label: 'Tạm tính',
     v5PendingCompletionCount: v5PendingTotal,
     missingNetOrdersCount: missingNetOrders.length,
+    hasMissingPayrollData,
     byOffice: {
       VPPT: hasData ? (Number(v5Row.VPPT) || 0) : 0,
       VPDN: hasData ? (Number(v5Row.VPDN) || 0) : 0,
@@ -9607,6 +9743,16 @@ export function computeUnifiedSummaryReport({
       message: `${carryoverOrders.length} đơn kỳ trước có công nợ/thu-chi chuyển tiếp trong kỳ (chỉ ghi phần thực thu/chi phát sinh & cộng LN kỳ trước đúng 1 lần khi đủ ĐK).`
     });
   }
+  if (hasMissingPayrollData) {
+    warnings.push({
+      code: 'MISSING_PAYROLL_DATA',
+      severity: 'warn',
+      count: 1,
+      message: payrollAccrual.draftRunsCount > 0
+        ? `Thiếu dữ liệu lương/BH đã chốt kỳ báo cáo (${payrollAccrual.draftRunsCount} bảng lương nháp chưa chốt — Lỗ/Lãi chưa bao gồm chi phí lương/BH, không coi là 0đ).`
+        : 'Thiếu dữ liệu lương/BH kỳ báo cáo (chưa có bảng lương đã chốt — Lỗ/Lãi chưa bao gồm chi phí lương/BH, không coi là 0đ).'
+    });
+  }
   if (payrollAccrual.draftRunsCount > 0) {
     warnings.push({
       code: 'PAYROLL_DRAFT_PENDING',
@@ -9643,6 +9789,7 @@ export function computeUnifiedSummaryReport({
   }
   const payrollSummary = {
     hasClosedPayrollCost,
+    hasMissingPayrollData,
     closedRunsCount: payrollAccrual.closedRunsCount,
     draftRunsCount: payrollAccrual.draftRunsCount,
     unverifiedPaymentsIgnoredCount: payrollAccrual.unverifiedPaymentsIgnoredCount || 0,
@@ -9830,6 +9977,7 @@ export function computeUnifiedSummaryReport({
       carryoverOrdersCount: carryoverOrders.length,
       carryoverOrders: carryoverOrders.slice(0, 100),
       openingBalanceConfirmed: openingBalanceMeta.confirmed,
+      hasMissingPayrollData,
       warnings
     }
   };
@@ -9847,8 +9995,14 @@ async function handleUnifiedSummaryReport(env, saToken, actor, body, config, fet
   };
   const clamped = resolveClampedFilters(actor, clampInput);
   const perms = resolveFinancialPermissions(actor);
+  const targetPeriodRange = resolveUnifiedPeriodRange(body?.periodType || '', body?.periodKey || body?.ym || '', {
+    year: body?.year ?? null,
+    month: body?.month ?? null,
+    quarter: body?.quarter ?? null
+  });
+  const nowMs = Number.isFinite(Number(body?.nowMs)) ? Number(body.nowMs) : Date.now();
 
-  const [orderRows, voucherRows, bankTxRows, paymentAllocRows, openingSnap, reserveFundRows, reserveCfgSnap, payrollRunRows, payrollObligationRows] = await Promise.all([
+  const [orderRows, voucherRows, bankTxRows, paymentAllocRows, openingSnap, reserveFundRows, reserveCfgSnap, reserveSheetSnap, payrollRunRows, payrollObligationRows] = await Promise.all([
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher),
     perms.canViewFinancialColumns
       ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher)
@@ -9868,6 +10022,21 @@ async function handleUnifiedSummaryReport(env, saToken, actor, body, config, fet
     perms.canViewFinancialColumns
       ? fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, cleanOpsDocId(`reserve_fund_2027_${targetEnv}`, 64), fetcher).catch(() => null)
       : Promise.resolve(null),
+    perms.canViewFinancialColumns
+      ? loadReserveFund2027BudgetsReadThrough({
+          env,
+          saToken,
+          dataEnv: targetEnv,
+          year: targetPeriodRange.year,
+          sheetId: body?.sheetId || config?.financeLiveConfig?.reconcile2027SheetId || '',
+          forceRefresh: body?.forceRefresh === true,
+          nowMs,
+          fetcher,
+          getReadOnlyToken: (e, f, scope) => getCachedGoogleSaAccessToken(e, scope || RESERVE_FUND_2027_SHEET_SCOPE, f),
+          fsGetDocFn: fsGetDoc,
+          fsPatchDocFn: fsPatchDoc
+        }).catch(() => ({ budgetsByCode: {} }))
+      : Promise.resolve({ budgetsByCode: {} }),
     perms.canViewFinancialColumns
       ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.PAYROLL_RUNS, fetcher, 1, 100).catch(() => [])
       : Promise.resolve([]),
@@ -9945,15 +10114,38 @@ async function handleUnifiedSummaryReport(env, saToken, actor, body, config, fet
     ? normalizeUnifiedOfficeFilter(clamped.branchCode || clamped.branchFilter)
     : normalizeUnifiedOfficeFilter(body?.office || body?.branch || 'ALL');
 
-  const targetPeriodRange = resolveUnifiedPeriodRange(body?.periodType || '', body?.periodKey || body?.ym || '', {
-    year: body?.year ?? null,
-    month: body?.month ?? null,
-    quarter: body?.quarter ?? null
-  });
-  const scopedReserveFunds = extractEnvYearReserveFundDocs(reserveFundRows, targetEnv, targetPeriodRange.year);
-  const scopedReserveBudgets = reserveCfgSnap?.exists && reserveCfgSnap.data
-    ? (reserveCfgSnap.data.budgetsByCode || reserveCfgSnap.data.budgets || {})
+  const rawScopedReserveFunds = extractEnvYearReserveFundDocs(reserveFundRows, targetEnv, targetPeriodRange.year);
+  const sheetBudgets = reserveSheetSnap?.budgetsByCode && typeof reserveSheetSnap.budgetsByCode === 'object'
+    ? reserveSheetSnap.budgetsByCode
     : {};
+  const hasAnySheetBudget = Object.values(sheetBudgets).some((v) => Number(v) > 0);
+  let scopedReserveBudgets = {};
+  if (hasAnySheetBudget) {
+    scopedReserveBudgets = { ...sheetBudgets };
+  } else if (reserveCfgSnap?.exists && reserveCfgSnap.data) {
+    const legacyRaw = reserveCfgSnap.data.budgetsByCode || reserveCfgSnap.data.budgets || {};
+    if (legacyRaw && typeof legacyRaw === 'object') {
+      scopedReserveBudgets = { ...legacyRaw };
+    }
+  }
+  const scopedReserveFunds = rawScopedReserveFunds.map((fsFund) => {
+    const sheetBudget = scopedReserveBudgets[fsFund.code];
+    const hasSheetOverride = sheetBudget !== undefined && sheetBudget !== null && Number(sheetBudget) > 0;
+    if (hasSheetOverride) {
+      const drift = resolveReserveFundSheetDrift({
+        firestoreFund: fsFund,
+        sheetAnnualBudget: sheetBudget
+      });
+      return {
+        ...fsFund,
+        annualBudget: drift.annualBudget,
+        monthlyPlan: drift.monthlyPlan || fsFund.monthlyPlan,
+        driftConflict: drift.driftConflict,
+        driftStatus: drift.status
+      };
+    }
+    return { ...fsFund, driftConflict: false, driftStatus: 'in_sync' };
+  });
 
   const report = computeUnifiedSummaryReport({
     periodType: body?.periodType || '',

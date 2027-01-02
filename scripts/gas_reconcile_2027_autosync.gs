@@ -25,7 +25,7 @@
  */
 
 var TT_R27_SCRIPT_VERSION_ = 'v6.11.92';
-var TT_R27_PATCH_LEVEL_ = 'v6.11.94';
+var TT_R27_PATCH_LEVEL_ = 'v6.11.97';
 var TT_R27_SHEET_ID_ = '1XWUPvPu7YiTIdauOi6KqKW3E-bXrzj49rBT2JWl_5Vc';
 var TT_R27_DOMAIN_ = 'reconcile_2027_v23';
 var TT_R27_TARGET_YEAR_ = 2027;
@@ -106,10 +106,20 @@ function ttR27FoldVi_(raw) {
  * Safe VND money parser strictly for mapped money columns (debit / credit).
  * Converts VN dot-thousands ("11.840.000" -> 11840000, "21.000" -> 21000, "11.840.000,00" -> 11840000)
  * and US comma-thousands ("92,286,338" -> 92286338) WITHOUT blindly multiplying numbers by 1000.
+ * Prefers string displayValOpt from getDisplayValues() when provided and logs a warning on suspect
+ * US-locale floats < 1000 (e.g. Sheets US locale turning "21.000" into numeric 21).
  */
-function ttR27ParseVnd_(raw) {
+function ttR27ParseVnd_(raw, displayValOpt) {
+  if (typeof displayValOpt === 'string' && String(displayValOpt).trim() !== '') {
+    raw = displayValOpt;
+  }
   if (typeof raw === 'number') {
-    return isFinite(raw) ? Math.max(0, Math.round(Math.abs(raw))) : 0;
+    if (!isFinite(raw)) return 0;
+    var absNum = Math.abs(raw);
+    if (absNum > 0 && absNum < 1000) {
+      Logger.log('[ttR27ParseVnd_] WARNING SUSPECT_US_LOCALE_FLOAT_LT_1000: raw=' + raw + ' (prefer getDisplayValues string; NOT blindly x1000)');
+    }
+    return Math.max(0, Math.round(absNum));
   }
   var s = String(raw === null || raw === undefined ? '' : raw).trim();
   if (!s || s === '-' || s === '—' || s === '–') return 0;
@@ -131,6 +141,23 @@ function ttR27ParseVnd_(raw) {
   }
   var n = Number(cleaned);
   return isFinite(n) ? Math.max(0, Math.round(Math.abs(n))) : 0;
+}
+
+/**
+ * Inspect whether a raw numeric/display money cell is suspiciously < 1000 VND
+ * (typical when US-locale Google Sheets parses "21.000" as float 21).
+ */
+function ttR27DetectSuspectLocaleMoney_(rawVal, displayVal) {
+  var dispStr = String(displayVal === null || displayVal === undefined ? '' : displayVal).trim();
+  var parsed = ttR27ParseVnd_(rawVal, dispStr);
+  var rawNumSuspect = typeof rawVal === 'number' && isFinite(rawVal) && Math.abs(rawVal) > 0 && Math.abs(rawVal) < 1000;
+  var parsedSuspect = parsed > 0 && parsed < 1000;
+  return {
+    suspect: Boolean(parsedSuspect || (rawNumSuspect && parsed < 1000)),
+    parsedVnd: parsed,
+    displayValue: dispStr,
+    warningCode: (parsedSuspect || (rawNumSuspect && parsed < 1000)) ? 'SUSPECT_US_LOCALE_AMOUNT_LT_1000' : ''
+  };
 }
 
 /**
@@ -185,19 +212,21 @@ function ttR27NormalizeMappedMoneyRow_(tabName, rawRow, headerRow) {
 }
 
 /**
- * Extract suggested order codes safely WITHOUT mis-merging or falsely truncating broken spaced tokens like "TIMESTD42 0".
+ * Extract suggested order codes safely WITHOUT mis-merging or falsely truncating broken spaced/newline tokens
+ * like "TIMESTD42 0", "TIMESTD42\n0", "TIMESTD42 012", and WITHOUT matching bank transfer refs (MB / MBCT / MBVCB).
  */
 function ttR27ExtractSuggestedOrderCodes_(text) {
   var src = String(text === null || text === undefined ? '' : text);
-  var re = /\b(?:TIMES(?:BK|TD|DVL)|BOOKING|TOUR|LT|LANDTOUR|VE|VMB|AIR|MB|XE)[A-Z0-9_-]*\d+[A-Z0-9_-]*/gi;
+  var re = /\b(?:TIMES(?:BK|TD|DVL)|BOOKING|TOUR|LT|LANDTOUR|VE|VMB|AIR|XE)[A-Z0-9_-]*\d+[A-Z0-9_-]*/gi;
   var out = [];
   var seen = {};
   var m;
   while ((m = re.exec(src)) !== null) {
     var code = String(m[0] || '').toUpperCase();
+    if (/^MB(?:CT|VCB|FT|BANK)?\d/i.test(code)) continue;
     var after = src.slice(m.index + m[0].length);
-    // Reject broken split-digit fragment like "TIMESTD42 0" (1-2 stray digits after space, not a date/amount/colon)
-    if (/^[ \t]+\d{1,2}(?=$|[\s,;)\]])/.test(after) && !/^[ \t]+\d{1,2}[\/\-.:]\d/.test(after)) {
+    // Reject broken split-digit fragment including newline or up to 3 stray digits (not date/amount/colon)
+    if (/^[ \t\r\n]+\d{1,3}(?=$|[\s,;)\]])/.test(after) && !/^[ \t\r\n]+\d{1,3}[\/\-.:]\d/.test(after)) {
       continue;
     }
     if (!seen[code]) {
@@ -280,7 +309,8 @@ function ttR27HasBooking2026Cell_(rawAn, rawAo) {
   return true;
 }
 
-function ttR27IsTerminalGreenRow_(webCode, webStatus, occCount, rawBooking2026AN, rawBooking2026AmountAO) {
+function ttR27IsTerminalGreenRow_(webCode, webStatus, occCount, rawBooking2026AN, rawBooking2026AmountAO, forceInclude) {
+  if (forceInclude === true) return false;
   if (occCount !== 1) return false;
   // KT37.05: NEVER skip a row if Booking 2026 cols AN/AO are populated or status references Booking 2026
   if (ttR27HasBooking2026Cell_(rawBooking2026AN, rawBooking2026AmountAO)) return false;
@@ -573,6 +603,17 @@ function syncReconcile2027AutoSync(tabNameOrNull, options) {
     var rows = [];
     var errorRows = [];
     var skippedTerminalGreenCount = 0;
+    var forceIncludeRowMap = {};
+    if (Array.isArray(opts.forceIncludeRows)) {
+      for (var fi = 0; fi < opts.forceIncludeRows.length; fi++) {
+        var fKey = String(opts.forceIncludeRows[fi] || '').trim();
+        if (fKey) forceIncludeRowMap[fKey] = true;
+      }
+    } else if (opts.forceIncludeRows && typeof opts.forceIncludeRows === 'object') {
+      for (var fk in opts.forceIncludeRows) {
+        if (opts.forceIncludeRows[fk]) forceIncludeRowMap[String(fk)] = true;
+      }
+    }
 
     for (var t = 0; t < tabsToRead.length; t++) {
       var tabName = tabsToRead[t];
@@ -635,9 +676,11 @@ function syncReconcile2027AutoSync(tabNameOrNull, options) {
         }
 
         var occCount = txRefUp ? (txRefCountMap[txRefUp] || 1) : 1;
+        var isForceIncluded = Boolean(forceIncludeRowMap[String(rowIndex)] || forceIncludeRowMap[tabName + ':' + rowIndex]);
 
-        // Fast Pre-Filter: skip already-finalized green PT/PC rows with unique txRef (never skip Booking 2026 AN/AO rows)
-        if (ttR27IsTerminalGreenRow_(rawWebCode, rawWebStatus, occCount, rawBooking2026AN, rawBooking2026AmountAO)) {
+        // Fast Pre-Filter: skip already-finalized green PT/PC rows with unique txRef
+        // (NEVER skip Booking 2026 AN/AO populated rows OR rows explicitly edited on cols AN/AO via forceIncludeRows!)
+        if (!isForceIncluded && ttR27IsTerminalGreenRow_(rawWebCode, rawWebStatus, occCount, rawBooking2026AN, rawBooking2026AmountAO, false)) {
           skippedTerminalGreenCount += 1;
           continue;
         }
@@ -647,6 +690,11 @@ function syncReconcile2027AutoSync(tabNameOrNull, options) {
         var amountVnd = (credit > 0 && debit === 0) ? credit : ((debit > 0 && credit === 0) ? debit : 0);
         var direction = (credit > 0 && debit === 0) ? 'IN' : ((debit > 0 && credit === 0) ? 'OUT' : '');
         var bankPayerName = String(rawBankPayerName || '').trim();
+        var rawMoneyDisp = direction === 'IN' ? rawCredit : (direction === 'OUT' ? rawDebit : '');
+        var localeMoneyCheck = amountVnd > 0 ? ttR27DetectSuspectLocaleMoney_(amountVnd, rawMoneyDisp) : { suspect: false, warningCode: '' };
+        if (localeMoneyCheck.suspect) {
+          Logger.log('[syncReconcile2027AutoSync] WARNING ' + localeMoneyCheck.warningCode + ' tab=' + tabName + ' row=' + rowIndex + ' display=' + rawMoneyDisp + ' parsed=' + amountVnd);
+        }
 
         // Classify error / incomplete / wrong-year rows -> forward in errorRows[] (0 silent drop!)
         var errCode = '';
@@ -714,8 +762,12 @@ function syncReconcile2027AutoSync(tabNameOrNull, options) {
           AN: booking2026FlagStr,
           AO: booking2026AmountStr,
           booking2026Flag: booking2026FlagStr,
-          booking2026AmountVnd: booking2026AmountStr
+          booking2026AmountVnd: booking2026AmountStr,
+          booking2026EditedFromSheet: isForceIncluded === true
         };
+        if (localeMoneyCheck.suspect) {
+          rowObj.moneyLocaleWarning = localeMoneyCheck.warningCode;
+        }
         if (topupHint) {
           rowObj.isSupplierFundTopup = true;
           rowObj.supplierTopupCode = topupHint.supplierCode;
@@ -770,7 +822,29 @@ function onReconcile2027Edit(e) {
   if (!ttR27IsManagedTab_(name)) {
     return { status: 200, skipped: true, body: { ok: true, reason: 'IGNORED_TAB_' + name } };
   }
-  return syncReconcile2027AutoSync(name, { triggerSource: 'on_edit' });
+  var syncOpts = { triggerSource: 'on_edit' };
+  if (e && e.range && typeof e.range.getColumn === 'function') {
+    var startCol = Number(e.range.getColumn()) || 0;
+    var endCol = typeof e.range.getLastColumn === 'function'
+      ? (Number(e.range.getLastColumn()) || startCol)
+      : (startCol + Math.max(0, (typeof e.range.getNumColumns === 'function' ? Number(e.range.getNumColumns()) : 1) - 1));
+    // Col 40 = AN (Booking 2026 pure checkbox), Col 41 = AO (Booking 2026 mixed amount)
+    if (startCol <= 41 && endCol >= 40) {
+      var startRow = typeof e.range.getRow === 'function' ? (Number(e.range.getRow()) || 2) : 2;
+      var endRow = typeof e.range.getLastRow === 'function'
+        ? (Number(e.range.getLastRow()) || startRow)
+        : (startRow + Math.max(0, (typeof e.range.getNumRows === 'function' ? Number(e.range.getNumRows()) : 1) - 1));
+      var forceRows = [];
+      for (var r = Math.max(2, startRow); r <= Math.min(TT_R27_MAX_ROWS_, endRow); r++) {
+        forceRows.push(r);
+      }
+      if (forceRows.length > 0) {
+        syncOpts.forceIncludeRows = forceRows;
+        syncOpts.forceSync = true;
+      }
+    }
+  }
+  return syncReconcile2027AutoSync(name, syncOpts);
 }
 
 function onReconcile2027Change(e) {

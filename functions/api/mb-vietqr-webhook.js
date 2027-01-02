@@ -53,7 +53,9 @@ import {
   ACCOUNTING_IMPACTS,
   BANK_TX_DIRECTIONS,
   ALLOCATION_STATUSES,
-  assertFinanceWriteAllowed
+  assertFinanceWriteAllowed,
+  buildCanonicalTxLockId,
+  normalizeReconcileTxRef
 } from '../_lib/opsFinanceSchema.js';
 import {
   getSaToken,
@@ -86,6 +88,7 @@ export const MB_WEBHOOK_DEFAULTS = Object.freeze({
 
 const REVERSAL_EVENT_TYPES = new Set(['REVERSAL', 'REFUND', 'CANCEL', 'CANCELLED', 'CHARGEBACK', 'VOID']);
 const CANONICAL_ORDER_CODE_RE = /\b((?:TIMESBK|TIMESDVL|TIMESTD)\d{3,10})\b/i;
+const RECONCILE_2027_LOCK_COLLECTION = 'ops_reconcile_locks';
 
 function buildCorsHeaders(origin) {
   if (!origin) return {};
@@ -896,16 +899,24 @@ export async function onRequestPost(context) {
     }
 
     // CREDIT / PAYMENT Webhook Event (Atomic Tx)
+    const canonicalTxRef = normalizeReconcileTxRef(bankRef);
+    const canonicalTxLockId = canonicalTxRef
+      ? buildCanonicalTxLockId(fundAccountGroup || 'COMPANY_BANK', canonicalTxRef, dataEnv)
+      : '';
     const txResult = await runFirestoreTransaction(env, saToken, async (rawTx) => {
       const tx = createCoalescingTxProxy(rawTx, env);
 
       const lockDocName = fsDocName(env, OPS_COLLECTIONS.QR_WEBHOOK_EVENTS, baseLockKey);
       const bankTxDocName = fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, bankTxDocId);
+      const canonicalLockDocName = canonicalTxLockId
+        ? fsDocName(env, RECONCILE_2027_LOCK_COLLECTION, canonicalTxLockId)
+        : '';
       const preReads = [lockDocName, bankTxDocName];
+      if (canonicalLockDocName) preReads.push(canonicalLockDocName);
       if (memoOrderCode) preReads.push(fsDocName(env, OPS_COLLECTIONS.ORDERS, memoOrderCode));
       const snapMap = await tx.batchGet(preReads);
 
-      // 1) Atomic Idempotency Check: same (bankAccount + bankRef) OR duplicate bank statement tx
+      // 1) Atomic Idempotency Check: same (bankAccount + bankRef) OR shared CanonicalTxLockId OR duplicate bank statement tx
       const existingLock = snapMap.get(lockDocName);
       if (existingLock?.exists && existingLock.data) {
         tx.flush();
@@ -913,11 +924,45 @@ export async function onRequestPost(context) {
           idempotent: true,
           duplicateSource: 'QR_WEBHOOK_LOCK',
           lockKey: baseLockKey,
+          canonicalTxLockId,
           routingOutcome: existingLock.data.routingOutcome || 'IDEMPOTENT_REPLAY',
           voucherNo: existingLock.data.voucherNo || '',
           voucherType: existingLock.data.voucherType || '',
           qrPointAwarded: false,
           event: existingLock.data
+        };
+      }
+
+      const existingCanonicalLock = canonicalLockDocName ? snapMap.get(canonicalLockDocName) : null;
+      const existingCanonType = String(existingCanonicalLock?.data?.voucherType || '').trim().toUpperCase();
+      const existingCanonVoucherNo = String(
+        existingCanonicalLock?.data?.voucherNo
+        || existingCanonicalLock?.data?.ptcVoucherNo
+        || ''
+      ).trim().toUpperCase();
+      if (
+        existingCanonicalLock?.exists
+        && existingCanonicalLock.data
+        && (
+          existingCanonType === VOUCHER_TYPES.RECEIPT
+          || existingCanonType === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT
+          || existingCanonType === 'PTC'
+          || existingCanonType === 'PENDING_RECEIPT'
+          || existingCanonType === 'BOOKING_2026'
+          || existingCanonVoucherNo.startsWith('PT')
+          || existingCanonicalLock.data.isPureBooking2026 === true
+        )
+      ) {
+        tx.flush();
+        return {
+          idempotent: true,
+          duplicateSource: 'CANONICAL_RECONCILE_LOCK',
+          lockKey: baseLockKey,
+          canonicalTxLockId,
+          routingOutcome: 'CANONICAL_LOCK_DUPLICATE_SKIPPED',
+          voucherNo: existingCanonicalLock.data.voucherNo || existingCanonicalLock.data.ptcVoucherNo || '',
+          voucherType: existingCanonType || VOUCHER_TYPES.RECEIPT,
+          qrPointAwarded: false
         };
       }
 
@@ -1055,6 +1100,8 @@ export async function onRequestPost(context) {
 
         const eventDoc = {
           lockKey: baseLockKey,
+          canonicalTxLockId,
+          source: 'mb_vietqr_webhook',
           dataEnv,
           eventType: 'CREDIT',
           bankAccount,
@@ -1078,6 +1125,33 @@ export async function onRequestPost(context) {
           createdAt: nowIso
         };
         tx.set(OPS_COLLECTIONS.QR_WEBHOOK_EVENTS, baseLockKey, eventDoc);
+        if (canonicalTxLockId) {
+          tx.set(RECONCILE_2027_LOCK_COLLECTION, canonicalTxLockId, {
+            lockId: canonicalTxLockId,
+            canonicalTxLockId,
+            dataEnv,
+            source: 'mb_vietqr_webhook',
+            sourceType: 'mb_vietqr_webhook',
+            sourceGroup: fundAccountGroup || 'COMPANY_BANK',
+            txRefNormalized: canonicalTxRef,
+            bankStatementCode: canonicalTxRef,
+            txDateIso: txDate,
+            direction: BANK_TX_DIRECTIONS.IN,
+            amountVnd: amount,
+            txId: bankTxDocId,
+            voucherNo: ptcNo,
+            ptcVoucherNo: ptcNo,
+            voucherNos: [ptcNo],
+            voucherType: EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT,
+            qrEventLockKey: baseLockKey,
+            orderCode: order ? order.orderCode : memoOrderCode,
+            statementVerified: false,
+            writebackState: 'COMMITTED_WEBHOOK',
+            createdBy: SYSTEM_WEBHOOK_ACTOR.email,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+        }
 
         appendOpsAuditInTx(tx, {
           actor: SYSTEM_WEBHOOK_ACTOR,
@@ -1366,6 +1440,8 @@ export async function onRequestPost(context) {
 
       const eventDoc = {
         lockKey: baseLockKey,
+        canonicalTxLockId,
+        source: 'mb_vietqr_webhook',
         dataEnv,
         eventType: 'CREDIT',
         bankAccount,
@@ -1398,6 +1474,33 @@ export async function onRequestPost(context) {
         createdAt: nowIso
       };
       tx.set(OPS_COLLECTIONS.QR_WEBHOOK_EVENTS, baseLockKey, eventDoc);
+      if (canonicalTxLockId) {
+        tx.set(RECONCILE_2027_LOCK_COLLECTION, canonicalTxLockId, {
+          lockId: canonicalTxLockId,
+          canonicalTxLockId,
+          dataEnv,
+          source: 'mb_vietqr_webhook',
+          sourceType: 'mb_vietqr_webhook',
+          sourceGroup: 'COMPANY_BANK',
+          txRefNormalized: canonicalTxRef,
+          bankStatementCode: canonicalTxRef,
+          txDateIso: txDate,
+          direction: BANK_TX_DIRECTIONS.IN,
+          amountVnd: amount,
+          txId: bankTxDocId,
+          voucherNo: ptNo,
+          voucherNos: [ptNo],
+          voucherType: VOUCHER_TYPES.RECEIPT,
+          qrEventLockKey: baseLockKey,
+          orderCode: order.orderCode,
+          orderCodes: [order.orderCode],
+          statementVerified: false,
+          writebackState: 'COMMITTED_WEBHOOK',
+          createdBy: SYSTEM_WEBHOOK_ACTOR.email,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        });
+      }
 
       const staffProfileDoc = staffProfileDocName ? (extraSnaps.get(staffProfileDocName)?.data || null) : null;
       const fallbackOwnerUid = String(

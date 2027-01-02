@@ -1761,7 +1761,13 @@ async function handleExportMonthlyGetAction(ctx, url, corsHeaders) {
     loadDeduplicatedStaffProfiles(env, saToken, dataEnv, fetcher),
     loadAttendanceMonthsMap(env, saToken, dataEnv, fetcher)
   ]);
-  const dutyNorm = normalizeDutyScheduleInput(ym, dutySnap?.exists ? dutySnap.data : {});
+  const dutyScheduleExists = Boolean(dutySnap?.exists && dutySnap.data);
+  const dutySchedulePublished = isDutySchedulePublished(dutySnap);
+  const dutyNorm = {
+    ...normalizeDutyScheduleInput(ym, dutyScheduleExists ? dutySnap.data : {}),
+    exists: dutyScheduleExists,
+    published: dutySchedulePublished
+  };
   const filteredStaff = staffBundle.countedStaff.filter(
     (s) => !scope.selectedOffice || s.attendanceOffice === scope.selectedOffice
   );
@@ -1776,7 +1782,18 @@ async function handleExportMonthlyGetAction(ctx, url, corsHeaders) {
     });
   });
 
-  const csvContent = generateAttendanceMonthlyCsv({ ym, rows: summaries });
+  const csvRows = summaries.map((s) => {
+    if (!s || !s.daysByDate) return s;
+    const nextDays = {};
+    for (const [dt, cell] of Object.entries(s.daysByDate)) {
+      nextDays[dt] = cell && cell.isUnpublishedDuty === true
+        ? { ...cell, code: '?' }
+        : cell;
+    }
+    return { ...s, daysByDate: nextDays };
+  });
+
+  const csvContent = generateAttendanceMonthlyCsv({ ym, rows: csvRows });
   const officeTag = scope.selectedOffice ? scope.selectedOffice.replace(/[^A-Z0-9Đ]/g, '') : 'TatCaVP';
   return attJson({
     ok: true,

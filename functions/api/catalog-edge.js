@@ -1185,7 +1185,7 @@ async function readGlobalCatalogEpoch(kv) {
   return '0';
 }
 
-async function bumpGlobalCatalogEpoch(kv, nowMs = Date.now()) {
+export async function bumpCatalogEdgeEpoch(kv, nowMs = Date.now()) {
   const nextEpoch = String(Math.max(1, Math.floor(Number(nowMs) || Date.now())));
   GLOBAL_EPOCH_RAM = { value: nextEpoch, expMs: Date.now() + GLOBAL_EPOCH_RAM_TTL_MS };
   if (kv && typeof kv.put === 'function') {
@@ -1195,6 +1195,8 @@ async function bumpGlobalCatalogEpoch(kv, nowMs = Date.now()) {
   }
   return nextEpoch;
 }
+
+const bumpGlobalCatalogEpoch = bumpCatalogEdgeEpoch;
 
 function buildSyntheticCacheRequest(cacheKey) {
   return new Request(`https://tt-edge-cache.internal/v62/${encodeURIComponent(cacheKey)}`);

@@ -16,9 +16,10 @@ const dec = new TextDecoder();
 const GOOGLE_OAUTH_AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_OAUTH_TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
-const GMAIL_REQUIRED_SCOPES = [
+export const GMAIL_REQUIRED_SCOPES = [
   'https://www.googleapis.com/auth/gmail.send',
-  'https://www.googleapis.com/auth/gmail.readonly'
+  'https://www.googleapis.com/auth/gmail.readonly',
+  'https://www.googleapis.com/auth/gmail.settings.basic'
 ];
 const TESTING_MODE_WARN_MAX_SEC = 14 * 24 * 3600; // <= 14 days catches Google's 7-day Testing refresh token expiry
 

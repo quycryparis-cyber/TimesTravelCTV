@@ -1396,18 +1396,33 @@ async function runKlvEntryFlow(userState){
    setLoading(false);
    return;
   }
-  const activePersona=(()=>{try{return String(sessionStorage.getItem('tt_ops_pilot_persona')||'').trim().toLowerCase();}catch(_){return '';}})();
-  const headers={Authorization:'Bearer '+tok,'Content-Type':'application/json'};
-  if(activePersona)headers['X-TT-Pilot-Persona']=activePersona;
-  const res=await fetch('/api/ops-config',{
-   method:'POST',
-   headers,
-   credentials:'omit',
-   cache:'no-store',
-   body:JSON.stringify({action:'bootstrap'})
-  });
+  let activePersona=(()=>{try{return String(sessionStorage.getItem('tt_ops_pilot_persona')||'').trim().toLowerCase();}catch(_){return '';}})();
+  const fetchKlvBootstrap=async(persona)=>{
+   const hdrs={Authorization:'Bearer '+tok,'Content-Type':'application/json'};
+   if(persona)hdrs['X-TT-Pilot-Persona']=persona;
+   const r=await fetch('/api/ops-config',{
+    method:'POST',
+    headers:hdrs,
+    credentials:'omit',
+    cache:'no-store',
+    body:JSON.stringify({action:'bootstrap'})
+   });
+   const d=await r.json().catch(()=>null);
+   return {res:r,data:d};
+  };
+  let {res,data}=await fetchKlvBootstrap(activePersona);
   if(seq!==klvFlowSeq)return;
-  const data=await res.json().catch(()=>null);
+  // v6.11.97 (Mục 12): Auto-clear stale tt_ops_pilot_persona on LIVE & retry bootstrap exactly ONCE without X-TT-Pilot-Persona
+  const bootErrCode=String(data?.error||data?.code||'').trim();
+  if(res.status===403&&bootErrCode==='PILOT_PERSONA_DISABLED_ON_LIVE'&&activePersona){
+   try{
+    sessionStorage.removeItem('tt_ops_pilot_persona');
+    sessionStorage.removeItem('tt_ops_pilot_test_mode');
+   }catch(_){}
+   activePersona='';
+   ({res,data}=await fetchKlvBootstrap(''));
+   if(seq!==klvFlowSeq)return;
+  }
   // State 4: Locked account -> dispatch times-account-locked, wipe session & block 100%
   if(res.status===403&&(data?.error==='ACCOUNT_LOGIN_LOCKED'||data?.code==='ACCOUNT_LOGIN_LOCKED')){
    setLoading(false);

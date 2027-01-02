@@ -768,13 +768,15 @@ export function evaluateTingeeQrStatementReconcileMatch({ row = {}, existingLock
   }
   const lockOrder = String(lock.orderCode || (Array.isArray(lock.orderCodes) && lock.orderCodes[0]) || '').trim().toUpperCase();
   const confirmedCodes = extractSuggestedOrderCodes(row.confirmedCodeCell || '');
-  if (lockOrder && confirmedCodes.length === 1 && confirmedCodes[0] !== lockOrder) {
+  if (lockOrder && confirmedCodes.length > 0 && (confirmedCodes.length !== 1 || confirmedCodes[0] !== lockOrder)) {
     return {
       ok: false,
       outcome: 'ERROR',
       errorCode: 'QR_TINGEE_ORDER_MISMATCH',
       rowColorState: 'red',
-      statusLabel: `Lệch mã đơn QR Tingee (${confirmedCodes[0]} ≠ ${lockOrder})`,
+      statusLabel: confirmedCodes.length > 1
+        ? `Đa mã đơn lệch QR Tingee (${confirmedCodes.join(', ')} ≠ ${lockOrder})`
+        : `Lệch mã đơn QR Tingee (${confirmedCodes[0]} ≠ ${lockOrder})`,
       qrReconcileStatusLabel: '',
       queueForReview: true,
       createSecondPt: false,
@@ -3453,17 +3455,19 @@ export function evaluateCommitPoolBankTxPlanB(input = {}) {
 
 export function inspectSuggestedOrderCodes(text) {
   const src = String(text || '');
-  const re = /\b(?:TIMES(?:BK|TD|DVL)|BOOKING|TOUR|LT|LANDTOUR|VE|VMB|AIR|MB|XE)[A-Z0-9_-]*\d+[A-Z0-9_-]*/gi;
+  // Exclude bank transfer ref prefixes like MB / MBCT / MBVCB (e.g. MBCT270115, MB123456)
+  const re = /\b(?:TIMES(?:BK|TD|DVL)|BOOKING|TOUR|LT|LANDTOUR|VE|VMB|AIR|XE)[A-Z0-9_-]*\d+[A-Z0-9_-]*/gi;
   const codes = [];
   const brokenFragments = [];
   const seen = new Set();
   let m;
   while ((m = re.exec(src)) !== null) {
     const code = String(m[0] || '').toUpperCase();
+    if (/^MB(?:CT|VCB|FT|BANK)?\d/i.test(code)) continue;
     const after = src.slice(m.index + m[0].length);
-    // Reject broken split-digit fragments like "TIMESTD42 0" (1-2 stray digits after space, not date/amount/colon)
-    const splitDigitM = /^[ \t]+(\d{1,2})(?=$|[\s,;)\]])/.exec(after);
-    if (splitDigitM && !/^[ \t]+\d{1,2}[\/\-.:]\d/.test(after)) {
+    // Reject broken split-digit fragments including newline or up to 3 stray digits (e.g. "TIMESTD42 0", "TIMESTD42\n0", "TIMESTD42 012")
+    const splitDigitM = /^[ \t\r\n]+(\d{1,3})(?=$|[\s,;)\]])/.exec(after);
+    if (splitDigitM && !/^[ \t\r\n]+\d{1,3}[\/\-.:]\d/.test(after)) {
       brokenFragments.push(`${code} ${splitDigitM[1]}`);
       continue;
     }
@@ -11742,7 +11746,10 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
         row.rowColorState = 'white';
         row.statusLabel = `PTC Chờ mã đơn (${existingVoucher})`;
         continue;
-      } else if (dupLock.source === 'tingee_webhook' && dupLock.voucherType === VOUCHER_TYPES.RECEIPT) {
+      } else if (
+        (dupLock.source === 'tingee_webhook' || dupLock.source === 'mb_vietqr_webhook' || dupLock.sourceType === 'mb_vietqr_webhook')
+        && dupLock.voucherType === VOUCHER_TYPES.RECEIPT
+      ) {
         // Case 2: Shared CanonicalTxLockId cross-reconciliation with Tingee Webhook PT (C01)!
         // Strictly validates direction, account, exact amount, order, and duplicate ref; NEVER creates a 2nd PT or 2nd QR point!
         const qrMatch = evaluateTingeeQrStatementReconcileMatch({ row, existingLock: dupLock });

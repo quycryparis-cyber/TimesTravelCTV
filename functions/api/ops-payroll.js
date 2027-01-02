@@ -250,21 +250,29 @@ function canDisbursePayrollObligationStrict(actor) {
     return false;
   }
   const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
-  const sub = String(actor.accountingSubrole || '').trim().toLowerCase();
+  // Explicit deny always wins; zero implicit bypass by staffId/subrole/isPaymentAccountant
+  // Require explicit PHÂN QUYỀN payment-disbursement flag (perms.col_BL / perms.canManagePaymentUnc)
+  if (actor.canManagePaymentUnc === false || perms.canManagePaymentUnc === false || perms.col_BL === false) {
+    return false;
+  }
   return Boolean(
-    actor.canManagePaymentUnc === true
+    perms.col_BL === true
     || perms.canManagePaymentUnc === true
-    || perms.col_BL === true
-    || actor.isPaymentAccountant === true
-    || sub === 'accountant_payment'
-    || sid === 'NV007'
   );
 }
 
 function canRecordObligationPaymentStrict(actor) {
   if (!actor || typeof actor !== 'object') return false;
   if (isPilotPersonaReadOnly(actor)) return false;
-  // Strict RBAC: Founder (CH=true only) is READ-ONLY and CANNOT record payments.
+  if (actor.active === false || actor.departed === true || actor.isDeleted === true || actor.loginLocked === true) {
+    return false;
+  }
+  const sid = String(actor.staffId || '').trim().toUpperCase();
+  // Strict non-bypassable RBAC: Founder (CH=true only), Sales, and VP attendance markers
+  // without explicit CJ/CK or PHÂN QUYỀN col_BL/canManagePaymentUnc are strictly blocked (403).
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true || sid === 'NV001') {
+    return false;
+  }
   return Boolean(
     canDraftPayrollStrict(actor)
     || canClosePayrollStrict(actor)
@@ -1339,6 +1347,8 @@ async function handleInsuranceGet(ctx, url, corsHeaders) {
     dataEnv,
     ym,
     runStatus: runDoc?.status || null,
+    version: getRunOptimisticVersion(runDoc) || 1,
+    payrollVersion: getRunPayrollVersion(runDoc),
     frozen: built.frozen,
     rows,
     unenteredCount: insData.rows.filter((r) => r.insuranceStatus === 'UNENTERED').length,
@@ -2456,6 +2466,8 @@ async function handleClosePayrollRunPost(ctx, body, corsHeaders) {
     dataEnv,
     ym,
     run: txOut.run,
+    version: txOut.run.version,
+    payrollVersion: txOut.run.payrollVersion,
     summary: txOut.summary,
     obligationsCreated: txOut.obligationsCreated,
     proposalsCreated: txOut.proposalsCreated,

@@ -347,7 +347,7 @@ test('v6.11.94 [TC01] #10A Seamless Tet Header PNG (750x200, 98349B) + Gold Bord
   // 2) Seamless single-banner HTML (no 2-col CSS gradient gluing) + 1:1 Frontend Preview parity
   assert.equal(tetMod.TET_EMAIL_HEADER_HTML.includes('linear-gradient'), false, 'Must NOT glue mismatched CSS gradient blocks');
   assert.ok(tetMod.TET_EMAIL_HEADER_HTML.includes('cid:timestravel-tet-mai-2027'));
-  assert.ok(tetMod.TET_EMAIL_HEADER_HTML.includes('border:1px solid #D6AB61'));
+  assert.ok(tetMod.TET_EMAIL_HEADER_HTML.includes('border:0;'));
   assert.ok(tetMod.TET_EMAIL_HEADER_HTML.includes('width="640"'));
   assert.equal(EXTERNAL_IMG_SRC_RE.test(tetMod.TET_EMAIL_HEADER_HTML), false);
   assert.equal(UNICODE_EMOJI_RE.test(tetMod.TET_EMAIL_HEADER_HTML), false);
@@ -401,7 +401,7 @@ test('v6.11.94 [TC01] #10A Seamless Tet Header PNG (750x200, 98349B) + Gold Bord
   });
   assert.equal(send01.status, 200);
   const html01 = extractDecodedHtmlFromMime(plat.gmailSent[0].mimeText);
-  assert.ok(html01.includes('border:1px solid #D6AB61;border-top:0;'), '01 Booking NCC body must use delicate gold border #D6AB61');
+  assert.ok(html01.includes('data-tt-tet-frame="1"') && html01.includes('border:1px solid #D6AB61;border-radius:8px;overflow:hidden;'), '01 Booking NCC body must wrap Header + Body + Signature in one unified gold border #D6AB61');
   assert.ok(html01.includes('Nhờ khách sạn hỗ trợ chọn phòng sạch sẽ'), '01 Booking NCC must preserve approved default Note booking');
   assert.ok(html01.includes('#Note'), '01 Booking NCC must preserve custom #Note block');
   const sigIdx01 = html01.indexOf('<!-- tt-sig-v1 -->');
@@ -421,7 +421,7 @@ test('v6.11.94 [TC01] #10A Seamless Tet Header PNG (750x200, 98349B) + Gold Bord
   });
   assert.equal(send02.status, 200);
   const html02 = extractDecodedHtmlFromMime(plat.gmailSent[1].mimeText);
-  assert.ok(html02.includes('border:1px solid #D6AB61;border-top:0;'), '02 Reply NCC must use delicate gold border #D6AB61');
+  assert.ok(html02.includes('data-tt-tet-frame="1"') && html02.includes('border:1px solid #D6AB61;border-radius:8px;overflow:hidden;'), '02 Reply NCC must wrap Header + Body + Signature in one unified gold border #D6AB61');
   const sigIdx02 = html02.indexOf('<!-- tt-sig-v1 -->');
   const tableEndIdx02 = html02.lastIndexOf('</td></tr></table>');
   assert.ok(sigIdx02 > 0 && tableEndIdx02 > sigIdx02, '02 Reply NCC Sales signature MUST sit INSIDE the gold-bordered frame');
@@ -439,7 +439,7 @@ test('v6.11.94 [TC01] #10A Seamless Tet Header PNG (750x200, 98349B) + Gold Bord
   });
   assert.equal(send03.status, 200);
   const html03 = extractDecodedHtmlFromMime(plat.gmailSent[2].mimeText);
-  assert.ok(html03.includes('class="tt-card-pad" style="background:#FFFFFF;border:1px solid #D6AB61;border-top:0;'), '03 Customer Confirm card must use gold border #D6AB61');
+  assert.ok(html03.includes('border:1px solid #D6AB61;border-radius:8px;overflow:hidden;') && html03.includes('class="tt-card-pad"'), '03 Customer Confirm card must wrap Header + Body + Signature in one unified gold border #D6AB61');
   const sigIdx03 = html03.indexOf('<!-- tt-sig-v1 -->');
   const bodyEndIdx03 = html03.indexOf('</body>');
   assert.ok(sigIdx03 > 0 && bodyEndIdx03 > sigIdx03, '03 Customer Confirm Sales signature MUST sit INSIDE the gold-bordered card and BEFORE </body>');
@@ -457,7 +457,7 @@ test('v6.11.94 [TC02] #10B RFC 2822 From Display Name: Gmail SendAs > Staff Prof
   assert.equal(emailMod.isUsableSenderDisplayName('Op Timestravel', 'op@timestravel.vn'), true);
   assert.equal(emailMod.deriveCompanyMailboxFallbackDisplayName('op@timestravel.vn'), 'Op Timestravel');
   assert.equal(emailMod.formatRfc2822FromHeader('Op Timestravel', 'op@timestravel.vn'), 'Op Timestravel <op@timestravel.vn>');
-  assert.equal(emailMod.formatRfc2822FromHeader('op', 'op@timestravel.vn'), 'Op Timestravel <op@timestravel.vn>');
+  assert.equal(emailMod.formatRfc2822FromHeader('op', 'op@timestravel.vn'), 'op@timestravel.vn');
   const viFrom = emailMod.formatRfc2822FromHeader('Nguyễn Thị Ngọc Bích', 'op@timestravel.vn');
   assert.match(viFrom, /^=\?UTF-8\?B\?.+\?=\s+<op@timestravel\.vn>$/, 'Vietnamese display name must use valid RFC 2047 UTF-8 Base64 encoding');
 
@@ -516,7 +516,7 @@ test('v6.11.94 [TC02] #10B RFC 2822 From Display Name: Gmail SendAs > Staff Prof
   });
   assert.equal(testSigRes.status, 200);
   const fromFallback = extractHeaderValue(envFallback.plat.gmailSent[0].mimeText, 'From');
-  assert.equal(fromFallback, 'Op Timestravel <op@timestravel.vn>', 'Must NEVER fall back to bare "op" or bare email');
+  assert.equal(fromFallback, 'op@timestravel.vn', 'When SendAs unavailable & bare "op", omit forged displayName so Gmail preserves native Send-As');
 
   // 4) oauth_callback fetches SendAs displayName & saves it instead of raw email
   const state = await envSendAs.edgeAuth.signHmacToken(

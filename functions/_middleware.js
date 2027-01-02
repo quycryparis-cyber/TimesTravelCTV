@@ -16,14 +16,28 @@ export async function onRequest(context) {
     return Response.redirect(`${prodBase}${url.pathname}${url.search}`, 301);
   }
 
-  // 1b. Canonical /KLV route normalization (301 redirect /klv, /KLV/, /klv/ -> /KLV; allowlist only ?order & ?comment)
+  // 1b. Canonical /KLV route normalization (301 redirect /klv, /KLV/, /klv/ -> /KLV; normalize ?orderCode/?order_code -> ?order & allowlist order, comment, tab, requestId)
   if (/^\/klv\/?$/i.test(url.pathname)) {
     const cleanParams = new URLSearchParams();
-    const orderParam = url.searchParams.get('order');
-    const commentParam = url.searchParams.get('comment');
+    const orderParam = String(
+      url.searchParams.get('order')
+      || url.searchParams.get('orderCode')
+      || url.searchParams.get('order_code')
+      || ''
+    ).trim();
+    const commentParam = String(
+      url.searchParams.get('comment')
+      || url.searchParams.get('commentId')
+      || ''
+    ).trim();
+    const tabParam = String(url.searchParams.get('tab') || '').trim();
+    const requestIdParam = String(url.searchParams.get('requestId') || '').trim();
     if (orderParam) cleanParams.set('order', orderParam);
     if (commentParam) cleanParams.set('comment', commentParam);
-    const hasExtraParams = [...url.searchParams.keys()].some((k) => k !== 'order' && k !== 'comment');
+    if (tabParam) cleanParams.set('tab', tabParam);
+    if (requestIdParam) cleanParams.set('requestId', requestIdParam);
+    const allowedKeys = new Set(['order', 'comment', 'tab', 'requestId']);
+    const hasExtraParams = [...url.searchParams.keys()].some((k) => !allowedKeys.has(k));
     if (url.pathname !== '/KLV' || hasExtraParams) {
       const qs = cleanParams.toString();
       return Response.redirect(`${url.origin}/KLV${qs ? `?${qs}` : ''}`, 301);

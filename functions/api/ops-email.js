@@ -77,6 +77,7 @@ import {
   fsGetDoc,
   fsListCollection,
   fsPatchDoc,
+  fsRunQuery,
   getSaToken,
   loadOpsSystemConfig,
   resolveOpsActor,
@@ -966,14 +967,26 @@ export function deriveCompanyMailboxFallbackDisplayName(companyEmail = '') {
 }
 
 /**
- * Formats an RFC 2822 From header ("Op Timestravel <op@timestravel.vn>" or RFC 2047 UTF-8 for Vietnamese).
+ * Checks whether a candidate display name is just the synthetic desk fallback (e.g. "Op Timestravel").
+ */
+function isSyntheticDeskFallbackDisplayName(rawName, email = '') {
+  const clean = sanitizeSenderDisplayName(rawName).toLowerCase();
+  if (!clean) return false;
+  const fallback = deriveCompanyMailboxFallbackDisplayName(email).toLowerCase();
+  return Boolean(fallback && clean === fallback);
+}
+
+/**
+ * Formats an RFC 2822 From header ("Display Name <email>" or RFC 2047 UTF-8 for Vietnamese).
+ * When displayName is absent or invalid (e.g. bare local-part "op" or raw email), returns
+ * the bare cleanEmail so Gmail automatically preserves the mailbox's real Send-As Display Name.
  */
 export function formatRfc2822FromHeader(displayName, email) {
   const cleanEmail = normalizeValidEmail(email);
   if (!cleanEmail) return '';
   const cleanName = isUsableSenderDisplayName(displayName, cleanEmail)
     ? sanitizeSenderDisplayName(displayName)
-    : deriveCompanyMailboxFallbackDisplayName(cleanEmail);
+    : '';
   if (!cleanName) return cleanEmail;
   if (/^[\x20-\x7E]+$/.test(cleanName)) {
     const needsQuote = /[()<>@,;:\\".[\]]/.test(cleanName);
@@ -1012,10 +1025,9 @@ export async function fetchGmailSendAsDisplayName(accessToken, companyEmail, fet
 /**
  * Resolves the authoritative RFC 2822 From header for outbound web emails:
  *   1. Gmail SendAs displayName (cached on cred.sendAsDisplayName or fetched live via SendAs API)
- *   2. Stored cred.displayName (if usable, rejecting legacy raw email / bare prefix)
+ *   2. Stored cred.displayName (if genuinely usable — rejects raw email, bare prefix "op", and synthetic desk fallback)
  *   3. Staff profile / portal_admins/{companyEmail} name (or actor.name when personal mailbox)
- *   4. Branded @timestravel.vn desk fallback (e.g. "Op Timestravel <op@timestravel.vn>")
- * Guarantees From NEVER drops to a truncated prefix like "op".
+ *   4. Bare cleanEmail ONLY (NEVER forces synthetic "Op Timestravel" or bare "op" so Gmail preserves the account's real Send-As Display Name)
  */
 export async function resolveSenderFromHeader({
   env = null,
@@ -1040,19 +1052,23 @@ export async function resolveSenderFromHeader({
       resolvedName = liveSendAs;
     }
   }
-  if (!resolvedName && isUsableSenderDisplayName(cred?.displayName, email)) {
+  if (
+    !resolvedName
+    && isUsableSenderDisplayName(cred?.displayName, email)
+    && !isSyntheticDeskFallbackDisplayName(cred?.displayName, email)
+  ) {
     resolvedName = sanitizeSenderDisplayName(cred.displayName);
   }
 
   if (!resolvedName && env && saToken) {
     const adminDoc = await fsGetDoc(env, saToken, 'portal_admins', email, fetcher).catch(() => null);
     const adminName = adminDoc?.data?.displayName || adminDoc?.data?.name || adminDoc?.data?.fullName || '';
-    if (isUsableSenderDisplayName(adminName, email)) {
+    if (isUsableSenderDisplayName(adminName, email) && !isSyntheticDeskFallbackDisplayName(adminName, email)) {
       resolvedName = sanitizeSenderDisplayName(adminName);
     } else if (adminDoc?.data?.staffId) {
       const staffSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, String(adminDoc.data.staffId), fetcher).catch(() => null);
       const staffName = staffSnap?.data?.displayName || staffSnap?.data?.name || staffSnap?.data?.fullName || '';
-      if (isUsableSenderDisplayName(staffName, email)) {
+      if (isUsableSenderDisplayName(staffName, email) && !isSyntheticDeskFallbackDisplayName(staffName, email)) {
         resolvedName = sanitizeSenderDisplayName(staffName);
       }
     }
@@ -1067,13 +1083,17 @@ export async function resolveSenderFromHeader({
   );
   if (!resolvedName && isActorOwnMailbox) {
     const actorCandidate = actor?.displayName || actor?.name || '';
-    if (isUsableSenderDisplayName(actorCandidate, email)) {
+    if (isUsableSenderDisplayName(actorCandidate, email) && !isSyntheticDeskFallbackDisplayName(actorCandidate, email)) {
       resolvedName = sanitizeSenderDisplayName(actorCandidate);
     }
   }
 
   if (!resolvedName) {
-    resolvedName = deriveCompanyMailboxFallbackDisplayName(email);
+    return {
+      displayName: '',
+      email,
+      fromHeader: email
+    };
   }
 
   return {
@@ -2637,6 +2657,14 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
 async function handleSendCancelReplyAll({ env, saToken, actor, config, body, fetcher, corsHeaders }) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
   if (roBlock) return roBlock;
+  if (actor?.canRequestCancel === false) {
+    return jsonResponse({
+      ok: false,
+      error: 'CANCEL_REQUEST_FORBIDDEN',
+      permission: 'canRequestCancel',
+      message: 'Tài khoản không có quyền gửi yêu cầu hủy booking (#HUY).'
+    }, 403, corsHeaders);
+  }
   const { order, targetItem } = await loadOrderAndItems(env, saToken, body.orderCode, body.itemId, fetcher);
   if (!order) return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404);
   const cancelStaffBranchByEmail = isBranchScopedManager(actor)
@@ -2822,12 +2850,28 @@ async function handleSendCancelReplyAll({ env, saToken, actor, config, body, fet
     accessToken: refreshed.accessToken,
     fetcher
   });
+  const tetCancelHtml = wrapPlainEmailWithTetHeaderHtml(bodyText);
+  const composed = await composeEmailWithSalesSignature({
+    env,
+    saToken,
+    actor,
+    bodyText,
+    bodyHtml: tetCancelHtml,
+    extraInlineImages: [getTetEmailHeaderInlineImage()],
+    fetcher
+  });
+  const actorReplyTo = String(actor.email || '').trim().toLowerCase().endsWith(COMPANY_DOMAIN)
+    ? actor.email
+    : (cred.companyEmail || actor.email);
   const builtMime = buildRfc2822RawEmail({
     from: senderFrom.fromHeader,
     to: toEmail,
     cc: mergedCc,
+    replyTo: actorReplyTo,
     subject,
-    bodyText,
+    bodyText: composed.bodyText,
+    bodyHtml: composed.bodyHtml,
+    inlineImages: composed.inlineImages,
     inReplyTo,
     references
   });
@@ -3679,10 +3723,10 @@ function prepareSupplierTextForExtraction(rawText = '', rawHtml = '', serviceCon
   let text = stripped.latestText || '';
   if (!text) return { preparedText: '', cleanedLatest: '', stripped };
 
-  // 1) Convert clause-level "xếp gần nhóm booking <CODE>" / "gần nhóm booking <CODE>" (Đề 08)
+  // 1) Convert clause-level "xếp gần nhóm booking <CODE>" / "gần booking <CODE>" (Đề 08)
   //    into explicit referenced-other-booking phrasing so opsCodeExtractor demotes it cleanly.
   text = text.replace(
-    /((?:xếp\s*gần|gần\s*nhóm|ghép\s*gần|cùng\s*tầng\s*với|liên\s*kết\s*với)\s+(?:nhóm\s+)?)(booking|mã\s*đặt\s*phòng|code)\s*[:：#\-]?\s*([A-Za-z0-9][A-Za-z0-9\-/]{2,24})/giu,
+    /((?:xếp\s*gần|gần(?:\s*nhóm)?|ghép\s*gần|cùng\s*tầng\s*với|liên\s*kết\s*với)\s+(?:nhóm\s+)?)(booking|mã\s*đặt\s*phòng|code)\s*[:：#\-]?\s*([A-Za-z0-9][A-Za-z0-9\-/]{2,24})/giu,
     (_m, pre, lbl, code) => `${pre}tham chiếu other booking ${lbl}: ${code}`
   );
 
@@ -3703,9 +3747,10 @@ function prepareSupplierTextForExtraction(rawText = '', rawHtml = '', serviceCon
   }
 
   // 3) Normalize space-separated explicit labels ("Confirmation number 100002", "Mã đặt phòng khách sạn 5051001",
+  //    "Mã đặt phòng BK1376875", "Em xác nhận booking BK1376875", "Gửi code BK1376875",
   //    "Hotel confirmation number 009876", "new confirmation 222222", "Confirmed code 123456")
   //    ONLY when followed by whitespace + digit-bearing code token or `Party <digits>`.
-  const spaceLabelRe = /\b(mã\s*xác\s*nhận\s*đặt\s*phòng|mã\s*đặt\s*phòng\s*khách\s*sạn|mã\s*xác\s*nhận\s*booking|mã\s*xác\s*nhận|mã\s*đơn\s*hàng\s*khách\s*sạn|hotel\s*confirmation\s*(?:number|no\.?|code|ref\.?)|booking\s*confirmation\s*(?:number|no\.?|code|ref\.?)|new\s*confirmation(?:\s*(?:number|no\.?|code))?|confirmed\s*code|confirmation\s*(?:number|no\.?|code|ref\.?|id)|reservation\s*(?:number|no\.?|code|ref\.?|id)|booking\s*(?:number|no\.?|code|ref\.?|reference|id)|hotel\s*ref\.?|pnr)\s+(?=(?:Party\s+\d|[A-Za-z0-9][A-Za-z0-9\-/]*\d))/giu;
+  const spaceLabelRe = /\b(mã\s*xác\s*nhận\s*đặt\s*phòng|mã\s*đặt\s*phòng\s*khách\s*sạn|mã\s*đặt\s*phòng|mã\s*xác\s*nhận\s*booking|mã\s*booking|code\s*đặt\s*phòng|gửi\s*(?:lại\s*)?(?:code(?:\s*(?:đặt\s*phòng|booking|xác\s*nhận))?|xác\s*nhận(?:\s*(?:đặt\s*phòng|booking|phòng))?)|(?:đã\s*)?xác\s*nhận\s*(?:đặt\s*phòng|booking|phòng)|mã\s*xác\s*nhận|mã\s*đơn\s*hàng\s*khách\s*sạn|hotel\s*confirmation\s*(?:number|no\.?|code|ref\.?)|booking\s*confirmation\s*(?:number|no\.?|code|ref\.?)|new\s*confirmation(?:\s*(?:number|no\.?|code))?|confirmed\s*code|confirmation\s*(?:number|no\.?|code|ref\.?|id)|reservation\s*(?:number|no\.?|code|ref\.?|id)|booking\s*(?:number|no\.?|code|ref\.?|reference|id)|hotel\s*ref\.?|pnr)\s+(?=(?:Party\s+\d|[A-Za-z0-9][A-Za-z0-9\-/]*\d))/giu;
   text = text.replace(spaceLabelRe, (full, label) => {
     // Normalize "new confirmation" -> "new confirmation code:" so Group A catches Đề 17 cleanly!
     if (/^new\s*confirmation$/i.test(label.trim())) {
@@ -4149,16 +4194,22 @@ function buildWatchDoc({
 }
 
 /**
- * Best-effort watch index write (OUTSIDE any Gmail send transaction). NEVER throws.
+ * Best-effort watch index write (OUTSIDE any Gmail send transaction). NEVER throws; logs + retries once.
  */
 async function writeGasWatchIndexBestEffort(env, saToken, fetcher, watchInput) {
-  try {
-    const doc = buildWatchDoc({ ...watchInput, nowIso: watchInput.nowIso || new Date().toISOString() });
-    await fsPatchDoc(env, saToken, OPS_COLLECTIONS.LOOKUP_INDEX, doc.docId, doc, null, fetcher);
-    return true;
-  } catch {
-    return false;
+  const doc = buildWatchDoc({ ...watchInput, nowIso: watchInput.nowIso || new Date().toISOString() });
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      await fsPatchDoc(env, saToken, OPS_COLLECTIONS.LOOKUP_INDEX, doc.docId, doc, null, fetcher);
+      return true;
+    } catch (err) {
+      console.warn(
+        `[ops-email] writeGasWatchIndexBestEffort failed (attempt ${attempt}/2, docId=${doc.docId}, orderCode=${doc.orderCode}):`,
+        err?.message || String(err)
+      );
+    }
   }
+  return false;
 }
 
 function buildLightWatchPatch(dataEnv, threadDocId, fields) {
@@ -4423,6 +4474,10 @@ async function autoConfirmItemInTx({
         const conflictSuggestion = {
           ...emailCodeSuggestion,
           bestCode: code,
+          receivedAt: emailCodeSuggestion?.receivedAt || replyAt,
+          suggestedAt: emailCodeSuggestion?.suggestedAt || emailCodeSuggestion?.extractedAt || nowIso,
+          appliedAt: '',
+          appliedBy: '',
           conflictWithExisting: true,
           keepExistingCode: existingCode,
           recommendedAction: 'ALERT_CONFLICT_KEEP_EXISTING'
@@ -4445,6 +4500,11 @@ async function autoConfirmItemInTx({
           source: 'email_conflict',
           messageId: msgId,
           from: msgFrom,
+          evidenceSnippet: msgSnippet,
+          receivedAt: conflictSuggestion.receivedAt,
+          suggestedAt: conflictSuggestion.suggestedAt,
+          appliedAt: '',
+          appliedBy: '',
           at: nowIso
         });
         tx.set(OPS_COLLECTIONS.ORDER_ITEMS, itemId, {
@@ -4539,6 +4599,16 @@ async function autoConfirmItemInTx({
       }
     }
 
+    const suggestedAt = emailCodeSuggestion?.suggestedAt || emailCodeSuggestion?.extractedAt || nowIso;
+    const receivedAt = emailCodeSuggestion?.receivedAt || replyAt;
+    const enrichedEmailCodeSuggestion = {
+      ...(emailCodeSuggestion || {}),
+      receivedAt,
+      suggestedAt,
+      appliedAt: nowIso,
+      appliedBy: actor.email
+    };
+
     const nextHistory = appendSupplierCodeHistoryEntry(item.supplierCodeHistory, {
       action: 'email_code_suggested',
       previousCode: '',
@@ -4547,6 +4617,10 @@ async function autoConfirmItemInTx({
       messageId: msgId,
       from: msgFrom,
       evidenceSnippet: msgSnippet,
+      receivedAt,
+      suggestedAt,
+      appliedAt: nowIso,
+      appliedBy: actor.email,
       at: nowIso
     });
 
@@ -4564,7 +4638,7 @@ async function autoConfirmItemInTx({
       supplierCodeUpdatedAt: nowIso,
       confirmedByEmailAt: nowIso,
       replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED,
-      emailCodeSuggestion,
+      emailCodeSuggestion: enrichedEmailCodeSuggestion,
       supplierCodeHistory: nextHistory,
       lastSupplierReplyAt: replyAt,
       itemStatus: item.itemStatus,
@@ -4692,6 +4766,8 @@ async function autoConfirmItemInTx({
       codeSuggestionBadge: 'Gợi ý',
       supplierCodeRef: code,
       suggestedSupplierCode: code,
+      emailCodeSuggestion: enrichedEmailCodeSuggestion,
+      lastSupplierReplyAt: replyAt,
       itemStatus: nextItem.itemStatus,
       orderStatus: order.status,
       commitDeduction: nextItem.commitDeduction || null,
@@ -5406,6 +5482,10 @@ async function processSupplierReplyThreads({
       sourceAttachment: suggestion.sourceAttachment || attachmentSourceMeta || null,
       ocrPending: Boolean(ocrQueuedJobId),
       ocrJobId: ocrQueuedJobId,
+      receivedAt: lastSupplierReplyAt,
+      suggestedAt: nowIso,
+      appliedAt: '',
+      appliedBy: '',
       extractedAt: nowIso,
       syncedBy: actor.email
     };
@@ -5580,6 +5660,11 @@ async function processSupplierReplyThreads({
           source: 'email_conflict',
           messageId: latestMsgId,
           from: senderCheck.senderEmail,
+          evidenceSnippet: emailCodeSuggestion.evidenceSnippet,
+          receivedAt: lastSupplierReplyAt,
+          suggestedAt: nowIso,
+          appliedAt: '',
+          appliedBy: '',
           at: nowIso
         });
         lightWrites.push({
@@ -5721,6 +5806,8 @@ async function processSupplierReplyThreads({
       codeSuggestionBadge: out.codeSuggestionBadge ?? target.codeSuggestionBadge,
       supplierCodeRef: out.supplierCodeRef ?? target.supplierCodeRef,
       suggestedSupplierCode: out.suggestedSupplierCode ?? target.suggestedSupplierCode,
+      emailCodeSuggestion: out.emailCodeSuggestion ?? target.emailCodeSuggestion,
+      lastSupplierReplyAt: out.lastSupplierReplyAt ?? target.lastSupplierReplyAt,
       codeSuggestionPending: out.codeSuggestionPending ?? target.codeSuggestionPending,
       codeConflictAlert: out.codeConflictAlert ?? target.codeConflictAlert,
       bellNotificationId: out.bellNotificationId || target.bellNotificationId || '',
@@ -5821,14 +5908,65 @@ async function handleSyncSupplierReplies({ env, saToken, actor, config, body, fe
   const simulateSpec = wantsSimulation ? (simulateRaw === true ? {} : (typeof simulateRaw === 'object' ? simulateRaw : {})) : null;
   const hasScopeFilter = Boolean(filterOrderCode || filterItemIds.size > 0 || filterThreadDocIds.size > 0);
 
-  const listed = await fsListCollection(env, saToken, OPS_COLLECTIONS.EMAIL_THREADS, { pageSize: 200 }, fetcher);
+  let rawThreadDocs = [];
+  if (filterThreadDocIds.size > 0) {
+    const docNames = [...filterThreadDocIds].map((id) => fsDocName(env, OPS_COLLECTIONS.EMAIL_THREADS, id));
+    const snapMap = await fsBatchGetDocs(env, saToken, docNames, null, fetcher).catch(() => new Map());
+    for (const id of filterThreadDocIds) {
+      const snap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.EMAIL_THREADS, id));
+      if (snap?.exists && snap.data) {
+        rawThreadDocs.push({ id, data: snap.data });
+      }
+    }
+  } else if (filterOrderCode) {
+    const seenIds = new Set();
+    if (filterItemIds.size > 0) {
+      const directIds = [...filterItemIds].map((iid) => buildThreadDocId(filterOrderCode, iid));
+      const directNames = directIds.map((id) => fsDocName(env, OPS_COLLECTIONS.EMAIL_THREADS, id));
+      const snapMap = await fsBatchGetDocs(env, saToken, directNames, null, fetcher).catch(() => new Map());
+      for (const id of directIds) {
+        const snap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.EMAIL_THREADS, id));
+        if (snap?.exists && snap.data) {
+          seenIds.add(id);
+          rawThreadDocs.push({ id, data: snap.data });
+        }
+      }
+    }
+    if (rawThreadDocs.length === 0 || filterItemIds.size === 0 || rawThreadDocs.length < filterItemIds.size) {
+      const qRes = await fsRunQuery(
+        env,
+        saToken,
+        OPS_COLLECTIONS.EMAIL_THREADS,
+        { fieldPath: 'orderCode', op: 'EQUAL', value: filterOrderCode, limit: 100 },
+        fetcher
+      ).catch(() => ({ docs: [] }));
+      for (const doc of (qRes.docs || [])) {
+        if (!doc?.id || seenIds.has(doc.id)) continue;
+        seenIds.add(doc.id);
+        rawThreadDocs.push(doc);
+      }
+    }
+  } else if (filterItemIds.size > 0) {
+    const qRes = await fsRunQuery(
+      env,
+      saToken,
+      OPS_COLLECTIONS.EMAIL_THREADS,
+      { fieldPath: 'itemId', op: 'IN', values: [...filterItemIds], limit: 100 },
+      fetcher
+    ).catch(() => ({ docs: [] }));
+    rawThreadDocs = qRes.docs || [];
+  } else {
+    const listed = await fsListCollection(env, saToken, OPS_COLLECTIONS.EMAIL_THREADS, { pageSize: 200 }, fetcher);
+    rawThreadDocs = listed.docs || [];
+  }
+
   const needsSyncBranchLookup = isBranchScopedManager(actor)
-    && (listed.docs || []).some((d) => isPendingAttachThread(d?.data) && !formatCanonicalBranchCode(d?.data?.branchCode || d?.data?.branch || ''));
+    && rawThreadDocs.some((d) => isPendingAttachThread(d?.data) && !formatCanonicalBranchCode(d?.data?.branchCode || d?.data?.branch || ''));
   const syncStaffBranchByEmail = needsSyncBranchLookup
     ? await loadStaffBranchByEmail(env, saToken, fetcher)
     : null;
   const allCandidates = [];
-  for (const doc of (listed.docs || [])) {
+  for (const doc of rawThreadDocs) {
     const t = { threadDocId: doc.id, ...(doc.data || {}) };
     if (!t.gmailThreadId) continue;
     const pending = isPendingAttachThread(t);
@@ -5892,23 +6030,65 @@ async function handleSyncSupplierReplies({ env, saToken, actor, config, body, fe
 
 const ACTIVE_WATCH_STATUSES = new Set(['waiting_reply', 'post_confirm_watch', 'confirmed', 'manual_kept']);
 
-async function listGasWatchCandidates(env, saToken, fetcher, scanLimit = 80) {
-  const out = [];
-  try {
+function compareWatchDocsByPriority(a, b) {
+  const prioA = String(a?.data?.watchStatus || a?.watchStatus || '') === 'waiting_reply' ? 0 : 1;
+  const prioB = String(b?.data?.watchStatus || b?.watchStatus || '') === 'waiting_reply' ? 0 : 1;
+  if (prioA !== prioB) return prioA - prioB;
+  const pollA = String(a?.data?.lastPolledAt || a?.lastPolledAt || '');
+  const pollB = String(b?.data?.lastPolledAt || b?.lastPolledAt || '');
+  return pollA.localeCompare(pollB);
+}
+
+export async function listGasWatchCandidates(env, saToken, fetcher, scanLimit = 80) {
+  const safeLimit = Math.max(1, Math.min(300, Number(scanLimit) || 80));
+  const runWatchQuery = async (where, limit) => {
     const res = await fetcher(`${fsBaseUrl(env)}:runQuery`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${saToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         structuredQuery: {
           from: [{ collectionId: OPS_COLLECTIONS.LOOKUP_INDEX }],
-          where: {
+          where,
+          limit
+        }
+      })
+    });
+    if (!res?.ok) return null;
+    const rows = await res.json();
+    const docs = [];
+    for (const row of (Array.isArray(rows) ? rows : [])) {
+      if (!row?.document?.name) continue;
+      docs.push({ id: String(row.document.name).split('/').pop(), data: parseFirestoreDoc(row.document) });
+    }
+    return docs;
+  };
+
+  try {
+    // Tier 1: Strictly prioritize waiting_reply threads FIRST so old post_confirm_watch threads NEVER starve new bookings!
+    const waitingDocs = await runWatchQuery(
+      {
+        fieldFilter: {
+          field: { fieldPath: 'watchStatus' },
+          op: 'EQUAL',
+          value: { stringValue: 'waiting_reply' }
+        }
+      },
+      safeLimit
+    );
+    if (Array.isArray(waitingDocs)) {
+      waitingDocs.sort(compareWatchDocsByPriority);
+      const seen = new Set(waitingDocs.map((d) => d.id));
+      const remaining = Math.max(0, safeLimit - waitingDocs.length);
+      let secondaryDocs = [];
+      if (remaining > 0) {
+        const secRes = await runWatchQuery(
+          {
             fieldFilter: {
               field: { fieldPath: 'watchStatus' },
               op: 'IN',
               value: {
                 arrayValue: {
                   values: [
-                    { stringValue: 'waiting_reply' },
                     { stringValue: 'post_confirm_watch' },
                     { stringValue: 'confirmed' },
                     { stringValue: 'manual_kept' }
@@ -5917,23 +6097,24 @@ async function listGasWatchCandidates(env, saToken, fetcher, scanLimit = 80) {
               }
             }
           },
-          limit: scanLimit
+          remaining
+        );
+        if (Array.isArray(secRes)) {
+          secondaryDocs = secRes.filter((d) => d?.id && !seen.has(d.id));
+          secondaryDocs.sort(compareWatchDocsByPriority);
         }
-      })
-    });
-    if (res.ok) {
-      const rows = await res.json();
-      for (const row of (Array.isArray(rows) ? rows : [])) {
-        if (!row?.document?.name) continue;
-        out.push({ id: String(row.document.name).split('/').pop(), data: parseFirestoreDoc(row.document) });
       }
-      return out;
+      return [...waitingDocs, ...secondaryDocs];
     }
   } catch {
     // fall through to bounded list fallback
   }
   const listed = await fsListCollection(env, saToken, OPS_COLLECTIONS.LOOKUP_INDEX, { pageSize: 300 }, fetcher).catch(() => ({ docs: [] }));
-  return (listed.docs || []).filter((d) => String(d.id || '').startsWith('watch__') && ACTIVE_WATCH_STATUSES.has(String(d.data?.watchStatus || '')));
+  const filtered = (listed.docs || []).filter(
+    (d) => String(d.id || '').startsWith('watch__') && ACTIVE_WATCH_STATUSES.has(String(d.data?.watchStatus || ''))
+  );
+  filtered.sort(compareWatchDocsByPriority);
+  return filtered.slice(0, safeLimit);
 }
 
 function watchDocToThread(doc) {
@@ -6201,6 +6382,7 @@ async function handleGasSubmitOcrText({ env, saToken, body, fetcher }) {
     { order, item, thread, supplier, sourceAttachment }
   );
 
+  const ocrReceivedAt = String(thread.lastInboundAt || item?.lastSupplierReplyAt || job.createdAt || nowIso);
   const emailCodeSuggestion = {
     intent: suggestion.intent,
     recommendedAction: suggestion.recommendedAction,
@@ -6222,6 +6404,10 @@ async function handleGasSubmitOcrText({ env, saToken, body, fetcher }) {
     ocrPending: false,
     ocrStatus: suggestion.bestCode ? 'extracted_code' : 'no_code_found',
     ocrJobId: jobId,
+    receivedAt: ocrReceivedAt,
+    suggestedAt: nowIso,
+    appliedAt: '',
+    appliedBy: '',
     extractedAt: nowIso,
     syncedBy: GAS_SYSTEM_ACTOR.email
   };
@@ -6328,20 +6514,24 @@ async function handleGasSubmitOcrText({ env, saToken, body, fetcher }) {
   });
 }
 
-async function handleGasPollActiveThreads({ env, saToken, fetcher }) {
+async function handleGasPollActiveThreads({ env, saToken, body = {}, fetcher }) {
   const rawCfg = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
   const envKill = String(env?.OPS_GAS_AUTO_POLL_ENABLED ?? '').trim().toLowerCase() === 'false';
   if (envKill || rawCfg?.data?.gasAutoPollEnabled === false) {
     return jsonResponse({ ok: true, skipped: true, reason: 'GAS_AUTO_POLL_DISABLED', scannedCount: 0, results: [] });
   }
 
-  const maxThreads = OPS_CONSTANTS.MAX_GAS_POLL_THREADS;
+  const safeCeiling = Math.max(OPS_CONSTANTS.MAX_GAS_POLL_THREADS || 4, Math.min(8, OPS_CONSTANTS.MAX_EMAIL_SYNC_THREADS || 8));
+  const reqMax = Number(body?.maxThreads ?? rawCfg?.data?.gasPollMaxThreads);
+  const maxThreads = Number.isFinite(reqMax) && reqMax >= 1
+    ? Math.min(safeCeiling, Math.floor(reqMax))
+    : safeCeiling;
   const nowMs = Date.now();
   const candidates = (await listGasWatchCandidates(env, saToken, fetcher))
     .map(watchDocToThread)
     .filter((t) => t.threadDocId && t.gmailThreadId && !t.gmailThreadId.startsWith('pilot_thr_') && t.dataEnv)
     .filter((t) => !(t.watchExpiresAt && Date.parse(t.watchExpiresAt) < nowMs));
-  candidates.sort((a, b) => String(a.lastPolledAt || '').localeCompare(String(b.lastPolledAt || '')));
+  candidates.sort(compareWatchDocsByPriority);
   const batch = candidates.slice(0, maxThreads);
 
   if (!batch.length) {
@@ -8034,7 +8224,7 @@ export async function onRequestPost(context) {
       const gasSaToken = await getSaToken(env, fetcher);
       const gasAction = String(gasPeek.parsed.action).trim();
       if (gasAction === 'gas_poll_active_threads') {
-        return await handleGasPollActiveThreads({ env, saToken: gasSaToken, fetcher });
+        return await handleGasPollActiveThreads({ env, saToken: gasSaToken, body: gasPeek.parsed, fetcher });
       }
       if (gasAction === 'gas_claim_ocr_jobs') {
         return await handleGasClaimOcrJobs({ env, saToken: gasSaToken, body: gasPeek.parsed, fetcher });
@@ -8329,7 +8519,7 @@ export async function onRequestGet(context) {
     await runFirestoreTransaction(env, saToken, async (tx) => {
       tx.set(OPS_COLLECTIONS.MAIL_CREDENTIALS, companyEmail, {
         companyEmail,
-        displayName: oauthResolvedSender.displayName || deriveCompanyMailboxFallbackDisplayName(companyEmail),
+        displayName: oauthResolvedSender.displayName || '',
         sendAsDisplayName: oauthSendAsName || (isUsableSenderDisplayName(existingDoc?.data?.sendAsDisplayName, companyEmail) ? sanitizeSenderDisplayName(existingDoc.data.sendAsDisplayName) : ''),
         mailboxScope,
         ownerLoginEmail: mailboxScope === 'personal' ? statePayload.actorEmail : '',

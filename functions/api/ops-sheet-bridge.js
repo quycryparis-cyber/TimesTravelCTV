@@ -2010,6 +2010,7 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
     booking2026OrderRef,
     booking2026Note,
     booking2026Reason,
+    booking2026EditedFromSheet: r.booking2026EditedFromSheet === true,
     singleCodeImplicit: Boolean(allocParse?.singleCodeImplicit),
     allocErrorCode: allocParse && !allocParse.ok ? (allocParse.errorCode || '') : '',
     parsedOrderCodes: allocParse?.ok ? allocParse.allocations.map((a) => a.orderCode) : [],
@@ -2263,6 +2264,7 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       booking2026SyncState: 'SYNCED',
       booking2026RawAn: parsed.booking2026RawAn,
       booking2026RawAo: parsed.booking2026RawAo,
+      booking2026EditedFromSheet: parsed.booking2026EditedFromSheet === true,
       rowColorState: parsed.rowColorState,
       fingerprints: fps,
       allocatedAmount: 0,
@@ -2287,14 +2289,18 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
   const lockIdsToCheck = Array.from(new Set(validTxs.map((t) => t.canonicalTxLockId).filter(Boolean)));
   const existingLockSet = new Set();
   const reusableTxIdByLock = new Map();
+  const reusablePtcNoByLock = new Map();
+  const lockDataById = new Map();
+  const final2027LockTxIds = new Set();
   if (lockIdsToCheck.length > 0) {
     const lockDocNames = lockIdsToCheck.map((id) => fsDocName(env, 'ops_reconcile_locks', id));
     const lockSnaps = await fsBatchGetDocs(env, saToken, lockDocNames, null, fetcher).catch(() => new Map());
     for (let i = 0; i < lockIdsToCheck.length; i += 1) {
       const snap = lockSnaps.get(lockDocNames[i]);
       if (snap?.exists && snap.data) {
+        lockDataById.set(lockIdsToCheck[i], snap.data);
         const lType = String(snap.data.voucherType || '').trim().toUpperCase();
-        const lVoucherNo = String(snap.data.voucherNo || '').trim().toUpperCase();
+        const lVoucherNo = String(snap.data.voucherNo || snap.data.ptcVoucherNo || '').trim().toUpperCase();
         const isFinal2027Voucher = lType !== 'PTC'
           && lType !== 'PENDING_RECEIPT'
           && lType !== 'BOOKING_2026'
@@ -2302,30 +2308,51 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
           && !lVoucherNo.startsWith('PTC');
         if (isFinal2027Voucher) {
           existingLockSet.add(lockIdsToCheck[i]);
-        } else if (snap.data.txId) {
-          reusableTxIdByLock.set(lockIdsToCheck[i], cleanOpsDocId(snap.data.txId, 96));
+        } else {
+          if (snap.data.txId) {
+            reusableTxIdByLock.set(lockIdsToCheck[i], cleanOpsDocId(snap.data.txId, 96));
+          }
+          if (lVoucherNo.startsWith('PTC')) {
+            reusablePtcNoByLock.set(lockIdsToCheck[i], lVoucherNo);
+          }
         }
       }
     }
   }
   const txsToWrite = [];
   for (const txItem of validTxs) {
+    const lockDoc = txItem.canonicalTxLockId ? lockDataById.get(txItem.canonicalTxLockId) : null;
     if (txItem.canonicalTxLockId && existingLockSet.has(txItem.canonicalTxLockId)) {
-      skippedExistingLockCount += 1;
-      continue;
-    }
-    if (txItem.canonicalTxLockId && reusableTxIdByLock.has(txItem.canonicalTxLockId)) {
+      const allowMixed2026SheetSync = Boolean(
+        txItem.booking2026EditedFromSheet === true
+        || txItem.isBooking2026 === true
+        || lockDoc?.booking2026Classification === 'MIXED_2026_2027'
+        || Number(lockDoc?.booking2026AmountVnd || 0) > 0
+      );
+      if (!allowMixed2026SheetSync || !lockDoc?.txId) {
+        skippedExistingLockCount += 1;
+        continue;
+      }
+      const reusedId = cleanOpsDocId(lockDoc.txId, 96);
+      txItem.txId = reusedId;
+      final2027LockTxIds.add(reusedId);
+    } else if (txItem.canonicalTxLockId && reusableTxIdByLock.has(txItem.canonicalTxLockId)) {
       txItem.txId = reusableTxIdByLock.get(txItem.canonicalTxLockId);
     }
     txsToWrite.push(txItem);
   }
 
-  // KT37.05: Protect existing Web Booking 2026 classifications against silent Sheet overwrites!
-  // If existing tx has booking2026Version > 0 and Sheet AN:AO disagrees -> keep Web state,
-  // set booking2026SyncState='CONFLICT_PENDING_VERIFY' and push conflict item to review queue.
+  // KT37.05 / v6.11.97: 2-Way Booking 2026 (Sheet AN:AO <-> Web):
+  // - Only flag CONFLICT_PENDING_VERIFY when existing.booking2026SyncState === 'PENDING_SHEET_WRITEBACK'
+  //   OR when Sheet tries to mark PURE_2026 on a tx with existing 2027 PT/PC allocations (or shrinks allocatable below allocated).
+  // - When existing.booking2026SyncState === 'SYNCED', accept Sheet->Web updates cleanly AND close/reopen linked PTC docs in VOUCHERS_CASH!
   let booking2026ConflictCount = 0;
   let booking2026PureCount = 0;
   let booking2026MixedCount = 0;
+  let booking2026UpdatedPtcCount = 0;
+  const ptcUpdatesToWrite = [];
+  const lockUpdatesToWrite = [];
+  const pendingPtcSyncTargets = [];
   if (txsToWrite.length > 0) {
     const existingTxDocNames = txsToWrite.map((t) => fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, t.txId));
     const existingTxSnaps = await fsBatchGetDocs(env, saToken, existingTxDocNames, null, fetcher).catch(() => new Map());
@@ -2333,8 +2360,10 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       const incoming = txsToWrite[i];
       const snap = existingTxSnaps.get(existingTxDocNames[i]);
       const existing = snap?.exists && snap.data ? snap.data : null;
+      const lockDoc = incoming.canonicalTxLockId ? lockDataById.get(incoming.canonicalTxLockId) : null;
       if (existing) {
         const existingVersion = Math.max(0, Math.floor(Number(existing.booking2026Version) || 0));
+        const existingSyncState = String(existing.booking2026SyncState || 'SYNCED').trim().toUpperCase();
         const existingClass = existing.booking2026Classification
           || (existing.isPureBooking2026 === true
             ? 'PURE_2026'
@@ -2343,10 +2372,26 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
           ? Math.max(0, Math.round(Number(existing.amount ?? incoming.amount) || 0))
           : (existingClass === 'MIXED_2026_2027' ? Math.max(0, Math.round(Number(existing.booking2026AmountVnd) || 0)) : 0);
         const existingAlloc = Math.max(0, Math.round(Number(existing.allocatedAmount) || 0));
+        const existingLinkedVouchers = Array.isArray(existing.linkedVoucherNos) ? existing.linkedVoucherNos : [];
+        const existingHasFinal2027Voucher = Boolean(
+          existingAlloc > 0
+          || final2027LockTxIds.has(incoming.txId)
+          || /^(?:PT|PC)\d/i.test(String(existing.linkedVoucherNo || '').trim())
+          || existingLinkedVouchers.some((v) => /^(?:PT|PC)\d/i.test(String(v || '').trim()))
+        );
+        const disagrees = existingClass !== incoming.booking2026Classification
+          || (existingClass === 'MIXED_2026_2027' && existingB26Amt !== incoming.booking2026AmountVnd);
+        const violates2027Vouchers = Boolean(
+          (incoming.isPureBooking2026 && existingHasFinal2027Voucher)
+          || (incoming.isMixedBooking2026 && incoming.allocatable2027Vnd < existingAlloc)
+        );
+        const isPendingWritebackConflict = Boolean(
+          existingVersion > 0
+          && disagrees
+          && existingSyncState === 'PENDING_SHEET_WRITEBACK'
+        );
 
-        if (existingVersion > 0) {
-          const disagrees = existingClass !== incoming.booking2026Classification
-            || (existingClass === 'MIXED_2026_2027' && existingB26Amt !== incoming.booking2026AmountVnd);
+        if (isPendingWritebackConflict || violates2027Vouchers) {
           const preservedAllocatable = existingClass === 'PURE_2026'
             ? 0
             : (existingClass === 'MIXED_2026_2027' ? Math.max(0, incoming.amount - existingB26Amt) : incoming.amount);
@@ -2355,41 +2400,47 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
             allocated2027Vnd: existingAlloc,
             booking2026AmountVnd: existingB26Amt
           });
-          if (disagrees) {
-            booking2026ConflictCount += 1;
-            const conflictQueueId = cleanOpsDocId(
-              `rec27_b26_conflict_${dataEnv}_${incoming.bankTabSourceGroup}_r${incoming.sheetRowIndex}_${incoming.txId}`,
-              96
-            );
-            reviewQueueItems.push({
-              itemId: conflictQueueId,
-              dataEnv,
-              status: 'pending',
-              sourceType: 'reconcile_2027_v23_bridge',
-              sourceWorkbookId: workbookId,
-              sheetTab: incoming.sheetTab,
-              sourceGroup: incoming.bankTabSourceGroup,
-              sheetRowIndex: incoming.sheetRowIndex,
-              txId: incoming.txId,
-              txDate: incoming.txDate,
-              txRef: incoming.bankTxRef,
-              bankTxRef: incoming.bankTxRef,
-              direction: incoming.direction,
-              amount: incoming.amount,
-              errorCode: 'BOOKING_2026_CONFLICT',
-              reason: 'BOOKING_2026_CONFLICT',
-              webBooking2026Classification: existingClass,
-              webBooking2026AmountVnd: existingB26Amt,
-              webBooking2026Version: existingVersion,
-              sheetBooking2026Classification: incoming.booking2026Classification,
-              sheetBooking2026AmountVnd: incoming.booking2026AmountVnd,
-              rowColorState: 'red',
-              createdAt: nowIso,
-              updatedAt: nowIso
-            });
-          }
+          booking2026ConflictCount += 1;
+          const conflictReason = violates2027Vouchers ? 'BOOKING_2026_HAS_2027_VOUCHERS' : 'BOOKING_2026_CONFLICT';
+          const conflictQueueId = cleanOpsDocId(
+            `rec27_b26_conflict_${dataEnv}_${incoming.bankTabSourceGroup}_r${incoming.sheetRowIndex}_${incoming.txId}`,
+            96
+          );
+          reviewQueueItems.push({
+            itemId: conflictQueueId,
+            dataEnv,
+            status: 'pending',
+            sourceType: 'reconcile_2027_v23_bridge',
+            sourceWorkbookId: workbookId,
+            sheetTab: incoming.sheetTab,
+            sourceGroup: incoming.bankTabSourceGroup,
+            sheetRowIndex: incoming.sheetRowIndex,
+            txId: incoming.txId,
+            txDate: incoming.txDate,
+            txRef: incoming.bankTxRef,
+            bankTxRef: incoming.bankTxRef,
+            direction: incoming.direction,
+            amount: incoming.amount,
+            errorCode: conflictReason,
+            reason: conflictReason,
+            webBooking2026Classification: existingClass,
+            webBooking2026AmountVnd: existingB26Amt,
+            webBooking2026Version: existingVersion,
+            sheetBooking2026Classification: incoming.booking2026Classification,
+            sheetBooking2026AmountVnd: incoming.booking2026AmountVnd,
+            rowColorState: 'red',
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
           txsToWrite[i] = {
+            ...existing,
             ...incoming,
+            createdAt: existing.createdAt || incoming.createdAt,
+            canonicalTxCode: existing.canonicalTxCode || incoming.canonicalTxCode,
+            linkedPtcVoucherNo: existing.linkedPtcVoucherNo || incoming.linkedPtcVoucherNo || '',
+            linkedVoucherNo: existing.linkedVoucherNo || incoming.linkedVoucherNo || '',
+            linkedVoucherNos: existingLinkedVouchers.length ? existingLinkedVouchers : (incoming.linkedVoucherNos || []),
+            allocatedOrderCodes: Array.isArray(existing.allocatedOrderCodes) ? existing.allocatedOrderCodes : (incoming.allocatedOrderCodes || []),
             allocatedAmount: existingAlloc,
             remainingAmount: existingClass === 'PURE_2026' ? 0 : mixedRem.remainingAmount,
             unallocatedAmount: existingClass === 'PURE_2026' ? 0 : mixedRem.remainingAmount,
@@ -2411,33 +2462,217 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
             booking2026UpdatedBy: existing.booking2026UpdatedBy || incoming.booking2026UpdatedBy,
             booking2026UpdatedAt: existing.booking2026UpdatedAt || nowIso,
             booking2026History: Array.isArray(existing.booking2026History) ? existing.booking2026History : [],
-            booking2026SyncState: disagrees ? 'CONFLICT_PENDING_VERIFY' : 'SYNCED',
-            ...(disagrees ? {
-              booking2026SheetSnapshot: {
-                classification: incoming.booking2026Classification,
-                amountVnd: incoming.booking2026AmountVnd,
-                rawAn: incoming.booking2026RawAn,
-                rawAo: incoming.booking2026RawAo,
-                detectedAt: nowIso
-              }
-            } : {})
+            booking2026SyncState: 'CONFLICT_PENDING_VERIFY',
+            booking2026SheetSnapshot: {
+              classification: incoming.booking2026Classification,
+              amountVnd: incoming.booking2026AmountVnd,
+              rawAn: incoming.booking2026RawAn,
+              rawAo: incoming.booking2026RawAo,
+              detectedAt: nowIso
+            }
           };
-        } else if (existingAlloc > 0) {
+        } else {
+          // SYNCED (or first-time) Sheet->Web 2-way update accepted! Preserve existing allocations/vouchers/history.
           const mixedRem = computeMixedBooking2026Remaining({
             txAmountVnd: incoming.amount,
             allocated2027Vnd: existingAlloc,
             booking2026AmountVnd: incoming.booking2026AmountVnd
           });
+          const nextRemaining = incoming.isPureBooking2026 ? 0 : mixedRem.remainingAmount;
+          const nextVersion = disagrees ? existingVersion + 1 : existingVersion;
+          const prevHistory = Array.isArray(existing.booking2026History) ? existing.booking2026History : [];
+          const nextHistory = disagrees
+            ? [
+                ...prevHistory,
+                {
+                  version: nextVersion,
+                  from: existingClass,
+                  to: incoming.booking2026Classification,
+                  fromAmountVnd: existingB26Amt,
+                  toAmountVnd: incoming.booking2026AmountVnd,
+                  orderRef: incoming.isBooking2026 ? (incoming.booking2026OrderRef || existing.booking2026OrderRef || '') : '',
+                  note: incoming.booking2026Note || existing.booking2026Note || '',
+                  reason: 'Đồng bộ 2 chiều từ Sheet AN:AO',
+                  updatedBy: 'gas_bridge',
+                  updatedAt: nowIso
+                }
+              ]
+            : prevHistory;
+          const candidatePtcNos = Array.from(new Set([
+            existing.linkedPtcVoucherNo,
+            String(existing.linkedVoucherNo || '').toUpperCase().startsWith('PTC') ? existing.linkedVoucherNo : '',
+            ...existingLinkedVouchers.filter((v) => String(v || '').toUpperCase().startsWith('PTC')),
+            incoming.canonicalTxLockId ? reusablePtcNoByLock.get(incoming.canonicalTxLockId) : ''
+          ].map((x) => cleanOpsDocId(String(x || '').trim().toUpperCase(), 64)).filter(Boolean)));
+          const nextStatus = incoming.isPureBooking2026
+            ? 'classified_booking_2026'
+            : (existingAlloc > 0 && nextRemaining === 0
+              ? 'allocated'
+              : (existingAlloc > 0
+                ? 'partial'
+                : (candidatePtcNos.length > 0 ? 'pending_ptc' : 'unallocated')));
+
           txsToWrite[i] = {
+            ...existing,
             ...incoming,
+            createdAt: existing.createdAt || incoming.createdAt,
+            canonicalTxCode: existing.canonicalTxCode || incoming.canonicalTxCode,
+            linkedPtcVoucherNo: existing.linkedPtcVoucherNo || incoming.linkedPtcVoucherNo || '',
+            linkedVoucherNo: existing.linkedVoucherNo || incoming.linkedVoucherNo || '',
+            linkedVoucherNos: existingLinkedVouchers.length ? existingLinkedVouchers : (incoming.linkedVoucherNos || []),
+            allocatedOrderCodes: Array.isArray(existing.allocatedOrderCodes) ? existing.allocatedOrderCodes : (incoming.allocatedOrderCodes || []),
+            autoReceiptIssued: existing.autoReceiptIssued === true,
             allocatedAmount: existingAlloc,
-            remainingAmount: incoming.isPureBooking2026 ? 0 : mixedRem.remainingAmount,
-            unallocatedAmount: incoming.isPureBooking2026 ? 0 : mixedRem.remainingAmount
+            remainingAmount: nextRemaining,
+            unallocatedAmount: nextRemaining,
+            status: nextStatus,
+            rowColorState: incoming.isPureBooking2026
+              ? 'booking_2026'
+              : (nextStatus === 'allocated' ? 'green' : incoming.rowColorState),
+            bookingYear: incoming.isPureBooking2026 ? 2026 : null,
+            booking2026OrderRef: incoming.isBooking2026 ? (incoming.booking2026OrderRef || existing.booking2026OrderRef || '') : '',
+            booking2026Note: incoming.booking2026Note || existing.booking2026Note || '',
+            booking2026Reason: disagrees ? 'Đồng bộ 2 chiều từ Sheet AN:AO' : (existing.booking2026Reason || incoming.booking2026Reason || ''),
+            booking2026Version: nextVersion,
+            booking2026UpdatedBy: disagrees ? 'gas_bridge' : (existing.booking2026UpdatedBy || 'gas_bridge'),
+            booking2026UpdatedAt: disagrees ? nowIso : (existing.booking2026UpdatedAt || nowIso),
+            booking2026History: nextHistory,
+            booking2026SyncState: 'SYNCED'
           };
+          if (candidatePtcNos.length > 0) {
+            pendingPtcSyncTargets.push({
+              txDoc: txsToWrite[i],
+              ptcNos: candidatePtcNos,
+              existingAlloc
+            });
+          }
+          if (incoming.canonicalTxLockId && lockDoc) {
+            const lVoucherNo = String(lockDoc.voucherNo || lockDoc.ptcVoucherNo || '').trim().toUpperCase();
+            const isFinalVoucherLock = final2027LockTxIds.has(incoming.txId)
+              || (Boolean(lVoucherNo) && !lVoucherNo.startsWith('PTC') && String(lockDoc.voucherType || '').toUpperCase() !== 'BOOKING_2026');
+            lockUpdatesToWrite.push({
+              col: 'ops_reconcile_locks',
+              id: incoming.canonicalTxLockId,
+              data: {
+                ...lockDoc,
+                txId: incoming.txId,
+                ...(!isFinalVoucherLock ? {
+                  voucherType: incoming.isPureBooking2026
+                    ? 'BOOKING_2026'
+                    : (candidatePtcNos.length > 0 ? 'PTC' : (lockDoc.voucherType === 'BOOKING_2026' ? '' : (lockDoc.voucherType || '')))
+                } : {}),
+                booking2026Classification: incoming.booking2026Classification,
+                isBooking2026: incoming.isBooking2026,
+                isPureBooking2026: incoming.isPureBooking2026,
+                isMixedBooking2026: incoming.isMixedBooking2026,
+                booking2026AmountVnd: incoming.booking2026AmountVnd,
+                allocatable2027Vnd: incoming.allocatable2027Vnd,
+                updatedAt: nowIso
+              }
+            });
+          }
         }
+      } else if (incoming.canonicalTxLockId && reusablePtcNoByLock.has(incoming.canonicalTxLockId)) {
+        pendingPtcSyncTargets.push({
+          txDoc: txsToWrite[i],
+          ptcNos: [reusablePtcNoByLock.get(incoming.canonicalTxLockId)],
+          existingAlloc: 0
+        });
       }
       if (txsToWrite[i].isPureBooking2026) booking2026PureCount += 1;
       else if (txsToWrite[i].isMixedBooking2026) booking2026MixedCount += 1;
+    }
+
+    // Synchronize linked PTC docs in VOUCHERS_CASH (close when PURE_2026, safely reopen/adjust when MIXED or NONE_2027)
+    if (pendingPtcSyncTargets.length > 0) {
+      const allPtcNos = Array.from(new Set(pendingPtcSyncTargets.flatMap((t) => t.ptcNos)));
+      const ptcDocNames = allPtcNos.map((no) => fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, no));
+      const ptcSnaps = await fsBatchGetDocs(env, saToken, ptcDocNames, null, fetcher).catch(() => new Map());
+      for (const target of pendingPtcSyncTargets) {
+        const txDoc = target.txDoc;
+        const txAmount = Math.max(0, Math.round(Number(txDoc.amount) || 0));
+        const isOut = String(txDoc.direction || '').toUpperCase() === 'OUT';
+        for (const pNo of target.ptcNos) {
+          const pSnap = ptcSnaps.get(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, pNo));
+          if (!pSnap?.exists || !pSnap.data) continue;
+          const pDoc = pSnap.data;
+          const pStatus = String(pDoc.status || '').trim().toLowerCase();
+          if (pStatus !== 'pending' && pStatus !== 'classified_booking_2026') continue;
+
+          if (txDoc.isPureBooking2026) {
+            ptcUpdatesToWrite.push({
+              col: OPS_COLLECTIONS.VOUCHERS_CASH,
+              id: pNo,
+              data: {
+                ...pDoc,
+                status: 'classified_booking_2026',
+                booking2026Classification: 'PURE_2026',
+                isBooking2026: true,
+                isPureBooking2026: true,
+                isMixedBooking2026: false,
+                booking2026AmountVnd: txAmount,
+                allocatable2027Vnd: 0,
+                bookingYear: 2026,
+                remainingAmount: 0,
+                booking2026UpdatedBy: 'gas_bridge',
+                booking2026UpdatedAt: nowIso,
+                updatedAt: nowIso
+              }
+            });
+            booking2026UpdatedPtcCount += 1;
+          } else if (txDoc.isMixedBooking2026) {
+            const nextPtcRem2027 = Math.max(0, txDoc.allocatable2027Vnd - target.existingAlloc);
+            ptcUpdatesToWrite.push({
+              col: OPS_COLLECTIONS.VOUCHERS_CASH,
+              id: pNo,
+              data: {
+                ...pDoc,
+                status: 'pending',
+                booking2026Classification: 'MIXED_2026_2027',
+                isBooking2026: true,
+                isPureBooking2026: false,
+                isMixedBooking2026: true,
+                booking2026AmountVnd: txDoc.booking2026AmountVnd,
+                allocatable2027Vnd: txDoc.allocatable2027Vnd,
+                bookingYear: null,
+                amount: txAmount,
+                remainingAmount: nextPtcRem2027,
+                signedAmount: isOut ? -nextPtcRem2027 : nextPtcRem2027,
+                booking2026UpdatedBy: 'gas_bridge',
+                booking2026UpdatedAt: nowIso,
+                updatedAt: nowIso
+              }
+            });
+            booking2026UpdatedPtcCount += 1;
+          } else if (pStatus === 'classified_booking_2026' || pDoc.isBooking2026 === true || Number(pDoc.booking2026AmountVnd || 0) > 0) {
+            const restoredRem = Math.max(0, txAmount - target.existingAlloc);
+            ptcUpdatesToWrite.push({
+              col: OPS_COLLECTIONS.VOUCHERS_CASH,
+              id: pNo,
+              data: {
+                ...pDoc,
+                status: 'pending',
+                booking2026Classification: 'NONE_2027',
+                isBooking2026: false,
+                isPureBooking2026: false,
+                isMixedBooking2026: false,
+                booking2026AmountVnd: 0,
+                allocatable2027Vnd: txAmount,
+                bookingYear: null,
+                amount: txAmount,
+                remainingAmount: restoredRem,
+                signedAmount: isOut ? -restoredRem : restoredRem,
+                booking2026OrderRef: '',
+                booking2026Reason: 'Mở lại từ Sheet AN:AO (bỏ đánh dấu 2026)',
+                booking2026UpdatedBy: 'gas_bridge',
+                booking2026UpdatedAt: nowIso,
+                updatedAt: nowIso
+              }
+            });
+            booking2026UpdatedPtcCount += 1;
+          }
+        }
+      }
     }
   }
 
@@ -2455,6 +2690,8 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
 
   const writeOps = [
     ...txsToWrite.map((item) => ({ col: OPS_COLLECTIONS.BANK_TRANSACTIONS, id: item.txId, data: item })),
+    ...ptcUpdatesToWrite,
+    ...lockUpdatesToWrite,
     ...reviewQueueItems.map((item) => ({ col: OPS_COLLECTIONS.RECONCILE_REVIEW_QUEUE, id: item.itemId, data: item }))
   ];
   const chunkLimit = Math.min(175, BRIDGE_CHUNK_SIZE);
@@ -2488,6 +2725,7 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       booking2026PureCount,
       booking2026MixedCount,
       booking2026ConflictCount,
+      booking2026UpdatedPtcCount,
       autoIssuedVouchersCount: 0
     },
     dataEnv,
@@ -2514,6 +2752,7 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       booking2026PureCount,
       booking2026MixedCount,
       booking2026ConflictCount,
+      booking2026UpdatedPtcCount,
       autoIssuedVouchersCount: 0,
       direct4TabsOnly: true,
       dependsOnLegacySummaryTabs: false,

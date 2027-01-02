@@ -370,8 +370,8 @@ test('v6.11.94 [TC01] Item #7 Backend: Trích dự phòng strictly BEFORE VII. L
   assert.equal(rep.projectedStatus.isProvisional, true);
   assert.equal(rep.projectedStatus.label, 'Tạm tính');
   assert.equal(rep.projectedStatus.v5PendingCompletionCount, 2);
-  assert.equal(rep.projectedStatus.note, 'Tạm tính · còn 2 đơn Chờ NET');
-  assert.equal(rep.projectedNote, 'Tạm tính · còn 2 đơn Chờ NET');
+  assert.equal(rep.projectedStatus.note, 'Tạm tính · còn 2 đơn Chờ NET · Thiếu dữ liệu lương/BH');
+  assert.equal(rep.projectedNote, 'Tạm tính · còn 2 đơn Chờ NET · Thiếu dữ liệu lương/BH');
 
   // 3. V7 identity preserved (V3=3, V4=0, V5=2 => V7=1) & 0% double-deduction
   assert.equal(rep.v3ToV10.total.v3, 3);

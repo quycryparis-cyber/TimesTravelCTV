@@ -2807,16 +2807,17 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
 
     function renderSummaryStrip(rows) {
       summaryStripHost.innerHTML = '';
-      let cX = 0; let cHalf = 0; let cK = 0; let cP = 0; let cNL = 0; let cOff = 0; let cOt = 0;
+      let cX = 0; let cHalf = 0; let cK = 0; let cP = 0; let cNL = 0; let cOff = 0; let cUnpublished = 0; let cOt = 0;
       for (const r of rows) {
-        if (r.isOffDay) { cOff += 1; continue; }
         const eff = getEffectiveDailyCell(r, dState.dirtyMap);
+        if (eff.overtime > 0) cOt += eff.overtime;
+        if (r.isUnpublishedDuty === true) { cUnpublished += 1; continue; }
+        if (r.isOffDay) { cOff += 1; continue; }
         if (eff.code === 'X') cX += 1;
         else if (eff.code === 'X/2') cHalf += 1;
         else if (eff.code === 'K') cK += 1;
         else if (eff.code === 'P') cP += 1;
         else if (eff.code === 'NL') cNL += 1;
-        if (eff.overtime > 0) cOt += eff.overtime;
       }
       const left = doc.createElement('div');
       left.className = 'ops-att-summary-counts';
@@ -2826,6 +2827,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       if (cP) parts.push(`${cP} phép`);
       if (cK) parts.push(`${cK} không lương`);
       if (cNL) parts.push(`${cNL} nghỉ lễ`);
+      if (cUnpublished) parts.push(`${cUnpublished} chưa công bố`);
       if (cOff && !cX && !cHalf && !cK && !cP && !cNL) parts.push(`${cOff} nghỉ theo lịch`);
       if (cOt > 0) parts.push(`OT ${formatNumVi(cOt)}`);
       left.textContent = parts.join(' · ');
@@ -3308,7 +3310,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
 
       const legend = doc.createElement('div');
       legend.className = 'ops-att-legend';
-      legend.textContent = 'X đủ công · ½ nửa công · P phép năm · K không lương · NL lễ · – nghỉ theo lịch';
+      legend.textContent = 'X đủ công · ½ nửa công · P phép năm · K không lương · NL lễ · – nghỉ theo lịch · ? lịch trực T7 chưa công bố';
       summaryStrip.appendChild(legend);
 
       if (mState.loading) {
@@ -3415,6 +3417,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
             || (Array.isArray(row.cells) ? row.cells.find((c) => c.date === dm.date) : null)
             || { date: dm.date, code: '', kind: 'OFF_DAY', editable: false, isFuture: true };
           const eff = getEffectiveMonthlyCell(row, rawCell, mState.dirtyMap);
+          const isUnpublishedDuty = Boolean(eff.isUnpublishedDuty);
           const isOff = eff.kind === 'OFF_DAY' || eff.code === 'OFF';
           const isCellEditable = Boolean(canEditThisOffice && eff.editable && !eff.isFuture && !isOff);
           const openReq = rowOpenByDate.get(dm.date) || null;
@@ -3422,10 +3425,14 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
           const td = doc.createElement('td');
           td.className = `is-day-cell${dm.date === state.todayVnIso ? ' is-today' : ''}${eff.isDirty ? ' is-dirty-cell' : ''}${openReq ? ' is-req-cell' : ''}`;
 
-          const displayShort = eff.isFuture
-            ? (eff.code === 'NL' ? 'NL' : '')
-            : getCodeDisplayShort(eff.code);
-          const tone = isOff ? 'off' : (eff.isFuture && eff.code !== 'NL' ? 'future' : getToneClassForCode(eff.code));
+          const displayShort = isUnpublishedDuty
+            ? '?'
+            : (eff.isFuture
+              ? (eff.code === 'NL' ? 'NL' : '')
+              : getCodeDisplayShort(eff.code));
+          const tone = isUnpublishedDuty
+            ? 'unpublished'
+            : (isOff ? 'off' : (eff.isFuture && eff.code !== 'NL' ? 'future' : getToneClassForCode(eff.code)));
 
           if (isCellEditable) {
             const btn = doc.createElement('button');
@@ -3477,9 +3484,15 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
           } else {
             const sp = doc.createElement('span');
             sp.className = `ops-att-cell-static is-tone-${tone}`;
+            if (isUnpublishedDuty) {
+              sp.setAttribute('data-unpublished-duty', '1');
+              sp.style.background = '#FEF8E7';
+              sp.style.color = '#8A6D1D';
+              sp.style.border = '1px dashed #E2C675';
+            }
             sp.textContent = displayShort;
-            if (eff.isUnpublishedDuty) {
-              sp.title = 'Lịch trực thứ Bảy: Chưa công bố';
+            if (isUnpublishedDuty) {
+              sp.title = 'Lịch trực T7 chưa công bố';
             } else if (eff.eventLabel) {
               sp.title = eff.eventLabel;
             }
@@ -3489,7 +3502,6 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
               dot.textContent = eff.overtime === 1 ? '+1' : '+½';
               sp.appendChild(dot);
             }
-            if (eff.eventLabel) sp.title = eff.eventLabel;
             td.appendChild(sp);
           }
           tr.appendChild(td);

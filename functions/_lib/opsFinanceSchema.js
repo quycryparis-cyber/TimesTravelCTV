@@ -462,7 +462,6 @@ const DRAFT_ORDER_STATUSES = new Set([
   'draft',
   'nhap',
   'nháp',
-  'draft_unsent',
   'temp_draft'
 ]);
 
@@ -534,7 +533,15 @@ function isOfficiallyCancelledForRoomNights(rec) {
 
 function isCancelPendingForRoomNights(rec) {
   if (!rec || typeof rec !== 'object') return false;
-  if (rec.cancelPending === true || rec.isCancelPending === true) return true;
+  if (
+    rec.cancelPending === true
+    || rec.isCancelPending === true
+    || rec.hasPendingCancelRequest === true
+    || rec.cancelRequested === true
+    || String(rec.cancelRequestStatus || '').trim().toLowerCase() === 'pending_approval'
+  ) {
+    return true;
+  }
   const st = String(rec.status || '').trim().toLowerCase();
   const itSt = String(rec.itemStatus || '').trim().toLowerCase();
   return CANCEL_PENDING_STATUSES.has(st) || CANCEL_PENDING_STATUSES.has(itSt);

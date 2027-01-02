@@ -1036,6 +1036,46 @@ async function maybeRunReadThroughCommissionPolicySync({ env, saToken, actor, ta
   }
 }
 
+function isCompanyNetProfit1PctPolicy(policy) {
+  if (!policy || typeof policy !== 'object') return false;
+  return (
+    String(policy.exceptionType || '').trim().toUpperCase() === 'COMPANY_NET_PROFIT_1PCT'
+    || String(policy.exceptionCode || '').trim().toUpperCase() === 'COMPANY_NET_PROFIT_1PCT'
+  );
+}
+
+function getPolicyNaturalKey(policy) {
+  const sid = normalizeStaffId(policy?.staffId || 'ALL') || 'ALL';
+  const eff = normalizeIsoDate(policy?.effectiveFrom || '') || '0000-00-00';
+  return `${sid}__${eff}`;
+}
+
+function isCanonical2027Policy(policy) {
+  if (!policy || typeof policy !== 'object') return false;
+  const src = String(policy.source || '').trim().toLowerCase();
+  const pid = String(policy.policyId || '').trim().toLowerCase();
+  return (
+    src === 'thong_so_hoa_hong_2027_sheet_sync'
+    || src === 'web_policy_editor'
+    || pid.includes('__t27_')
+  );
+}
+
+function comparePolicyPrecedenceDesc(a, b) {
+  // 1. ops_commission_policies_private ALWAYS wins over fallbackFromLegacy
+  const aLegacy = a?.fallbackFromLegacy === true ? 1 : 0;
+  const bLegacy = b?.fallbackFromLegacy === true ? 1 : 0;
+  if (aLegacy !== bLegacy) return aLegacy - bLegacy;
+  // 2. Canonical THONG_SO_HOA_HONG_2027 / web_policy_editor beats uncanonical / copied-from-legacy docs
+  const aCanon = isCanonical2027Policy(a) ? 0 : 1;
+  const bCanon = isCanonical2027Policy(b) ? 0 : 1;
+  if (aCanon !== bCanon) return aCanon - bCanon;
+  // 3. Within same authority tier: higher version, then newer updatedAt
+  const vDiff = (Number(b?.version) || 0) - (Number(a?.version) || 0);
+  if (vDiff !== 0) return vDiff;
+  return String(b?.updatedAt || '').localeCompare(String(a?.updatedAt || ''));
+}
+
 async function loadPrivatePoliciesAndSettings(env, saToken, targetEnv, ym, fetcher) {
   const [privateRows, legacyRows] = await Promise.all([
     listCollectionBounded(env, saToken, COMMISSION_POLICIES_PRIVATE_COLLECTION, fetcher, 2, 200).catch(() => []),
@@ -1089,7 +1129,8 @@ async function loadPrivatePoliciesAndSettings(env, saToken, targetEnv, ym, fetch
     });
   }
 
-  // Copy-on-read fallback from legacy ops_commission_policies so 0 existing policies are lost
+  // Copy-on-read fallback from legacy ops_commission_policies so 0 existing policies are lost,
+  // while strictly prioritizing ops_commission_policies_private and deduplicating by (staffId, effectiveFrom).
   for (const row of legacyRows) {
     const d = row?.data || {};
     if ((d.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
@@ -1105,10 +1146,20 @@ async function loadPrivatePoliciesAndSettings(env, saToken, targetEnv, ym, fetch
     });
   }
 
-  const policies = Array.from(byPolicyId.values()).sort(
+  // Deduplicate by (staffId, effectiveFrom) so canonical THONG_SO_HOA_HONG_2027 / private doc
+  // can NEVER be shadowed by an older/legacy doc carrying a higher version number.
+  const byNaturalKey = new Map();
+  for (const pol of byPolicyId.values()) {
+    const nk = getPolicyNaturalKey(pol);
+    const existing = byNaturalKey.get(nk);
+    if (!existing || comparePolicyPrecedenceDesc(pol, existing) < 0) {
+      byNaturalKey.set(nk, pol);
+    }
+  }
+
+  const policies = Array.from(byNaturalKey.values()).sort(
     (a, b) => String(b.effectiveFrom || '').localeCompare(String(a.effectiveFrom || ''))
-      || (Number(b.version) || 0) - (Number(a.version) || 0)
-      || String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+      || comparePolicyPrecedenceDesc(a, b)
   );
 
   return {
@@ -2966,7 +3017,7 @@ export function parseNormalizedCommissionSheetTab(rows = []) {
     const role = VALID_ROLES.has(rawRole) ? rawRole : 'sales';
     const rawKpiGroup = String(raw.kpiGroup || '').trim().toUpperCase();
     const kpiGroup = VALID_KPI_GROUPS.has(rawKpiGroup) ? rawKpiGroup : null;
-    const rawException = String(raw.exceptionType || 'NONE').trim().toUpperCase();
+    const rawException = String(raw.exceptionType || raw.exceptionCode || 'NONE').trim().toUpperCase();
     const exceptionType = VALID_EXCEPTION_TYPES.has(rawException) ? rawException : 'NONE';
     const rawEmpStatus = String(raw.employmentStatus || 'active').trim().toLowerCase();
     const employmentStatus = VALID_EMPLOYMENT_STATUSES.has(rawEmpStatus) ? rawEmpStatus : 'active';
@@ -3077,23 +3128,35 @@ function mapRuleToEngine2027(rule) {
     ? rule.tiers
     : (Array.isArray(rule.profitTiers) ? rule.profitTiers : []);
   const flatRate = toFiniteNumberOrNull(rule.flatRatePct ?? rule.baseRatePct ?? rule.ratePct);
+  const isCompany1Pct = isCompanyNetProfit1PctPolicy(rule);
   const isMissing = rule.policyMissing === true
     || rule.ruleStatus === 'PENDING_FORMULA'
     || rule.ruleStatus === 'RULE_MISSING'
     || (
-      rule.exceptionType !== 'COMPANY_NET_PROFIT_1PCT'
+      !isCompany1Pct
       && tiers.length === 0
       && (flatRate === null || flatRate <= 0)
     );
   const rawKpiGroup = String(rule.kpiGroup || '').trim().toUpperCase();
-  const effectiveKpiGroup = rule.noPenaltyException === true ? 'NO_KPI' : rawKpiGroup;
+  // Keep 100% identical to handleMonthlyBoard: preserve REWARD_ONLY_NO_PENALTY / REWARD_OVER_5PCT when noPenaltyException === true
+  const effectiveKpiGroup = rawKpiGroup === 'NO_KPI'
+    ? 'NO_KPI'
+    : (rule.noPenaltyException === true
+      ? (rawKpiGroup === 'REWARD_OVER_5PCT' ? 'REWARD_OVER_5PCT' : 'REWARD_ONLY_NO_PENALTY')
+      : rawKpiGroup);
+  const hasExplicitBonusPct = rule.kpiBonusPct !== undefined && rule.kpiBonusPct !== null && rule.kpiBonusPct !== '';
+  const effectiveKpiBonusPct = hasExplicitBonusPct
+    ? Number(rule.kpiBonusPct)
+    : resolveDefaultKpiBonusPct(effectiveKpiGroup);
   return {
     ...rule,
     staffId: sid,
     tiers,
     profitTiers: tiers,
     flatRatePct: flatRate,
+    exceptionType: isCompany1Pct ? 'COMPANY_NET_PROFIT_1PCT' : (rule.exceptionType || 'NONE'),
     kpiGroup: effectiveKpiGroup,
+    kpiBonusPct: effectiveKpiBonusPct,
     policyMissing: isMissing
   };
 }
@@ -3617,7 +3680,7 @@ async function handleSimulateCommission2027(actor, body, config, corsHeaders, rb
 
 function hasUsablePolicyFormula(policy) {
   if (!policy || typeof policy !== 'object') return false;
-  if (policy.exceptionType === 'COMPANY_NET_PROFIT_1PCT') return true;
+  if (isCompanyNetProfit1PctPolicy(policy)) return true;
   const rawTiers = Array.isArray(policy.profitTiers)
     ? policy.profitTiers
     : (Array.isArray(policy.tiers) ? policy.tiers : []);
@@ -3740,14 +3803,47 @@ function resolveEffectivePolicyForStaff(envPolicies = [], ym, staffId, salesEmai
   const sid = normalizeStaffId(staffId || '');
   const email = String(salesEmail || '').trim().toLowerCase();
 
-  const personal = effective.find((p) => {
+  const personalCandidates = effective.filter((p) => {
     const pSid = normalizeStaffId(p.staffId || '');
     const pEmail = String(p.salesEmail || '').trim().toLowerCase();
     return (sid && pSid && pSid === sid) || (email && pEmail && pEmail === email);
   });
-  if (personal && hasUsablePolicyFormula(personal)) {
+
+  if (personalCandidates.length > 0) {
+    // Prioritize COMPANY_NET_PROFIT_1PCT exception highest (NV005 Lan Anh)
+    const company1Pct = personalCandidates.find((p) => isCompanyNetProfit1PctPolicy(p));
+    if (company1Pct) {
+      return {
+        policy: {
+          ...company1Pct,
+          exceptionType: 'COMPANY_NET_PROFIT_1PCT'
+        },
+        policyScope: 'personal',
+        policySourceLabel: 'Quy chế riêng'
+      };
+    }
+
+    const latestPersonal = personalCandidates[0];
+    const isPendingPersonal = latestPersonal.ruleStatus === 'PENDING_FORMULA'
+      || latestPersonal.ruleStatus === 'RULE_MISSING'
+      || latestPersonal.policyMissing === true
+      || !hasUsablePolicyFormula(latestPersonal);
+
+    // NEVER fall back to shared ALL when staff has a latest personal PENDING_FORMULA record!
+    if (isPendingPersonal) {
+      return {
+        policy: {
+          ...latestPersonal,
+          policyMissing: true,
+          ruleStatus: 'PENDING_FORMULA'
+        },
+        policyScope: 'personal_pending',
+        policySourceLabel: 'Chờ công thức'
+      };
+    }
+
     return {
-      policy: personal,
+      policy: latestPersonal,
       policyScope: 'personal',
       policySourceLabel: 'Quy chế riêng'
     };
@@ -4191,7 +4287,7 @@ async function computeMonthlyCommissionDataset({
   // Seed buckets for staff who have explicit personal policies (e.g. NV005 Lan Anh, NV013 Manager) or QR Tingee rewards
   for (const pol of envPolicies) {
     const pSid = normalizeStaffId(pol.staffId || '');
-    if (pSid && pSid !== 'ALL' && (pol.exceptionType === 'COMPANY_NET_PROFIT_1PCT' || pol.isBranchManager === true)) {
+    if (pSid && pSid !== 'ALL' && (isCompanyNetProfit1PctPolicy(pol) || pol.isBranchManager === true)) {
       ensureStaffBucket(pSid, pol.salesEmail || '', pol.staffName || '', pol.branchCode || pol.branch || '');
     }
   }
@@ -4464,7 +4560,7 @@ async function computeMonthlyCommissionDataset({
   // Include staff with explicit special rules (NV005, NV013) or QR Tingee rewards > 0 on the board
   for (const bucket of staffBuckets.values()) {
     const pInfo = resolveEffectivePolicyForStaff(envPolicies, ym, bucket.staffId, bucket.salesEmail);
-    if (pInfo.policy?.exceptionType === 'COMPANY_NET_PROFIT_1PCT' || pInfo.policy?.isBranchManager === true) {
+    if (isCompanyNetProfit1PctPolicy(pInfo.policy) || pInfo.policy?.isBranchManager === true) {
       staffIncludedInBoard.add(bucket.staffId);
     }
     if ((qrTingeeRewardByStaff[bucket.staffId]?.payoutVnd || 0) > 0) {
@@ -4609,7 +4705,7 @@ async function computeMonthlyCommissionDataset({
       tiers,
       profitTiers: tiers,
       flatRatePct: policy?.flatRatePct ?? policy?.baseRatePct ?? null,
-      exceptionType: policy?.exceptionType || 'NONE',
+      exceptionType: isCompanyNetProfit1PctPolicy(policy) ? 'COMPANY_NET_PROFIT_1PCT' : (policy?.exceptionType || 'NONE'),
       exceptionRatePct: policy?.exceptionRatePct ?? 1,
       isBranchManager: isBranchMgr,
       branchKpiTargetVnd: computedBranchKpiTargetVnd,
@@ -4621,7 +4717,7 @@ async function computeMonthlyCommissionDataset({
       retentionPct,
       employmentStatus: policy?.employmentStatus || bucket.employmentStatus || 'active',
       isProbation: ctxPol?.isProbation === true,
-      policyMissing: !policy
+      policyMissing: !policy || policy.policyMissing === true || policy.ruleStatus === 'PENDING_FORMULA' || !hasUsablePolicyFormula(policy)
     });
   }
 
