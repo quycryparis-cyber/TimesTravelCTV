@@ -3686,10 +3686,11 @@ export function buildCommit2027EngineBoard({
 
   const openingRecordRank = (rec) => {
     if (!rec || typeof rec !== 'object') return 0;
-    if (rec.manualOverride === true) return 4;
-    if (rec.autoInitialized === true || rec.openingSource === 'sheet_opening_auto' || rec.openingSource === 'sheet_sold_fallback_auto') return 1;
-    if (rec.isVerified === true || rec.openingStatus === 'DA_CHOT' || rec.status === 'VERIFIED') return 3;
-    return 2;
+    if (rec.manualOverride === true) return 5;
+    if (rec.autoInitialized === true || rec.openingSource === 'sheet_opening_auto' || rec.openingSource === 'sheet_sold_fallback_auto') return 2;
+    if (rec.isVerified === true || rec.openingStatus === 'DA_CHOT' || rec.status === 'VERIFIED') return 4;
+    if (rec.isPendingClose === true || rec.openingStatus === 'CHO_CHOT') return 3;
+    return 1; // Raw _WEB_OPENING_2027 WAITING_CUTOFF / PENDING_VERIFICATION stub never shadows autoInitialized
   };
   const putOpeningIndex = (targetMap, key, rec) => {
     if (!key || !rec || typeof rec !== 'object') return;

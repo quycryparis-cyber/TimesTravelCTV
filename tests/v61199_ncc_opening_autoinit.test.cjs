@@ -964,6 +964,44 @@ test('v6.11.99 [TC04] Item #14: Auto-init from live _WEB_OPENING_2027 (Prince 47
   assert.equal(hoianaPrev.monthlyOpening.T1, 20);
 });
 
+test('v6.11.99 [TC04b] Production mirror: empty ops_commit_opening_2027 + raw-captured WAITING_CUTOFF snapshot.opening2027 MUST auto-init (rank 2 > rank 1)', async () => {
+  const engine = await importEsm('functions', '_lib', 'commit2027Engine.js');
+  const rawOpening = makeLiveOpeningSheetValues([
+    makeOpeningRow28({ sourceProductCode: 'PRC', supplierName: 'Prince Đà Nẵng', verifiedWebSupplierCode: 'NCC-000195', contractFundId: '', unit: 'Đêm', commitAtSource: 1000, openingYear: 47, months: { T1: 42, T2: 5 } }),
+    makeOpeningRow28({ sourceProductCode: 'EMP', supplierName: 'THE EMPYREAN NHA TRANG', verifiedWebSupplierCode: 'NCC-000153', contractFundId: '', unit: 'Đêm', commitAtSource: 3000, openingYear: 98, months: { T1: 98 } })
+  ]);
+  const parsed = engine.parseCommit2027OpeningTabValues(rawOpening, { allowRawCaptured: false, allowMissingContractFundId: false });
+  assert.equal(parsed.status, 'WAITING_CUTOFF');
+  assert.equal(parsed.isRawCaptured, true);
+  const board = engine.buildCommit2027EngineBoard({
+    snapshot: {
+      summaryRows: [
+        { productCode: 'PRC', hotelName: 'Prince Đà Nẵng', webSupplierCode: 'NCC-000195', category: 'commit', unit: 'Đêm', commitAmount: 1000, soldAmount: 47 },
+        { productCode: 'EMP', hotelName: 'THE EMPYREAN NHA TRANG', webSupplierCode: 'NCC-000153', category: 'commit', unit: 'Đêm', commitAmount: 3000, soldAmount: 102 }
+      ],
+      monthlyRows: [],
+      milestones: [],
+      opening2027: parsed
+    },
+    openingStore: null,
+    autoInitOpening2026: true,
+    suppliersByCode: {
+      'NCC-000195': { supplierCode: 'NCC-000195', shortSupplierCode: 'KS195', supplierName: 'Prince Đà Nẵng' },
+      'NCC-000153': { supplierCode: 'NCC-000153', shortSupplierCode: 'KS153', supplierName: 'The Empyrean Nha Trang' }
+    },
+    webIndexAggregation: { bySupplierCode: new Map(), confirmedOrders: [] },
+    actor: { isSuperAdmin: true },
+    targetYear: 2027,
+    dataEnv: 'live'
+  });
+  const byProd = Object.fromEntries(board.rows.map((r) => [r.productCode, r]));
+  assert.equal(byProd.PRC.verifiedOpeningValue, 47, 'Prince MUST auto-init 47 even when openingStore is null');
+  assert.equal(byProd.PRC.openingAutoInitialized, true);
+  assert.equal(byProd.PRC.remainingWeb, 953);
+  assert.equal(byProd.EMP.verifiedOpeningValue, 98, 'Empyrean MUST auto-init 98 even when openingStore is null');
+  assert.equal(byProd.EMP.openingAutoInitialized, true);
+});
+
 /* ============================================================================
  * TC05 (UI OpsCommit2027View.js + Hygiene): 1-line Số dư 2026 shows auto value + exact hint
  * ============================================================================ */
