@@ -1068,6 +1068,11 @@ export async function resolveSenderFromHeader({
   ).trim();
   const scopeHasSendAs = rawScope ? rawScope.includes('gmail.settings.basic') : null;
 
+  const localPart = email.includes('@') ? email.split('@')[0].trim().toLowerCase() : '';
+  const isCompanyDeskMailbox = Boolean(
+    localPart && Object.prototype.hasOwnProperty.call(COMPANY_DESK_DISPLAY_NAMES, localPart)
+  );
+
   let resolvedName = '';
   let sendAsHttpStatus = 0;
   const hasCachedSendAs = isUsableSenderDisplayName(cred?.sendAsDisplayName, email);
@@ -1081,6 +1086,14 @@ export async function resolveSenderFromHeader({
       resolvedName = liveSendAsRes.displayName;
     }
   }
+
+  // v6.11.99 (#11b): For company desk mailboxes (e.g. op@timestravel.vn in COMPANY_DESK_DISPLAY_NAMES),
+  // when Gmail SendAs (cache/live) is empty, prefer branded desk display name ("Op Timestravel")
+  // BEFORE falling back to a personal staff name from cred.displayName / portal_admins / actor.
+  if (!resolvedName && isCompanyDeskMailbox) {
+    resolvedName = deriveCompanyMailboxFallbackDisplayName(email);
+  }
+
   if (
     !resolvedName
     && isUsableSenderDisplayName(cred?.displayName, email)
@@ -1136,11 +1149,17 @@ export async function resolveSenderFromHeader({
 
 function toSafeMailboxSummary(cred, actor) {
   const companyEmail = String(cred.companyEmail || '').trim().toLowerCase();
+  const localPart = companyEmail.includes('@') ? companyEmail.split('@')[0].trim().toLowerCase() : '';
+  const isCompanyDeskMailbox = Boolean(
+    localPart && Object.prototype.hasOwnProperty.call(COMPANY_DESK_DISPLAY_NAMES, localPart)
+  );
   const preferredName = isUsableSenderDisplayName(cred.sendAsDisplayName, companyEmail)
     ? sanitizeSenderDisplayName(cred.sendAsDisplayName)
-    : (isUsableSenderDisplayName(cred.displayName, companyEmail)
-      ? sanitizeSenderDisplayName(cred.displayName)
-      : deriveCompanyMailboxFallbackDisplayName(companyEmail));
+    : (isCompanyDeskMailbox
+      ? deriveCompanyMailboxFallbackDisplayName(companyEmail)
+      : (isUsableSenderDisplayName(cred.displayName, companyEmail)
+        ? sanitizeSenderDisplayName(cred.displayName)
+        : deriveCompanyMailboxFallbackDisplayName(companyEmail)));
   const rawScope = String(
     cred?.oauthScope
     || cred?.scope
@@ -1486,16 +1505,45 @@ function canActorConnectMailbox(actor) {
   );
 }
 
-function buildEmailReadiness({ env, config, rawSysCfg, connected, connectedMailboxCount, gmailSendMode }) {
+function resolveGmailOauthAudienceState({ env, config, rawSysCfg, connected = false, isTestingModeWarning = false }) {
+  const cfgAudience = String(rawSysCfg?.gmailOauthAudience || config?.gmailOauthAudience || '').trim().toLowerCase();
+  const envAudience = String(env?.GOOGLE_OAUTH_AUDIENCE || '').trim().toLowerCase();
+  const explicitAudience = cfgAudience || envAudience || '';
+  const isExplicitInternal = explicitAudience === 'internal';
+  const isExplicitExternal = explicitAudience === 'external' || explicitAudience === 'testing' || explicitAudience === 'external_testing';
+  const workspaceInternalConfigured = Boolean(
+    !isTestingModeWarning
+    && (isExplicitInternal || (!isExplicitExternal && connected))
+  );
+  const gmailOauthAudience = isTestingModeWarning || isExplicitExternal
+    ? 'external_testing'
+    : (workspaceInternalConfigured ? 'internal' : 'unknown');
+  return {
+    explicitAudience,
+    gmailOauthAudience,
+    workspaceInternalConfigured,
+    isExplicitExternal
+  };
+}
+
+function buildEmailReadiness({ env, config, rawSysCfg, connected, connectedMailboxCount, gmailSendMode, isTestingModeWarning = false }) {
   const hasMasterKey = Boolean(String(env?.OPS_OAUTH_MASTER_KEY || '').trim());
   const hasOauthClient = Boolean(
     String(env?.GOOGLE_OAUTH_CLIENT_ID || '').trim()
     && String(env?.GOOGLE_OAUTH_CLIENT_SECRET || '').trim()
   );
-  const cfgAudience = String(rawSysCfg?.gmailOauthAudience || config?.gmailOauthAudience || '').trim().toLowerCase();
-  const envAudience = String(env?.GOOGLE_OAUTH_AUDIENCE || '').trim().toLowerCase();
-  const workspaceInternalConfigured = Boolean(cfgAudience === 'internal' || envAudience === 'internal');
+  const {
+    gmailOauthAudience,
+    workspaceInternalConfigured,
+    isExplicitExternal
+  } = resolveGmailOauthAudienceState({ env, config, rawSysCfg, connected, isTestingModeWarning });
   const safeMode = String(gmailSendMode || 'preview_only');
+
+  const workspaceAudienceDetail = workspaceInternalConfigured
+    ? 'Đã cấu hình OAuth Client trong Google Workspace timestravel.vn ở chế độ Internal (0đ, vĩnh viễn không hết hạn 7 ngày)'
+    : ((isTestingModeWarning || isExplicitExternal)
+      ? 'Hiện ứng dụng đang ở chế độ External – Testing (hết hạn sau 7 ngày, bấm gia hạn 1 chạm) — Quản trị viên nên chuyển OAuth Client sang Google Workspace timestravel.vn chế độ Internal (0đ, vĩnh viễn)'
+      : 'Chưa xác nhận chế độ Google Workspace Internal (nếu chạy External – Testing sẽ tự hết hạn sau 7 ngày) — Quản trị viên xác nhận OAuth Client Internal trong Google Workspace timestravel.vn để dùng vĩnh viễn 0đ');
 
   const steps = [
     {
@@ -1518,9 +1566,7 @@ function buildEmailReadiness({ env, config, rawSysCfg, connected, connectedMailb
       id: 'WORKSPACE_INTERNAL_AUDIENCE',
       label: 'Chế độ Google Workspace Internal (0đ, vĩnh viễn)',
       status: workspaceInternalConfigured ? 'PASS' : 'PENDING',
-      detail: workspaceInternalConfigured
-        ? 'Đã cấu hình OAuth Client trong Google Workspace timestravel.vn ở chế độ Internal (0đ, vĩnh viễn không hết hạn 7 ngày)'
-        : 'Dự án GCP hiện ở External / No organization — cần tạo OAuth Client trong Google Workspace timestravel.vn ở chế độ Internal (0đ, vĩnh viễn)'
+      detail: workspaceAudienceDetail
     },
     {
       id: 'STAFF_MAILBOX_CONNECTED',
@@ -1546,7 +1592,7 @@ function buildEmailReadiness({ env, config, rawSysCfg, connected, connectedMailb
   const nextActionMap = {
     OAUTH_MASTER_KEY: 'Quản trị viên nạp biến bí mật OPS_OAUTH_MASTER_KEY (AES-256-GCM) lên Cloudflare Pages Secrets.',
     OAUTH_CLIENT_CONFIG: 'Quản trị viên nạp GOOGLE_OAUTH_CLIENT_ID và GOOGLE_OAUTH_CLIENT_SECRET lên Cloudflare Pages Secrets.',
-    WORKSPACE_INTERNAL_AUDIENCE: 'Quản trị viên tạo OAuth Client trong tổ chức Google Workspace timestravel.vn chế độ Internal và đặt gmailOauthAudience/GOOGLE_OAUTH_AUDIENCE = internal.',
+    WORKSPACE_INTERNAL_AUDIENCE: 'Quản trị viên xác nhận OAuth Client trong tổ chức Google Workspace timestravel.vn ở chế độ Internal (0đ, vĩnh viễn) và đặt gmailOauthAudience/GOOGLE_OAUTH_AUDIENCE = internal.',
     STAFF_MAILBOX_CONNECTED: 'Nhân viên bấm "Kết nối Gmail công ty ngay (1 chạm)" và đăng nhập đúng tài khoản @timestravel.vn.',
     GMAIL_LIVE_SEND_MODE: 'Sau khi nghiệm thu xong trên Pilot, Quản trị viên bật activeDataEnv = live và gmailSendMode = live để gửi email thật.',
     NONE_READY: 'Cổng Gmail Internal @timestravel.vn đã hoàn tất nghiệm thu và sẵn sàng gửi email thật vĩnh viễn.'
@@ -1557,7 +1603,9 @@ function buildEmailReadiness({ env, config, rawSysCfg, connected, connectedMailb
     hasOauthClient,
     gmailSendMode: safeMode,
     requiredDomain: COMPANY_DOMAIN,
+    gmailOauthAudience,
     workspaceInternalConfigured,
+    isTestingModeWarning: Boolean(isTestingModeWarning),
     connectedMailboxCount: Math.max(0, Number(connectedMailboxCount) || 0),
     steps,
     blockedAtStep,
@@ -1665,6 +1713,13 @@ async function handleGetMailConnectionStatus({ env, saToken, actor, config, fetc
   const canConnect = canActorConnectMailbox(actor);
   const gmailSendMode = String(config?.gmailSendMode || 'preview_only');
   const canSendEmailNow = Boolean(connected && gmailSendMode === 'live');
+  const audienceState = resolveGmailOauthAudienceState({
+    env,
+    config,
+    rawSysCfg,
+    connected,
+    isTestingModeWarning
+  });
   const basePayload = {
     ok: true,
     connected,
@@ -1677,6 +1732,8 @@ async function handleGetMailConnectionStatus({ env, saToken, actor, config, fetc
     tokenHealth: {
       isTestingModeWarning,
       warningMessage,
+      workspaceInternalConfigured: audienceState.workspaceInternalConfigured,
+      gmailOauthAudience: audienceState.gmailOauthAudience,
       permanentModeRecommended: PERMANENT_GMAIL_MODE_RECOMMENDED
     }
   };
@@ -1688,7 +1745,8 @@ async function handleGetMailConnectionStatus({ env, saToken, actor, config, fetc
       rawSysCfg,
       connected,
       connectedMailboxCount: mailboxes.length,
-      gmailSendMode
+      gmailSendMode,
+      isTestingModeWarning
     });
     return jsonResponse({
       ...basePayload,
@@ -4427,21 +4485,23 @@ export async function verifyGasWebhookSignature({ env, request, rawBody, body, n
     tsRaw = bodyTs;
     message = `${bodyTs}.${JSON.stringify(unsigned)}`;
   } else {
-    return { ok: false, status: 401, error: 'GAS_SIGNATURE_MISSING' };
+    return { ok: false, status: 401, error: 'GAS_SIGNATURE_MISSING', reason: 'GAS_SIGNATURE_MISSING' };
   }
 
   const tsNum = Number(tsRaw);
-  if (!Number.isFinite(tsNum) || tsNum <= 0) return { ok: false, status: 401, error: 'GAS_TIMESTAMP_INVALID' };
+  if (!Number.isFinite(tsNum) || tsNum <= 0) {
+    return { ok: false, status: 401, error: 'GAS_TIMESTAMP_SKEW', reason: 'GAS_TIMESTAMP_SKEW' };
+  }
   const tsSec = tsNum > 1e12 ? Math.floor(tsNum / 1000) : Math.floor(tsNum);
   const nowSec = Math.floor(nowMs / 1000);
   if (Math.abs(nowSec - tsSec) > GAS_REPLAY_WINDOW_SEC) {
-    return { ok: false, status: 401, error: 'GAS_TIMESTAMP_EXPIRED' };
+    return { ok: false, status: 401, error: 'GAS_TIMESTAMP_SKEW', reason: 'GAS_TIMESTAMP_SKEW' };
   }
 
   const expected = await hmacSha256Hex(secret, message);
   const normalized = provided.toLowerCase().replace(/^sha256=/, '');
   if (!timingSafeEqualStr(expected, normalized)) {
-    return { ok: false, status: 401, error: 'GAS_SIGNATURE_INVALID' };
+    return { ok: false, status: 401, error: 'GAS_SIGNATURE_INVALID', reason: 'GAS_SIGNATURE_INVALID' };
   }
   return { ok: true };
 }
@@ -8956,38 +9016,56 @@ export async function onRequestPost(context) {
   const origin = request.headers.get('Origin') || '';
   const corsHeaders = buildCorsHeaders(origin);
 
-  // v6.8.13 (#2): Apps Script 0d webhook actions are authenticated by HMAC BEFORE resolveOpsActor (no Firebase actor involved)
-  let gasPeek = null;
+  // v6.11.99 (#10): Read request.text() ONCE (single stream read, no stream cloning) so Cloudflare Workers/Pages
+  // Cron HMAC calls NEVER silently fall through to 401 MISSING_AUTH_TOKEN.
+  let rawBodyText = '';
+  let parsedBody = null;
   try {
-    if (typeof request.clone === 'function') {
-      const rawText = await request.clone().text();
-      const parsed = JSON.parse(rawText);
-      if (GAS_WEBHOOK_ACTIONS.has(String(parsed?.action || '').trim())) gasPeek = { rawText, parsed };
+    if (typeof request.text === 'function') {
+      rawBodyText = await request.text();
+      parsedBody = JSON.parse(rawBodyText);
+    } else if (typeof request.json === 'function') {
+      parsedBody = await request.json();
+      rawBodyText = JSON.stringify(parsedBody);
+    } else {
+      return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
     }
   } catch {
-    gasPeek = null;
+    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
   }
-  if (gasPeek) {
-    const verdict = await verifyGasWebhookSignature({ env, request, rawBody: gasPeek.rawText, body: gasPeek.parsed });
+  if (!parsedBody || typeof parsedBody !== 'object' || Array.isArray(parsedBody)) {
+    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
+  }
+
+  const action = String(parsedBody.action || '').trim();
+
+  // v6.8.13 (#2) + v6.11.99 (#10): Apps Script / Cron Worker webhook actions are authenticated by HMAC BEFORE resolveOpsActor
+  if (GAS_WEBHOOK_ACTIONS.has(action)) {
+    const verdict = await verifyGasWebhookSignature({ env, request, rawBody: rawBodyText, body: parsedBody });
     if (!verdict.ok) {
-      return jsonResponse({ ok: false, error: verdict.error }, verdict.status);
+      const reason = String(verdict.reason || verdict.error || 'GAS_SIGNATURE_INVALID');
+      console.warn('ops_email_gas_hmac_rejected:', JSON.stringify({
+        action,
+        status: verdict.status,
+        reason
+      }));
+      return jsonResponse({ ok: false, error: verdict.error, reason }, verdict.status);
     }
     try {
       const gasSaToken = await getSaToken(env, fetcher);
-      const gasAction = String(gasPeek.parsed.action).trim();
-      if (gasAction === 'gas_poll_active_threads') {
-        return await handleGasPollActiveThreads({ env, saToken: gasSaToken, body: gasPeek.parsed, fetcher });
+      if (action === 'gas_poll_active_threads') {
+        return await handleGasPollActiveThreads({ env, saToken: gasSaToken, body: parsedBody, fetcher });
       }
-      if (gasAction === 'gas_claim_ocr_jobs') {
-        return await handleGasClaimOcrJobs({ env, saToken: gasSaToken, body: gasPeek.parsed, fetcher });
+      if (action === 'gas_claim_ocr_jobs') {
+        return await handleGasClaimOcrJobs({ env, saToken: gasSaToken, body: parsedBody, fetcher });
       }
-      if (gasAction === 'gas_fetch_ocr_blob') {
-        return await handleGasFetchOcrBlob({ env, saToken: gasSaToken, body: gasPeek.parsed, fetcher });
+      if (action === 'gas_fetch_ocr_blob') {
+        return await handleGasFetchOcrBlob({ env, saToken: gasSaToken, body: parsedBody, fetcher });
       }
-      if (gasAction === 'gas_submit_ocr_text') {
-        return await handleGasSubmitOcrText({ env, saToken: gasSaToken, body: gasPeek.parsed, fetcher });
+      if (action === 'gas_submit_ocr_text') {
+        return await handleGasSubmitOcrText({ env, saToken: gasSaToken, body: parsedBody, fetcher });
       }
-      return await handleGasPushReply({ env, saToken: gasSaToken, body: gasPeek.parsed, fetcher });
+      return await handleGasPushReply({ env, saToken: gasSaToken, body: parsedBody, fetcher });
     } catch (err) {
       const status = Number(err?.status) || 500;
       const code = err?.code || err?.message || 'GAS_WEBHOOK_ERROR';
@@ -9000,14 +9078,7 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
   }
 
-  let body;
-  try {
-    body = await request.json();
-  } catch {
-    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
-  }
-
-  const action = String(body?.action || '').trim();
+  const body = parsedBody;
   if (!action) {
     return jsonResponse({ ok: false, error: 'MISSING_ACTION' }, 400, corsHeaders);
   }

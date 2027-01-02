@@ -24,6 +24,7 @@ import {
 } from '../utils/StaffDirectoryRules.js';
 import {
   CTV_OFFER_HELP_TEXT_MUC_E,
+  DEFAULT_COMPANY_DIRECTORY,
   LOYALTY_RULES_LINK_LABEL
 } from '../FirestoreCatalog.js';
 import {
@@ -366,6 +367,43 @@ function isSalesEntryInactive(item) {
   if (st === 'INACTIVE' || st === 'DEPARTED' || st === 'REVOKED' || st === 'LEFT' || st === 'PAUSED') return true;
   if (!isStaffActiveForPublicDirectory(item)) return true;
   return false;
+}
+
+function resolveFallbackActiveSalesList(opts = {}) {
+  if (Array.isArray(opts.activeSalesList) && opts.activeSalesList.length > 0) {
+    return opts.activeSalesList;
+  }
+  const winRef = opts.document?.defaultView || globalThis?.window || null;
+  const candidates = [
+    opts.directory?.staff,
+    opts.siteContent?.directory?.staff,
+    opts.siteContent?.publicSales,
+    opts.publicSales,
+    winRef?.__ttActiveSalesList,
+    winRef?.__ttSiteContent?.directory?.staff,
+    winRef?.__ttSiteContent?.publicSales,
+    DEFAULT_COMPANY_DIRECTORY?.staff
+  ];
+  for (const raw of candidates) {
+    if (!Array.isArray(raw) || raw.length === 0) continue;
+    const normalized = normalizeDirectoryStaffList(raw, {
+      includeInactive: false,
+      ensureVerifiedActiveStaff: true
+    });
+    const salesOnly = normalized.filter((s) => (
+      s
+      && typeof s === 'object'
+      && Boolean(s.email)
+      && isStaffActiveForPublicDirectory(s)
+      && s.active !== false
+      && s.departed !== true
+      && s.acceptingOrders !== false
+      && (s.groupKey === 'sales_product' || s.acceptingOrders === true)
+    ));
+    if (salesOnly.length > 0) return salesOnly;
+    if (normalized.length > 0) return normalized;
+  }
+  return [];
 }
 
 function normalizeSalesList(activeSalesList, assignedSalesEmail = '', assignedSalesName = '') {
@@ -1542,8 +1580,9 @@ export function openSharedBookingRequestModal(options = {}) {
   const prev = doc.getElementById(MODAL_DOM_ID);
   if (prev) prev.remove();
 
+  const effectiveSalesSource = resolveFallbackActiveSalesList(opts);
   const salesState = normalizeSalesList(
-    opts.activeSalesList,
+    effectiveSalesSource,
     opts.assignedSalesEmail || '',
     opts.assignedSalesName || ''
   );
@@ -1705,6 +1744,17 @@ export function openSharedBookingRequestModal(options = {}) {
   salesSelect.appendChild(adminOpt);
   salesSelect.value = state.selectedSalesEmail;
   salesField.appendChild(salesSelect);
+  if (salesState.hasAssignedActiveSales) {
+    const salesOverrideNote = doc.createElement('small');
+    salesOverrideNote.className = 'tt-sbm-sales-note';
+    salesOverrideNote.dataset.ttSbm = 'sales-override-note';
+    salesOverrideNote.style.display = 'block';
+    salesOverrideNote.style.marginTop = '4px';
+    salesOverrideNote.style.fontSize = '12px';
+    salesOverrideNote.style.color = '#5b6762';
+    salesOverrideNote.textContent = 'Không đổi Sales quản lý lâu dài — chọn Sales khác chỉ áp dụng cho yêu cầu này.';
+    salesField.appendChild(salesOverrideNote);
+  }
 
   // Editable raw textarea (directly visible in directCornerMode; synced & inside collapsed details in compact mode)
   const textField = doc.createElement('label');
@@ -2371,24 +2421,37 @@ export function openSharedBookingRequestModal(options = {}) {
         });
       }
 
-      if (typeof opts.onSubmit === 'function') {
-        const customRes = await opts.onSubmit(payload);
-        result = customRes && typeof customRes === 'object'
-          ? { ok: customRes.ok !== false, requestId: customRes.requestId || state.requestId, ...customRes }
-          : { ok: true, requestId: state.requestId };
-        if (result.ok === false) {
-          throw new Error(result.message || result.error || 'Chưa lưu được yêu cầu trên máy chủ.');
-        }
-      } else {
-        const transport = typeof opts.transport === 'function' ? opts.transport : globalThis.fetch;
+      const hasCustomTransport = typeof opts.transport === 'function';
+      const hasOnSubmit = typeof opts.onSubmit === 'function';
+      const winObj = doc?.defaultView || globalThis?.window || null;
+      const isRealBrowserOrigin = Boolean(
+        winObj
+        && typeof winObj.fetch === 'function'
+        && winObj.fetch === globalThis.fetch
+        && /^https?:$/i.test(String(winObj.location?.protocol || ''))
+      );
+      const shouldPostServer = opts.skipServerSubmit !== true
+        && (hasCustomTransport || Boolean(opts.endpoint) || !hasOnSubmit || isRealBrowserOrigin);
+
+      if (shouldPostServer) {
+        const transport = hasCustomTransport ? opts.transport : globalThis.fetch;
         if (typeof transport !== 'function') {
           throw new Error('Không tìm thấy kết nối mạng để gửi yêu cầu.');
         }
         const headers = { 'Content-Type': 'application/json' };
+        let tok = '';
         if (typeof opts.getAuthToken === 'function') {
-          const tok = await opts.getAuthToken().catch(() => '');
-          if (tok) headers.Authorization = `Bearer ${tok}`;
+          tok = String(await opts.getAuthToken().catch(() => '') || '').trim();
+        } else if (typeof winObj?.__ttGetFirebaseIdToken === 'function') {
+          tok = String(await winObj.__ttGetFirebaseIdToken().catch(() => '') || '').trim();
+        } else if (typeof winObj?.firebaseAuth?.currentUser?.getIdToken === 'function') {
+          tok = String(await winObj.firebaseAuth.currentUser.getIdToken().catch(() => '') || '').trim();
         }
+        if (tok) headers.Authorization = `Bearer ${tok}`;
+        try {
+          const persona = String((winObj?.sessionStorage || globalThis?.sessionStorage)?.getItem?.('tt_ops_pilot_persona') || '').trim().toLowerCase();
+          if (persona) headers['X-TT-Pilot-Persona'] = persona;
+        } catch (_) {}
         const res = await transport(opts.endpoint || '/api/submit-ticket', {
           method: 'POST',
           headers,
@@ -2399,6 +2462,19 @@ export function openSharedBookingRequestModal(options = {}) {
           throw new Error(json?.message || json?.error || `Lỗi gửi yêu cầu (HTTP ${res.status})`);
         }
         result = json;
+        if (hasOnSubmit) {
+          try {
+            await opts.onSubmit(payload, result);
+          } catch (_) {}
+        }
+      } else if (hasOnSubmit) {
+        const customRes = await opts.onSubmit(payload);
+        result = customRes && typeof customRes === 'object'
+          ? { ok: customRes.ok !== false, requestId: customRes.requestId || state.requestId, ...customRes }
+          : { ok: true, requestId: state.requestId };
+        if (result.ok === false) {
+          throw new Error(result.message || result.error || 'Chưa lưu được yêu cầu trên máy chủ.');
+        }
       }
 
       if (result.requestId) {

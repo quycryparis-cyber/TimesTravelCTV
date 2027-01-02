@@ -71,66 +71,74 @@ function createGuideIconSvg(doc, kind) {
   return svg;
 }
 
-const GUIDE_STEPS = Object.freeze([
-  {
-    num: 1,
-    title: 'Đăng nhập Khu làm việc (/KLV)',
-    desc: 'Đăng nhập Khu làm việc (/KLV) bằng tài khoản nhân sự đã được cấp quyền.'
-  },
-  {
-    num: 2,
-    title: 'Chọn đúng hộp thư @timestravel.vn',
-    desc: 'Bấm nút "Kết nối Gmail công ty ngay" và chọn đúng tài khoản hộp thư công ty @timestravel.vn.'
-  },
-  {
-    num: 3,
-    title: 'Cấp quyền gửi & đồng bộ phản hồi NCC',
-    desc: 'Cấp quyền gửi & đồng bộ phản hồi NCC trên màn hình Google (nếu thấy cảnh báo "Google chưa xác minh ứng dụng này" ở chế độ thử nghiệm -> bấm "Nâng cao" -> chọn "Đi tới ctv.timestravel.vn (không an toàn)" -> bấm "Tiếp tục").'
-  },
-  {
-    num: 4,
-    title: 'Kiểm tra lại trạng thái & bắt đầu gửi',
-    desc: 'Quay lại trang này bấm "Kiểm tra lại trạng thái" — từ lúc này mọi email đặt phòng & trả lời NCC sẽ gửi trực tiếp bằng chính hộp thư của bạn kèm chữ ký riêng (lưu trong mục Đã gửi Gmail, tự động CC 3 địa chỉ nội bộ theo quy định).'
-  }
-]);
+function buildGuideStepsForMode(isTestingModeWarning = false) {
+  return [
+    {
+      num: 1,
+      title: 'Đăng nhập Khu làm việc (/KLV)',
+      desc: 'Đăng nhập Khu làm việc (/KLV) bằng tài khoản nhân sự đã được cấp quyền.'
+    },
+    {
+      num: 2,
+      title: 'Chọn đúng hộp thư @timestravel.vn',
+      desc: 'Bấm nút "Kết nối Gmail công ty ngay" và chọn đúng tài khoản hộp thư công ty @timestravel.vn (ví dụ hộp thư điều hành op@timestravel.vn).'
+    },
+    isTestingModeWarning
+      ? {
+          num: 3,
+          title: 'Cấp đủ 3 quyền Gmail (chế độ External – Testing)',
+          desc: 'Tích chọn đủ 3 quyền (gửi email, đọc phản hồi NCC và đọc Tên hiển thị SendAs). Nếu màn hình Google hiện cảnh báo "Google chưa xác minh ứng dụng này" ở chế độ Testing -> bấm "Nâng cao" -> chọn "Đi tới ctv.timestravel.vn (không an toàn)" -> bấm "Tiếp tục".'
+        }
+      : {
+          num: 3,
+          title: 'Cấp đủ 3 quyền Gmail trên Google Workspace Internal',
+          desc: 'Tích chọn đủ 3 quyền (gửi email, đọc phản hồi NCC và đọc Tên hiển thị SendAs) rồi bấm "Tiếp tục" — chế độ Google Workspace Internal hoạt động vĩnh viễn, không hiện cảnh báo chưa xác minh và không hết hạn sau 7 ngày.'
+        },
+    {
+      num: 4,
+      title: 'Kiểm tra lại trạng thái & bắt đầu gửi',
+      desc: 'Quay lại trang này bấm "Kiểm tra lại trạng thái" — từ lúc này mọi email đặt phòng & trả lời NCC sẽ gửi trực tiếp bằng chính hộp thư của bạn kèm chữ ký riêng (lưu trong mục Đã gửi Gmail, tự động CC 3 địa chỉ nội bộ theo quy định).'
+    }
+  ];
+}
 
-const MODE_COMPARISON_TIERS = Object.freeze([
-  {
-    key: 'workspace_internal',
-    badge: 'Khuyên dùng · 0đ phí & VĨNH VIỄN',
-    title: 'Google Workspace Internal',
-    recommended: true,
-    points: [
-      'Đặt Google Cloud OAuth App ở chế độ Internal trong tổ chức Google Workspace timestravel.vn.',
-      'Nhân viên @timestravel.vn kết nối 1 lần dùng mãi mãi — 0 hết hạn 7 ngày.',
-      '0 màn hình cảnh báo đỏ "Google chưa xác minh ứng dụng", 0 tốn phí kiểm định Google CASA.'
-    ]
-  },
-  {
-    key: 'external_testing',
-    badge: '0đ phí · Gia hạn 1 chạm mỗi 7 ngày',
-    title: 'External – Testing',
-    recommended: false,
-    points: [
-      'Dùng tạm khi chưa chuyển Workspace Internal hoặc dùng dự án Google Cloud ngoài tổ chức.',
-      'Tối đa 100 email Test Users; Google tự thu hồi token sau 7 ngày.',
-      'Khi hết hạn, nhân viên chỉ cần bấm lại nút "Gia hạn kết nối Gmail ngay" mất 10 giây.'
-    ]
-  },
-  {
-    key: 'security',
-    badge: 'An toàn & Minh bạch',
-    title: 'Bảo mật dữ liệu hộp thư',
-    recommended: false,
-    points: [
-      'Token OAuth được mã hóa AES-256-GCM phía máy chủ Cloudflare — tuyệt đối không lưu mật khẩu Gmail.',
-      'Hệ thống không bao giờ tự ý gửi thư khi nhân viên chưa bấm xác nhận gửi.',
-      'Mọi thư gửi đi đều lưu trong mục Đã gửi Gmail và tự động CC 3 địa chỉ nội bộ theo quy định.'
-    ]
-  }
-]);
+const SECURITY_TIER = Object.freeze({
+  key: 'security',
+  badge: 'An toàn & Minh bạch',
+  title: 'Bảo mật dữ liệu hộp thư',
+  recommended: false,
+  points: [
+    'Token OAuth được mã hóa AES-256-GCM phía máy chủ Cloudflare — tuyệt đối không lưu mật khẩu Gmail.',
+    'Hệ thống không bao giờ tự ý gửi thư khi nhân viên chưa bấm xác nhận gửi.',
+    'Mọi thư gửi đi đều lưu trong mục Đã gửi Gmail và tự động CC 3 địa chỉ nội bộ theo quy định.'
+  ]
+});
 
-const FAQ_ITEMS = Object.freeze([
+const WORKSPACE_INTERNAL_TIER = Object.freeze({
+  key: 'workspace_internal',
+  badge: 'Đang áp dụng · 0đ phí & VĨNH VIỄN',
+  title: 'Google Workspace Internal',
+  recommended: true,
+  points: [
+    'Ứng dụng Google OAuth vận hành ở chế độ Internal trong tổ chức Google Workspace timestravel.vn.',
+    'Nhân viên @timestravel.vn kết nối 1 lần dùng vĩnh viễn — không hết hạn sau 7 ngày.',
+    'Không xuất hiện cảnh báo đỏ chưa xác minh ứng dụng, 0đ phí duy trì.'
+  ]
+});
+
+const EXTERNAL_TESTING_TIER = Object.freeze({
+  key: 'external_testing',
+  badge: 'Đang chạy · Gia hạn 1 chạm mỗi 7 ngày',
+  title: 'External – Testing',
+  recommended: false,
+  points: [
+    'Hiện ứng dụng đang ở chế độ External – Testing (hết hạn sau 7 ngày, bấm gia hạn 1 chạm).',
+    'Khi hết hạn, nhân viên chỉ cần bấm "Gia hạn kết nối Gmail ngay" ở mục 1 mất khoảng 10 giây.',
+    'Quản trị viên nên chuyển OAuth Consent Screen sang chế độ Google Workspace Internal trong tổ chức timestravel.vn để dùng vĩnh viễn 0đ phí.'
+  ]
+});
+
+const BASE_FAQ_ITEMS = Object.freeze([
   {
     id: 'popup_blocked',
     q: 'Trình duyệt chặn cửa sổ bật lên (Popup Blocked)',
@@ -145,13 +153,46 @@ const FAQ_ITEMS = Object.freeze([
     id: 'missing_refresh_token',
     q: 'Gặp lỗi MISSING_REFRESH_TOKEN khi kết nối lại',
     a: 'Lỗi xảy ra khi Google không cấp lại mã làm mới trong lần ủy quyền lại. Hãy mở myaccount.google.com/permissions, thu hồi quyền ứng dụng Times Travel cũ rồi quay lại bấm "Kết nối Gmail công ty ngay (1 chạm)" để cấp quyền sạch.'
-  },
-  {
-    id: 'expired_7_days',
-    q: 'Kết nối bị hết hạn sau 7 ngày (chế độ Testing)',
-    a: 'Nếu Google Cloud App đang để chế độ External – Testing, token tự hết hạn sau 7 ngày. Nhân viên chỉ cần bấm "Gia hạn kết nối Gmail ngay" (mất 10 giây), hoặc Quản trị viên chuyển OAuth Consent Screen sang chế độ Google Workspace Internal để dùng vĩnh viễn 0đ phí.'
   }
 ]);
+
+function buildFaqItemsForMode(isTestingModeWarning = false) {
+  const modeSpecificItem = isTestingModeWarning
+    ? {
+        id: 'expired_7_days',
+        q: 'Kết nối hết hạn sau 7 ngày (chế độ External – Testing)',
+        a: 'Hiện ứng dụng đang ở chế độ External – Testing nên token tự hết hạn sau 7 ngày. Nhân viên chỉ cần bấm "Gia hạn kết nối Gmail ngay" (1 chạm, mất 10 giây), hoặc Quản trị viên chuyển OAuth Consent Screen sang Google Workspace Internal trong tổ chức timestravel.vn để dùng vĩnh viễn 0đ phí.'
+      }
+    : {
+        id: 'op_desk_send_as',
+        q: 'Hiển thị đúng tên "Op Timestravel" khi gửi từ hộp thư op@timestravel.vn',
+        a: 'Khi kết nối hộp thư op@timestravel.vn (Ngọc Bích / Bộ phận Điều hành), hãy tích chọn đủ cả 3 quyền (Gửi email, Đọc phản hồi NCC và Đọc tên hiển thị SendAs). Trong Gmail -> Cài đặt -> Tài khoản -> Gửi thư bằng địa chỉ, đặt Tên hiển thị Gmail là "Op Timestravel" để người nhận luôn thấy "Op Timestravel <op@timestravel.vn>".'
+      };
+  return [...BASE_FAQ_ITEMS, modeSpecificItem];
+}
+
+function resolveGuideModeFlags(status = {}) {
+  const connected = Boolean(status?.connected);
+  const mailboxes = Array.isArray(status?.mailboxes) ? status.mailboxes : [];
+  const activeMailbox = status?.primaryMailbox || mailboxes[0] || null;
+  const isTestingModeWarning = Boolean(
+    status?.tokenHealth?.isTestingModeWarning === true
+    || activeMailbox?.tokenHealthWarning === true
+  );
+  const workspaceInternalConfigured = Boolean(
+    !isTestingModeWarning
+    && (
+      status?.emailReadiness?.workspaceInternalConfigured === true
+      || status?.tokenHealth?.workspaceInternalConfigured === true
+      || connected
+    )
+  );
+  return {
+    connected,
+    isTestingModeWarning,
+    workspaceInternalConfigured
+  };
+}
 
 function formatDateTimeShort(iso) {
   const raw = String(iso || '').trim();
@@ -169,13 +210,14 @@ const STEP_STATUS_META = Object.freeze({
 
 function buildFallbackEmailReadiness(status = {}) {
   const oauthConfigured = status?.oauthConfigured !== false;
-  const connected = Boolean(status?.connected);
   const mailboxes = Array.isArray(status?.mailboxes) ? status.mailboxes : [];
   const gmailSendMode = String(status?.gmailSendMode || 'preview_only');
-  const workspaceInternalConfigured = Boolean(
-    status?.emailReadiness?.workspaceInternalConfigured === true
-    || (connected && !status?.tokenHealth?.isTestingModeWarning && status?.tokenHealth?.isTestingModeWarning === false && gmailSendMode === 'live')
-  );
+  const { connected, isTestingModeWarning, workspaceInternalConfigured } = resolveGuideModeFlags(status);
+  const audienceDetail = workspaceInternalConfigured
+    ? 'Đã kích hoạt Google Workspace Internal (0đ, vĩnh viễn không hết hạn 7 ngày).'
+    : (isTestingModeWarning
+      ? 'Hiện ứng dụng đang ở chế độ External – Testing (hết hạn sau 7 ngày, bấm gia hạn 1 chạm) — Quản trị viên chuyển sang Google Workspace Internal trong tổ chức timestravel.vn để dùng vĩnh viễn 0đ.'
+      : 'Chưa xác nhận cấu hình Google Workspace Internal — Quản trị viên kiểm tra OAuth Client trong tổ chức timestravel.vn để dùng vĩnh viễn 0đ.');
   const steps = [
     {
       id: 'OAUTH_MASTER_KEY',
@@ -193,9 +235,7 @@ function buildFallbackEmailReadiness(status = {}) {
       id: 'WORKSPACE_INTERNAL_AUDIENCE',
       label: 'Chế độ Google Workspace Internal (0đ, vĩnh viễn)',
       status: workspaceInternalConfigured ? 'PASS' : 'PENDING',
-      detail: workspaceInternalConfigured
-        ? 'Đã kích hoạt Google Workspace Internal.'
-        : 'Dự án GCP hiện ở External / No organization — cần tạo OAuth Client trong Google Workspace timestravel.vn ở chế độ Internal (0đ, vĩnh viễn)'
+      detail: audienceDetail
     },
     {
       id: 'STAFF_MAILBOX_CONNECTED',
@@ -220,6 +260,7 @@ function buildFallbackEmailReadiness(status = {}) {
     gmailSendMode,
     requiredDomain: String(status?.requiredDomain || '@timestravel.vn'),
     workspaceInternalConfigured,
+    isTestingModeWarning,
     connectedMailboxCount: mailboxes.length,
     steps,
     blockedAtStep,
@@ -560,9 +601,12 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
         opened = null;
       }
       if (opened) {
+        const { isTestingModeWarning } = resolveGuideModeFlags(latestStatus || {});
         showFeedback(
           'blue',
-          'Đã mở cửa sổ chọn tài khoản Google. Lưu ý: Google Workspace Internal chỉ chấp nhận hộp thư công ty @timestravel.vn (ví dụ founder@timestravel.vn / sales...@timestravel.vn — không chọn @gmail.com). Sau khi bấm Tiếp tục, trang này sẽ tự cập nhật hoặc bạn bấm "Kiểm tra lại trạng thái".',
+          isTestingModeWarning
+            ? 'Đã mở cửa sổ chọn tài khoản Google (chế độ External – Testing). Chọn đúng hộp thư công ty @timestravel.vn (ví dụ op@timestravel.vn), tích đủ 3 quyền (gửi, đọc phản hồi NCC, đọc Tên hiển thị SendAs). Nếu hiện cảnh báo chưa xác minh, bấm "Nâng cao" -> "Đi tới ctv.timestravel.vn" -> "Tiếp tục".'
+            : 'Đã mở cửa sổ chọn tài khoản Google. Chọn đúng hộp thư công ty @timestravel.vn (ví dụ op@timestravel.vn, founder@timestravel.vn — không chọn @gmail.com) và tích đủ 3 quyền (gửi, đọc phản hồi NCC, đọc Tên hiển thị SendAs). Sau khi bấm Tiếp tục, trang này sẽ tự cập nhật hoặc bạn bấm "Kiểm tra lại trạng thái".',
           authUrl
         );
       } else {
@@ -1320,6 +1364,7 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
       selectedMailboxEmail = resolveInitialSelectedMailbox(latestStatus);
       if (selectedMailboxEmail) writeCachedPreferredMailbox(selectedMailboxEmail);
       renderStatusSection(latestStatus);
+      renderConsistentGuideSections(latestStatus);
       if (canViewTechnicalAdmin) {
         renderGmailAcceptanceCard(latestStatus, null);
       }
@@ -1407,27 +1452,20 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
 
   const stepsGrid = doc.createElement('ol');
   stepsGrid.className = 'ops-gmail-guide-steps';
-  for (const st of GUIDE_STEPS) {
-    const li = doc.createElement('li');
-    li.className = 'ops-gmail-guide-step';
-    li.setAttribute('data-guide-step', String(st.num));
 
-    const numBadge = doc.createElement('span');
-    numBadge.className = 'ops-gmail-guide-step-num';
-    numBadge.textContent = `Bước ${st.num}`;
-
-    const stTitle = doc.createElement('h3');
-    stTitle.className = 'ops-gmail-guide-step-title';
-    stTitle.textContent = st.title;
-
-    const stDesc = doc.createElement('p');
-    stDesc.className = 'ops-gmail-guide-step-desc';
-    stDesc.textContent = st.desc;
-
-    li.append(numBadge, stTitle, stDesc);
-    stepsGrid.appendChild(li);
-  }
-  stepsCard.append(stepsHead, stepsGrid);
+  const opDeskNote = doc.createElement('div');
+  opDeskNote.className = 'ops-alert ops-alert-blue';
+  opDeskNote.setAttribute('data-gmail-op-desk-note', 'true');
+  opDeskNote.style.marginTop = '10px';
+  const opDeskStrong = doc.createElement('strong');
+  opDeskStrong.textContent = 'Hỗ trợ kết nối hộp thư điều hành op@timestravel.vn (Ngọc Bích / Bộ phận Điều hành): ';
+  opDeskNote.append(
+    opDeskStrong,
+    doc.createTextNode(
+      'Khi bấm kết nối hộp thư op@timestravel.vn, vui lòng tích chọn đủ 3 quyền (Gửi email, Đọc phản hồi NCC và Đọc tên hiển thị SendAs). Đồng thời trong Gmail công ty (Cài đặt -> Tài khoản -> Gửi thư bằng địa chỉ), đặt Tên hiển thị Gmail là "Op Timestravel" để email gửi ra luôn hiển thị "Op Timestravel <op@timestravel.vn>".'
+    )
+  );
+  stepsCard.append(stepsHead, stepsGrid, opDeskNote);
 
   // ==================== SECTION 3: 0đ FEE & PERMANENT EXPLANATION ====================
   const modeCard = doc.createElement('section');
@@ -1439,36 +1477,15 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
   modeHead.appendChild(createGuideIconSvg(doc, 'shield'));
   const modeTitle = doc.createElement('h2');
   modeTitle.className = 'ops-gmail-guide-section-title';
-  modeTitle.textContent = '3. Cơ chế "0đ phí & Vĩnh viễn" và Bảo mật hộp thư';
+  modeTitle.textContent = '3. Chế độ kết nối Gmail đang áp dụng & Bảo mật hộp thư';
   modeHead.appendChild(modeTitle);
+
+  const modeBannerSlot = doc.createElement('div');
+  modeBannerSlot.setAttribute('data-gmail-mode-banner-slot', 'true');
 
   const modeGrid = doc.createElement('div');
   modeGrid.className = 'ops-gmail-guide-compare';
-  for (const tier of MODE_COMPARISON_TIERS) {
-    const card = doc.createElement('article');
-    card.className = `ops-gmail-guide-tier${tier.recommended ? ' is-recommended' : ''}`;
-    card.setAttribute('data-gmail-tier', tier.key);
-
-    const badge = doc.createElement('span');
-    badge.className = `ops-gmail-guide-pill${tier.recommended ? ' is-ok' : ''}`;
-    badge.textContent = tier.badge;
-
-    const h3 = doc.createElement('h3');
-    h3.className = 'ops-gmail-guide-tier-title';
-    h3.textContent = tier.title;
-
-    const ul = doc.createElement('ul');
-    ul.className = 'ops-gmail-guide-tier-list';
-    for (const pt of tier.points) {
-      const li = doc.createElement('li');
-      li.textContent = pt;
-      ul.appendChild(li);
-    }
-
-    card.append(badge, h3, ul);
-    modeGrid.appendChild(card);
-  }
-  modeCard.append(modeHead, modeGrid);
+  modeCard.append(modeHead, modeBannerSlot, modeGrid);
 
   // ==================== SECTION 4: EASY OPERATIONS PLAYBOOK (ZALO OTP & TINGEE VIETQR) ====================
   const opsGuideCard = doc.createElement('section');
@@ -1485,67 +1502,6 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
 
   const opsGuideGrid = doc.createElement('div');
   opsGuideGrid.className = 'ops-gmail-guide-compare';
-
-  const PLAYBOOK_CARDS = [
-    {
-      key: 'send-email-from-web',
-      badge: 'GỬI MAIL TỪ WEB',
-      title: 'Hướng dẫn 3 cách gửi email trực tiếp từ trang web bằng @timestravel.vn',
-      points: [
-        'Điều kiện 1 lần duy nhất: Đã kết nối hộp thư công ty @timestravel.vn ở mục 1 phía trên (chế độ Google Workspace Internal 0đ, dùng vĩnh viễn) và hệ thống đang bật LIVE (gmailSendMode = live).',
-        'Cách 1 — Gửi booking cho Nhà cung cấp (NCC): Vào Tạo nhanh hoặc Chi tiết đơn hàng -> bấm "Gửi email" -> chọn Tab "Gửi NCC" -> kiểm tra email To (tự điền từ 328 NCC đã xác minh), hệ thống tự động CC 3 địa chỉ nội bộ + gắn chữ ký riêng -> bấm "Gửi email".',
-        'Cách 2 — Gửi xác nhận & VietQR cho Khách hàng: Trong màn xem trước email của đơn hàng -> chuyển sang Tab "Gửi khách" -> tích bật đính kèm VietQR (nếu cần) -> nhập email khách -> bấm "Gửi cho khách" (chỉ CC Founder, không CC NCC).',
-        'Cách 3 — Gửi thử nhanh kiểm tra hộp thư: Dùng ngay ô "Gửi thử email thật ngay từ hộp thư @timestravel.vn" ở mục 1 phía trên -> nhập email nhận & nội dung -> bấm "Gửi email thật từ web". Mọi thư gửi đi đều lưu trong mục Đã gửi của Gmail công ty.'
-      ]
-    },
-    {
-      key: 'zalo-otp',
-      badge: 'ZALO OA · ZNS OTP',
-      title: 'Quản lý Zalo OA & Mã OTP CTV (App ID 3056119660362701399)',
-      points: [
-        'Hàng ngày KHÔNG cần thao tác tay: Web tự làm mới Access Token OA v4 định kỳ và tự chặn spam OTP (tối đa 3 lần/15 phút/SĐT, 5 lần/IP).',
-        'Khi cần nạp tiền tin ZNS hoặc tạo/sửa mẫu OTP: mở account.zalo.cloud (Zalo Cloud Account — ZCA) chọn OA TIMES TRAVEL (1876348467505639140).',
-        'Khi đổi Mẫu ZNS hoặc gia hạn App: cập nhật thông số Mẫu ZNS / ứng dụng Zalo trong mục cấu hình hệ thống -> bấm Làm mới nghiệm thu 3 cổng ở trên để kiểm xanh.',
-        'Founder (Chị Linh) chỉ cần theo dõi số dư gói ZCA trên Zalo Cloud; không cần đụng kỹ thuật hay cấp lại quyền hàng tháng.'
-      ]
-    },
-    {
-      key: 'tingee-qr',
-      badge: 'TINGEE VIETQR M24',
-      title: 'Quản lý Tingee QR động & Tự động lập Phiếu thu (MB 9991995119999)',
-      points: [
-        'Luồng Sales hàng ngày (1 chạm): Ở Báo giá / Đơn hàng, bật nút "Tạo mã VietQR động" -> gửi khách. Đổi số tiền cọc thì Web tự hủy QR cũ, sinh QR mới không đổi Tổng phải thu.',
-        'Luồng Kế toán & Tự động lập Phiếu thu: Khách quét đúng số tiền & nội dung -> Tingee bắn Webhook về Web -> tự lập Phiếu thu (PT), tự cộng +1 điểm QR/đơn gốc khi đủ 100%. Chuyển thiếu/thừa/sai nội dung tự về hàng chờ Chờ đối soát (PTC), 0 trùng phiếu.',
-        'Founder (Chị Linh) toàn quyền bật/tắt công tắc "Tự động lập Phiếu thu Live" tại mục Kế toán -> Cài đặt Tài chính (mặc định TẮT an toàn cho tới khi test giao dịch thật 10.000đ).',
-        'Kiểm tra số dư Token Tingee & lịch sử Webhook tại baas.tingee.vn (Merchant CÔNG TY TNHH TIMES TRAVEL VIỆT NAM · Cơ sở 350433).'
-      ]
-    }
-  ];
-
-  for (const cardDef of PLAYBOOK_CARDS) {
-    const card = doc.createElement('article');
-    card.className = 'ops-gmail-guide-tier is-recommended';
-    card.setAttribute('data-ops-playbook', cardDef.key);
-
-    const badge = doc.createElement('span');
-    badge.className = 'ops-gmail-guide-pill is-ok';
-    badge.textContent = cardDef.badge;
-
-    const h3 = doc.createElement('h3');
-    h3.className = 'ops-gmail-guide-tier-title';
-    h3.textContent = cardDef.title;
-
-    const ul = doc.createElement('ul');
-    ul.className = 'ops-gmail-guide-tier-list';
-    for (const pt of cardDef.points) {
-      const li = doc.createElement('li');
-      li.textContent = pt;
-      ul.appendChild(li);
-    }
-
-    card.append(badge, h3, ul);
-    opsGuideGrid.appendChild(card);
-  }
   opsGuideCard.append(opsGuideHead, opsGuideGrid);
 
   // ==================== SECTION 5: TROUBLESHOOTING FAQ ACCORDION ====================
@@ -1563,22 +1519,167 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
 
   const faqWrap = doc.createElement('div');
   faqWrap.className = 'ops-gmail-guide-faq';
-  for (const item of FAQ_ITEMS) {
-    const details = doc.createElement('details');
-    details.className = 'ops-gmail-guide-faq-item';
-    details.setAttribute('data-gmail-faq', item.id);
-
-    const summary = doc.createElement('summary');
-    summary.textContent = item.q;
-
-    const body = doc.createElement('p');
-    body.className = 'ops-gmail-guide-faq-body';
-    body.textContent = item.a;
-
-    details.append(summary, body);
-    faqWrap.appendChild(details);
-  }
   faqCard.append(faqHead, faqWrap);
+
+  function renderConsistentGuideSections(status = {}) {
+    const { isTestingModeWarning, workspaceInternalConfigured } = resolveGuideModeFlags(status);
+    const activeModeKey = isTestingModeWarning ? 'external_testing' : 'workspace_internal';
+    wrap.setAttribute('data-gmail-guide-mode', activeModeKey);
+
+    // 2. Render 4 steps consistently (default clean Workspace Internal; red warning instructions ONLY when isTestingModeWarning === true)
+    stepsGrid.innerHTML = '';
+    for (const st of buildGuideStepsForMode(isTestingModeWarning)) {
+      const li = doc.createElement('li');
+      li.className = 'ops-gmail-guide-step';
+      li.setAttribute('data-guide-step', String(st.num));
+
+      const numBadge = doc.createElement('span');
+      numBadge.className = 'ops-gmail-guide-step-num';
+      numBadge.textContent = `Bước ${st.num}`;
+
+      const stTitle = doc.createElement('h3');
+      stTitle.className = 'ops-gmail-guide-step-title';
+      stTitle.textContent = st.title;
+
+      const stDesc = doc.createElement('p');
+      stDesc.className = 'ops-gmail-guide-step-desc';
+      stDesc.textContent = st.desc;
+
+      li.append(numBadge, stTitle, stDesc);
+      stepsGrid.appendChild(li);
+    }
+
+    // 3. Render Mode & Security WITHOUT parallel contradictory Workspace Internal vs Testing 7-day statements
+    modeBannerSlot.innerHTML = '';
+    modeGrid.innerHTML = '';
+    if (isTestingModeWarning) {
+      const testingBanner = doc.createElement('div');
+      testingBanner.className = 'ops-alert ops-alert-amber';
+      testingBanner.setAttribute('data-gmail-testing-mode-banner', 'true');
+      testingBanner.style.marginBottom = '10px';
+      testingBanner.textContent = 'Hiện ứng dụng đang ở chế độ External – Testing (hết hạn sau 7 ngày, bấm gia hạn 1 chạm). Quản trị viên có thể chuyển OAuth Consent Screen sang Google Workspace Internal trong tổ chức timestravel.vn để dùng vĩnh viễn 0đ phí.';
+      modeBannerSlot.appendChild(testingBanner);
+    } else if (workspaceInternalConfigured) {
+      const internalBanner = doc.createElement('div');
+      internalBanner.className = 'ops-alert ops-alert-blue';
+      internalBanner.setAttribute('data-gmail-internal-mode-banner', 'true');
+      internalBanner.style.marginBottom = '10px';
+      internalBanner.textContent = 'Hệ thống đang hoạt động ở chế độ Google Workspace Internal (vĩnh viễn, không hết hạn 7 ngày, không hiện cảnh báo chưa xác minh).';
+      modeBannerSlot.appendChild(internalBanner);
+    }
+
+    const activeTiers = isTestingModeWarning
+      ? [EXTERNAL_TESTING_TIER, SECURITY_TIER]
+      : [WORKSPACE_INTERNAL_TIER, SECURITY_TIER];
+    for (const tier of activeTiers) {
+      const card = doc.createElement('article');
+      card.className = `ops-gmail-guide-tier${tier.recommended ? ' is-recommended' : ''}`;
+      card.setAttribute('data-gmail-tier', tier.key);
+
+      const badge = doc.createElement('span');
+      badge.className = `ops-gmail-guide-pill${tier.recommended ? ' is-ok' : (tier.key === 'external_testing' ? ' is-warn' : '')}`;
+      badge.textContent = tier.badge;
+
+      const h3 = doc.createElement('h3');
+      h3.className = 'ops-gmail-guide-tier-title';
+      h3.textContent = tier.title;
+
+      const ul = doc.createElement('ul');
+      ul.className = 'ops-gmail-guide-tier-list';
+      for (const pt of tier.points) {
+        const li = doc.createElement('li');
+        li.textContent = pt;
+        ul.appendChild(li);
+      }
+
+      card.append(badge, h3, ul);
+      modeGrid.appendChild(card);
+    }
+
+    // 4. Admin Playbook (consistent with actual mode)
+    opsGuideGrid.innerHTML = '';
+    const PLAYBOOK_CARDS = [
+      {
+        key: 'send-email-from-web',
+        badge: 'GỬI MAIL TỪ WEB',
+        title: 'Hướng dẫn 3 cách gửi email trực tiếp từ trang web bằng @timestravel.vn',
+        points: [
+          isTestingModeWarning
+            ? 'Điều kiện kết nối: Đã kết nối hộp thư công ty @timestravel.vn ở mục 1 phía trên (hiện ứng dụng đang ở chế độ External – Testing, gia hạn 1 chạm sau 7 ngày cho tới khi chuyển sang Google Workspace Internal) và hệ thống đang bật LIVE (gmailSendMode = live).'
+            : 'Điều kiện 1 lần duy nhất: Đã kết nối hộp thư công ty @timestravel.vn ở mục 1 phía trên (chế độ Google Workspace Internal 0đ, dùng vĩnh viễn — riêng op@timestravel.vn chọn đủ 3 quyền và đặt Tên hiển thị Gmail là "Op Timestravel") và hệ thống đang bật LIVE (gmailSendMode = live).',
+          'Cách 1 — Gửi booking cho Nhà cung cấp (NCC): Vào Tạo nhanh hoặc Chi tiết đơn hàng -> bấm "Gửi email" -> chọn Tab "Gửi NCC" -> kiểm tra email To (tự điền từ 328 NCC đã xác minh), hệ thống tự động CC 3 địa chỉ nội bộ + gắn chữ ký riêng -> bấm "Gửi email".',
+          'Cách 2 — Gửi xác nhận & VietQR cho Khách hàng: Trong màn xem trước email của đơn hàng -> chuyển sang Tab "Gửi khách" -> tích bật đính kèm VietQR (nếu cần) -> nhập email khách -> bấm "Gửi cho khách" (chỉ CC Founder, không CC NCC).',
+          'Cách 3 — Gửi thử nhanh kiểm tra hộp thư: Dùng ngay ô "Gửi thử email thật ngay từ hộp thư @timestravel.vn" ở mục 1 phía trên -> nhập email nhận & nội dung -> bấm "Gửi email thật từ web". Mọi thư gửi đi đều lưu trong mục Đã gửi của Gmail công ty.'
+        ]
+      },
+      {
+        key: 'zalo-otp',
+        badge: 'ZALO OA · ZNS OTP',
+        title: 'Quản lý Zalo OA & Mã OTP CTV (App ID 3056119660362701399)',
+        points: [
+          'Hàng ngày KHÔNG cần thao tác tay: Web tự làm mới Access Token OA v4 định kỳ và tự chặn spam OTP (tối đa 3 lần/15 phút/SĐT, 5 lần/IP).',
+          'Khi cần nạp tiền tin ZNS hoặc tạo/sửa mẫu OTP: mở account.zalo.cloud (Zalo Cloud Account — ZCA) chọn OA TIMES TRAVEL (1876348467505639140).',
+          'Khi đổi Mẫu ZNS hoặc gia hạn App: cập nhật thông số Mẫu ZNS / ứng dụng Zalo trong mục cấu hình hệ thống -> bấm Làm mới nghiệm thu 3 cổng ở trên để kiểm xanh.',
+          'Founder (Chị Linh) chỉ cần theo dõi số dư gói ZCA trên Zalo Cloud; không cần đụng kỹ thuật hay cấp lại quyền hàng tháng.'
+        ]
+      },
+      {
+        key: 'tingee-qr',
+        badge: 'TINGEE VIETQR M24',
+        title: 'Quản lý Tingee QR động & Tự động lập Phiếu thu (MB 9991995119999)',
+        points: [
+          'Luồng Sales hàng ngày (1 chạm): Ở Báo giá / Đơn hàng, bật nút "Tạo mã VietQR động" -> gửi khách. Đổi số tiền cọc thì Web tự hủy QR cũ, sinh QR mới không đổi Tổng phải thu.',
+          'Luồng Kế toán & Tự động lập Phiếu thu: Khách quét đúng số tiền & nội dung -> Tingee bắn Webhook về Web -> tự lập Phiếu thu (PT), tự cộng +1 điểm QR/đơn gốc khi đủ 100%. Chuyển thiếu/thừa/sai nội dung tự về hàng chờ Chờ đối soát (PTC), 0 trùng phiếu.',
+          'Founder (Chị Linh) toàn quyền bật/tắt công tắc "Tự động lập Phiếu thu Live" tại mục Kế toán -> Cài đặt Tài chính (mặc định TẮT an toàn cho tới khi test giao dịch thật 10.000đ).',
+          'Kiểm tra số dư Token Tingee & lịch sử Webhook tại baas.tingee.vn (Merchant CÔNG TY TNHH TIMES TRAVEL VIỆT NAM · Cơ sở 350433).'
+        ]
+      }
+    ];
+    for (const cardDef of PLAYBOOK_CARDS) {
+      const card = doc.createElement('article');
+      card.className = 'ops-gmail-guide-tier is-recommended';
+      card.setAttribute('data-ops-playbook', cardDef.key);
+
+      const badge = doc.createElement('span');
+      badge.className = 'ops-gmail-guide-pill is-ok';
+      badge.textContent = cardDef.badge;
+
+      const h3 = doc.createElement('h3');
+      h3.className = 'ops-gmail-guide-tier-title';
+      h3.textContent = cardDef.title;
+
+      const ul = doc.createElement('ul');
+      ul.className = 'ops-gmail-guide-tier-list';
+      for (const pt of cardDef.points) {
+        const li = doc.createElement('li');
+        li.textContent = pt;
+        ul.appendChild(li);
+      }
+
+      card.append(badge, h3, ul);
+      opsGuideGrid.appendChild(card);
+    }
+
+    // 5. Render FAQ consistently with active mode
+    faqWrap.innerHTML = '';
+    for (const item of buildFaqItemsForMode(isTestingModeWarning)) {
+      const details = doc.createElement('details');
+      details.className = 'ops-gmail-guide-faq-item';
+      details.setAttribute('data-gmail-faq', item.id);
+
+      const summary = doc.createElement('summary');
+      summary.textContent = item.q;
+
+      const body = doc.createElement('p');
+      body.className = 'ops-gmail-guide-faq-body';
+      body.textContent = item.a;
+
+      details.append(summary, body);
+      faqWrap.appendChild(details);
+    }
+  }
+
+  renderConsistentGuideSections({});
 
   if (canViewTechnicalAdmin) {
     wrap.append(header, feedbackBox, statusCard, acceptanceSection, opsGuideCard, stepsCard, modeCard, faqCard);

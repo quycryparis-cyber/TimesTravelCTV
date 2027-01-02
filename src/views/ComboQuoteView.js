@@ -6168,6 +6168,127 @@ export function mountComboQuoteView(container, opts = {}) {
   confirmPanel.setAttribute('data-combo-confirm-booking-panel', '1');
   confirmPanel.hidden = true;
 
+  const resolveInternalSalesCheckout = () => {
+    const flagSource = opts.isInternalSalesCheckoutActor !== undefined
+      ? opts.isInternalSalesCheckoutActor
+      : catalogBridge?.isInternalSalesCheckoutActor;
+    const isInternal = typeof flagSource === 'function' ? Boolean(flagSource()) : Boolean(flagSource);
+    const cb = typeof opts.onSalesCheckoutToKlv === 'function'
+      ? opts.onSalesCheckoutToKlv
+      : (typeof catalogBridge?.onSalesCheckoutToKlv === 'function' ? catalogBridge.onSalesCheckoutToKlv : null);
+    return { active: isInternal && typeof cb === 'function', handler: cb };
+  };
+
+  const buildComboKlvOrderPrefill = (issuedCode, issuedVer, finalQuoteText) => {
+    const nightsCount = Math.max(1, calcComboNights(state.fromDate, state.toDate) || 1);
+    const roomsCount = Math.max(1, getAllocatedRoomsTotal());
+    const counts = latestSanitizedPayload?.counts || getPassengerCountsNow();
+    const adultsTotal = Math.max(1, Number(counts.adults || 0) || 2);
+    const childrenTotal = Math.max(0, Number(counts.children || 0) + Number(counts.infants || 0));
+    const grandTotal = Number.isFinite(Number(latestSanitizedPayload?.grandTotal))
+      ? Math.round(Number(latestSanitizedPayload.grandTotal))
+      : 0;
+    const roomLines = (Array.isArray(state.rooms) && state.rooms.length > 0 ? state.rooms : [{ roomName: '', qty: roomsCount }]).map((rm) => {
+      const rmQty = Math.max(1, Number(rm?.qty || rm?.roomsCount || 1) || 1);
+      const rmTotal = Number(rm?.sellingTotal ?? rm?.total ?? 0);
+      const unitSell = Number.isFinite(rmTotal) && rmTotal > 0
+        ? Math.round(rmTotal / Math.max(1, rmQty * nightsCount))
+        : (grandTotal > 0 && state.rooms.length <= 1 ? Math.round(grandTotal / Math.max(1, roomsCount * nightsCount)) : null);
+      return {
+        roomName: String(rm?.roomName || rm?.room || latestSanitizedPayload?.roomsSummary || '').trim(),
+        qty: rmQty,
+        nights: nightsCount,
+        bedType: 'Double',
+        unitSell,
+        unitNet: null
+      };
+    });
+    const items = [{
+      serviceType: 'hotel',
+      facilityId: String(state.hotelId || currentHotel?.id || '').trim(),
+      supplierCode: String(currentHotel?.supplierCode || '').trim(),
+      supplierName: String(latestSanitizedPayload?.hotelName || state.hotelName || 'Combo Times Travel').trim(),
+      checkIn: state.fromDate,
+      checkOut: state.toDate,
+      adults: adultsTotal,
+      children: childrenTotal,
+      roomLines,
+      surcharges: [],
+      expanded: true
+    }];
+    if (state.flight?.enabled) {
+      items.push({
+        serviceType: 'flight',
+        supplierName: String(state.flight.airline || 'Vé máy bay Combo').trim(),
+        checkIn: state.flight.outboundDate || state.fromDate,
+        checkOut: state.flight.returnDate || state.toDate,
+        adults: adultsTotal,
+        children: childrenTotal,
+        roomLines: [{
+          roomName: [state.flight.route, state.flight.returnRoute].filter(Boolean).join(' / ') || 'Vé máy bay',
+          qty: adultsTotal + childrenTotal,
+          nights: 1,
+          unitSell: null,
+          unitNet: null
+        }],
+        surcharges: [],
+        expanded: true
+      });
+    }
+    if (state.transfer?.enabled && !state.transfer?.includedInRoom) {
+      items.push({
+        serviceType: 'car',
+        supplierName: String(state.transfer.route || 'Xe đưa đón Combo').trim(),
+        checkIn: state.fromDate,
+        checkOut: state.toDate,
+        adults: adultsTotal,
+        children: childrenTotal,
+        roomLines: [{
+          roomName: String(state.transfer.route || 'Đưa đón sân bay').trim(),
+          qty: 1,
+          nights: 1,
+          unitSell: Number(String(state.transfer.totalAmount || '').replace(/[^\d]/g, '')) || null,
+          unitNet: null
+        }],
+        surcharges: [],
+        expanded: true
+      });
+    }
+    for (const srv of (Array.isArray(state.services) ? state.services : [])) {
+      if (!srv || srv.enabled === false || srv.included) continue;
+      items.push({
+        serviceType: srv.preset === 'ticket' ? 'ticket' : 'other',
+        supplierName: String(srv.name || 'Dịch vụ Combo').trim(),
+        checkIn: state.fromDate,
+        checkOut: state.toDate,
+        adults: adultsTotal,
+        children: childrenTotal,
+        roomLines: [{
+          roomName: String(srv.name || 'Dịch vụ').trim(),
+          qty: Math.max(1, Number(srv.quantity || 1) || 1),
+          nights: 1,
+          unitSell: Number(String(srv.packageAmount || srv.adultPrice || '').replace(/[^\d]/g, '')) || null,
+          unitNet: null
+        }],
+        surcharges: [],
+        expanded: true
+      });
+    }
+    return {
+      orderType: 'BOOKING',
+      customerSource: 'company',
+      sourceQuoteCode: String(issuedCode || '').trim().toUpperCase(),
+      sourceQuoteVersion: issuedVer || 1,
+      quotedClientSellingTotal: grandTotal,
+      linkedOrderCode: String(shareStateRef.linkedOrderCode || '').trim().toUpperCase(),
+      internalNote: finalQuoteText,
+      adults: adultsTotal,
+      children: childrenTotal,
+      autoSendSupplierEmail: false,
+      items
+    };
+  };
+
   const openConfirmBookingStep = () => {
     if (!latestSanitizedPayload?.canFinalizeClientQuote) {
       statusLine.textContent = 'Vui lòng hoàn thiện đầy đủ thông tin báo giá Combo trước khi chốt đơn.';
@@ -6177,6 +6298,30 @@ export function mountComboQuoteView(container, opts = {}) {
     if (nightsCount <= 0) {
       statusLine.textContent = 'Ngày trả phòng phải sau ngày nhận phòng trước khi chốt đơn.';
       return;
+    }
+    const internalCheckout = resolveInternalSalesCheckout();
+    if (internalCheckout.active) {
+      const runKlvComboCheckout = (issuedCode = '', issuedVer = 1) => {
+        if (issuedCode) syncPreviewQuoteCode(issuedCode);
+        const cleanText = stripPhonesFromQuoteText(previewManuallyEdited ? previewArea.value : buildCleanComboQuoteText(latestSanitizedPayload));
+        const finalQuoteText = issuedCode ? injectQuoteCodeIntoText(cleanText, issuedCode) : cleanText;
+        if (issuedCode) previewArea.value = finalQuoteText;
+        const prefill = buildComboKlvOrderPrefill(issuedCode, issuedVer, finalQuoteText);
+        const outerDlg = container?.closest?.('dialog');
+        if (outerDlg && outerDlg.open) {
+          try { outerDlg.close(); } catch (_) {}
+        }
+        return internalCheckout.handler(prefill);
+      };
+      if (isValidBgQuoteCode(shareStateRef.quoteCode) || !hasComboQuoteAuthOrTransport()) {
+        return runKlvComboCheckout(shareStateRef.quoteCode || '', shareStateRef.quoteVersion || 1);
+      }
+      return ensureComboQuoteCode().then((codeRes) => (
+        runKlvComboCheckout(
+          codeRes?.ok ? codeRes.quoteCode : (shareStateRef.quoteCode || ''),
+          codeRes?.ok ? (codeRes.quoteVersion || 1) : (shareStateRef.quoteVersion || 1)
+        )
+      ));
     }
     if (hasComboQuoteAuthOrTransport() && !isValidBgQuoteCode(shareStateRef.quoteCode)) {
       ensureComboQuoteCode().catch(() => {});
@@ -6304,11 +6449,23 @@ export function mountComboQuoteView(container, opts = {}) {
           ? opts.openBookingModal
           : openSharedBookingRequestModal;
         const effectiveSalesEmail = String(
-          opts.assignedSalesEmail || opts.authState?.assignedSalesEmail || opts.authState?.user?.assignedSalesEmail || ''
+          opts.assignedSalesEmail
+          || opts.authState?.assignedSalesEmail
+          || opts.authState?.user?.assignedSalesEmail
+          || opts.authState?.ctvAccount?.assignedSalesEmail
+          || (typeof catalogBridge?.getAssignedSalesEmail === 'function' ? catalogBridge.getAssignedSalesEmail() : '')
+          || ''
         ).trim();
+        const winSalesFallback = (typeof catalogBridge?.getActiveSalesList === 'function' ? catalogBridge.getActiveSalesList() : null)
+          || globalThis?.window?.__ttActiveSalesList
+          || globalThis?.window?.__ttSiteContent?.directory?.staff
+          || globalThis?.window?.__ttSiteContent?.publicSales
+          || [];
         const effectiveSalesList = Array.isArray(opts.activeSalesList) && opts.activeSalesList.length
           ? opts.activeSalesList
-          : (Array.isArray(opts.authState?.activeSalesList) ? opts.authState.activeSalesList : []);
+          : (Array.isArray(opts.authState?.activeSalesList) && opts.authState.activeSalesList.length
+            ? opts.authState.activeSalesList
+            : winSalesFallback);
         const totalVnd = Number.isFinite(Number(latestSanitizedPayload.grandTotal))
           ? Math.round(Number(latestSanitizedPayload.grandTotal))
           : null;

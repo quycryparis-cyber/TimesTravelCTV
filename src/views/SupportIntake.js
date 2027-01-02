@@ -142,6 +142,13 @@ export function openFlightBookingRequest({
   const modalOpener = typeof openBookingModal === 'function'
     ? openBookingModal
     : openSharedBookingRequestModal;
+  const winSalesFallback = globalThis?.window?.__ttActiveSalesList
+    || globalThis?.window?.__ttSiteContent?.directory?.staff
+    || globalThis?.window?.__ttSiteContent?.publicSales
+    || [];
+  const resolvedSalesList = Array.isArray(activeSalesList) && activeSalesList.length
+    ? activeSalesList
+    : winSalesFallback;
   return modalOpener({
     entryPoint: 'flight',
     quoteCode,
@@ -151,7 +158,7 @@ export function openFlightBookingRequest({
     paxSummary: normalizeBookingTextNfc(paxSummary || ''),
     totalVnd: Number.isFinite(Number(totalVnd)) && Number(totalVnd) > 0 ? Math.round(Number(totalVnd)) : null,
     assignedSalesEmail: String(assignedSalesEmail || '').trim(),
-    activeSalesList: Array.isArray(activeSalesList) ? activeSalesList : [],
+    activeSalesList: resolvedSalesList,
     extraBody: normalizeBookingTextNfc(extraBody || ''),
     onSubmit,
     onFallback
@@ -175,6 +182,13 @@ export function openCtvCornerBookingRequest({
   const modalOpener = typeof openBookingModal === 'function'
     ? openBookingModal
     : openSharedBookingRequestModal;
+  const winSalesFallback = globalThis?.window?.__ttActiveSalesList
+    || globalThis?.window?.__ttSiteContent?.directory?.staff
+    || globalThis?.window?.__ttSiteContent?.publicSales
+    || [];
+  const resolvedSalesList = Array.isArray(activeSalesList) && activeSalesList.length
+    ? activeSalesList
+    : winSalesFallback;
   return modalOpener({
     entryPoint: 'ctv_corner',
     quoteCode,
@@ -184,7 +198,7 @@ export function openCtvCornerBookingRequest({
     paxSummary: normalizeBookingTextNfc(paxSummary || ''),
     totalVnd: Number.isFinite(Number(totalVnd)) && Number(totalVnd) > 0 ? Math.round(Number(totalVnd)) : null,
     assignedSalesEmail: String(assignedSalesEmail || '').trim(),
-    activeSalesList: Array.isArray(activeSalesList) ? activeSalesList : [],
+    activeSalesList: resolvedSalesList,
     extraBody: normalizeBookingTextNfc(extraBody || ''),
     onSubmit,
     onFallback
@@ -382,10 +396,16 @@ export function openSupportModal({
   const allChoiceBtns = [];
   const selectType = (id) => {
     if (id === 'check_room') {
-      const effectiveSales = String(assignedSalesEmail || user?.assignedSalesEmail || '').trim();
+      const effectiveSales = String(assignedSalesEmail || user?.assignedSalesEmail || user?.ctvAccount?.assignedSalesEmail || '').trim();
+      const winSalesFallback = globalThis?.window?.__ttActiveSalesList
+        || globalThis?.window?.__ttSiteContent?.directory?.staff
+        || globalThis?.window?.__ttSiteContent?.publicSales
+        || [];
       const effectiveSalesList = Array.isArray(activeSalesList) && activeSalesList.length
         ? activeSalesList
-        : (Array.isArray(user?.activeSalesList) ? user.activeSalesList : []);
+        : (Array.isArray(user?.activeSalesList) && user.activeSalesList.length
+          ? user.activeSalesList
+          : winSalesFallback);
       if (dlg.open) dlg.close();
       openCtvCornerBookingRequest({
         productTitle: hotel ? normalizeBookingTextNfc(hotel.hotelName || '') : 'Kiểm tra phòng & đặt dịch vụ',

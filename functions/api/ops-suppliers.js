@@ -96,9 +96,11 @@ import {
   validateCommit2027ContractFundId
 } from '../_lib/opsSchema.js';
 import {
+  COMMIT_2027_OPENING_READ_RANGE,
   COMMIT_2027_SHEET_URL,
   COMMIT_2027_SNAPSHOT_ID,
   COMMIT_2027_TAB_META,
+  COMMIT_2027_V3_CORE_READ_RANGES,
   COMMIT_2027_V3_READ_RANGES,
   buildCommit2027EngineBoard,
   buildCommit2027MappingPreview,
@@ -106,6 +108,7 @@ import {
   loadCommit2027OrdersFromIndex,
   mergeCommit2027ContractsFromSheet,
   normalizeCommit2027UnitStrict,
+  parseCommit2027OpeningTabValues,
   parseCommit2027V3ValueRanges
 } from '../_lib/commit2027Engine.js';
 import {
@@ -10162,9 +10165,33 @@ async function recordCommit2027ReadThroughError({ env, saToken, existingSnapshot
   return nextDoc;
 }
 
+async function fetchCommit2027OpeningTabFailSoft({ env, sheetsToken, sheetId, fetcher }) {
+  try {
+    const token = sheetsToken || await getCachedGoogleSaAccessToken(env, SHEETS_READONLY_SCOPE, fetcher);
+    if (!token) return null;
+    const targetId = String(sheetId || env?.OPS_COMMIT_2027_SHEET_ID || COMMIT_2027_SHEET_ID).trim() || COMMIT_2027_SHEET_ID;
+    const opUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(targetId)}/values/${encodeURIComponent(COMMIT_2027_OPENING_READ_RANGE)}?valueRenderOption=FORMATTED_VALUE`;
+    const opRes = await fetcher(opUrl, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (!opRes || !opRes.ok) return null;
+    const opJson = await opRes.json().catch(() => null);
+    if (!Array.isArray(opJson?.values) || opJson.values.length === 0) return null;
+    return {
+      range: opJson.range || COMMIT_2027_OPENING_READ_RANGE,
+      values: opJson.values
+    };
+  } catch (_) {
+    // RC9.5: Fail-soft so missing/renamed `_WEB_OPENING_2027` NEVER freezes commit_2027_snapshot
+    return null;
+  }
+}
+
 /**
  * Fail-soft Lazy Read-Through from Google Sheets API v4 for THEO DOI COMMIT 2027.
- * Strictly reads ONLY 3 data tabs ('Tổng hợp'!A4:K200, 'Theo tháng'!A4:P200, 'Mốc HĐ'!A4:I200).
+ * RC9.5: Reads 3 core tabs (`Tổng hợp`, `Theo tháng`, `Mốc HĐ`) separately from `_WEB_OPENING_2027`
+ * (fail-soft try/catch) so missing/renamed secondary tab NEVER freezes `commit_2027_snapshot`.
  * NEVER reads 'iPhone', 'Máy tính', or FORBIDDEN_PRICE_SHEET_ID. Enforces Zero-Wipe & 10-min error cooldown.
  */
 async function refreshCommit2027SnapshotFromSheets({ env, saToken, existingSnapshot, forceRefresh = false, fetcher }) {
@@ -10175,7 +10202,7 @@ async function refreshCommit2027SnapshotFromSheets({ env, saToken, existingSnaps
 
   try {
     const sheetsToken = await getCachedGoogleSaAccessToken(env, SHEETS_READONLY_SCOPE, fetcher);
-    const qs = `${COMMIT_2027_SHEET_RANGES.map((r) => `ranges=${encodeURIComponent(r)}`).join('&')}&valueRenderOption=FORMATTED_VALUE`;
+    const qs = `${COMMIT_2027_V3_CORE_READ_RANGES.map((r) => `ranges=${encodeURIComponent(r)}`).join('&')}&valueRenderOption=FORMATTED_VALUE`;
     const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?${qs}`;
     const res = await fetcher(url, {
       method: 'GET',
@@ -10205,9 +10232,21 @@ async function refreshCommit2027SnapshotFromSheets({ env, saToken, existingSnaps
     }
 
     const data = await res.json().catch(() => null);
-    const valueRanges = Array.isArray(data?.valueRanges) ? data.valueRanges : [];
+    const valueRanges = Array.isArray(data?.valueRanges) ? data.valueRanges.slice() : [];
+    const alreadyHasOpeningRange = valueRanges.some(
+      (vr) => String(vr?.range || '').includes(COMMIT_2027_OPENING_TAB_NAME)
+    );
+    if (!alreadyHasOpeningRange) {
+      const openingRangeEntry = await fetchCommit2027OpeningTabFailSoft({ env, sheetsToken, sheetId, fetcher });
+      if (openingRangeEntry) {
+        valueRanges.push(openingRangeEntry);
+      }
+    }
     const nowIso = new Date().toISOString();
     const parsed = parseCommit2027SheetsValueRanges(valueRanges, sheetId, nowIso);
+    if (!parsed.opening2027 && existingSnapshot?.opening2027) {
+      parsed.opening2027 = existingSnapshot.opening2027;
+    }
     const prevCount = Array.isArray(existingSnapshot?.summaryRows) ? existingSnapshot.summaryRows.length : 0;
 
     // Zero-Wipe guard: never wipe an existing snapshot if upstream returns empty or drops > 50%
@@ -10399,6 +10438,23 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
     }
   }
 
+  // v6.11.99 (#14): If cached snapshot lacks opening2027 and read-through was not skipped,
+  // try a fail-soft read of `_WEB_OPENING_2027` (A1:AB250) so auto-init has live 2026 balances immediately.
+  if (activeSnapshot && !activeSnapshot.opening2027 && body?.skipReadThrough !== true) {
+    const liveOpeningRange = await fetchCommit2027OpeningTabFailSoft({
+      env,
+      sheetsToken: '',
+      sheetId: activeSnapshot.sourceSheetId || env?.OPS_COMMIT_2027_SHEET_ID || COMMIT_2027_SHEET_ID,
+      fetcher
+    });
+    if (liveOpeningRange?.values) {
+      activeSnapshot = {
+        ...activeSnapshot,
+        opening2027: parseCommit2027OpeningTabValues(liveOpeningRange.values, { nowIso: new Date().toISOString() })
+      };
+    }
+  }
+
   const suppliersByCode = {};
   const suppliersByFacilityId = {};
   const aliasToCanonical = new Map();
@@ -10407,10 +10463,14 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
     const data = d?.data || {};
     const code = cleanOpsDocId(d?.id || data.supplierCode || '', 40).toUpperCase();
     if (!code) continue;
-    if (data.isAliasRedirect === true && data.supersededByCode) {
+    const redirectTarget = cleanOpsDocId(
+      data.supersededByCode || data.mergedInto || data.canonicalCode || '',
+      40
+    ).toUpperCase();
+    if ((data.isAliasRedirect === true || data.active === false) && redirectTarget && redirectTarget !== code) {
       redirectEntries.push({
         code,
-        target: cleanOpsDocId(data.supersededByCode, 40).toUpperCase(),
+        target: redirectTarget,
         data
       });
       continue;
@@ -10419,8 +10479,8 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
     const sup = { supplierCode: code, ...data };
     suppliersByCode[code] = sup;
 
-    // v6.11.98 (Item #9): Register canonical, shortSupplierCode (e.g. KS153 <-> NCC-000153),
-    // legacySupplierCode, legacyCodes[], and canonicalSupplierCodeKey variants BEFORE loadCommit2027OrdersFromIndex!
+    // v6.11.98 + v6.11.99 (Item #9 RC9.3): Register canonical, shortSupplierCode (e.g. KS153/KS0008 <-> NCC-000153),
+    // legacySupplierCode, legacyCodes[], tourkitCode, ttksId, and canonicalSupplierCodeKey variants BEFORE loadCommit2027OrdersFromIndex!
     registerSupplierAliasVariants(aliasToCanonical, code, code);
     if (data.supplierCode && cleanOpsDocId(data.supplierCode, 40).toUpperCase() !== code) {
       registerSupplierAliasVariants(aliasToCanonical, data.supplierCode, code);
@@ -10430,6 +10490,12 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
     }
     if (data.legacySupplierCode) {
       registerSupplierAliasVariants(aliasToCanonical, data.legacySupplierCode, code);
+    }
+    if (data.tourkitCode) {
+      registerSupplierAliasVariants(aliasToCanonical, data.tourkitCode, code);
+    }
+    if (data.ttksId) {
+      registerSupplierAliasVariants(aliasToCanonical, data.ttksId, code);
     }
     if (Array.isArray(data.legacyCodes)) {
       for (const lc of data.legacyCodes) {
@@ -10441,8 +10507,21 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
     if (fid && !suppliersByFacilityId[fid]) suppliersByFacilityId[fid] = sup;
   }
 
+  // Resolve chained redirects (up to 4 hops) and register redirect aliases + facilityId fallbacks
+  const rawRedirectTargetByCode = new Map(redirectEntries.map((r) => [r.code, r.target]));
   for (const red of redirectEntries) {
-    const finalTarget = resolveAliasCanonical(aliasToCanonical, red.target);
+    let curTarget = red.target;
+    const visited = new Set([red.code]);
+    for (let hop = 0; hop < 4; hop += 1) {
+      if (!curTarget || visited.has(curTarget)) break;
+      visited.add(curTarget);
+      if (rawRedirectTargetByCode.has(curTarget)) {
+        curTarget = rawRedirectTargetByCode.get(curTarget);
+      } else {
+        break;
+      }
+    }
+    const finalTarget = resolveAliasCanonical(aliasToCanonical, curTarget);
     registerSupplierAliasVariants(aliasToCanonical, red.code, finalTarget);
     if (red.data?.shortSupplierCode) {
       registerSupplierAliasVariants(aliasToCanonical, red.data.shortSupplierCode, finalTarget);
@@ -10450,9 +10529,54 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
     if (red.data?.legacySupplierCode) {
       registerSupplierAliasVariants(aliasToCanonical, red.data.legacySupplierCode, finalTarget);
     }
+    if (red.data?.tourkitCode) {
+      registerSupplierAliasVariants(aliasToCanonical, red.data.tourkitCode, finalTarget);
+    }
+    if (red.data?.ttksId) {
+      registerSupplierAliasVariants(aliasToCanonical, red.data.ttksId, finalTarget);
+    }
     if (Array.isArray(red.data?.legacyCodes)) {
       for (const lc of red.data.legacyCodes) {
         if (lc) registerSupplierAliasVariants(aliasToCanonical, lc, finalTarget);
+      }
+    }
+    const redFid = cleanOpsDocId(red.data?.facilityId || '', 96);
+    if (redFid && !suppliersByFacilityId[redFid] && suppliersByCode[finalTarget]) {
+      suppliersByFacilityId[redFid] = suppliersByCode[finalTarget];
+    }
+  }
+
+  const mappingsByProductCode = mappingsDoc?.data?.mappings && typeof mappingsDoc.data.mappings === 'object'
+    ? mappingsDoc.data.mappings
+    : (mappingsDoc?.data?.byProductCode && typeof mappingsDoc.data.byProductCode === 'object' ? mappingsDoc.data.byProductCode : {});
+  const mappingsByContractFundId = mappingsDoc?.data?.byContractFundId && typeof mappingsDoc.data.byContractFundId === 'object'
+    ? mappingsDoc.data.byContractFundId
+    : {};
+
+  // RC9.2: Identify all REVENUE_TRD supplier codes (e.g., KOI, Marriott Non Nước) so loadCommit2027OrdersFromIndex
+  // always hydrates their order items for accurate sellingAmount/itemNetTotal VND tracking.
+  const revenueSupplierCodes = new Set();
+  for (const sRow of (Array.isArray(activeSnapshot?.summaryRows) ? activeSnapshot.summaryRows : [])) {
+    if (normalizeCommit2027UnitStrict(sRow?.unit || '').unitCode !== 'REVENUE_TRD') continue;
+    const cfId = normalizeCommit2027ContractFundId(sRow?.contractFundId || '');
+    const prodCode = String(sRow?.productCode || '').trim().toUpperCase();
+    const candidates = [
+      sRow?.webSupplierCode,
+      sRow?.supplierCode,
+      sRow?.sheetSupplierCode,
+      sRow?.tourkitCode,
+      cfId ? mappingsByContractFundId[cfId]?.supplierCode : '',
+      prodCode ? mappingsByProductCode[prodCode]?.supplierCode : ''
+    ];
+    for (const rawC of candidates) {
+      const cleanC = cleanOpsDocId(rawC || '', 40).toUpperCase();
+      if (!cleanC) continue;
+      revenueSupplierCodes.add(cleanC);
+      const resolvedC = resolveAliasCanonical(aliasToCanonical, cleanC);
+      if (resolvedC) {
+        revenueSupplierCodes.add(resolvedC);
+        const ck = canonicalSupplierCodeKey(resolvedC);
+        if (ck) revenueSupplierCodes.add(ck);
       }
     }
   }
@@ -10470,6 +10594,8 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
     dataEnv: targetDataEnv,
     targetYear,
     aliasToCanonical,
+    suppliersByFacilityId,
+    revenueSupplierCodes,
     includePendingCodeOrders,
     fetcher
   });
@@ -10486,7 +10612,9 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
       if (String(it.serviceType || 'hotel').toLowerCase() !== 'hotel') continue;
       const codeRef = String(it.supplierCodeRef || '').trim();
       if (!codeRef) continue; // Unconfirmed CODE NEVER deducts Commit
-      const rawSupCode = cleanOpsDocId(it.supplierCode || '', 40).toUpperCase();
+      const rawSupCode = cleanOpsDocId(it.supplierCode || '', 40).toUpperCase()
+        || (it.facilityId && suppliersByFacilityId[cleanOpsDocId(it.facilityId, 96)]?.supplierCode)
+        || '';
       const canonicalCode = resolveAliasCanonical(aliasToCanonical, rawSupCode);
       if (!canonicalCode) continue;
       liveConfirmedItems.push({
@@ -10496,13 +10624,6 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
       });
     }
   }
-
-  const mappingsByProductCode = mappingsDoc?.data?.mappings && typeof mappingsDoc.data.mappings === 'object'
-    ? mappingsDoc.data.mappings
-    : (mappingsDoc?.data?.byProductCode && typeof mappingsDoc.data.byProductCode === 'object' ? mappingsDoc.data.byProductCode : {});
-  const mappingsByContractFundId = mappingsDoc?.data?.byContractFundId && typeof mappingsDoc.data.byContractFundId === 'object'
-    ? mappingsDoc.data.byContractFundId
-    : {};
 
   // v6.11.98 (Item #14): Build openingStore from ops_commit_opening_2027 for targetDataEnv,
   // indexed by contractFundId, productCode, supplierCode, and canonicalSupplierCodeKey(supplierCode).
@@ -10681,6 +10802,7 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
   const vm = buildCommit2027EngineBoard({
     snapshot: activeSnapshot,
     openingStore,
+    autoInitOpening2026: body?.autoInitOpening2026 !== false,
     mappingsByProductCode,
     mappingsByContractFundId,
     suppliersByCode,
@@ -10730,7 +10852,10 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
         : null);
     const openingMeta = {
       opening2026Value,
-      openingManualOverride: Boolean(matchedOpening?.manualOverride === true),
+      opening2026RawVnd: r.opening2026RawVnd ?? null,
+      openingSource: r.openingSource || (matchedOpening?.manualOverride === true ? 'manual_override' : (matchedOpening ? 'persisted_snapshot' : '')),
+      openingAutoInitialized: Boolean(r.openingAutoInitialized === true && matchedOpening?.manualOverride !== true),
+      openingManualOverride: Boolean(r.opening2026ManualOverride === true || matchedOpening?.manualOverride === true),
       openingManualUpdatedBy: matchedOpening?.manualUpdatedBy || '',
       openingManualUpdatedByName: matchedOpening?.manualUpdatedByName || '',
       openingManualUpdatedAt: matchedOpening?.manualUpdatedAt || '',
@@ -10774,6 +10899,7 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
     canApproveMapping: canMapCommit2027Product(actor),
     canEditOpening2026: canManageCommit2027Opening(actor),
     opening2026Count: openingDocsForEnv.length,
+    autoInitializedOpeningCount: Array.isArray(vm.rows) ? vm.rows.filter((r) => r.openingAutoInitialized === true).length : 0,
     readThroughStatus,
     lastSyncErrorCode: sheetErrorCode || activeSnapshot?.lastSyncErrorCode || '',
     dataEnv: targetDataEnv
@@ -10907,22 +11033,42 @@ async function loadActiveSuppliersIndexForCommit2027(env, saToken, fetcher) {
   const suppliersByCode = {};
   const suppliersByFacilityId = {};
   const aliasToCanonical = new Map();
+  const redirectEntries = [];
   for (const d of (Array.isArray(allSupplierDocs) ? allSupplierDocs : [])) {
     const data = d?.data || {};
     const code = cleanOpsDocId(d?.id || data.supplierCode || '', 40).toUpperCase();
     if (!code) continue;
-    if (data.isAliasRedirect === true && data.supersededByCode) {
-      aliasToCanonical.set(code, cleanOpsDocId(data.supersededByCode, 40).toUpperCase());
+    const redirectTarget = cleanOpsDocId(
+      data.supersededByCode || data.mergedInto || data.canonicalCode || '',
+      40
+    ).toUpperCase();
+    if ((data.isAliasRedirect === true || data.active === false) && redirectTarget && redirectTarget !== code) {
+      redirectEntries.push({ code, target: redirectTarget, data });
       continue;
     }
     if (data.isAliasRedirect === true || data.active === false) continue;
     const sup = { supplierCode: code, ...data };
     suppliersByCode[code] = sup;
-    if (data.legacySupplierCode) {
-      aliasToCanonical.set(cleanOpsDocId(data.legacySupplierCode, 40).toUpperCase(), code);
+    registerSupplierAliasVariants(aliasToCanonical, code, code);
+    if (data.shortSupplierCode) registerSupplierAliasVariants(aliasToCanonical, data.shortSupplierCode, code);
+    if (data.legacySupplierCode) registerSupplierAliasVariants(aliasToCanonical, data.legacySupplierCode, code);
+    if (data.tourkitCode) registerSupplierAliasVariants(aliasToCanonical, data.tourkitCode, code);
+    if (data.ttksId) registerSupplierAliasVariants(aliasToCanonical, data.ttksId, code);
+    if (Array.isArray(data.legacyCodes)) {
+      for (const lc of data.legacyCodes) {
+        if (lc) registerSupplierAliasVariants(aliasToCanonical, lc, code);
+      }
     }
     const fid = cleanOpsDocId(data.facilityId || '', 96);
     if (fid && !suppliersByFacilityId[fid]) suppliersByFacilityId[fid] = sup;
+  }
+  for (const red of redirectEntries) {
+    const finalTarget = resolveAliasCanonical(aliasToCanonical, red.target);
+    registerSupplierAliasVariants(aliasToCanonical, red.code, finalTarget);
+    if (red.data?.shortSupplierCode) registerSupplierAliasVariants(aliasToCanonical, red.data.shortSupplierCode, finalTarget);
+    if (red.data?.legacySupplierCode) registerSupplierAliasVariants(aliasToCanonical, red.data.legacySupplierCode, finalTarget);
+    if (red.data?.tourkitCode) registerSupplierAliasVariants(aliasToCanonical, red.data.tourkitCode, finalTarget);
+    if (red.data?.ttksId) registerSupplierAliasVariants(aliasToCanonical, red.data.ttksId, finalTarget);
   }
   return { suppliersByCode, suppliersByFacilityId, aliasToCanonical };
 }
@@ -18850,8 +18996,11 @@ async function handlePreviewSupplierCreditsOpeningSheet(env, saToken, actor, bod
 
 /**
  * Pure parser for read-only `_WEB_OPENING_2027` (gid=2027010100) snapshot rows.
- * Locks `CHỜ CHỐT` / blank opening values strictly as `openingStatus: 'CHO_CHOT', openingValue: null`
- * (NEVER coerced to 0!).
+ * v6.11.99 (#14): Automatically detects 28-column `_WEB_OPENING_2027` format (A1:AB250) and delegates
+ * to `parseCommit2027OpeningTabValues` (allowing missing contractFundId via supplierCode/productCode fallback,
+ * supporting KSxxxx & NCC-xxxxxx, and preserving T1..T12 monthlyOpening).
+ * Still supports legacy 10-column input and locks `CHỜ CHỐT` / blank opening values strictly as
+ * `openingStatus: 'CHO_CHOT', openingValue: null` (NEVER coerced to 0!).
  */
 export function parseCommit2027OpeningRows(rawRows = [], opts = {}) {
   const rows = Array.isArray(rawRows) ? rawRows : [];
@@ -18862,6 +19011,85 @@ export function parseCommit2027OpeningRows(rawRows = [], opts = {}) {
       gid: COMMIT_2027_OPENING_GID,
       rows: [],
       summary: { totalRows: 0, confirmedCount: 0, choChotLockedCount: 0 }
+    };
+  }
+
+  // Detect 28-column `_WEB_OPENING_2027` format (Row 5 header with SNAPSHOT_ID / MA NCC WEB XAC MINH / DAU KY NAM)
+  const row0Fold = Array.isArray(rows[0]) ? rows[0].map((c) => foldVi(c)).join(' | ') : '';
+  const row4Fold = Array.isArray(rows[4]) ? rows[4].map((c) => foldVi(c)).join(' | ') : '';
+  const is28ColTab = Boolean(
+    (Array.isArray(rows[4]) && rows[4].length >= 12 && (row4Fold.includes('snapshot_id') || row4Fold.includes('dau ky nam') || row4Fold.includes('ma ncc web')))
+    || (row0Fold.includes('_web_opening_2027') && rows.length >= 6)
+  );
+
+  if (is28ColTab) {
+    const parsedTab = parseCommit2027OpeningTabValues(rows, {
+      suppliersByCode: opts?.suppliersByCode || null,
+      aliasToCanonical: opts?.aliasToCanonical || null,
+      allowRawCaptured: opts?.allowRawCaptured !== false,
+      allowMissingContractFundId: true
+    });
+    const mappedRows = [];
+    let confirmedCount = 0;
+    let choChotLockedCount = 0;
+    for (const r of parsedTab.rows) {
+      const cfKey = r.contractFundId || r.verifiedWebSupplierCode || r.sourceProductCode;
+      const supCode = r.canonicalWebSupplierCode || r.verifiedWebSupplierCode || '';
+      const isPending = !r.isVerified || r.verifiedOpeningValue === null;
+      const openingVal = isPending ? null : r.verifiedOpeningValue;
+      const monthlyObj = isPending ? null : r.verifiedMonthlyOpening;
+      const rec = {
+        rowNumber: r.rowNumber,
+        contractFundId: cfKey,
+        productCode: r.sourceProductCode || '',
+        supplierCode: supCode,
+        supplierName: r.supplierName || supCode || cfKey,
+        category: 'Commit',
+        unit: r.unit || 'Đêm',
+        unitCode: r.unitCode || 'NIGHTS',
+        target2027: r.commitAtSource ?? null,
+        openingValue: openingVal,
+        rawOpeningYearValue: r.rawOpeningYearValue ?? null,
+        monthlyOpening: monthlyObj,
+        openingStatus: isPending ? 'CHO_CHOT' : 'CONFIRMED',
+        openingStatusLabel: isPending ? 'CHỜ CHỐT' : 'Đã chốt',
+        isPendingClose: isPending,
+        lockedZeroCoercion: isPending,
+        asOfDate: r.sourceUpdatedAt || r.cutoffIct || '',
+        note: r.note || '',
+        snapshotId: r.snapshotId || COMMIT_2027_SNAPSHOT_ID
+      };
+      const monthFp = monthlyObj
+        ? Array.from({ length: 12 }, (_, idx) => `${monthlyObj[`T${idx + 1}`] ?? ''}`).join(',')
+        : '';
+      rec.snapshotFingerprint = [
+        rec.contractFundId,
+        rec.productCode,
+        rec.supplierCode,
+        rec.unit,
+        rec.openingStatus,
+        rec.openingValue === null ? 'CHO_CHOT' : String(rec.openingValue),
+        rec.target2027 === null ? 'NULL' : String(rec.target2027),
+        monthFp,
+        rec.asOfDate
+      ].join('|');
+      if (rec.isPendingClose) choChotLockedCount += 1;
+      else confirmedCount += 1;
+      mappedRows.push(rec);
+    }
+    return {
+      ok: true,
+      tabName: COMMIT_2027_OPENING_TAB_NAME,
+      gid: COMMIT_2027_OPENING_GID,
+      sheetId: COMMIT_2027_SHEET_ID,
+      b2RawStatus: parsedTab.b2RawStatus,
+      isRawCaptured: parsedTab.isRawCaptured,
+      rows: mappedRows,
+      summary: {
+        totalRows: mappedRows.length,
+        confirmedCount,
+        choChotLockedCount
+      }
     };
   }
 
@@ -19016,8 +19244,9 @@ async function loadCommit2027OpeningSourceRows(env, saToken, body, fetcher) {
     return { rawRows: body.rows, readFromSheet: false };
   }
   const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: true });
-  const rangeA1 = `'${COMMIT_2027_OPENING_TAB_NAME}'!A1:J300`;
-  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(COMMIT_2027_SHEET_ID)}/values/${encodeURIComponent(rangeA1)}?valueRenderOption=UNFORMATTED_VALUE`;
+  const sheetId = String(env?.OPS_COMMIT_2027_SHEET_ID || COMMIT_2027_SHEET_ID).trim() || COMMIT_2027_SHEET_ID;
+  const rangeA1 = COMMIT_2027_OPENING_READ_RANGE;
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(rangeA1)}?valueRenderOption=UNFORMATTED_VALUE`;
   const res = await fetcher(url, { method: 'GET', headers: { Authorization: `Bearer ${token}` } });
   if (!res) {
     throw Object.assign(new Error('Không nhận được phản hồi từ Google Sheets API khi đọc _WEB_OPENING_2027.'), {
@@ -19193,12 +19422,16 @@ async function handleImportCommit2027OpeningSnapshot(env, saToken, actor, body, 
         tabName: COMMIT_2027_OPENING_TAB_NAME,
         gid: COMMIT_2027_OPENING_GID,
         contractFundId: r.contractFundId,
+        productCode: r.productCode || cur?.productCode || '',
         supplierCode: r.supplierCode,
         supplierName: r.supplierName,
         category: r.category,
         unit: r.unit,
+        unitCode: r.unitCode || normalizeCommit2027UnitStrict(r.unit || 'Đêm').unitCode,
         target2027: r.target2027,
         openingValue: r.openingValue,
+        ...(r.rawOpeningYearValue !== undefined ? { rawOpeningYearValue: r.rawOpeningYearValue } : {}),
+        ...(r.monthlyOpening && typeof r.monthlyOpening === 'object' ? { monthlyOpening: r.monthlyOpening } : {}),
         openingStatus: r.openingStatus,
         openingStatusLabel: r.openingStatusLabel,
         isPendingClose: r.isPendingClose,

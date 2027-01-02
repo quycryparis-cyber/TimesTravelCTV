@@ -26,7 +26,10 @@ import {
   normalizeAllotmentOccasion,
   filterCtvSellableAllotment
 } from '../../src/AllotmentEngine.js';
-import { normalizeDirectoryStaffList } from '../../src/utils/StaffDirectoryRules.js';
+import {
+  isStaffActiveForPublicDirectory,
+  normalizeDirectoryStaffList
+} from '../../src/utils/StaffDirectoryRules.js';
 import { dedupeLandtoursById as baseDedupeLandtoursById } from '../../src/FirestoreCatalog.js';
 import { isLandtourDiscontinued } from '../../src/utils/LandtourPricingSchema.js';
 import {
@@ -1461,6 +1464,35 @@ function normalizeEdgeDirectory(dir) {
   return next;
 }
 
+export function buildPublicSalesDirectory(rawDir) {
+  const rawStaff = Array.isArray(rawDir?.staff) ? rawDir.staff : [];
+  const normalized = normalizeDirectoryStaffList(rawStaff, {
+    includeInactive: false,
+    ensureVerifiedActiveStaff: true
+  });
+  const out = [];
+  const seen = new Set();
+  for (const s of normalized) {
+    if (!s || typeof s !== 'object') continue;
+    if (!isStaffActiveForPublicDirectory(s)) continue;
+    if (s.active === false || s.departed === true) continue;
+    if (s.acceptingOrders === false) continue;
+    const isSales = s.groupKey === 'sales_product' || s.acceptingOrders === true;
+    if (!isSales) continue;
+    const email = String(s.email || '').trim().toLowerCase();
+    if (!email || !email.includes('@') || seen.has(email)) continue;
+    seen.add(email);
+    out.push({
+      staffId: String(s.staffId || '').trim().toUpperCase(),
+      displayName: String(s.displayName || s.name || '').trim(),
+      email,
+      office: String(s.office || s.branch || s.area || '').trim(),
+      roleLabel: String(s.roleLabel || s.roleDisplay || s.role || 'Sales').trim()
+    });
+  }
+  return out;
+}
+
 function cleanRev(raw) {
   return String(raw || '').replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, 64);
 }
@@ -1703,21 +1735,22 @@ export async function onRequestGet(context) {
             fsGetDoc(fsBase, 'portal_public/landtours_index', sa, fetcher),
             fsGetDoc(fsBase, 'portal_public/tickets_index', sa, fetcher),
             fsGetDoc(fsBase, 'portal_public/incentives_index', sa, fetcher),
-            fsGetDoc(fsBase, 'portal_public/supplier_memberships', sa, fetcher).catch(() => null)
+            fsGetDoc(fsBase, 'portal_public/supplier_memberships', sa, fetcher).catch(() => null),
+            fsGetDoc(fsBase, 'portal_public/directory', sa, fetcher).catch(() => null)
           ];
           if (auth.ok) {
             reads.push(
               fsGetDoc(fsBase, 'portal_private/directory', sa, fetcher),
-              fsGetDoc(fsBase, 'portal_public/directory', sa, fetcher),
               fsGetDoc(fsBase, 'portal_public/allotment_sync_status', sa, fetcher),
               fsListCollection(fsBase, 'portal_allotment_visibility', sa, fetcher, 300, { maxPages: 2 })
             );
           }
-          const [designDoc, dealsDoc, invDoc, ltDoc, tkDoc, incDoc, membershipDoc, privDirDoc, pubDirDoc, alSyncDoc, alVisDocs] = await Promise.all(reads);
+          const [designDoc, dealsDoc, invDoc, ltDoc, tkDoc, incDoc, membershipDoc, pubDirDoc, privDirDoc, alSyncDoc, alVisDocs] = await Promise.all(reads);
           const privDir = auth.ok ? parseJsonField(privDirDoc, null) : null;
-          const pubDir = auth.ok ? parseJsonField(pubDirDoc, null) : null;
+          const pubDir = parseJsonField(pubDirDoc, null);
           const rawDirectory = (privDir && Array.isArray(privDir.staff) && privDir.staff.length) ? privDir : pubDir;
-          const directory = normalizeEdgeDirectory(rawDirectory);
+          const directory = auth.ok ? normalizeEdgeDirectory(rawDirectory) : null;
+          const publicSales = buildPublicSalesDirectory(rawDirectory);
           const supplierMemberships = sanitizeSupplierMembershipMap(membershipDoc);
           const hasSupplierMemberships = Object.keys(supplierMemberships).length > 0;
           const parsedDesign = parseJsonField(designDoc, null);
@@ -1756,6 +1789,7 @@ export async function onRequestGet(context) {
             incentives: parseJsonField(incDoc, null),
             supplierMemberships,
             directory: auth.ok ? directory : null,
+            publicSales,
             allotmentSync: alSyncDoc ? {
               ok: alSyncDoc.ok === true ? true : (alSyncDoc.ok === false ? false : null),
               lastSuccessAt: String(alSyncDoc.lastSuccessAt || ''),

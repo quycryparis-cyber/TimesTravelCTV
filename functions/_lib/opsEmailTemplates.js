@@ -913,11 +913,11 @@ export function buildCustomerConfirmationEmail({
     '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;background:#F3F4F6;border-collapse:collapse;">',
     '<tr>',
     '<td align="center" class="tt-outer-pad" style="padding:20px 12px;">',
-    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" data-tt-tet-frame="1" style="width:100%;max-width:640px;margin:0 auto;border-collapse:separate;border-spacing:0;background:#FFFFFF;border:1px solid ${TET_EMAIL_FRAME_BORDER_COLOR};border-radius:8px;overflow:hidden;">`,
+    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" data-tt-tet-frame="1" style="width:100%;max-width:640px;table-layout:fixed;margin:0 auto;border-collapse:separate;border-spacing:0;background:#FFFFFF;border:1px solid ${TET_EMAIL_FRAME_BORDER_COLOR};border-radius:8px;overflow:hidden;">`,
     // Festive Tet Header replacing ONLY the top brand header row
     `<tr><td bgcolor="#7B1326" style="padding:0;margin:0;line-height:0;font-size:0;background-color:#7B1326;border:0;">${tetHeaderHtml}</td></tr>`,
     '<tr>',
-    '<td class="tt-card-pad" data-tt-tet-body="1" style="background:#FFFFFF;border:0;padding:22px 28px 28px 28px;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;color:#111827;">',
+    '<td class="tt-card-pad" data-tt-tet-body="1" style="background:#FFFFFF;border:0;padding:22px 28px 28px 28px;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;color:#111827;word-wrap:break-word;overflow-wrap:break-word;">',
     // Headline
     `<h1 style="margin:0 0 14px 0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:24px;line-height:1.25;font-weight:700;color:#134E3A;">${escapeHtml(headline)}</h1>`,
     // Greeting + intro

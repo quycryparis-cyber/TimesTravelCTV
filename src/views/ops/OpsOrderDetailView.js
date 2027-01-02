@@ -2974,9 +2974,33 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     ctx.onToast(msg, 'warn');
   }
 
+  function hasExplicitCmCancelPolicy(actorObj) {
+    if (!actorObj || typeof actorObj !== 'object') return false;
+    return Boolean(
+      actorObj.hasLiveCmHeader === true
+      || actorObj.permissions?.hasLiveCmHeader === true
+      || actorObj.permissions?.col_CM !== undefined
+      || actorObj.canCancelRefundOrder !== undefined
+      || actorObj.permissions?.canCancelRefundOrder !== undefined
+    );
+  }
+
+  function hasStrictCmCancelGrant(actorObj) {
+    if (!actorObj || typeof actorObj !== 'object') return false;
+    if (actorObj.active === false) return false;
+    return Boolean(
+      actorObj.permissions?.col_CM === true
+      || actorObj.canCancelRefundOrder === true
+      || actorObj.permissions?.canCancelRefundOrder === true
+    );
+  }
+
   function canApproveOrRejectCancel() {
     if (isPersonaReadOnlyActor()) return false;
     const a = ctx.actor || ctx.bootstrap?.actor || {};
+    if (hasExplicitCmCancelPolicy(a)) {
+      return hasStrictCmCancelGrant(a);
+    }
     return Boolean(
       a.isSuperAdmin === true
       || a.isAccountant === true
@@ -2987,9 +3011,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
   }
 
   function canConfirmCancel() {
-    if (canApproveOrRejectCancel()) return true;
     if (isPersonaReadOnlyActor()) return false;
     const a = ctx.actor || ctx.bootstrap?.actor || {};
+    if (hasExplicitCmCancelPolicy(a)) {
+      return hasStrictCmCancelGrant(a);
+    }
+    if (canApproveOrRejectCancel()) return true;
     return Boolean(a.isOperator || a.isManager);
   }
 

@@ -15,7 +15,7 @@
  *   sums unrounded parts, and applies a single final Math.round().
  * - Cost center office independence: HQ stays HQ even when attendanceOffice is VPPT/VPĐN/VPHN.
  * - Zero double-counting employeeInsuranceK in totalCompanyCostVnd (grossSalaryJ + companyInsuranceExpenseVnd).
- * - Zero virtual "Da chi" vouchers: generated DNC proposals start at status "pending_approval" with actualPaidVnd: 0.
+ * - Zero virtual "Da chi" vouchers: generated DNC proposals start at status "approved" ("Đã chốt — chờ chi", requiresFounderApproval: false) with actualPaidVnd: 0.
  * - Cash outflow counts ONLY payments with non-empty bankTxId and statementDate inside periodRange.
  */
 
@@ -1877,13 +1877,16 @@ export function buildPayrollObligationsFromClosedRun({
       isTestSample
     });
 
-    // Zero virtual "Da chi": starts at pending_approval with actualPaidVnd: 0
+    // Zero virtual "Da chi": payroll close approves directly (0 extra Founder approval step) with actualPaidVnd: 0
     dncProposals.push({
       docId: proposalDocId,
       dataEnv,
       disbursementKind: 'outside_order',
-      status: 'pending_approval',
-      statusLabel: 'Chờ duyệt',
+      status: 'approved',
+      statusLabel: 'Đã chốt — chờ chi',
+      approvalSource: 'lan_anh_payroll_close',
+      requiresFounderApproval: false,
+      approvedAmountVnd: roundedAmount,
       amountVnd: roundedAmount,
       actualPaidVnd: 0,
       remainingToPayVnd: roundedAmount,

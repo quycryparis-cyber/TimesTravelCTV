@@ -5788,6 +5788,8 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
   const ctvUnidentified = Boolean(header.ctvUnidentified === true);
   const allowReuseQuoteCode = Boolean(header.allowReuseQuoteCode === true || body?.allowReuseQuoteCode === true);
   const quoteIdxDocId = sourceQuoteCode ? buildLookupIndexDocId('bg', sourceQuoteCode) : '';
+  const convertLockDocId = detSourceReqIdPreview ? buildConvertLockDocId(dataEnv, detSourceReqIdPreview) : '';
+  const pilotClaimLockDocId = (detSourceReqIdPreview && dataEnv === 'pilot') ? buildPilotClaimLockDocId(detSourceReqIdPreview) : '';
   const nowIso = bookingDateStamp.bookedAt;
 
   const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
@@ -5805,6 +5807,24 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
     const quoteIdxDocName = quoteIdxDocId ? fsDocName(env, OPS_COLLECTIONS.LOOKUP_INDEX, quoteIdxDocId) : '';
     if (quoteIdxDocName) {
       preReadNames.push(quoteIdxDocName);
+    }
+    const convertLockDocName = convertLockDocId ? fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, convertLockDocId) : '';
+    if (convertLockDocName) {
+      preReadNames.push(convertLockDocName);
+    }
+    const pilotClaimLockDocName = pilotClaimLockDocId ? fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, pilotClaimLockDocId) : '';
+    if (pilotClaimLockDocName) {
+      preReadNames.push(pilotClaimLockDocName);
+    }
+    const pilotReqDocName = (detSourceReqIdPreview && dataEnv === 'pilot')
+      ? fsDocName(env, OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, detSourceReqIdPreview)
+      : '';
+    if (pilotReqDocName) {
+      preReadNames.push(pilotReqDocName);
+    }
+    const liveReqDocName = detSourceReqIdPreview ? fsDocName(env, 'portal_orders', detSourceReqIdPreview) : '';
+    if (liveReqDocName) {
+      preReadNames.push(liveReqDocName);
     }
 
     const preMap = preReadNames.length ? await tx.batchGet(preReadNames) : new Map();
@@ -5824,6 +5844,41 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
           ? await loadOrderItemsFromSnap(env, saToken, existingOrder, fetcher, tx)
           : [];
         return { idempotent: true, orderCode: existingCode, order: existingOrder, items: existingItems };
+      }
+    }
+
+    const pilotReqSnap = pilotReqDocName ? preMap.get(pilotReqDocName) : null;
+    const liveReqSnap = liveReqDocName ? preMap.get(liveReqDocName) : null;
+    const resolvedSourceReq = (pilotReqSnap?.exists && pilotReqSnap.data)
+      ? { col: OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, data: pilotReqSnap.data }
+      : ((liveReqSnap?.exists && liveReqSnap.data) ? { col: 'portal_orders', data: liveReqSnap.data } : null);
+
+    if (detSourceReqIdPreview) {
+      const convLockSnap = convertLockDocName ? preMap.get(convertLockDocName) : null;
+      const pilotClaimSnap = pilotClaimLockDocName ? preMap.get(pilotClaimLockDocName) : null;
+      const existingReqOrderCode = String(
+        convLockSnap?.data?.linkedOrderCode
+        || convLockSnap?.data?.linkedOpsOrderCode
+        || convLockSnap?.data?.convertingLock?.orderCode
+        || pilotClaimSnap?.data?.linkedOrderCode
+        || pilotClaimSnap?.data?.linkedOpsOrderCode
+        || resolvedSourceReq?.data?.linkedOrderCode
+        || resolvedSourceReq?.data?.linkedOpsOrderCode
+        || ''
+      ).trim().toUpperCase();
+      if (existingReqOrderCode || convLockSnap?.data?.convertingLock) {
+        throw Object.assign(
+          new Error(`Yêu cầu ${detSourceReqIdPreview} đã được chuyển thành đơn${existingReqOrderCode ? ` ${existingReqOrderCode}` : ''}. Vui lòng mở đơn cũ để tránh tạo trùng.`),
+          {
+            status: 409,
+            code: 'ALREADY_CONVERTED',
+            extra: {
+              existingOrderCode: existingReqOrderCode,
+              linkedOrderCode: existingReqOrderCode,
+              sourceCtvRequestId: detSourceReqIdPreview
+            }
+          }
+        );
       }
     }
 
@@ -6044,6 +6099,81 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
         ...(quotedClientSellingTotal > 0 ? { quotedClientSellingTotal } : {}),
         updatedAt: nowIso
       });
+    }
+
+    if (detSourceReqId && convertLockDocId) {
+      const convertingLock = { lockedBy: actor.email, orderCode, lockedAt: nowIso };
+      tx.set(OPS_COLLECTIONS.IDEMPOTENCY, convertLockDocId, {
+        lockId: convertLockDocId,
+        requestId: detSourceReqId,
+        dataEnv,
+        action: 'create_detailed',
+        convertedVia: 'create_detailed',
+        convertingLock,
+        linkedOrderCode: orderCode,
+        linkedOpsOrderCode: orderCode,
+        claimedBySalesEmail: actor.email,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      });
+      if (resolvedSourceReq?.col === OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS) {
+        tx.set(OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, detSourceReqId, {
+          ...resolvedSourceReq.data,
+          linkedOrderCode: orderCode,
+          linkedOpsOrderCode: orderCode,
+          linkedOpsOrderAt: nowIso,
+          linkedOpsBy: actor.email,
+          convertingLock,
+          convertedVia: 'create_detailed',
+          claimedBySalesEmail: resolvedSourceReq.data.claimedBySalesEmail || actor.email,
+          claimedBySalesName: resolvedSourceReq.data.claimedBySalesName || actor.name,
+          claimedAt: resolvedSourceReq.data.claimedAt || nowIso,
+          assignedSalesEmail: resolvedSourceReq.data.assignedSalesEmail || actor.email,
+          assignedSalesName: resolvedSourceReq.data.assignedSalesName || actor.name,
+          status: 'Đã tạo đơn',
+          statusLabel: 'Đã tạo đơn',
+          updatedAt: nowIso
+        });
+      } else if (resolvedSourceReq?.col === 'portal_orders') {
+        const isPilotOrderDoc = resolvedSourceReq.data?.dataEnv === 'pilot' || resolvedSourceReq.data?.isPilotTest === true;
+        if (dataEnv === 'live' || isPilotOrderDoc) {
+          const reqLinkPatch = {
+            linkedOrderCode: orderCode,
+            linkedOpsOrderCode: orderCode,
+            linkedOpsOrderAt: nowIso,
+            linkedOpsBy: actor.email,
+            convertingLock,
+            convertedVia: 'create_detailed',
+            claimedBySalesEmail: resolvedSourceReq.data.claimedBySalesEmail || actor.email,
+            claimedBySalesName: resolvedSourceReq.data.claimedBySalesName || actor.name,
+            claimedAt: resolvedSourceReq.data.claimedAt || nowIso,
+            assignedSalesEmail: resolvedSourceReq.data.assignedSalesEmail || actor.email,
+            assignedSalesName: resolvedSourceReq.data.assignedSalesName || actor.name,
+            status: 'Đã tạo đơn',
+            statusLabel: 'Đã tạo đơn',
+            updatedAt: nowIso
+          };
+          tx.set('portal_orders', detSourceReqId, reqLinkPatch, { updateMask: Object.keys(reqLinkPatch) });
+        } else if (pilotClaimLockDocId) {
+          tx.set(OPS_COLLECTIONS.IDEMPOTENCY, pilotClaimLockDocId, {
+            lockId: pilotClaimLockDocId,
+            requestId: detSourceReqId,
+            dataEnv: 'pilot',
+            action: 'create_detailed',
+            convertedVia: 'create_detailed',
+            convertingLock,
+            linkedOrderCode: orderCode,
+            linkedOpsOrderCode: orderCode,
+            claimedBySalesEmail: actor.email,
+            claimedBySalesName: actor.name,
+            claimedAt: nowIso,
+            status: 'Đã tạo đơn',
+            statusLabel: 'Đã tạo đơn',
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+        }
+      }
     }
 
     if (idemDocId) {

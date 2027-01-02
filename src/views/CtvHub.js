@@ -2001,10 +2001,16 @@ export function renderCtvDirectRequestForm(host, {
     return n;
   };
   const ADMIN_Q = '__ADMIN_QUEUE__';
-  const normAssigned = String(assignedSalesEmail || user?.assignedSalesEmail || '').trim().toLowerCase();
+  const normAssigned = String(assignedSalesEmail || user?.assignedSalesEmail || user?.ctvAccount?.assignedSalesEmail || '').trim().toLowerCase();
+  const winSalesFallback = globalThis?.window?.__ttActiveSalesList
+    || globalThis?.window?.__ttSiteContent?.directory?.staff
+    || globalThis?.window?.__ttSiteContent?.publicSales
+    || [];
   const rawSales = Array.isArray(activeSalesList) && activeSalesList.length
     ? activeSalesList
-    : (Array.isArray(user?.activeSalesList) ? user.activeSalesList : []);
+    : (Array.isArray(user?.activeSalesList) && user.activeSalesList.length
+      ? user.activeSalesList
+      : winSalesFallback);
   const salesOpts = [];
   const seen = new Set();
   for (const s of rawSales) {
@@ -2278,10 +2284,16 @@ export function renderCtvCorner(host, {
     redeemFeedback: null
   };
 
-  const effectiveSalesEmail = String(assignedSalesEmail || user?.assignedSalesEmail || '').trim();
+  const effectiveSalesEmail = String(assignedSalesEmail || user?.assignedSalesEmail || user?.ctvAccount?.assignedSalesEmail || '').trim();
+  const winSalesFallbackCorner = globalThis?.window?.__ttActiveSalesList
+    || globalThis?.window?.__ttSiteContent?.directory?.staff
+    || globalThis?.window?.__ttSiteContent?.publicSales
+    || [];
   const effectiveSalesList = Array.isArray(activeSalesList) && activeSalesList.length
     ? activeSalesList
-    : (Array.isArray(user?.activeSalesList) ? user.activeSalesList : []);
+    : (Array.isArray(user?.activeSalesList) && user.activeSalesList.length
+      ? user.activeSalesList
+      : winSalesFallbackCorner);
   const modalOpener = typeof openBookingModal === 'function'
     ? openBookingModal
     : openSharedBookingRequestModal;

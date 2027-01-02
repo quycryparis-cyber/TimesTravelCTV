@@ -25,7 +25,7 @@
  */
 
 var TT_R27_SCRIPT_VERSION_ = 'v6.11.92';
-var TT_R27_PATCH_LEVEL_ = 'v6.11.97';
+var TT_R27_PATCH_LEVEL_ = 'v6.11.99';
 var TT_R27_SHEET_ID_ = '1XWUPvPu7YiTIdauOi6KqKW3E-bXrzj49rBT2JWl_5Vc';
 var TT_R27_DOMAIN_ = 'reconcile_2027_v23';
 var TT_R27_TARGET_YEAR_ = 2027;
@@ -144,35 +144,139 @@ function ttR27ParseVnd_(raw, displayValOpt) {
 }
 
 /**
- * Inspect whether a raw numeric/display money cell is suspiciously < 1000 VND
- * (typical when US-locale Google Sheets parses "21.000" as float 21).
+ * Parse a running balance cell (preserves 0 and negative balances; returns null when blank/unparseable).
  */
-function ttR27DetectSuspectLocaleMoney_(rawVal, displayVal) {
-  var dispStr = String(displayVal === null || displayVal === undefined ? '' : displayVal).trim();
-  var parsed = ttR27ParseVnd_(rawVal, dispStr);
-  var rawNumSuspect = typeof rawVal === 'number' && isFinite(rawVal) && Math.abs(rawVal) > 0 && Math.abs(rawVal) < 1000;
-  var parsedSuspect = parsed > 0 && parsed < 1000;
+function ttR27ParseBalanceVnd_(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') {
+    return isFinite(raw) ? Math.round(raw) : null;
+  }
+  var s = String(raw).trim();
+  if (!s || s === '-' || s === '—' || s === '–') return null;
+  if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}/.test(s) || /^\d{4}-\d{2}-\d{2}/.test(s)) return null;
+  var sign = s.charAt(0) === '-' ? -1 : 1;
+  var cleaned = s.replace(/[đĐ]|vnd/gi, '').replace(/\s+/g, '').replace(/[^0-9.,-]/g, '').replace(/^-/, '');
+  if (!cleaned || cleaned === '.' || cleaned === ',') return null;
+  if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(cleaned)) {
+    cleaned = cleaned.replace(/\./g, '').replace(/,\d{1,2}$/, '');
+  } else if (/^\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(cleaned)) {
+    cleaned = cleaned.replace(/,/g, '').replace(/\.\d{1,2}$/, '');
+  } else if (/^\d+,\d{1,2}$/.test(cleaned)) {
+    cleaned = cleaned.replace(',', '.');
+  } else if (!/^\d+\.\d{1,2}$/.test(cleaned)) {
+    cleaned = cleaned.replace(/[.,](?=\d{3}(?:\D|$))/g, '').replace(/,/g, '');
+  }
+  var n = Number(cleaned);
+  return isFinite(n) ? Math.round(n * sign) : null;
+}
+
+/**
+ * Safe 000-recovery verified strictly by adjacent running-balance diff:
+ * - ONLY recovers `amount * 1000` when `amount` is a positive integer `< 1000` AND
+ *   adjacent balance diff matches EXACTLY (`Math.abs(balDelta) === amount * 1000` with `balDelta !== 0`),
+ *   tagging `RECOVERED_X1000_BY_BALANCE_DIFF` for accountant review.
+ * - Without exact balance-diff proof, preserves `amount` unchanged and warns `SUSPECT_US_LOCALE_AMOUNT_LT_1000`.
+ */
+function ttR27RecoverLocaleAmountByBalanceDiff_(rawAmount, balanceEvidenceOpt) {
+  var amount = typeof rawAmount === 'number' ? rawAmount : ttR27ParseVnd_(rawAmount);
+  var isSuspectInt = typeof amount === 'number' && isFinite(amount) && amount > 0 && amount < 1000 && Math.floor(amount) === amount;
+  if (!isSuspectInt) {
+    var safeAmt = (typeof amount === 'number' && isFinite(amount)) ? Math.max(0, Math.round(Math.abs(amount))) : 0;
+    return {
+      amountVnd: safeAmt,
+      originalAmountVnd: safeAmt,
+      recovered: false,
+      suspect: false,
+      flag: '',
+      warningCode: '',
+      balDelta: null,
+      needsAccountantReview: false
+    };
+  }
+  var ev = (balanceEvidenceOpt && typeof balanceEvidenceOpt === 'object') ? balanceEvidenceOpt : {};
+  var candidate = amount * 1000;
+  var prevBal = ttR27ParseBalanceVnd_(ev.prevBalanceVnd !== undefined ? ev.prevBalanceVnd : ev.prevBalance);
+  var currBal = ttR27ParseBalanceVnd_(ev.currBalanceVnd !== undefined ? ev.currBalanceVnd : (ev.balanceVnd !== undefined ? ev.balanceVnd : ev.currBalance));
+  var nextBal = ttR27ParseBalanceVnd_(ev.nextBalanceVnd !== undefined ? ev.nextBalanceVnd : ev.nextBalance);
+  var explicitDelta = (ev.balDelta !== undefined && ev.balDelta !== null && isFinite(Number(ev.balDelta)))
+    ? Math.round(Number(ev.balDelta))
+    : null;
+
+  var deltas = [];
+  if (explicitDelta !== null) deltas.push(explicitDelta);
+  if (prevBal !== null && currBal !== null) deltas.push(Math.round(currBal - prevBal));
+  if (currBal !== null && nextBal !== null) deltas.push(Math.round(currBal - nextBal));
+
+  var matchedDelta = null;
+  for (var i = 0; i < deltas.length; i++) {
+    if (deltas[i] !== 0 && Math.abs(deltas[i]) === candidate) {
+      matchedDelta = deltas[i];
+      break;
+    }
+  }
+  if (matchedDelta !== null) {
+    return {
+      amountVnd: candidate,
+      originalAmountVnd: amount,
+      recovered: true,
+      suspect: true,
+      flag: 'RECOVERED_X1000_BY_BALANCE_DIFF',
+      warningCode: 'RECOVERED_X1000_BY_BALANCE_DIFF',
+      balDelta: matchedDelta,
+      needsAccountantReview: true
+    };
+  }
   return {
-    suspect: Boolean(parsedSuspect || (rawNumSuspect && parsed < 1000)),
-    parsedVnd: parsed,
-    displayValue: dispStr,
-    warningCode: (parsedSuspect || (rawNumSuspect && parsed < 1000)) ? 'SUSPECT_US_LOCALE_AMOUNT_LT_1000' : ''
+    amountVnd: amount,
+    originalAmountVnd: amount,
+    recovered: false,
+    suspect: true,
+    flag: 'SUSPECT_US_LOCALE_AMOUNT_LT_1000',
+    warningCode: 'SUSPECT_US_LOCALE_AMOUNT_LT_1000',
+    balDelta: deltas.length > 0 ? deltas[0] : null,
+    needsAccountantReview: true
   };
 }
 
 /**
- * Resolve mapped debit/credit column indices (0-based) for a managed Reconcile 2027 tab,
- * honoring dynamic header row if shifted while falling back strictly to E/F (3 standard tabs) or I/J (TK PL).
+ * Inspect whether a raw numeric/display money cell is suspiciously < 1000 VND
+ * (typical when US-locale Google Sheets parses "21.000" as float 21).
+ * When `balanceEvidenceOpt` is supplied, delegates to `ttR27RecoverLocaleAmountByBalanceDiff_`.
+ */
+function ttR27DetectSuspectLocaleMoney_(rawVal, displayVal, balanceEvidenceOpt) {
+  var dispStr = String(displayVal === null || displayVal === undefined ? '' : displayVal).trim();
+  var parsed = ttR27ParseVnd_(rawVal, dispStr);
+  var rawNumSuspect = typeof rawVal === 'number' && isFinite(rawVal) && Math.abs(rawVal) > 0 && Math.abs(rawVal) < 1000;
+  var recovery = ttR27RecoverLocaleAmountByBalanceDiff_(parsed, balanceEvidenceOpt);
+  var isSuspect = Boolean(recovery.suspect || (rawNumSuspect && parsed < 1000));
+  return {
+    suspect: isSuspect,
+    parsedVnd: recovery.amountVnd,
+    originalVnd: parsed,
+    recovered: recovery.recovered,
+    balDelta: recovery.balDelta,
+    displayValue: dispStr,
+    flag: recovery.flag || (isSuspect ? 'SUSPECT_US_LOCALE_AMOUNT_LT_1000' : ''),
+    warningCode: recovery.warningCode || (isSuspect ? 'SUSPECT_US_LOCALE_AMOUNT_LT_1000' : ''),
+    needsAccountantReview: Boolean(recovery.needsAccountantReview || isSuspect)
+  };
+}
+
+/**
+ * Resolve mapped debit/credit/balance column indices (0-based) for a managed Reconcile 2027 tab,
+ * honoring dynamic header row if shifted while falling back strictly to E/F/G (3 standard tabs) or I/J (TK PL).
  */
 function ttR27ResolveDynamicMoneyCols_(tabName, headerRow) {
   var isPl = (String(tabName || '').trim() === 'TK PL');
   var result = {
     debitIdx: isPl ? 8 : 4,
-    creditIdx: isPl ? 9 : 5
+    creditIdx: isPl ? 9 : 5,
+    balanceIdx: isPl ? -1 : 6
   };
   if (!headerRow || !headerRow.length) return result;
   var foundDebit = -1;
   var foundCredit = -1;
+  var foundBalance = -1;
   for (var c = 0; c < Math.min(headerRow.length, 20); c++) {
     var h = ttR27FoldVi_(headerRow[c]);
     if (!h) continue;
@@ -186,11 +290,19 @@ function ttR27ResolveDynamicMoneyCols_(tabName, headerRow) {
       && (h.indexOf('ghi co') !== -1 || h.indexOf('phat sinh co') !== -1 || h === 'thu' || h.indexOf('so tien thu') !== -1 || h.indexOf('tien thu') !== -1 || h === 'credit')
     ) {
       foundCredit = c;
+    } else if (
+      foundBalance < 0
+      && (h.indexOf('so du') !== -1 || h === 'balance' || h.indexOf('du cuoi') !== -1)
+    ) {
+      foundBalance = c;
     }
   }
   if (foundDebit >= 0 && foundCredit >= 0 && foundDebit !== foundCredit) {
     result.debitIdx = foundDebit;
     result.creditIdx = foundCredit;
+  }
+  if (foundBalance >= 0) {
+    result.balanceIdx = foundBalance;
   }
   return result;
 }
@@ -235,6 +347,39 @@ function ttR27ExtractSuggestedOrderCodes_(text) {
     }
   }
   return out;
+}
+
+/**
+ * Formula M/X first, fallback only when M/X is blank:
+ *  - 'formula_mx' when col M/X has data (NEVER overwrites M/X, NEVER invokes regex/AI over M/X).
+ *  - 'regex_fallback' when col M/X is blank and strict regex finds order code(s).
+ *  - 'ai_pending' when both col M/X is blank and regex finds 0 codes (NEVER fabricates fake AI call).
+ */
+function ttR27ResolveSuggestionMatch_(rawSuggest, description) {
+  var suggestStr = String(rawSuggest === null || rawSuggest === undefined ? '' : rawSuggest).trim();
+  if (suggestStr && suggestStr !== '-' && suggestStr !== '—' && suggestStr !== '–') {
+    return {
+      matchSource: 'formula_mx',
+      suggestedCode: suggestStr,
+      fallbackCodes: [],
+      aiPending: false
+    };
+  }
+  var fallbackCodes = ttR27ExtractSuggestedOrderCodes_(description || '');
+  if (fallbackCodes.length > 0) {
+    return {
+      matchSource: 'regex_fallback',
+      suggestedCode: '',
+      fallbackCodes: fallbackCodes,
+      aiPending: false
+    };
+  }
+  return {
+    matchSource: 'ai_pending',
+    suggestedCode: '',
+    fallbackCodes: [],
+    aiPending: true
+  };
 }
 
 /**
@@ -691,8 +836,20 @@ function syncReconcile2027AutoSync(tabNameOrNull, options) {
         var direction = (credit > 0 && debit === 0) ? 'IN' : ((debit > 0 && credit === 0) ? 'OUT' : '');
         var bankPayerName = String(rawBankPayerName || '').trim();
         var rawMoneyDisp = direction === 'IN' ? rawCredit : (direction === 'OUT' ? rawDebit : '');
-        var localeMoneyCheck = amountVnd > 0 ? ttR27DetectSuspectLocaleMoney_(amountVnd, rawMoneyDisp) : { suspect: false, warningCode: '' };
-        if (localeMoneyCheck.suspect) {
+        var balEvidence = moneyCols.balanceIdx >= 0 ? {
+          prevBalanceVnd: i > 0 ? ttR27ParseBalanceVnd_(values[i - 1][moneyCols.balanceIdx]) : null,
+          currBalanceVnd: ttR27ParseBalanceVnd_(r[moneyCols.balanceIdx]),
+          nextBalanceVnd: (i + 1) < values.length ? ttR27ParseBalanceVnd_(values[i + 1][moneyCols.balanceIdx]) : null
+        } : null;
+        var localeMoneyCheck = amountVnd > 0
+          ? ttR27DetectSuspectLocaleMoney_(amountVnd, rawMoneyDisp, balEvidence)
+          : { suspect: false, recovered: false, parsedVnd: 0, originalVnd: 0, balDelta: null, flag: '', warningCode: '' };
+        if (localeMoneyCheck.recovered) {
+          amountVnd = localeMoneyCheck.parsedVnd;
+          if (direction === 'IN') credit = amountVnd;
+          else if (direction === 'OUT') debit = amountVnd;
+          Logger.log('[syncReconcile2027AutoSync] INFO RECOVERED_X1000_BY_BALANCE_DIFF tab=' + tabName + ' row=' + rowIndex + ' orig=' + localeMoneyCheck.originalVnd + ' recovered=' + amountVnd + ' balDelta=' + localeMoneyCheck.balDelta);
+        } else if (localeMoneyCheck.suspect) {
           Logger.log('[syncReconcile2027AutoSync] WARNING ' + localeMoneyCheck.warningCode + ' tab=' + tabName + ' row=' + rowIndex + ' display=' + rawMoneyDisp + ' parsed=' + amountVnd);
         }
 
@@ -737,6 +894,7 @@ function syncReconcile2027AutoSync(tabNameOrNull, options) {
         }
 
         var topupHint = ttR27DetectSupplierTopupOutflow_(direction, bankPayerName, descStr, rawPartnerBankU);
+        var sugMatch = ttR27ResolveSuggestionMatch_(rawSuggest, descStr);
         var rowObj = {
           sheetTab: tabName,
           sheetRowIndex: rowIndex,
@@ -752,6 +910,9 @@ function syncReconcile2027AutoSync(tabNameOrNull, options) {
           description: descStr,
           confirmedCode: confirmStr,
           suggestedCode: String(rawSuggest || '').trim(),
+          matchSource: sugMatch.matchSource,
+          fallbackSuggestedCodes: sugMatch.fallbackCodes,
+          aiPending: sugMatch.aiPending,
           category30: catStr || (topupHint ? topupHint.category30Label : ''),
           note: String(rawNote || '').trim(),
           webVoucherCode: String(rawWebCode || '').trim(),
@@ -765,8 +926,16 @@ function syncReconcile2027AutoSync(tabNameOrNull, options) {
           booking2026AmountVnd: booking2026AmountStr,
           booking2026EditedFromSheet: isForceIncluded === true
         };
-        if (localeMoneyCheck.suspect) {
+        if (localeMoneyCheck.recovered) {
+          rowObj.amountRecoveryFlag = 'RECOVERED_X1000_BY_BALANCE_DIFF';
+          rowObj.moneyLocaleWarning = 'RECOVERED_X1000_BY_BALANCE_DIFF';
+          rowObj.originalAmountVnd = localeMoneyCheck.originalVnd;
+          rowObj.balanceDiffEvidenceVnd = localeMoneyCheck.balDelta;
+          rowObj.needsAccountantReview = true;
+        } else if (localeMoneyCheck.suspect) {
+          rowObj.amountRecoveryFlag = localeMoneyCheck.warningCode;
           rowObj.moneyLocaleWarning = localeMoneyCheck.warningCode;
+          rowObj.needsAccountantReview = true;
         }
         if (topupHint) {
           rowObj.isSupplierFundTopup = true;

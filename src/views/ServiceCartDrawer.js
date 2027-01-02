@@ -718,6 +718,57 @@ function resolveCartEntryPoint(lines = []) {
   return 'ctv_corner';
 }
 
+export function buildCartKlvOrderPrefill(selectedLines = [], { sourceQuoteCode = '', prefillBody = '', totals = null } = {}) {
+  const lines = Array.isArray(selectedLines) ? selectedLines : [];
+  const items = lines.map((ln) => {
+    const rawType = String(ln?.serviceType || 'hotel').trim().toLowerCase();
+    const serviceType = (rawType === 'commit_voucher' || rawType === 'allotment' || rawType === 'combo')
+      ? 'hotel'
+      : rawType;
+    const checkIn = String(ln?.checkIn || ln?.useDate || '').slice(0, 10);
+    const checkOut = String(ln?.checkOut || '').slice(0, 10);
+    const nights = Math.max(1, Number(ln?.nights || 1) || 1);
+    const qty = Math.max(1, Number(ln?.qty || 1) || 1);
+    const lineTotal = Number(ln?.totalVnd);
+    const unitSell = Number.isFinite(lineTotal) && lineTotal > 0
+      ? Math.round(lineTotal / Math.max(1, qty * (serviceType === 'hotel' ? nights : 1)))
+      : null;
+    return {
+      serviceType,
+      facilityId: String(ln?.productId || '').trim(),
+      supplierCode: String(ln?.supplierCode || '').trim(),
+      supplierName: String(ln?.productName || 'Dịch vụ').trim(),
+      checkIn,
+      checkOut,
+      adults: Math.max(1, Number(ln?.adults || 2) || 2),
+      children: Math.max(0, Number(ln?.children || 0) || 0),
+      roomLines: [{
+        roomName: String(ln?.roomOrVariant || ln?.serviceLabel || '').trim(),
+        qty,
+        nights: serviceType === 'hotel' ? nights : 1,
+        bedType: 'Double',
+        unitSell,
+        unitNet: null
+      }],
+      surcharges: [],
+      supplierNote: String(ln?.notes || '').trim(),
+      expanded: true
+    };
+  });
+  const totalVnd = totals && Number.isFinite(Number(totals.confirmedSumVnd)) && Number(totals.confirmedSumVnd) > 0
+    ? Math.round(Number(totals.confirmedSumVnd))
+    : 0;
+  return {
+    orderType: 'BOOKING',
+    customerSource: 'company',
+    sourceQuoteCode: String(sourceQuoteCode || '').trim().toUpperCase(),
+    quotedClientSellingTotal: totalVnd,
+    internalNote: String(prefillBody || '').trim(),
+    autoSendSupplierEmail: false,
+    items
+  };
+}
+
 export function openServiceCartDrawer({
   doc = globalThis.document,
   cart = null,
@@ -726,6 +777,8 @@ export function openServiceCartDrawer({
   modalOptions = {},
   checkDateStatus = null,
   onSendSelected = null,
+  isInternalSalesCheckoutActor = undefined,
+  onSalesCheckoutToKlv = null,
   onContinueBrowsing = null,
   onClose = null,
   confirmFn = null
@@ -867,6 +920,26 @@ export function openServiceCartDrawer({
         }
       }
     };
+
+    const effInternalFlag = isInternalSalesCheckoutActor !== undefined
+      ? isInternalSalesCheckoutActor
+      : modalOptions?.isInternalSalesCheckoutActor;
+    const isInternalSalesMode = Boolean(
+      typeof effInternalFlag === 'function' ? effInternalFlag() : effInternalFlag
+    );
+    const effOnSalesCheckout = typeof onSalesCheckoutToKlv === 'function'
+      ? onSalesCheckoutToKlv
+      : (typeof modalOptions?.onSalesCheckoutToKlv === 'function' ? modalOptions.onSalesCheckoutToKlv : null);
+
+    if (isInternalSalesMode && effOnSalesCheckout) {
+      const prefill = buildCartKlvOrderPrefill(selectedLines, {
+        sourceQuoteCode,
+        prefillBody,
+        totals: selTotals
+      });
+      close();
+      return effOnSalesCheckout(prefill);
+    }
 
     if (typeof onSendSelected === 'function') {
       return onSendSelected({
@@ -1188,7 +1261,9 @@ export function mountServiceCartHeaderButton({
   modalOptions = {},
   checkDateStatus = null,
   onOpenDrawer = null,
-  onSendSelected = null
+  onSendSelected = null,
+  isInternalSalesCheckoutActor = undefined,
+  onSalesCheckoutToKlv = null
 } = {}) {
   if (!doc) return null;
   ensureServiceCartStyles(doc);
@@ -1251,6 +1326,12 @@ export function mountServiceCartHeaderButton({
   if (typeof checkDateStatus === 'function') {
     cartBtn.__ttCartCheckDateStatus = checkDateStatus;
   }
+  if (isInternalSalesCheckoutActor !== undefined) {
+    cartBtn.__ttCartIsInternalSales = isInternalSalesCheckoutActor;
+  }
+  if (typeof onSalesCheckoutToKlv === 'function') {
+    cartBtn.__ttCartOnSalesCheckout = onSalesCheckoutToKlv;
+  }
 
   cartBtn.onclick = () => {
     const activeOpenDrawer = cartBtn.__ttCartOnOpenDrawer || onOpenDrawer;
@@ -1263,7 +1344,9 @@ export function mountServiceCartHeaderButton({
       initialView: 'quick',
       modalOptions: cartBtn.__ttCartModalOpts || modalOptions || {},
       checkDateStatus: cartBtn.__ttCartCheckDateStatus || checkDateStatus,
-      onSendSelected: cartBtn.__ttCartOnSendSelected || onSendSelected
+      onSendSelected: cartBtn.__ttCartOnSendSelected || onSendSelected,
+      isInternalSalesCheckoutActor: cartBtn.__ttCartIsInternalSales !== undefined ? cartBtn.__ttCartIsInternalSales : isInternalSalesCheckoutActor,
+      onSalesCheckoutToKlv: cartBtn.__ttCartOnSalesCheckout || onSalesCheckoutToKlv
     });
   };
 
@@ -1290,7 +1373,9 @@ export function mountServiceCartSubtotalBar({
   modalOptions = {},
   checkDateStatus = null,
   onOpenDrawer = null,
-  onSendSelected = null
+  onSendSelected = null,
+  isInternalSalesCheckoutActor = undefined,
+  onSalesCheckoutToKlv = null
 } = {}) {
   if (!doc || !host) return null;
   ensureServiceCartStyles(doc);
@@ -1336,7 +1421,9 @@ export function mountServiceCartSubtotalBar({
         initialView: 'full',
         modalOptions,
         checkDateStatus,
-        onSendSelected
+        onSendSelected,
+        isInternalSalesCheckoutActor,
+        onSalesCheckoutToKlv
       });
     };
 

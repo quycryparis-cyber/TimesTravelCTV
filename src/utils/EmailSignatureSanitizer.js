@@ -92,7 +92,9 @@ function sanitizeColorToken(raw) {
   return '';
 }
 
-function sanitizeDimensionAttr(raw, { allowPercent = true, maxPx = 1200 } = {}) {
+const SIG_FRAME_MAX_PX = 580;
+
+function sanitizeDimensionAttr(raw, { allowPercent = true, maxPx = 1200, clampToPercentAbovePx = 0, clampPxMax = 0 } = {}) {
   const s = cleanPlainAttrText(decodeBasicHtmlEntities(raw), 24).trim();
   if (!s) return '';
   if (allowPercent && /^(\d{1,3})%$/.test(s)) {
@@ -104,7 +106,60 @@ function sanitizeDimensionAttr(raw, { allowPercent = true, maxPx = 1200 } = {}) 
   if (!m) return '';
   const num = Math.floor(Number(m[1]));
   if (!Number.isFinite(num) || num < 1 || num > maxPx) return '';
+  if (clampToPercentAbovePx > 0 && num > clampToPercentAbovePx) {
+    return '100%';
+  }
+  if (clampPxMax > 0 && num > clampPxMax) {
+    return String(clampPxMax);
+  }
   return String(num);
+}
+
+function enforceResponsiveClampStyle(tag, cleanStyle) {
+  if (tag !== 'table' && tag !== 'img') return cleanStyle;
+  const decls = String(cleanStyle || '')
+    .split(';')
+    .map((d) => d.trim())
+    .filter(Boolean);
+  let hasMaxWidth = false;
+  let hasHeight = false;
+  const next = [];
+  for (const decl of decls) {
+    const idx = decl.indexOf(':');
+    if (idx <= 0) continue;
+    const prop = decl.slice(0, idx).trim().toLowerCase();
+    const val = decl.slice(idx + 1).trim();
+    if (prop === 'min-width' && tag === 'table') {
+      const pxMatch = /^(\d+(?:\.\d+)?)px$/i.exec(val);
+      if (pxMatch && Number(pxMatch[1]) > 200) continue;
+    }
+    if (prop === 'max-width') {
+      const pxMatch = /^(\d+(?:\.\d+)?)px$/i.exec(val);
+      if (tag === 'table') {
+        if (!/^(\d{1,3})%$/.test(val) || Number(val.slice(0, -1)) > 100) {
+          next.push('max-width: 100%');
+          hasMaxWidth = true;
+          continue;
+        }
+      } else if (tag === 'img' && pxMatch && Number(pxMatch[1]) > SIG_FRAME_MAX_PX) {
+        next.push('max-width: 100%');
+        hasMaxWidth = true;
+        continue;
+      }
+      hasMaxWidth = true;
+    }
+    if (prop === 'height') {
+      hasHeight = true;
+    }
+    next.push(`${prop}: ${val}`);
+  }
+  if (!hasMaxWidth) {
+    next.push('max-width: 100%');
+  }
+  if (tag === 'img' && !hasHeight) {
+    next.push('height: auto');
+  }
+  return next.join('; ');
 }
 
 function sanitizeSmallIntAttr(raw, min = 0, max = 100) {
@@ -291,13 +346,23 @@ export function sanitizeEmailSignatureHtmlWithMeta(rawHtml) {
     const outAttrs = [];
     let safeImgSrc = '';
     let hasBlankTarget = false;
+    let styleAttrIdx = -1;
+    let styleAttrVal = '';
 
     for (const [name, value] of attrs) {
       if (!name || name.startsWith('on')) continue;
 
       if (name === 'style') {
         const cleanStyle = sanitizeSignatureStyleAttr(value);
-        if (cleanStyle) outAttrs.push(`style="${escapeHtmlAttrValue(cleanStyle)}"`);
+        if (cleanStyle) {
+          styleAttrVal = styleAttrVal ? `${styleAttrVal}; ${cleanStyle}` : cleanStyle;
+          if (styleAttrIdx === -1) {
+            styleAttrIdx = outAttrs.length;
+            outAttrs.push(`style="${escapeHtmlAttrValue(styleAttrVal)}"`);
+          } else {
+            outAttrs[styleAttrIdx] = `style="${escapeHtmlAttrValue(styleAttrVal)}"`;
+          }
+        }
         continue;
       }
 
@@ -332,7 +397,11 @@ export function sanitizeEmailSignatureHtmlWithMeta(rawHtml) {
           const cleanAlt = cleanPlainAttrText(decodeBasicHtmlEntities(value), 200);
           outAttrs.push(`alt="${escapeHtmlAttrValue(cleanAlt)}"`);
         } else if (name === 'width' || name === 'height') {
-          const dim = sanitizeDimensionAttr(value, { allowPercent: false, maxPx: 1200 });
+          const dim = sanitizeDimensionAttr(value, {
+            allowPercent: false,
+            maxPx: 1200,
+            clampPxMax: name === 'width' ? SIG_FRAME_MAX_PX : 0
+          });
           if (dim) outAttrs.push(`${name}="${dim}"`);
         } else if (name === 'border') {
           const b = sanitizeSmallIntAttr(value, 0, 20);
@@ -346,7 +415,11 @@ export function sanitizeEmailSignatureHtmlWithMeta(rawHtml) {
 
       if (tag === 'table') {
         if (name === 'width' || name === 'height') {
-          const dim = sanitizeDimensionAttr(value, { allowPercent: true, maxPx: 1200 });
+          const dim = sanitizeDimensionAttr(value, {
+            allowPercent: true,
+            maxPx: 1200,
+            clampToPercentAbovePx: name === 'width' ? SIG_FRAME_MAX_PX : 0
+          });
           if (dim) outAttrs.push(`${name}="${dim}"`);
         } else if (name === 'cellpadding' || name === 'cellspacing' || name === 'border') {
           const n = sanitizeSmallIntAttr(value, 0, 100);
@@ -457,6 +530,17 @@ export function sanitizeEmailSignatureHtmlWithMeta(rawHtml) {
       }
     }
 
+    if (tag === 'table' || tag === 'img') {
+      const clampedStyle = enforceResponsiveClampStyle(tag, styleAttrVal);
+      if (clampedStyle) {
+        if (styleAttrIdx === -1) {
+          outAttrs.push(`style="${escapeHtmlAttrValue(clampedStyle)}"`);
+        } else {
+          outAttrs[styleAttrIdx] = `style="${escapeHtmlAttrValue(clampedStyle)}"`;
+        }
+      }
+    }
+
     if (tag === 'a' && hasBlankTarget) {
       outAttrs.push('rel="noopener noreferrer"');
     }
@@ -536,7 +620,7 @@ export function buildTwoColSignatureTemplate({
   ].filter(Boolean).join('');
 
   return [
-    `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse: collapse; font-family: Arial, Helvetica, sans-serif; font-size: 13px; color: #1e293b; line-height: 1.45;">`,
+    `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="max-width: 100%; border-collapse: collapse; font-family: Arial, Helvetica, sans-serif; font-size: 13px; color: #1e293b; line-height: 1.45;">`,
     `<tbody><tr>`,
     `<td valign="middle" width="124" style="padding: 4px 16px 4px 0; border-right: 2px solid ${safeColor}; vertical-align: middle;">`,
     leftCellContent,

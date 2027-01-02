@@ -24,6 +24,7 @@ import { formatVndDot, formatVndNumberDots, parseStrictVndInput } from '../../ut
 import { sanitizeEmailSignatureHtml } from '../../utils/EmailSignatureSanitizer.js';
 
 const TET_EMAIL_HEADER_PREVIEW_IMG_SRC = './assets/tet-mai-vang-header.png';
+const TET_EMAIL_FRAME_BORDER_COLOR = '#D6AB61';
 
 /**
  * Festive Tet header preview HTML matching opsTetEmailHeader.js & Header-Tet-LIEN-NEN-1621.png 1:1,
@@ -43,11 +44,34 @@ function createTetEmailHeaderPreviewBanner(doc, flowKey) {
   const wrapEl = doc.createElement('div');
   wrapEl.className = 'ops-tet-header-preview';
   wrapEl.setAttribute('data-tet-email-header-preview', String(flowKey || 'default'));
-  wrapEl.style.marginBottom = '8px';
-  wrapEl.style.borderRadius = '8px';
+  wrapEl.style.marginBottom = '0';
+  wrapEl.style.borderRadius = '0';
   wrapEl.style.overflow = 'hidden';
   wrapEl.innerHTML = buildTetEmailHeaderPreviewHtml();
   return wrapEl;
+}
+
+/**
+ * Wraps the Tet header banner + email body + Sales signature inside ONE unified gold-bordered card
+ * (#D6AB61) matching the real outbound email frame 1:1 across Booking NCC, Reply NCC, and Customer tabs.
+ */
+function createTetGoldFramePreviewBox(doc, flowKey, innerNodes = []) {
+  const frameEl = doc.createElement('div');
+  frameEl.className = 'ops-tet-gold-frame-preview';
+  frameEl.setAttribute('data-tt-tet-frame', '1');
+  frameEl.setAttribute('data-tt-tet-frame-preview', String(flowKey || 'default'));
+  frameEl.style.cssText = `width:100%;max-width:640px;margin:0 auto 10px auto;background:#FFFFFF;border:1px solid ${TET_EMAIL_FRAME_BORDER_COLOR};border-radius:8px;overflow:hidden;box-sizing:border-box;`;
+
+  const headerEl = createTetEmailHeaderPreviewBanner(doc, flowKey);
+  const bodyEl = doc.createElement('div');
+  bodyEl.className = 'ops-tet-gold-frame-body';
+  bodyEl.setAttribute('data-tt-tet-body-preview', String(flowKey || 'default'));
+  bodyEl.style.cssText = 'padding:14px 16px 16px 16px;background:#FFFFFF;display:flex;flex-direction:column;gap:10px;box-sizing:border-box;max-width:100%;overflow-x:auto;';
+  for (const node of innerNodes) {
+    if (node) bodyEl.appendChild(node);
+  }
+  frameEl.append(headerEl, bodyEl);
+  return frameEl;
 }
 
 function isPreviewSigImgReferenced(html, img) {
@@ -94,6 +118,7 @@ function populateSalesSignatureNotice(doc, containerEl, {
     const previewBox = doc.createElement('div');
     previewBox.className = 'ops-sig-preview-frame ops-emv9-sig-preview';
     previewBox.setAttribute('data-sales-sig-preview', 'true');
+    previewBox.style.cssText = 'max-width:100%;overflow-x:auto;box-sizing:border-box;';
     previewBox.innerHTML = rendered;
     containerEl.appendChild(previewBox);
   }
@@ -1558,9 +1583,13 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         onToast: typeof ctx.onToast === 'function' ? ctx.onToast : null
       });
 
-      const supplierTetHeaderBanner = createTetEmailHeaderPreviewBanner(doc, 'booking-ncc');
+      const supplierTetFrame = createTetGoldFramePreviewBox(doc, 'booking-ncc', [
+        bodyEditor,
+        noteHighlight,
+        sigNotice
+      ]);
 
-      bodyField.append(bodyHead, supplierTetHeaderBanner, checkStrip, bodyEditor, noteHighlight, sigNotice, noQrSupplierNote, supplierAttachmentPicker.rootEl);
+      bodyField.append(bodyHead, checkStrip, supplierTetFrame, noQrSupplierNote, supplierAttachmentPicker.rootEl);
 
       // 2 Buttons matching Img 02: "Quay lai" & "Gui email"
       const divider = doc.createElement('hr');
@@ -2085,9 +2114,6 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       let customerContentManuallyEdited = false;
       custSubjInput.addEventListener('input', () => { customerContentManuallyEdited = true; });
       custBodyEditor.addEventListener('input', () => { customerContentManuallyEdited = true; });
-      const custTetHeaderBanner = createTetEmailHeaderPreviewBanner(doc, 'customer-tab');
-      custBodyField.append(custBodyLbl, custTetHeaderBanner, custBodyEditor);
-
       const custSigNote = doc.createElement('div');
       custSigNote.className = 'ops-emv9-sig-notice';
       custSigNote.setAttribute('data-customer-sig-notice', 'true');
@@ -2098,6 +2124,12 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         configuredCaption: 'Chữ ký Sales tự gắn theo cấu hình riêng (đính kèm ảnh logo & mã QR PNG CID trực tiếp từ máy chủ).',
         emptyCaption: 'Chữ ký Sales tự gắn theo cấu hình riêng (chưa thiết lập — cấu hình tại Menu → Cài đặt cá nhân → Chữ ký email).'
       });
+
+      const custTetFrame = createTetGoldFramePreviewBox(doc, 'customer-tab', [
+        custBodyEditor,
+        custSigNote
+      ]);
+      custBodyField.append(custBodyLbl, custTetFrame);
 
       const custActionsRow = doc.createElement('div');
       custActionsRow.className = 'ops-action-row';
@@ -2228,9 +2260,9 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
 
       custActionsRow.append(copyCustBtn, sendCustBtn);
       if (custSenderField) {
-        custMailCard.append(custMailTitle, custFeedbackBox, custSenderField, custToField, custCcNote, custSubjField, custBodyField, custSigNote);
+        custMailCard.append(custMailTitle, custFeedbackBox, custSenderField, custToField, custCcNote, custSubjField, custBodyField);
       } else {
-        custMailCard.append(custMailTitle, custFeedbackBox, custToField, custCcNote, custSubjField, custBodyField, custSigNote);
+        custMailCard.append(custMailTitle, custFeedbackBox, custToField, custCcNote, custSubjField, custBodyField);
       }
       const custFooterCard = doc.createElement('div');
       custFooterCard.className = 'ops-qv9-card';
@@ -3523,7 +3555,7 @@ export function buildCustomerChotHtmlPreview({
     : '';
 
   const bodyHtml = [
-    '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" data-tt-tet-frame="1" style="width:100%;max-width:640px;margin:0 auto;border-collapse:separate;border-spacing:0;border:1px solid #D6AB61;border-radius:8px;overflow:hidden;background:#FFFFFF;font-family:Arial,Helvetica,sans-serif;color:#1F2937;">',
+    '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" data-tt-tet-frame="1" style="width:100%;max-width:640px;table-layout:fixed;margin:0 auto;border-collapse:separate;border-spacing:0;border:1px solid #D6AB61;border-radius:8px;overflow:hidden;background:#FFFFFF;font-family:Arial,Helvetica,sans-serif;color:#1F2937;">',
     `<tr><td style="padding:0;margin:0;line-height:0;font-size:0;background:#7B1326;">${buildTetEmailHeaderPreviewHtml()}</td></tr>`,
     '<tr><td style="background:#FFFFFF;border:0;padding:20px 24px 24px;">',
     `<div style="font-size:24px;font-weight:800;color:#134E3A;margin:0 0 10px;">${escapeHtmlAttrAndText(title)}</div>`,
@@ -4718,15 +4750,33 @@ export function openSupplierReplyModal(ctx = {}, opts = {}) {
   subjInp.disabled = isReadOnly;
   subjRow.append(subjLbl, subjInp);
 
-  // Body textarea + Tet header preview
-  const replyTetHeaderBanner = createTetEmailHeaderPreviewBanner(doc, 'reply-ncc');
+  // Body textarea + Sales signature wrapped inside unified #D6AB61 gold border matching sent email 1:1
   const bodyInp = doc.createElement('textarea');
   bodyInp.className = 'ops-v69-textarea';
   bodyInp.setAttribute('data-reply-field', 'body');
   bodyInp.rows = 4;
   bodyInp.disabled = isReadOnly;
 
-  replyGrid.append(toRow, ccRow, subjRow, replyTetHeaderBanner, bodyInp);
+  const replySigNotice = doc.createElement('div');
+  replySigNotice.className = 'ops-emv9-sig-notice';
+  replySigNotice.setAttribute('data-reply-sig-notice', 'true');
+  const initialReplySigHtml = String(
+    opts.salesSignatureHtml
+    || ctx?.bootstrap?.actor?.emailSignature?.html
+    || ''
+  );
+  const initialReplySigImages = Array.isArray(opts.salesSignatureImages)
+    ? opts.salesSignatureImages
+    : (Array.isArray(ctx?.bootstrap?.actor?.emailSignature?.images) ? ctx.bootstrap.actor.emailSignature.images : []);
+  populateSalesSignatureNotice(doc, replySigNotice, {
+    hasSignature: Boolean(initialReplySigHtml),
+    signatureHtml: initialReplySigHtml,
+    signatureImages: initialReplySigImages
+  });
+
+  const replyTetFrame = createTetGoldFramePreviewBox(doc, 'reply-ncc', [bodyInp, replySigNotice]);
+
+  replyGrid.append(toRow, ccRow, subjRow, replyTetFrame);
   replySec.append(replyHead, replyGrid);
 
   // Attachment picker
@@ -5127,6 +5177,18 @@ export function openSupplierReplyModal(ctx = {}, opts = {}) {
       }
       if (!threadData && orderCode && activeItemId && typeof ctx.client?.getEmailThread === 'function') {
         await loadThreadForActiveItem();
+      }
+      if (!initialReplySigHtml && !closed && typeof ctx.client?.getEmailSignature === 'function') {
+        const sigRes = await ctx.client.getEmailSignature().catch(() => null);
+        if (!closed && sigRes?.signature) {
+          const sigObj = sigRes.signature;
+          const sigEnabled = sigObj.enabled !== false;
+          populateSalesSignatureNotice(doc, replySigNotice, {
+            hasSignature: Boolean(sigEnabled && sigObj.html),
+            signatureHtml: sigEnabled ? String(sigObj.html || '') : '',
+            signatureImages: Array.isArray(sigObj.images) ? sigObj.images : []
+          });
+        }
       }
     } catch (_) {
       // Keep already-hydrated state

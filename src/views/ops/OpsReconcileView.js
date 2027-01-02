@@ -1750,17 +1750,33 @@ function formatDateVi(raw) {
 
 export function normalizeDateToIso(raw) {
   const s = String(raw || '').trim();
+  if (!s) return '';
+  const isValidYmd = (yStr, mStr, dStr) => {
+    const y = Number(yStr);
+    const m = Number(mStr);
+    const d = Number(dStr);
+    if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return false;
+    if (y < 2000 || y > 2099 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && (dt.getUTCMonth() + 1) === m && dt.getUTCDate() === d;
+  };
   const iso = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/.exec(s);
-  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  if (iso) {
+    return isValidYmd(iso[1], iso[2], iso[3]) ? `${iso[1]}-${iso[2]}-${iso[3]}` : '';
+  }
   const dmy = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:$|[T\s])/.exec(s);
   if (dmy) {
-    return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    const mm = dmy[2].padStart(2, '0');
+    const dd = dmy[1].padStart(2, '0');
+    return isValidYmd(dmy[3], mm, dd) ? `${dmy[3]}-${mm}-${dd}` : '';
   }
   const dmyAnywhere = /(?:^|\s)(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:$|[T\s])/.exec(s);
   if (dmyAnywhere) {
-    return `${dmyAnywhere[3]}-${dmyAnywhere[2].padStart(2, '0')}-${dmyAnywhere[1].padStart(2, '0')}`;
+    const mm = dmyAnywhere[2].padStart(2, '0');
+    const dd = dmyAnywhere[1].padStart(2, '0');
+    return isValidYmd(dmyAnywhere[3], mm, dd) ? `${dmyAnywhere[3]}-${mm}-${dd}` : '';
   }
-  return todayIso();
+  return '';
 }
 
 function normalizeDirection(raw, amountHint = 0) {
@@ -2034,11 +2050,12 @@ export function buildBooking2026XlsxSpec(items = []) {
   };
 }
 
-function splitDelimitedLine(line, delimiter) {
+function splitDelimitedLine(line, delimiter, expectedCols = 0) {
   if (delimiter === '\t') return line.split('\t').map((c) => c.trim());
-  const out = [];
+  const tokens = [];
   let cur = '';
   let inQuotes = false;
+  let tokenQuoted = false;
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
     if (ch === '"') {
@@ -2046,17 +2063,70 @@ function splitDelimitedLine(line, delimiter) {
         cur += '"';
         i += 1;
       } else {
+        if (!inQuotes && cur.trim() === '') tokenQuoted = true;
         inQuotes = !inQuotes;
       }
     } else if (ch === delimiter && !inQuotes) {
-      out.push(cur.trim());
+      tokens.push({
+        raw: cur,
+        val: cur.trim(),
+        quoted: tokenQuoted,
+        hasLeadingSpace: /^\s/.test(cur),
+        hasTrailingSpace: /\s$/.test(cur)
+      });
       cur = '';
+      tokenQuoted = false;
     } else {
       cur += ch;
     }
   }
-  out.push(cur.trim());
-  return out;
+  tokens.push({
+    raw: cur,
+    val: cur.trim(),
+    quoted: tokenQuoted,
+    hasLeadingSpace: /^\s/.test(cur),
+    hasTrailingSpace: /\s$/.test(cur)
+  });
+
+  if (delimiter !== ',') {
+    return tokens.map((t) => t.val);
+  }
+  // If header already dictates exact column count and raw split matches it, keep columns verbatim
+  if (expectedCols > 0 && tokens.length === expectedCols) {
+    return tokens.map((t) => t.val);
+  }
+
+  // Re-stitch unquoted comma-thousands numbers (e.g. "92,286,338", "92,286,338.00", "-1,250,000")
+  // and unquoted VN decimal-comma numbers (e.g. "11.840.000,00") where NO whitespace touches the comma.
+  const merged = [];
+  let excessMergesAllowed = expectedCols > 0 ? Math.max(0, tokens.length - expectedCols) : Infinity;
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    const prev = merged.length > 0 ? merged[merged.length - 1] : null;
+    const canStitch = Boolean(
+      prev
+      && !prev.quoted
+      && !tok.quoted
+      && !prev.hasTrailingSpace
+      && !tok.hasLeadingSpace
+      && excessMergesAllowed > 0
+    );
+    if (canStitch) {
+      const isUsThousandsCont = /^[+-]?\d{1,3}(?:,\d{3})*$/.test(prev.val)
+        && /^\d{3}(?:\.\d{1,2})?(?:đ|Đ|vnd|VND)?$/.test(tok.val);
+      const isVnDecimalCont = /^[+-]?\d{1,3}(?:\.\d{3})+$/.test(prev.val)
+        && /^\d{1,2}(?:đ|Đ|vnd|VND)?$/.test(tok.val);
+      if (isUsThousandsCont || isVnDecimalCont) {
+        prev.val = `${prev.val},${tok.val}`;
+        prev.hasTrailingSpace = tok.hasTrailingSpace;
+        excessMergesAllowed -= 1;
+        continue;
+      }
+    }
+    merged.push({ ...tok });
+  }
+  return merged.map((t) => t.val);
 }
 
 /**
@@ -2135,27 +2205,33 @@ export function parseBankStatementLines(rawText, { defaultBankAccount = '', defa
     .filter(Boolean);
   const parsed = [];
   let headerMap = null;
+  let headerDelim = '';
+  let headerColCount = 0;
 
   for (let idx = 0; idx < lines.length; idx += 1) {
     const line = lines[idx];
-    const delim = line.includes('\t') ? '\t' : (line.includes(';') ? ';' : ',');
-    const cols = splitDelimitedLine(line, delim);
+    const delim = headerDelim || (line.includes('\t') ? '\t' : (line.includes(';') ? ';' : ','));
+    const cols = splitDelimitedLine(line, delim, headerColCount);
     if (cols.length < 2) continue;
 
     if (idx === 0) {
       const detected = detectStatementHeaderMap(cols);
       if (detected) {
         headerMap = detected;
+        headerDelim = delim;
+        headerColCount = cols.length;
         continue;
       }
       const firstLower = cols[0].toLowerCase();
       if (firstLower.includes('ngày') || firstLower === 'date' || firstLower === 'txdate') {
+        headerDelim = delim;
+        headerColCount = cols.length;
         continue;
       }
     }
 
     let rawTxDateTime = '';
-    let txDate = todayIso();
+    let txDate = '';
     let direction = defaultDirection;
     let amount = NaN;
     let bankAccount = defaultBankAccount;
@@ -2165,7 +2241,7 @@ export function parseBankStatementLines(rawText, { defaultBankAccount = '', defa
 
     if (headerMap) {
       rawTxDateTime = headerMap.dateIdx >= 0 ? String(cols[headerMap.dateIdx] || '').trim() : '';
-      txDate = rawTxDateTime ? normalizeDateToIso(rawTxDateTime) : todayIso();
+      txDate = rawTxDateTime ? normalizeDateToIso(rawTxDateTime) : '';
       if (headerMap.debitIdx >= 0 || headerMap.creditIdx >= 0) {
         const debitVal = headerMap.debitIdx >= 0 ? parseMoney(cols[headerMap.debitIdx]) : NaN;
         const creditVal = headerMap.creditIdx >= 0 ? parseMoney(cols[headerMap.creditIdx]) : NaN;
@@ -2250,13 +2326,14 @@ export function parseBankStatementLines(rawText, { defaultBankAccount = '', defa
     const absAmt = Number.isFinite(amount) ? Math.abs(Math.round(amount)) : 0;
     if (absAmt <= 0) continue;
 
+    const txDateCompact = txDate ? txDate.replace(/-/g, '') : 'NODATE';
     parsed.push({
       txDate,
       rawTxDateTime: rawTxDateTime || txDate,
       direction,
       amount: absAmt,
       bankAccount: String(bankAccount || defaultBankAccount || 'Tài khoản chính').trim(),
-      txRef: String(txRef || `STMT-${txDate.replace(/-/g, '')}-${idx + 1}`).trim(),
+      txRef: String(txRef || `STMT-${txDateCompact}-${idx + 1}`).trim(),
       description: String(description || 'Sao kê ngân hàng').trim(),
       ...(bankPayerName ? { bankPayerName } : {})
     });

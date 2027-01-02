@@ -2378,6 +2378,11 @@ export function mountInlineStayComboModeSwitch(quoteSection = null) {
       comboInst = mountComboQuoteView(comboHost, {
         hotels: Array.isArray(bridgeHotels) ? bridgeHotels : [],
         loadDetail: bridgeLoadDetail,
+        authState: typeof bridge?.getUser === 'function' ? bridge.getUser() : null,
+        assignedSalesEmail: typeof bridge?.getAssignedSalesEmail === 'function' ? bridge.getAssignedSalesEmail() : '',
+        activeSalesList: typeof bridge?.getActiveSalesList === 'function' ? bridge.getActiveSalesList() : [],
+        isInternalSalesCheckoutActor: bridge?.isInternalSalesCheckoutActor,
+        onSalesCheckoutToKlv: bridge?.onSalesCheckoutToKlv,
         stayContext: stayPayload,
         initial: stayPayload,
         onSwitchToStay: () => switchMode('stay')
@@ -2423,6 +2428,8 @@ export function openClientQuoteModal({
   assignedSalesEmail = '',
   activeSalesList = [],
   openBookingModal = null,
+  isInternalSalesCheckoutActor = false,
+  onSalesCheckoutToKlv = null,
   canManageProfit = undefined,
   initialBranding = null,
   onSaveBranding = null,
@@ -3459,6 +3466,60 @@ export function openClientQuoteModal({
     const roomsCount = Math.max(1, Number(st.rooms) || 1);
     const quotedRoomNights = roomsCount * nightsCount;
     const vm = currentQuoteState?.vm;
+    const isInternalSalesMode = Boolean(
+      (typeof isInternalSalesCheckoutActor === 'function' ? isInternalSalesCheckoutActor() : isInternalSalesCheckoutActor)
+      && typeof onSalesCheckoutToKlv === 'function'
+    );
+    if (isInternalSalesMode) {
+      const launchKlvCheckout = (issuedCode = '', issuedVer = 1) => {
+        const finalQuoteText = issuedCode ? injectQuoteCodeIntoText(previewArea.value, issuedCode) : previewArea.value;
+        if (issuedCode) previewArea.value = finalQuoteText;
+        const totalVnd = (vm?.showGrandTotal && Number.isSafeInteger(vm?.grandTotal))
+          ? vm.grandTotal
+          : (vm?.showRoomTotal && Number.isSafeInteger(vm?.roomTotal) ? vm.roomTotal : 0);
+        const unitSell = totalVnd > 0 ? Math.round(totalVnd / Math.max(1, roomsCount * nightsCount)) : null;
+        const prefill = {
+          orderType: 'BOOKING',
+          customerSource: 'company',
+          sourceQuoteCode: String(issuedCode || '').trim().toUpperCase(),
+          sourceQuoteVersion: issuedVer || 1,
+          quotedClientSellingTotal: totalVnd,
+          linkedOrderCode: String(quoteShareStateRef.linkedOrderCode || '').trim().toUpperCase(),
+          internalNote: finalQuoteText,
+          adults: st.adults,
+          children: st.children,
+          autoSendSupplierEmail: false,
+          items: [{
+            serviceType: 'hotel',
+            facilityId: String(hotel?.id || '').trim(),
+            supplierCode: String(hotel?.supplierCode || '').trim(),
+            supplierName: hotel?.fullHotelName || hotel?.hotelName || 'Times Travel',
+            checkIn: st.fromDate,
+            checkOut: st.toDate,
+            adults: st.adults,
+            children: st.children,
+            roomLines: [{
+              roomName: ro?.room || '',
+              qty: roomsCount,
+              nights: nightsCount,
+              bedType: 'Double',
+              unitSell,
+              unitNet: null
+            }],
+            surcharges: [],
+            expanded: true
+          }]
+        };
+        if (dlg.open) dlg.close();
+        return onSalesCheckoutToKlv(prefill);
+      };
+      if (quoteShareStateRef.quoteCode || !hasQuoteAuthOrTransport()) {
+        return launchKlvCheckout(quoteShareStateRef.quoteCode || '', quoteShareStateRef.quoteVersion || 1);
+      }
+      return ensureSingleQuoteCode().then((res) => (
+        launchKlvCheckout(res?.ok ? res.quoteCode : '', res?.ok ? (res.quoteVersion || 1) : 1)
+      ));
+    }
     const totalHint = vm?.showGrandTotal && Number.isSafeInteger(vm?.grandTotal)
       ? money(vm.grandTotal)
       : (vm?.showRoomTotal && Number.isSafeInteger(vm?.roomTotal) ? `${money(vm.roomTotal)} (tạm tính)` : 'Xác nhận với Sales');
@@ -3548,11 +3609,17 @@ export function openClientQuoteModal({
         ? openBookingModal
         : openSharedBookingRequestModal;
       const effectiveSalesEmail = String(
-        assignedSalesEmail || authState?.assignedSalesEmail || authState?.user?.assignedSalesEmail || ''
+        assignedSalesEmail || authState?.assignedSalesEmail || authState?.user?.assignedSalesEmail || authState?.ctvAccount?.assignedSalesEmail || ''
       ).trim();
+      const winSalesFallback = globalThis?.window?.__ttActiveSalesList
+        || globalThis?.window?.__ttSiteContent?.directory?.staff
+        || globalThis?.window?.__ttSiteContent?.publicSales
+        || [];
       const effectiveSalesList = Array.isArray(activeSalesList) && activeSalesList.length
         ? activeSalesList
-        : (Array.isArray(authState?.activeSalesList) ? authState.activeSalesList : []);
+        : (Array.isArray(authState?.activeSalesList) && authState.activeSalesList.length
+          ? authState.activeSalesList
+          : winSalesFallback);
       const totalVnd = (vm?.showGrandTotal && Number.isSafeInteger(vm?.grandTotal))
         ? vm.grandTotal
         : (vm?.showRoomTotal && Number.isSafeInteger(vm?.roomTotal) ? vm.roomTotal : null);
@@ -3572,6 +3639,7 @@ export function openClientQuoteModal({
         totalVnd,
         assignedSalesEmail: effectiveSalesEmail,
         activeSalesList: effectiveSalesList,
+        getAuthToken: async () => (typeof authState?.getToken === 'function' ? String((await authState.getToken()) || '') : ''),
         extraBody: finalQuoteText,
         onSubmit: guardedDispatch,
         onFallback: guardedDispatch
@@ -4332,6 +4400,8 @@ export function openClientQuoteModal({
         assignedSalesEmail,
         activeSalesList,
         openBookingModal,
+        isInternalSalesCheckoutActor,
+        onSalesCheckoutToKlv,
         canManageProfit,
         initialBranding,
         onSaveBranding,

@@ -392,7 +392,7 @@ export const OPS_FINANCE_4ZONE_DEEP_LINKS = Object.freeze({
   vat: Object.freeze({ section: 'reconcile', subTab: 'vat', embeddedInReconcile: true, readOnly: false, fallbackSubTab: 'invoices' }),
   debts: Object.freeze({ section: 'debts', subTab: 'debts', readOnly: false }),
   director_debt: Object.freeze({ section: 'congno', subTab: 'director_debt', readOnly: false, requiresDirectorDebtRbac: true }),
-  reserve_funds: Object.freeze({ section: 'reports', subTab: 'reserve_funds', readOnly: true, requiresReportsRbac: true })
+  reserve_funds: Object.freeze({ section: 'reports', subTab: 'reserve_funds', readOnly: true, requiresReportsRbac: true, requiresReserveFundsRbac: true })
 });
 
 export const MANAGEMENT_MENU_SPECS = Object.freeze([
@@ -906,6 +906,55 @@ export function canAccessDirectorDebtRoute(actor) {
     || role === 'internal_accountant';
 }
 
+const RESERVE_FUND_CEO_STAFF_ID = 'NV002';
+const RESERVE_FUND_CEO_EMAIL = 'ceo@timestravel.vn';
+
+/**
+ * Strict RBAC guard for Quỹ dự phòng (#reserve_funds), matching functions/api/ops-reports.js:14364-14380
+ * (`RESERVE_FUND_FORBIDDEN` 403): ONLY Founder / SuperAdmin, CEO (NV002), and Kế toán tổng hợp (general accountant).
+ * Strictly blocks Sales (NV019), Managers/QL VP (NV011), Tax Accountant (NV006), Payment Accountant (NV007),
+ * Product, and CTV even when `actor.canViewPersonalReports === true`.
+ */
+export function canAccessReserveFundsRoute(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona) {
+    if (
+      persona === 'sales'
+      || persona === 'ctv'
+      || persona === 'manager'
+      || persona === 'product'
+      || persona === 'operator'
+      || persona === 'accountant_tax'
+      || persona === 'accountant_payment'
+    ) {
+      return false;
+    }
+    if (persona === 'accountant' || persona === 'accountant_general' || persona === 'founder' || persona === 'ceo') {
+      return true;
+    }
+  }
+  const accSubrole = resolveUiAccountingSubrole(actor);
+  if (accSubrole === 'accountant_tax' || accSubrole === 'accountant_payment') {
+    return false;
+  }
+  const staffId = String(actor.staffId || '').trim().toUpperCase();
+  const email = String(actor.email || '').trim().toLowerCase();
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.isFounder === true
+    || actor.isCeo === true
+    || staffId === RESERVE_FUND_CEO_STAFF_ID
+    || (email && email === RESERVE_FUND_CEO_EMAIL)
+    || accSubrole === 'accountant_general'
+    || actor.isGeneralAccountant === true
+    || actor.isStrictAccountant === true
+    || ['founder', 'super_admin', 'ceo', 'chief_accountant', 'accountant', 'ops_accountant', 'accountant_general'].includes(role)
+  );
+}
+
 /**
  * Resolve 4-zone Finance deep links (#21):
  * - invoices / vat -> Finance Hub (section: 'reconcile', subTab: 'vat', embeddedInReconcile: true), standalone fallback via params.standalone === true
@@ -956,7 +1005,8 @@ export function resolveFinanceDeepLink(route, routeParams = {}) {
       section: 'reports',
       subTab: 'reserve_funds',
       params: { ...p, section: 'reports', subTab: 'reserve_funds', readOnly: true },
-      requiresReportsRbac: true
+      requiresReportsRbac: true,
+      requiresReserveFundsRbac: true
     };
   }
 
@@ -1037,7 +1087,8 @@ export function resolveFinanceDeepLink(route, routeParams = {}) {
         section: 'reports',
         subTab: 'reserve_funds',
         params: { ...p, section: 'reports', subTab: 'reserve_funds', readOnly: true },
-        requiresReportsRbac: true
+        requiresReportsRbac: true,
+        requiresReserveFundsRbac: true
       };
     }
   }
@@ -1110,8 +1161,11 @@ export function canAccessFinanceSubTab(subTab, actor) {
         || actor.canManageSupplierCreditOffset === true
       );
     }
-    if (k === 'reports' || k === 'reserve_funds' || k === 'reserve-funds') {
-      return Boolean(actor.canExportReports === true || actor.canViewPersonalReports === true || actor.canViewCtvVoucherReport === true || actor.canCollectReconcile === true);
+    if (k === 'reserve_funds' || k === 'reserve-funds') {
+      return canAccessReserveFundsRoute(actor);
+    }
+    if (k === 'reports') {
+      return Boolean(actor.canExportReports === true || actor.canViewCtvVoucherReport === true || actor.canCollectReconcile === true);
     }
     if (k === 'payroll') {
       const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
@@ -1145,7 +1199,10 @@ export function canAccessFinanceSubTab(subTab, actor) {
   if (k === 'director_debt' || k === 'director-debt') {
     return canAccessDirectorDebtRoute(actor);
   }
-  if (k === 'reconcile' || k === 'congno' || k === 'reports' || k === 'reserve_funds' || k === 'reserve-funds') {
+  if (k === 'reserve_funds' || k === 'reserve-funds') {
+    return canAccessReserveFundsRoute(actor);
+  }
+  if (k === 'reconcile' || k === 'congno' || k === 'reports') {
     return Boolean(actor?.isSuperAdmin || actor?.isAccountant || actor?.isManager || actor?.isFounderViewer);
   }
   return true;
@@ -1664,7 +1721,7 @@ export function canAccessOpsRoute(route, actor, sysConfig = null) {
     }
     if (r === 'director_debt' || r === 'director-debt') return canAccessFinanceSubTab('director_debt', actor);
     if (r === 'debts' || r === 'congno') return canAccessFinanceSubTab('congno', actor);
-    if (r === 'reserve_funds' || r === 'reserve-funds') return canAccessFinanceSubTab('reports', actor);
+    if (r === 'reserve_funds' || r === 'reserve-funds') return canAccessFinanceSubTab('reserve_funds', actor);
     if (r === 'vat') return canAccessFinanceSubTab('invoices', actor);
     if (MANAGEMENT_ROUTE_SET.has(r)) return canAccessManagementRoute(r, actor, sysConfig);
     if (FINANCE_SUBTAB_SET.has(r)) return canAccessFinanceSubTab(r, actor);
@@ -1711,7 +1768,7 @@ export function canAccessOpsRoute(route, actor, sysConfig = null) {
     return canAccessFinanceSubTab('congno', actor);
   }
   if (r === 'reserve_funds' || r === 'reserve-funds') {
-    return canAccessFinanceSubTab('reports', actor);
+    return canAccessFinanceSubTab('reserve_funds', actor);
   }
   if (r === 'vat') {
     return canAccessFinanceSubTab('invoices', actor);
@@ -5219,7 +5276,8 @@ export async function openOpsWorkspace({
 
     if (
       !canAccessOpsRoute(currentRoute, effectiveActor, bootstrapData?.config)
-      || (financeDeepLink?.requiresReportsRbac && !canAccessFinanceSubTab('reports', effectiveActor))
+      || (financeDeepLink?.requiresReserveFundsRbac && !canAccessReserveFundsRoute(effectiveActor))
+      || (financeDeepLink?.requiresReportsRbac && !canAccessFinanceSubTab(financeDeepLink.subTab === 'reserve_funds' ? 'reserve_funds' : 'reports', effectiveActor))
     ) {
       viewHost.removeAttribute('data-ops-finance-section');
       viewHost.removeAttribute('data-ops-finance-subtab');

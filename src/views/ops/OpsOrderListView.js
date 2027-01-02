@@ -2822,11 +2822,32 @@ function resolveRoleContext(actor = {}) {
   const canToggleOrderLock = !isPersonaReadOnly && isKtthT35 && Boolean(
     isSuperAdmin || isFounderPreset || isGeneralAccountant || actor.canLockOrder === true || actor.permissions?.canLockOrder === true
   );
-  const canDirectCancelOrder = !isPersonaReadOnly && isKtthT35 && Boolean(
-    isSuperAdmin || isFounderPreset || isGeneralAccountant || actor.canApproveCancel === true || actor.permissions?.canApproveCancel === true
+  const hasExplicitCmCancelPolicy = Boolean(
+    actor.hasLiveCmHeader === true
+    || actor.permissions?.hasLiveCmHeader === true
+    || actor.permissions?.col_CM !== undefined
+    || actor.canCancelRefundOrder !== undefined
+    || actor.permissions?.canCancelRefundOrder !== undefined
   );
-  const canUncancelOrder = !isPersonaReadOnly && isKtthT35 && Boolean(
-    isSuperAdmin || isFounderPreset || isGeneralAccountant
+  const hasStrictCmCancelGrant = Boolean(
+    actor.active !== false
+    && (
+      actor.permissions?.col_CM === true
+      || actor.canCancelRefundOrder === true
+      || actor.permissions?.canCancelRefundOrder === true
+    )
+  );
+  const canDirectCancelOrder = !isPersonaReadOnly && isKtthT35 && (
+    hasExplicitCmCancelPolicy
+      ? hasStrictCmCancelGrant
+      : Boolean(
+        isSuperAdmin || isFounderPreset || isGeneralAccountant || actor.canApproveCancel === true || actor.permissions?.canApproveCancel === true
+      )
+  );
+  const canUncancelOrder = !isPersonaReadOnly && isKtthT35 && (
+    hasExplicitCmCancelPolicy
+      ? hasStrictCmCancelGrant
+      : Boolean(isSuperAdmin || isFounderPreset || isGeneralAccountant)
   );
   const canAdminSoftDelete = !isPersonaReadOnly && Boolean(
     isSuperAdmin || actor.canAdminSoftDelete === true || actor.permissions?.canAdminSoftDelete === true

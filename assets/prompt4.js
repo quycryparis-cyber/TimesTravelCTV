@@ -342,6 +342,81 @@ const isEffectiveAdminSession=()=>Boolean(
  &&!isRoleplaySessionActive()
  &&!isPilotCtvPersonaActive()
 );
+function getActiveSalesListForPortal(){
+ const dirStaff=Array.isArray(siteContent?.directory?.staff)&&siteContent.directory.staff.length
+  ? siteContent.directory.staff
+  : (Array.isArray(siteContent?.publicSales)&&siteContent.publicSales.length
+    ? siteContent.publicSales
+    : DEFAULT_COMPANY_DIRECTORY.staff);
+ const normalized=normalizeDirectoryStaffList(dirStaff||[],{includeInactive:false,ensureVerifiedActiveStaff:true});
+ const salesOnly=normalized.filter(s=>
+  Boolean(s?.email)
+  &&s.active!==false
+  &&s.departed!==true
+  &&s.acceptingOrders!==false
+  &&(s.groupKey==='sales_product'||s.acceptingOrders===true)
+ );
+ const listOut=salesOnly.length?salesOnly:normalized;
+ if(typeof window!=='undefined'){
+  window.__ttSiteContent=siteContent;
+  window.__ttActiveSalesList=listOut;
+ }
+ return listOut;
+}
+function getAssignedSalesEmailForPortal(){
+ return String(
+  fbUserState?.assignedSalesEmail
+  ||fbUserState?.ctvAccount?.assignedSalesEmail
+  ||fbUserState?.accountDoc?.assignedSalesEmail
+  ||fbUserState?.profile?.assignedSalesEmail
+  ||''
+ ).trim().toLowerCase();
+}
+function isInternalSalesCheckoutActor(){
+ return Boolean(isEffectiveAdminSession()&&!isPilotCtvPersonaActive()&&canOpenOpsWorkspace());
+}
+async function handleSalesCheckoutToKlv(prefill={}){
+ if(!isInternalSalesCheckoutActor())return false;
+ const cleanPrefill=prefill&&typeof prefill==='object'?{...prefill}:{};
+ let linkedOrderCode=String(
+  cleanPrefill.linkedOrderCode
+  ||cleanPrefill.existingOrderCode
+  ||cleanPrefill.quoteLinkedOrderCode
+  ||''
+ ).trim().toUpperCase();
+ const quoteCode=String(cleanPrefill.sourceQuoteCode||cleanPrefill.quoteCode||'').trim().toUpperCase();
+ if(!linkedOrderCode&&quoteCode&&fbUserState?.logged&&typeof globalThis.fetch==='function'){
+  try{
+   const tok=await fbUserState.getToken?.();
+   if(tok){
+    const res=await globalThis.fetch('/api/ops-orders',{
+     method:'POST',
+     headers:{'Content-Type':'application/json',Authorization:'Bearer '+tok},
+     credentials:'same-origin',
+     body:JSON.stringify({action:'lookup_order_or_quote',quoteCode})
+    });
+    const json=await res.json().catch(()=>null);
+    if(res.ok&&json?.ok&&json?.alreadyOrdered&&json?.orderCode){
+     linkedOrderCode=String(json.orderCode).trim().toUpperCase();
+    }
+   }
+  }catch(_){}
+ }
+ if(linkedOrderCode){
+  await openLazyOpsWorkspace('order-detail',{orderCode:linkedOrderCode});
+  return {opened:'order-detail',orderCode:linkedOrderCode};
+ }
+ await openLazyOpsWorkspace('create-order',{
+  ...cleanPrefill,
+  ...(quoteCode?{sourceQuoteCode:quoteCode}:{})
+ });
+ return {opened:'create-order',sourceQuoteCode:quoteCode};
+}
+if(typeof window!=='undefined'){
+ window.__ttOpenOpsDetailedOrder=(prefill={})=>openLazyOpsWorkspace('create-order',prefill||{});
+ window.__ttOpenOpsOrderDetail=(orderCode,extra={})=>openLazyOpsWorkspace('order-detail',{orderCode, ...(extra||{})});
+ window.__ttGetFirebaseIdToken=()=>fbUserState?.getToken?.()||Promise.resolve(null);
+}
 const $=id=>document.getElementById(id);
 const fsClient=new FirestoreCatalog({projectId:'timestravelctv',roleplay:isRoleplaySessionActive()});
 const ctvStore=createCtvStore();
@@ -2196,6 +2271,11 @@ async function loadSiteContentNow({force=false}={}){
    const tok=fbUserState.logged?await fbUserState.getToken().catch(()=>null):null;
    siteContent=await fsClient.fetchPublicContent({idbCache:source?.idbCache||null,idToken:tok,force});
    siteContentLoadedOnce=true;
+   const refreshedSales=getActiveSalesListForPortal();
+   if(fbUserState&&typeof fbUserState==='object'){
+    fbUserState.activeSalesList=refreshedSales;
+    if(!fbUserState.assignedSalesEmail)fbUserState.assignedSalesEmail=getAssignedSalesEmailForPortal();
+   }
    applyDesignHeader();
    if(benchmarkHub)benchmarkHub.setData({hotels:list,siteContent});
    try{
@@ -2554,6 +2634,8 @@ function openSupportFlow(opts={}){
   hotel:opts.hotel||null,
   quoteSummary:opts.quoteSummary||'',
   user:fbUserState,
+  assignedSalesEmail:getAssignedSalesEmailForPortal(),
+  activeSalesList:getActiveSalesListForPortal(),
   onCheckRoomBridge:h=>openContactModal(h),
   onSubmit:async payload=>{
    ctvStore.addSupportRequest(payload);
@@ -2725,6 +2807,8 @@ async function openCtvHub(initialTab='orders'){
   remoteRequests,
   loyaltyDetail,
   user:fbUserState,
+  assignedSalesEmail:getAssignedSalesEmailForPortal(),
+  activeSalesList:getActiveSalesListForPortal(),
   initialTab,
   onTabChange:tab=>syncCtvHeaderActive(tab==='orders'?'orders':'workspace'),
   onOpenHotel:id=>{sec.hidden=true;go('hub',id);},
@@ -2739,6 +2823,11 @@ async function openCtvHub(initialTab='orders'){
     loadDetail:id=>(typeof source?.detail==='function'?source.detail(id):null),
     mediaDoc:source?.mediaCache?.get?.(h.id)||null,
     loadMedia:()=>(typeof source?.media==='function'?source.media(h.id):null),
+    authState:fbUserState,
+    assignedSalesEmail:getAssignedSalesEmailForPortal(),
+    activeSalesList:getActiveSalesListForPortal(),
+    isInternalSalesCheckoutActor:()=>isInternalSalesCheckoutActor(),
+    onSalesCheckoutToKlv:handleSalesCheckoutToKlv,
     onCopy:text=>copy(text),
     onSaveQuote:nq=>{ctvStore.addSavedQuote(nq);syncCtvProfileCloud();openCtvHub('quotes');},
     onAskSales:hh=>openContactModal(hh)
@@ -3341,7 +3430,14 @@ document.addEventListener('times-edge-vault-unlocked',async e=>{
  }
 });
 document.addEventListener('times-firebase-user',async e=>{
- fbUserState=e.detail||{logged:false,isSuperAdmin:false,isAdmin:false,staffRole:'ctv',permissions:{},email:'',getToken:async()=>null};
+ const incomingState=e.detail||{logged:false,isSuperAdmin:false,isAdmin:false,staffRole:'ctv',permissions:{},email:'',getToken:async()=>null};
+ fbUserState={
+  ...incomingState,
+  assignedSalesEmail:String(incomingState.assignedSalesEmail||incomingState.ctvAccount?.assignedSalesEmail||incomingState.accountDoc?.assignedSalesEmail||incomingState.profile?.assignedSalesEmail||'').trim().toLowerCase(),
+  activeSalesList:Array.isArray(incomingState.activeSalesList)&&incomingState.activeSalesList.length
+   ? incomingState.activeSalesList
+   : getActiveSalesListForPortal()
+ };
  globalThis.__TT_PORTAL_UID_HINT__=String(fbUserState.uid||'anon');
  fsClient.roleplay=Boolean(fbUserState.isRoleplay||isRoleplaySessionActive());
  if(isKlvEntryMode()){
@@ -3988,6 +4084,11 @@ function ensureBenchmarkHubInstance(){
    },
    mediaDoc:mediaDoc||source?.mediaCache?.get?.(hotel.id)||null,
    loadMedia:()=>(typeof source?.media==='function'?source.media(hotel.id):null),
+   authState:fbUserState,
+   assignedSalesEmail:getAssignedSalesEmailForPortal(),
+   activeSalesList:getActiveSalesListForPortal(),
+   isInternalSalesCheckoutActor:()=>isInternalSalesCheckoutActor(),
+   onSalesCheckoutToKlv:handleSalesCheckoutToKlv,
    onCopy:text=>copy(text),
    onSaveQuote:q=>{ctvStore.addSavedQuote(q);applyDesignHeader();syncCtvProfileCloud();},
    onAskSales:hh=>openContactModal(hh)
@@ -3996,6 +4097,10 @@ function ensureBenchmarkHubInstance(){
   onOpenSupport:o=>openSupportFlow(o),
   onOpenTicketsEditor:()=>openDesignStudio('tickets',{singleTabMode:true}),
   getUser:()=>fbUserState,
+  getActiveSalesList:()=>getActiveSalesListForPortal(),
+  getAssignedSalesEmail:()=>getAssignedSalesEmailForPortal(),
+  isInternalSalesCheckoutActor:()=>isInternalSalesCheckoutActor(),
+  onSalesCheckoutToKlv:handleSalesCheckoutToKlv,
   getPilotPersona:()=>{try{return String(fbUserState?.pilotPersonaActive||sessionStorage.getItem('tt_ops_pilot_persona')||'').trim().toLowerCase();}catch(_){return String(fbUserState?.pilotPersonaActive||'').trim().toLowerCase();}},
   canWriteContent:()=>canWriteContent(),
   canEditHotel:()=>canEditHotel(),
@@ -5015,6 +5120,11 @@ function openStayHotelQuote(hotel,job,{initialTab='quote',markupPerNight=null,se
   },
   mediaDoc:source?.mediaCache?.get?.(hotel.id)||null,
   loadMedia:()=>(typeof source?.media==='function'?source.media(hotel.id):null),
+  authState:fbUserState,
+  assignedSalesEmail:getAssignedSalesEmailForPortal(),
+  activeSalesList:getActiveSalesListForPortal(),
+  isInternalSalesCheckoutActor:()=>isInternalSalesCheckoutActor(),
+  onSalesCheckoutToKlv:handleSalesCheckoutToKlv,
   onCopy:text=>copy(text),
   onSaveQuote:q=>{ctvStore.addSavedQuote(q);applyDesignHeader();syncCtvProfileCloud();},
   onAskSales:hh=>openContactModal(hh)
@@ -5219,7 +5329,12 @@ ensureLayerActionCaptureInstalled({
 if(typeof window!=='undefined'){
  window.__ttComboCatalogBridge={
   getHotels:()=>Array.isArray(list)?list:[],
-  loadDetail:id=>(typeof source?.detail==='function'?source.detail(id):null)
+  loadDetail:id=>(typeof source?.detail==='function'?source.detail(id):null),
+  getUser:()=>fbUserState,
+  getActiveSalesList:()=>getActiveSalesListForPortal(),
+  getAssignedSalesEmail:()=>getAssignedSalesEmailForPortal(),
+  isInternalSalesCheckoutActor:()=>isInternalSalesCheckoutActor(),
+  onSalesCheckoutToKlv:handleSalesCheckoutToKlv
  };
 }
 if(!isKlvEntryMode()){

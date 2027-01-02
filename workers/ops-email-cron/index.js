@@ -1,5 +1,5 @@
 /**
- * Times Travel CTV v6.11.98 — Standalone Cloudflare Cron Worker
+ * Times Travel CTV v6.11.99 — Standalone Cloudflare Cron Worker
  * Calls HMAC-SHA256 signed endpoints on https://ctv.timestravel.vn:
  *   - Every 5 min  (cron every-5-min) -> POST /api/ops-email { action: "gas_poll_active_threads" }
  *   - Daily 00:30 VN (cron 17:30 UTC) -> POST /api/loyalty-ledger { action: "gas_drain_matured_loyalty" }
@@ -58,18 +58,24 @@ export default {
     const run = async () => {
       if (cron === '30 17 * * *') {
         const res = await signedPost(env, '/api/loyalty-ledger', { action: 'gas_drain_matured_loyalty' });
-        console.log('loyalty_drain:', JSON.stringify({ ok: res.ok, status: res.status, error: res.body?.error || '' }));
+        console.log('loyalty_drain:', JSON.stringify({
+          status: Number(res.status || 0),
+          error: String(res.error || res.body?.error || ''),
+          scannedCount: Number(res.body?.scannedCount || 0),
+          updatedCount: Number(res.body?.updatedCount || 0),
+          skipped: Boolean(res.skipped || res.body?.skipped),
+          reason: String(res.body?.reason || '')
+        }));
         return;
       }
       const res = await signedPost(env, '/api/ops-email', { action: 'gas_poll_active_threads' });
       console.log('poll_active_threads:', JSON.stringify({
-        ok: res.ok,
-        status: res.status,
-        skipped: Boolean(res.body?.skipped),
-        reason: res.body?.reason || '',
+        status: Number(res.status || 0),
+        error: String(res.error || res.body?.error || ''),
         scannedCount: Number(res.body?.scannedCount || 0),
         updatedCount: Number(res.body?.updatedCount || 0),
-        error: res.body?.error || ''
+        skipped: Boolean(res.skipped || res.body?.skipped),
+        reason: String(res.body?.reason || '')
       }));
     };
     ctx.waitUntil(run());
@@ -77,7 +83,7 @@ export default {
 
   async fetch() {
     return new Response(
-      JSON.stringify({ ok: true, worker: 'timestravel-email-cron', version: 'v6.11.98' }),
+      JSON.stringify({ ok: true, worker: 'timestravel-email-cron', version: 'v6.11.99' }),
       { status: 200, headers: { 'Content-Type': 'application/json' } }
     );
   }

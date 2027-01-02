@@ -2807,6 +2807,51 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'FIRESTORE_WRITE_FAILED' }, 502, corsHeaders);
   }
 
+  let deliveryLog = null;
+  try {
+    const legacyRecipientEmail = legacyRouting.ownerTeam === 'sales'
+      ? (legacyRouting.assignedOwnerEmail || '')
+      : SUPER_ADMIN_EMAIL;
+    const legacyServiceTitle = record.hotelName || (kind === 'support' ? 'Yêu cầu hỗ trợ' : 'Yêu cầu kiểm phòng');
+    const dispatchRes = await runBounded3ChannelDispatch(
+      dispatchCtvRequest3ChannelNotification(
+        env,
+        saToken,
+        {
+          dataEnv: activeDataEnv,
+          config: legacySysCfg,
+          eventKind: 'created',
+          eventId: cleanOpsDocId(`${docId}_created`, 64),
+          requestId: docId,
+          shortCode: legacyAlloc.shortCode,
+          sourceType: record.ctvUid ? 'ctv' : 'guest',
+          pushSourceType: record.ctvUid ? 'ctv' : 'guest',
+          serviceTitle: legacyServiceTitle,
+          hotelName: record.hotelName || legacyServiceTitle,
+          checkIn: record.checkIn || '',
+          checkOut: record.checkOut || '',
+          roomCount: record.rooms,
+          summaryText: notes || `${contactName} gửi yêu cầu ${legacyServiceTitle}`,
+          recipient: {
+            email: legacyRecipientEmail,
+            staffId: legacyRouting.ownerTeam === 'sales' ? (legacyRouting.assignedSalesStaffId || '') : '',
+            name: legacyRouting.ownerLabel || ''
+          },
+          includeFounderRole: Boolean(legacyRouting.routedToFounder || !legacyRecipientEmail),
+          actorEmail: record.ctvEmail || '',
+          actorName: contactName,
+          pushActorName: contactName,
+          ctvName: record.ctvUid ? contactName : '',
+          customerName: record.ctvUid ? '' : contactName,
+          nowIso
+        },
+        { fetcher, waitUntil }
+      ),
+      waitUntil
+    );
+    deliveryLog = dispatchRes?.deliveryLog || null;
+  } catch (_) {}
+
   return jsonResponse({
     ok: true,
     id: docId,
@@ -2818,6 +2863,8 @@ export async function onRequestPost(context) {
     ownerTeam: legacyRouting.ownerTeam,
     routedToFounder: legacyRouting.routedToFounder,
     assignedSalesStaffId: legacyRouting.ownerTeam === 'sales' ? (legacyRouting.assignedSalesStaffId || '') : '',
+    bellNotified: Boolean(deliveryLog?.bell?.written || deliveryLog?.bell?.idempotent || deliveryLog?.stamp?.rev),
+    ...(deliveryLog ? { deliveryLog } : {}),
     dataEnv: activeDataEnv,
     request: projectCtvSafeRequestRecord(record),
     createdAt: nowIso

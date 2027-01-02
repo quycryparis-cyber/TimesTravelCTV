@@ -2387,16 +2387,35 @@ export function scrollToProgramTarget(targetEl, scrollHost = null, { doc = globa
 export function createBenchmarkHub(host, opts) {
   const resolveHubSalesContext = () => {
     const u = (typeof opts.getUser === 'function' ? opts.getUser() : null) || {};
-    const assignedSalesEmail = String(opts.assignedSalesEmail || u.assignedSalesEmail || '').trim();
-    const activeSalesList = Array.isArray(opts.activeSalesList) && opts.activeSalesList.length
+    const assignedSalesEmail = String(
+      (typeof opts.getAssignedSalesEmail === 'function' ? opts.getAssignedSalesEmail() : '')
+      || opts.assignedSalesEmail
+      || u.assignedSalesEmail
+      || u.ctvAccount?.assignedSalesEmail
+      || ''
+    ).trim();
+    const fromGetter = typeof opts.getActiveSalesList === 'function' ? opts.getActiveSalesList() : null;
+    const winSales = globalThis?.window?.__ttActiveSalesList;
+    const dirStaff = state?.siteContent?.directory?.staff
+      || state?.siteContent?.publicSales
+      || globalThis?.window?.__ttSiteContent?.directory?.staff
+      || globalThis?.window?.__ttSiteContent?.publicSales;
+    const activeSalesList = (Array.isArray(opts.activeSalesList) && opts.activeSalesList.length)
       ? opts.activeSalesList
-      : (Array.isArray(u.activeSalesList) ? u.activeSalesList : []);
+      : ((Array.isArray(fromGetter) && fromGetter.length)
+        ? fromGetter
+        : ((Array.isArray(u.activeSalesList) && u.activeSalesList.length)
+          ? u.activeSalesList
+          : ((Array.isArray(dirStaff) && dirStaff.length)
+            ? dirStaff
+            : (Array.isArray(winSales) ? winSales : []))));
     const quoteCode = typeof opts.getQuoteCode === 'function' ? String(opts.getQuoteCode() || '').trim() : '';
     return { assignedSalesEmail, activeSalesList, quoteCode };
   };
 
   const openHubBookingModal = (ctx = {}, fallbackHandler = null) => {
     const salesCtx = resolveHubSalesContext();
+    const effUser = (typeof opts.getUser === 'function' ? opts.getUser() : null) || {};
     const modalOpener = typeof opts.openBookingModal === 'function'
       ? opts.openBookingModal
       : openSharedBookingRequestModal;
@@ -2411,13 +2430,20 @@ export function createBenchmarkHub(host, opts) {
       quoteCode: salesCtx.quoteCode,
       assignedSalesEmail: salesCtx.assignedSalesEmail,
       activeSalesList: salesCtx.activeSalesList,
+      directory: state?.siteContent?.directory || null,
+      siteContent: state?.siteContent || null,
+      getAuthToken: async () => {
+        if (typeof opts.getToken === 'function') return String((await opts.getToken()) || '');
+        if (typeof effUser?.getToken === 'function') return String((await effUser.getToken()) || '');
+        return '';
+      },
       ...ctx,
       productTitle: normalizeHotelPromoTextNfc(ctx.productTitle || ''),
       stayDates: normalizeHotelPromoTextNfc(ctx.stayDates || ''),
       useDate: normalizeHotelPromoTextNfc(ctx.useDate || ''),
       paxSummary: normalizeHotelPromoTextNfc(ctx.paxSummary || ''),
       extraBody: normalizeHotelPromoTextNfc(ctx.extraBody || ''),
-      onSubmit: runFallbackOnce,
+      onSuccess: (result, payload) => runFallbackOnce(payload || result),
       onFallback: runFallbackOnce
     });
   };
@@ -8992,12 +9018,16 @@ export function createBenchmarkHub(host, opts) {
     const cartModalOpts = {
       assignedSalesEmail: salesCtxForCart.assignedSalesEmail,
       activeSalesList: salesCtxForCart.activeSalesList,
+      directory: state?.siteContent?.directory || null,
+      siteContent: state?.siteContent || null,
       quoteCode: salesCtxForCart.quoteCode,
       ctvUid: String(effUser?.uid || '').trim(),
       ctvCode: String(effUser?.ctvCode || '').trim(),
       ctvEmail: String(effUser?.email || '').trim(),
       ctvName: String(effUser?.displayName || effUser?.name || '').trim(),
       ctvPhone: String(effUser?.phone || effUser?.ctvPhone || '').trim(),
+      isInternalSalesCheckoutActor: opts.isInternalSalesCheckoutActor,
+      onSalesCheckoutToKlv: opts.onSalesCheckoutToKlv,
       getAuthToken: async () => {
         if (typeof opts.getToken === 'function') return String(await opts.getToken() || '');
         if (typeof effUser?.getToken === 'function') return String(await effUser.getToken() || '');
@@ -9011,14 +9041,18 @@ export function createBenchmarkHub(host, opts) {
         doc: document,
         container: hdrBar,
         cart: sharedCart,
-        modalOptions: cartModalOpts
+        modalOptions: cartModalOpts,
+        isInternalSalesCheckoutActor: opts.isInternalSalesCheckoutActor,
+        onSalesCheckoutToKlv: opts.onSalesCheckoutToKlv
       });
     }
     mountServiceCartSubtotalBar({
       doc: document,
       host,
       cart: sharedCart,
-      modalOptions: cartModalOpts
+      modalOptions: cartModalOpts,
+      isInternalSalesCheckoutActor: opts.isInternalSalesCheckoutActor,
+      onSalesCheckoutToKlv: opts.onSalesCheckoutToKlv
     });
 
     // 1. Unified Search + Destination Dropdown Bar (Single top navigation lives in #p4nav!)

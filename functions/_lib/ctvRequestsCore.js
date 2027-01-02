@@ -285,10 +285,11 @@ export function computeRequestLifecycleAndOverdue(rec = {}, nowMs = Date.now()) 
 
   const isDone = isSupport
     ? isDoneStatus
-    : Boolean(isDoneStatus || (rec.requestKind === 'ROOM_INQUIRY' && hasInquiryResult) || linkedCode);
+    : Boolean(isDoneStatus || linkedCode);
 
   const isInProgress = !isDone && Boolean(
     claimedBy
+    || hasInquiryResult
     || publicReplies.length > 0
     || stRaw === 'Đang xử lý'
     || stUpper === 'IN_PROGRESS'
@@ -2041,7 +2042,7 @@ export async function handleRespondCtvRequest(
   fetcher,
   corsHeaders,
   contextNowMs = Date.now(),
-  { internalOnlyMode = false } = {}
+  { internalOnlyMode = false, waitUntil = null } = {}
 ) {
   const dataEnv = config.activeDataEnv === 'live' ? 'live' : 'pilot';
   const rawRequestId = cleanOpsDocId(body?.requestId || body?.requestCode || body?.sourceCtvRequestId || '', 128);
@@ -2309,11 +2310,61 @@ export async function handleRespondCtvRequest(
       ctvBellNotified: Boolean(ctvNotif?.notificationId),
       ctvNotificationId: ctvNotif?.notificationId || '',
       publicReplies,
-      internalNotes
+      internalNotes,
+      _notifyMeta: {
+        newReplyId,
+        ctvEmail,
+        ctvUid,
+        ctvName: sanitizeOpsText(cur.ctvName || cur.guestRepName || cur.name || '', 100),
+        hotelName: sanitizeOpsText(cur.hotelName || cur.productTitle || cur.title || 'Yêu cầu dịch vụ', 160),
+        linkedOrderCode: sanitizeOpsText(cur.linkedOrderCode || cur.linkedOpsOrderCode || '', 48),
+        sourceType: String(cur.sourceType || (ctvUid ? 'CTV' : 'RETAIL')).toUpperCase()
+      }
     };
   }, { fetcher });
 
-  return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
+  const { _notifyMeta, ...publicTxOut } = txOut;
+  let deliveryLog = null;
+  if (publicReplyText && (_notifyMeta?.ctvEmail || _notifyMeta?.ctvUid)) {
+    const rawSrc = _notifyMeta.sourceType === 'RETAIL' ? 'guest' : 'ctv';
+    const dispatchRes = await dispatchCtvRequest3ChannelNotification(
+      env,
+      saToken,
+      {
+        dataEnv,
+        config,
+        eventKind: 'replied',
+        eventId: cleanOpsDocId(`${requestId}_${_notifyMeta.newReplyId || 'reply'}_sales`, 64),
+        requestId,
+        shortCode: publicTxOut.requestCode,
+        sourceType: rawSrc,
+        pushSourceType: rawSrc,
+        serviceTitle: _notifyMeta.hotelName || 'Yêu cầu dịch vụ',
+        hotelName: _notifyMeta.hotelName || 'Yêu cầu dịch vụ',
+        summaryText: `${actor.name || 'Sales Times Travel'}: ${publicReplyText}`,
+        linkedOrderCode: _notifyMeta.linkedOrderCode || '',
+        recipient: {
+          uid: _notifyMeta.ctvUid || '',
+          email: _notifyMeta.ctvEmail || '',
+          name: _notifyMeta.ctvName || ''
+        },
+        includeFounderRole: false,
+        skipBellWrite: Boolean(publicTxOut.ctvBellNotified),
+        actorEmail: actor.email || '',
+        actorName: actor.name || 'Sales Times Travel',
+        pushActorName: actor.name || 'Sales Times Travel',
+        nowIso
+      },
+      { fetcher, waitUntil }
+    ).catch(() => null);
+    deliveryLog = dispatchRes?.deliveryLog || null;
+  }
+
+  return jsonResponse({
+    ok: true,
+    ...publicTxOut,
+    ...(deliveryLog ? { deliveryLog } : {})
+  }, 200, corsHeaders);
 }
 
 /* ==================== 4. UPDATE CTV REQUEST META ==================== */
@@ -3265,7 +3316,7 @@ export async function handleCheckOverdueCtvRequests30m(env, saToken, actor, body
 }
 
 /* ==================== 7. RESPOND CTV INQUIRY ==================== */
-export async function handleRespondCtvInquiry(env, saToken, actor, body, config, fetcher, corsHeaders) {
+export async function handleRespondCtvInquiry(env, saToken, actor, body, config, fetcher, corsHeaders, { waitUntil = null } = {}) {
   const dataEnv = config.activeDataEnv === 'live' ? 'live' : 'pilot';
   const requestId = cleanOpsDocId(body?.requestId || body?.sourceCtvRequestId || '', 128);
   if (!requestId) {
@@ -3380,11 +3431,61 @@ export async function handleRespondCtvInquiry(env, saToken, actor, body, config,
       respondedBy: actor.email,
       respondedAt: nowIso,
       notificationId,
-      orderCodeCreated: false
+      orderCodeCreated: false,
+      _notifyMeta: {
+        requestCode: sanitizeOpsText(ctvReq.shortCode || ctvReq.requestCode || requestId, 48),
+        ctvEmail,
+        ctvUid: cleanOpsDocId(ctvReq.ctvUid || '', 128),
+        ctvName: sanitizeOpsText(ctvReq.ctvName || ctvReq.guestRepName || ctvReq.name || '', 100),
+        hotelLabel,
+        linkedOrderCode: sanitizeOpsText(ctvReq.linkedOrderCode || ctvReq.linkedOpsOrderCode || '', 48),
+        sourceType: String(ctvReq.sourceType || (ctvReq.ctvUid ? 'CTV' : 'RETAIL')).toUpperCase()
+      }
     };
   }, { fetcher });
 
-  return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
+  const { _notifyMeta, ...publicTxOut } = txOut;
+  let deliveryLog = null;
+  if (_notifyMeta?.ctvEmail || _notifyMeta?.ctvUid) {
+    const rawSrc = _notifyMeta.sourceType === 'RETAIL' ? 'guest' : 'ctv';
+    const dispatchRes = await dispatchCtvRequest3ChannelNotification(
+      env,
+      saToken,
+      {
+        dataEnv,
+        config,
+        eventKind: 'replied',
+        eventId: cleanOpsDocId(`${requestId}_inq_${rawResult}`, 64),
+        requestId,
+        shortCode: _notifyMeta.requestCode || requestId,
+        sourceType: rawSrc,
+        pushSourceType: rawSrc,
+        serviceTitle: _notifyMeta.hotelLabel || 'Khách sạn',
+        hotelName: _notifyMeta.hotelLabel || 'Khách sạn',
+        summaryText: `${_notifyMeta.hotelLabel || 'Khách sạn'} — ${resultLabel}${note ? `: ${note}` : ''}`,
+        linkedOrderCode: _notifyMeta.linkedOrderCode || '',
+        recipient: {
+          uid: _notifyMeta.ctvUid || '',
+          email: _notifyMeta.ctvEmail || '',
+          name: _notifyMeta.ctvName || ''
+        },
+        includeFounderRole: false,
+        skipBellWrite: Boolean(publicTxOut.notificationId),
+        actorEmail: actor.email || '',
+        actorName: actor.name || 'Sales Times Travel',
+        pushActorName: actor.name || 'Sales Times Travel',
+        nowIso
+      },
+      { fetcher, waitUntil }
+    ).catch(() => null);
+    deliveryLog = dispatchRes?.deliveryLog || null;
+  }
+
+  return jsonResponse({
+    ok: true,
+    ...publicTxOut,
+    ...(deliveryLog ? { deliveryLog } : {})
+  }, 200, corsHeaders);
 }
 
 /* ==================== 8. SUPPORT TICKET ACTIONS ==================== */
@@ -4676,7 +4777,8 @@ export async function dispatchCtvRequestAction(action, {
   }
   if (act === 'respond_ctv_request' || act === 'reply_ctv_request' || act === 'add_ctv_request_internal_note') {
     return handleRespondCtvRequest(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs, {
-      internalOnlyMode: act === 'add_ctv_request_internal_note'
+      internalOnlyMode: act === 'add_ctv_request_internal_note',
+      waitUntil
     });
   }
   if (act === 'assign_ctv_request' || act === 'update_ctv_request_status' || act === 'update_ctv_request_meta') {
@@ -4686,7 +4788,7 @@ export async function dispatchCtvRequestAction(action, {
     return handleConvertCtvRequest(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs, deps);
   }
   if (act === 'respond_ctv_inquiry') {
-    return handleRespondCtvInquiry(env, saToken, actor, body, config, fetcher, corsHeaders);
+    return handleRespondCtvInquiry(env, saToken, actor, body, config, fetcher, corsHeaders, { waitUntil });
   }
   if (act === 'check_overdue_ctv_requests_30m') {
     return handleCheckOverdueCtvRequests30m(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs);

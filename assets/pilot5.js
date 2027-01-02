@@ -1963,6 +1963,16 @@ function state(){
  updateHeaderAndNav();
  syncGate();
  const audienceType=resolvePortalAudienceType(buildCurrentAudienceContext());
+ const assignedSalesEmail=String(adminAccess.ctvAccount?.assignedSalesEmail||profile?.assignedSalesEmail||'').trim().toLowerCase();
+ const assignedSalesName=String(adminAccess.ctvAccount?.assignedSalesName||profile?.assignedSalesName||'').trim();
+ const rawSalesStaff=Array.isArray(globalThis?.window?.__ttActiveSalesList)&&globalThis.window.__ttActiveSalesList.length
+  ? globalThis.window.__ttActiveSalesList
+  : (globalThis?.window?.__ttSiteContent?.directory?.staff||globalThis?.window?.__ttSiteContent?.publicSales||DEFAULT_COMPANY_DIRECTORY.staff||[]);
+ const activeSalesList=normalizeDirectoryStaffList(rawSalesStaff,{includeInactive:false,ensureVerifiedActiveStaff:true}).filter(s=>
+  Boolean(s?.email)
+  &&s.acceptingOrders!==false
+  &&(s.groupKey==='sales_product'||s.acceptingOrders===true)
+ );
  document.dispatchEvent(new CustomEvent('times-firebase-user',{detail:{
   logged,
   authBootDone,
@@ -1980,6 +1990,9 @@ function state(){
   pendingAdminVerify:Boolean(adminAccess.pendingVerify),
   accountDoc:adminAccess.ctvAccount||null,
   ctvAccount:adminAccess.ctvAccount||null,
+  assignedSalesEmail,
+  assignedSalesName,
+  activeSalesList,
   isRoleplay:isRoleplayTab(),
   pilotPersonaActive:isPilotCtvPersonaActive()?'ctv':'',
   isPilotCtvPersona:isPilotCtvPersonaActive(),
@@ -3775,32 +3788,88 @@ export async function initP5(opts={}){
    const roomsCount=Math.max(1,Number(context.roomsCount||context.roomCount||1)||1);
    const nightsCount=Math.max(0,Number(context.nightsCount||0)||computeRoomNights(context.checkIn,context.checkOut,1));
    const quotedRoomNights=Math.max(0,Number(context.quotedRoomNights||0)||(roomsCount*nightsCount));
-   const ord=await fsAdminClient.createPortalOrder({
-    clientRequestId,
-    ctvType:u?'REGISTERED':'ACCESS_CODE',
-    ctvUid:u?.uid||'',
-    ctvEmail:u?.email||contactInfo.email||'',
-    ctvName:contactInfo.name||adminAccess.ctvAccount?.fullName||'',
-    ctvPhone:contactInfo.phone||adminAccess.ctvAccount?.phone||'',
-    assignedSalesEmail:assignedEmail,
-    assignedSalesName:assignedName,
-    assignmentStatus,
-    salesOverrideMode,
-    hotelId:context.hotelPublicId||'',
-    hotelName:context.hotelName||'',
-    checkIn:context.checkIn||'',
-    checkOut:context.checkOut||'',
-    roomsCount,
-    nightsCount,
-    quotedRoomNights,
-    orderIntent:context.orderIntent||'ROOM_INQUIRY',
-    isTestCtvAdmin:isRoleplayTab(),
-    summary:summaryText
-   },tok);
+   let ord=null;
+   if(!client.isDemo&&typeof globalThis.fetch==='function'){
+    try{
+     const headers={'Content-Type':'application/json'};
+     if(tok)headers.Authorization='Bearer '+tok;
+     const persona=isPilotCtvPersonaActive()?'ctv':'';
+     if(persona)headers['X-TT-Pilot-Persona']=persona;
+     const apiRes=await globalThis.fetch('/api/submit-ticket',{
+      method:'POST',
+      headers,
+      credentials:'same-origin',
+      body:JSON.stringify({
+       entryPoint:'hotel',
+       channel:'web',
+       intent:context.orderIntent||'ROOM_INQUIRY',
+       requestKind:context.orderIntent||'ROOM_INQUIRY',
+       orderIntent:context.orderIntent||'ROOM_INQUIRY',
+       clientRequestId,
+       idempotencyKey:clientRequestId,
+       ctvType:u?'REGISTERED':'ACCESS_CODE',
+       ctvUid:u?.uid||'',
+       ctvEmail:u?.email||contactInfo.email||'',
+       ctvName:contactInfo.name||adminAccess.ctvAccount?.fullName||'',
+       ctvPhone:contactInfo.phone||adminAccess.ctvAccount?.phone||'',
+       name:contactInfo.name||adminAccess.ctvAccount?.fullName||'',
+       phone:contactInfo.phone||adminAccess.ctvAccount?.phone||'',
+       email:u?.email||contactInfo.email||'',
+       assignedSalesEmail:assignedEmail,
+       assignedSalesName:assignedName,
+       routeToAdminQueue:!assignedEmail,
+       assignmentStatus,
+       salesOverrideMode,
+       hotelId:context.hotelPublicId||'',
+       hotelPublicId:context.hotelPublicId||'',
+       hotelName:context.hotelName||'',
+       productTitle:context.hotelName||'',
+       roomName:context.roomName||'',
+       checkIn:context.checkIn||'',
+       checkOut:context.checkOut||'',
+       roomsCount,
+       nightsCount,
+       quotedRoomNights,
+       isTestCtvAdmin:isRoleplayTab(),
+       summary:summaryText,
+       notes:summaryText,
+       bodyText:summaryText
+      })
+     });
+     const apiJson=await apiRes.json().catch(()=>null);
+     if(apiRes.ok&&apiJson?.ok){
+      ord=apiJson;
+     }
+    }catch(_){}
+   }
+   if(!ord){
+    ord=await fsAdminClient.createPortalOrder({
+     clientRequestId,
+     ctvType:u?'REGISTERED':'ACCESS_CODE',
+     ctvUid:u?.uid||'',
+     ctvEmail:u?.email||contactInfo.email||'',
+     ctvName:contactInfo.name||adminAccess.ctvAccount?.fullName||'',
+     ctvPhone:contactInfo.phone||adminAccess.ctvAccount?.phone||'',
+     assignedSalesEmail:assignedEmail,
+     assignedSalesName:assignedName,
+     assignmentStatus,
+     salesOverrideMode,
+     hotelId:context.hotelPublicId||'',
+     hotelName:context.hotelName||'',
+     checkIn:context.checkIn||'',
+     checkOut:context.checkOut||'',
+     roomsCount,
+     nightsCount,
+     quotedRoomNights,
+     orderIntent:context.orderIntent||'ROOM_INQUIRY',
+     isTestCtvAdmin:isRoleplayTab(),
+     summary:summaryText
+    },tok);
+   }
    clearClientRequestId(fpKey);
    const secCall=client.config.sparkAuthOnly&&!client.isDemo?(fallbackClient||(fallbackClient=new DemoWorkflowClient())).create(req):client.create(req);
    secCall.catch(()=>null);
-   const codeLabel=ord?.orderCode||ord?.orderId||'';
+   const codeLabel=ord?.shortCode||ord?.requestCode||ord?.orderCode||ord?.orderId||ord?.requestId||'';
    const targetMsg=assignmentStatus==='UNASSIGNED'
     ?'hàng chờ Chờ phân công'
     :assignedName+' ('+assignedEmail+')';

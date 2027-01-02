@@ -485,6 +485,145 @@ export function sanitizeAndFillCtvReplyTemplate(template, req = {}) {
 }
 
 /**
+ * Builds complete prefill payload for OpsDetailedOrderView (`create-order`) from a CTV/Guest GIA request.
+ * Supports multi-service `req.items` / `req.cartLines` as well as single-service hotel requests.
+ * Leaves `unitNet: null` so OpsDetailedOrderView auto-loads NCC/allotment/NET, and NEVER auto-sends NCC email.
+ */
+export function buildOrderPrefillFromRequest(req = {}, actor = {}) {
+  const isRetail = String(req.sourceType || '').trim().toUpperCase() === 'RETAIL';
+  const nights = diffIsoNightsSafe(req.checkIn, req.checkOut);
+  const roomsCount = Math.max(1, Number(req.roomsCount || req.rooms || 1) || 1);
+  const totalReceivable = Math.max(
+    0,
+    Math.round(Number(req.baseCtvTotal || req.totalReceivable || req.totalVnd || 0) || 0)
+  );
+  const defaultUnitSell = totalReceivable > 0 ? Math.round(totalReceivable / Math.max(1, roomsCount * nights)) : null;
+
+  let items = [];
+  if (Array.isArray(req.items) && req.items.length > 0) {
+    items = req.items.map((it) => {
+      const itNights = diffIsoNightsSafe(it?.checkIn || req.checkIn, it?.checkOut || req.checkOut);
+      const itRooms = Math.max(1, Number(it?.roomsCount || it?.qty || roomsCount) || 1);
+      const rawLines = Array.isArray(it?.roomLines) && it.roomLines.length > 0
+        ? it.roomLines.map((rl) => ({
+            ...rl,
+            roomName: String(rl?.roomName || it?.roomName || req.roomsSummary || req.roomName || '').trim(),
+            qty: Math.max(1, Number(rl?.qty || itRooms) || 1),
+            nights: Math.max(1, Number(rl?.nights || itNights) || 1),
+            unitSell: rl?.unitSell !== undefined && rl?.unitSell !== null ? Number(rl.unitSell) : defaultUnitSell,
+            unitNet: null
+          }))
+        : [{
+            roomName: String(it?.roomName || it?.roomOrVariant || req.roomsSummary || req.roomName || '').trim(),
+            qty: itRooms,
+            nights: itNights,
+            bedType: String(it?.bedType || req.bedType || 'Double'),
+            unitSell: it?.unitSell !== undefined && it?.unitSell !== null
+              ? Number(it.unitSell)
+              : (Number(it?.totalVnd) > 0 ? Math.round(Number(it.totalVnd) / Math.max(1, itRooms * itNights)) : defaultUnitSell),
+            unitNet: null
+          }];
+      return {
+        serviceType: String(it?.serviceType || req.serviceType || 'hotel').trim().toLowerCase(),
+        facilityId: String(it?.facilityId || it?.hotelId || it?.productId || req.hotelId || req.hotelPublicId || '').trim(),
+        supplierCode: String(it?.supplierCode || req.supplierCode || '').trim(),
+        supplierName: String(it?.supplierName || it?.hotelName || it?.productName || req.hotelName || '').trim(),
+        checkIn: String(it?.checkIn || it?.useDate || req.checkIn || '').slice(0, 10),
+        checkOut: String(it?.checkOut || req.checkOut || '').slice(0, 10),
+        adults: Math.max(1, Number(it?.adults ?? req.adults ?? 2) || 2),
+        children: Math.max(0, Number(it?.children ?? req.children ?? 0) || 0),
+        roomLines: rawLines,
+        surcharges: Array.isArray(it?.surcharges) ? it.surcharges : [],
+        supplierNote: String(it?.supplierNote || it?.notes || '').trim(),
+        expanded: true
+      };
+    });
+  } else if (Array.isArray(req.cartLines) && req.cartLines.length > 0) {
+    items = req.cartLines.map((ln) => {
+      const lnSvcType = String(ln?.serviceType || 'hotel').trim().toLowerCase();
+      const lnCheckIn = String(ln?.checkIn || ln?.useDate || req.checkIn || '').slice(0, 10);
+      const lnCheckOut = String(ln?.checkOut || req.checkOut || '').slice(0, 10);
+      const lnNights = Math.max(1, Number(ln?.nights) || diffIsoNightsSafe(lnCheckIn, lnCheckOut));
+      const lnQty = Math.max(1, Number(ln?.qty || 1) || 1);
+      const lnTotal = Number(ln?.totalVnd);
+      const lnUnitSell = Number.isFinite(lnTotal) && lnTotal > 0
+        ? Math.round(lnTotal / Math.max(1, lnQty * (lnSvcType === 'hotel' ? lnNights : 1)))
+        : null;
+      return {
+        serviceType: lnSvcType === 'commit_voucher' || lnSvcType === 'allotment' ? 'hotel' : lnSvcType,
+        facilityId: String(ln?.productId || '').trim(),
+        supplierCode: String(ln?.supplierCode || '').trim(),
+        supplierName: String(ln?.productName || req.hotelName || '').trim(),
+        checkIn: lnCheckIn,
+        checkOut: lnCheckOut,
+        adults: Math.max(1, Number(req.adults || 2) || 2),
+        children: Math.max(0, Number(req.children || 0) || 0),
+        roomLines: [{
+          roomName: String(ln?.roomOrVariant || '').trim(),
+          qty: lnQty,
+          nights: lnSvcType === 'hotel' ? lnNights : 1,
+          bedType: 'Double',
+          unitSell: lnUnitSell,
+          unitNet: null
+        }],
+        surcharges: [],
+        supplierNote: String(ln?.notes || '').trim(),
+        expanded: true
+      };
+    });
+  } else {
+    items = [{
+      serviceType: String(req.serviceType || 'hotel').trim().toLowerCase(),
+      facilityId: String(req.hotelId || req.hotelPublicId || '').trim(),
+      supplierCode: String(req.supplierCode || '').trim(),
+      supplierName: String(req.hotelName || '').trim(),
+      checkIn: String(req.checkIn || '').slice(0, 10),
+      checkOut: String(req.checkOut || '').slice(0, 10),
+      adults: Math.max(1, Number(req.adults || 2) || 2),
+      children: Math.max(0, Number(req.children || 0) || 0),
+      roomLines: [{
+        roomName: String(req.roomsSummary || req.roomName || '').trim(),
+        qty: roomsCount,
+        nights,
+        bedType: String(req.bedType || 'Double'),
+        unitSell: defaultUnitSell,
+        unitNet: null
+      }],
+      surcharges: [],
+      supplierNote: '',
+      expanded: true
+    }];
+  }
+
+  return {
+    orderType: 'BOOKING',
+    customerMode: isRetail ? 'RETAIL' : 'CTV_AGENCY',
+    customerType: isRetail ? 'RETAIL' : 'CTV',
+    customerSource: 'online_web',
+    fromWebRequest: true,
+    sourceChannel: 'web',
+    ctvUid: isRetail ? '' : String(req.ctvUid || '').trim(),
+    ctvName: isRetail ? '' : String(req.ctvName || '').trim(),
+    ctvEmail: isRetail ? '' : String(req.ctvEmail || '').trim(),
+    ctvPhone: isRetail ? '' : String(req.ctvPhone || '').trim(),
+    ctvProfileCode: isRetail ? '' : String(req.ctvProfileCode || '').trim(),
+    guestRepName: String(req.guestRepName || (isRetail ? req.ctvName : '') || '').trim(),
+    guestPhone: String(req.guestPhone || req.ctvPhone || '').trim(),
+    sourceQuoteCode: String(req.quoteCode || req.sourceQuoteCode || '').trim().toUpperCase(),
+    sourceCtvRequestId: String(req.requestId || '').trim(),
+    sourceCtvShortCode: String(req.shortCode || req.displayCode || req.requestCode || '').trim().toUpperCase(),
+    quotedClientSellingTotal: totalReceivable,
+    internalNote: String(req.note || req.summary || '').trim(),
+    salesEmail: String(req.claimedByEmail || req.assignedSalesEmail || actor?.email || '').trim().toLowerCase(),
+    salesName: String(req.claimedByName || req.assignedSalesName || actor?.name || '').trim(),
+    adults: Math.max(1, Number(req.adults || 2) || 2),
+    children: Math.max(0, Number(req.children || 0) || 0),
+    autoSendSupplierEmail: false,
+    items
+  };
+}
+
+/**
  * Builds pre-filled M01 inline booking draft from a CTV GIA request.
  * IMPORTANT (M04.2): orderCode stays '' until Sales clicks Save -> backend allocates TIMESBK atomically!
  */
@@ -1082,7 +1221,8 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     searchQuery: String(options.searchQuery || ''),
     onBack: typeof options.onBack === 'function' ? options.onBack : null,
     onToast: options.onToast || (() => {}),
-    onOpenOrderDetail: options.onOpenOrderDetail || null,
+    onOpenOrderDetail: options.onOpenOrderDetail || options.ctx?.onOpenOrderDetail || null,
+    onOpenDetailedOrder: options.onOpenDetailedOrder || options.ctx?.onOpenDetailedOrder || null,
     onOpenEmailPreview: options.onOpenEmailPreview || null,
     onCtvRequestConverted: options.onCtvRequestConverted || null,
     onReload: options.onReload || null,
@@ -1774,6 +1914,44 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
       replyingReqIds.delete(req.requestId);
       if (!destroyed) renderCurrentMode();
     }
+  }
+
+  function handleOpenLinkedOrderDirect(req) {
+    const code = String(req?.linkedOrderCode || '').trim().toUpperCase();
+    if (!code) return;
+    if (typeof props.onOpenOrderDetail === 'function') {
+      props.onOpenOrderDetail(code);
+      return;
+    }
+    const winOpenDetail = doc?.defaultView?.__ttOpenOpsOrderDetail || globalThis?.window?.__ttOpenOpsOrderDetail;
+    if (typeof winOpenDetail === 'function') {
+      winOpenDetail(code);
+      return;
+    }
+    handleOpenInlineBooking(req);
+  }
+
+  function handleCreateOrderFromRequest(req) {
+    if (!req?.requestId || isReadOnly()) return;
+    if (req.shortPrefix !== 'GIA') {
+      props.onToast?.('Yêu cầu Hỗ trợ (HT) hoặc Bổ sung bảng giá (BS) không tạo đơn booking.', 'warn');
+      return;
+    }
+    if (req.linkedOrderCode) {
+      handleOpenLinkedOrderDirect(req);
+      return;
+    }
+    const prefill = buildOrderPrefillFromRequest(req, props.actor);
+    if (typeof props.onOpenDetailedOrder === 'function') {
+      props.onOpenDetailedOrder(prefill);
+      return;
+    }
+    const winOpenDetailed = doc?.defaultView?.__ttOpenOpsDetailedOrder || globalThis?.window?.__ttOpenOpsDetailedOrder;
+    if (typeof winOpenDetailed === 'function') {
+      winOpenDetailed(prefill);
+      return;
+    }
+    handleOpenInlineBooking(req);
   }
 
   /**
@@ -2521,17 +2699,24 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     const isReplying = replyingReqIds.has(req.requestId);
 
     if (isGia) {
+      const hasCustomInlineLoader = typeof options.loadInlineEditor === 'function';
       const bookingBtn = el(
         doc,
         'button',
         'tt-ctvr-btn tt-ctvr-btn-burgundy',
-        req.linkedOrderCode ? `Mở booking ${req.linkedOrderCode}` : 'Tạo booking'
+        req.linkedOrderCode ? `Mở đơn ${req.linkedOrderCode}` : 'Tạo đơn'
       );
       bookingBtn.type = 'button';
       bookingBtn.setAttribute('data-action', 'open-inline-booking');
       bookingBtn.setAttribute('data-request-id', req.requestId);
       if (req.linkedOrderCode) bookingBtn.setAttribute('data-booking-linked', req.linkedOrderCode);
-      bookingBtn.addEventListener('click', () => handleOpenInlineBooking(req));
+      bookingBtn.addEventListener('click', () => {
+        if (!hasCustomInlineLoader && (req.linkedOrderCode || typeof props.onOpenDetailedOrder === 'function' || typeof (doc?.defaultView?.__ttOpenOpsDetailedOrder || globalThis?.window?.__ttOpenOpsDetailedOrder) === 'function')) {
+          handleCreateOrderFromRequest(req);
+          return;
+        }
+        handleOpenInlineBooking(req);
+      });
       leftActs.appendChild(bookingBtn);
     }
 
@@ -2702,6 +2887,25 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
         });
         colActions.appendChild(detailToggleBtn);
 
+        if (!isReadOnly() && req.shortPrefix === 'GIA') {
+          if (req.linkedOrderCode) {
+            const openOrdBtn = el(doc, 'button', 'tt-ctvr-btn tt-ctvr-btn-burgundy', `Mở đơn ${req.linkedOrderCode}`);
+            openOrdBtn.type = 'button';
+            openOrdBtn.setAttribute('data-action', 'open-linked-order');
+            openOrdBtn.setAttribute('data-request-id', req.requestId);
+            openOrdBtn.setAttribute('data-booking-linked', req.linkedOrderCode);
+            openOrdBtn.addEventListener('click', () => handleOpenLinkedOrderDirect(req));
+            colActions.appendChild(openOrdBtn);
+          } else {
+            const createOrdBtn = el(doc, 'button', 'tt-ctvr-btn tt-ctvr-btn-burgundy', 'Tạo đơn');
+            createOrdBtn.type = 'button';
+            createOrdBtn.setAttribute('data-action', 'create-order-from-request');
+            createOrdBtn.setAttribute('data-request-id', req.requestId);
+            createOrdBtn.addEventListener('click', () => handleCreateOrderFromRequest(req));
+            colActions.appendChild(createOrdBtn);
+          }
+        }
+
         if (!isReadOnly() && !req.isResolved) {
           if (!req.isClaimed) {
             const claimBtn = el(
@@ -2724,14 +2928,6 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
             replyBtn.addEventListener('click', () => openInlineReplyFor(req));
             colActions.appendChild(replyBtn);
           }
-        } else if (!isReadOnly() && req.isResolved && req.shortPrefix === 'GIA' && req.linkedOrderCode) {
-          const openBkBtn = el(doc, 'button', 'tt-ctvr-btn tt-ctvr-btn-burgundy', `Mở booking ${req.linkedOrderCode}`);
-          openBkBtn.type = 'button';
-          openBkBtn.setAttribute('data-action', 'open-inline-booking');
-          openBkBtn.setAttribute('data-request-id', req.requestId);
-          openBkBtn.setAttribute('data-booking-linked', req.linkedOrderCode);
-          openBkBtn.addEventListener('click', () => handleOpenInlineBooking(req));
-          colActions.appendChild(openBkBtn);
         }
       }
 

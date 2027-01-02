@@ -505,6 +505,7 @@ export const RECONCILE_2027_4TAB_SCHEMA = Object.freeze({
       dateCol: 'C',
       debitCol: 'E',
       creditCol: 'F',
+      balanceCol: 'G',
       partnerCol: 'H',
       descriptionCol: 'I',
       txRefCol: 'J',
@@ -525,6 +526,7 @@ export const RECONCILE_2027_4TAB_SCHEMA = Object.freeze({
       dateCol: 'C',
       debitCol: 'E',
       creditCol: 'F',
+      balanceCol: 'G',
       partnerCol: 'H',
       descriptionCol: 'I',
       txRefCol: 'J',
@@ -545,6 +547,7 @@ export const RECONCILE_2027_4TAB_SCHEMA = Object.freeze({
       dateCol: 'C',
       debitCol: 'E',
       creditCol: 'F',
+      balanceCol: 'G',
       partnerCol: 'H',
       descriptionCol: 'I',
       txRefCol: 'J',
@@ -566,6 +569,7 @@ export const RECONCILE_2027_4TAB_SCHEMA = Object.freeze({
       txRefCol: 'F',
       debitCol: 'I',
       creditCol: 'J',
+      balanceCol: '',
       descriptionCol: 'K',
       partnerCol: 'O',
       confirmCol: 'W',
@@ -615,6 +619,102 @@ export function parseSheetMoneyVnd(raw) {
 }
 
 export const normalizeStatementMoneyCellVnd = parseSheetMoneyVnd;
+
+/**
+ * Parse a bank running balance cell (preserves 0 and negative balances; returns null when blank/unparseable).
+ */
+export function parseSheetBalanceVnd(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? Math.round(raw) : null;
+  }
+  const s = String(raw).trim();
+  if (!s || s === '-' || s === '—' || s === '–') return null;
+  if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}/.test(s) || /^\d{4}-\d{2}-\d{2}/.test(s)) return null;
+  const sign = s.startsWith('-') ? -1 : 1;
+  let cleaned = s.replace(/[đĐ]|vnd/gi, '').replace(/\s+/g, '').replace(/[^0-9.,-]/g, '');
+  if (!cleaned || cleaned === '-' || cleaned === '.' || cleaned === ',') return null;
+  cleaned = cleaned.replace(/^-/, '');
+  if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(cleaned)) {
+    cleaned = cleaned.replace(/\./g, '').replace(/,\d{1,2}$/, '');
+  } else if (/^\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(cleaned)) {
+    cleaned = cleaned.replace(/,/g, '').replace(/\.\d{1,2}$/, '');
+  } else if (/^\d+,\d{1,2}$/.test(cleaned)) {
+    cleaned = cleaned.replace(',', '.');
+  } else if (!/^\d+\.\d{1,2}$/.test(cleaned)) {
+    cleaned = cleaned.replace(/[.,](?=\d{3}(?:\D|$))/g, '').replace(/,/g, '');
+  }
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? Math.round(n * sign) : null;
+}
+
+export const RECONCILE_AMOUNT_RECOVERY_FLAGS = Object.freeze({
+  RECOVERED_X1000_BY_BALANCE_DIFF: 'RECOVERED_X1000_BY_BALANCE_DIFF',
+  SUSPECT_US_LOCALE_AMOUNT_LT_1000: 'SUSPECT_US_LOCALE_AMOUNT_LT_1000'
+});
+
+/**
+ * Safe 000-recovery verified strictly by adjacent running-balance difference:
+ * - ONLY recovers `amount * 1000` when `amount` is a positive integer `< 1000` AND
+ *   adjacent balance diff matches EXACTLY (`Math.abs(balDelta) === amount * 1000` with `balDelta !== 0`),
+ *   tagging `RECOVERED_X1000_BY_BALANCE_DIFF` for accountant review.
+ * - Without exact balance-diff proof, NEVER blindly multiplies by 1000: preserves `amount` unchanged
+ *   and flags `SUSPECT_US_LOCALE_AMOUNT_LT_1000`.
+ */
+export function recoverLocaleAmountByBalanceDiff(rawAmountVnd, opts = {}) {
+  const amount = typeof rawAmountVnd === 'number' ? rawAmountVnd : parseSheetMoneyVnd(rawAmountVnd);
+  if (!Number.isFinite(amount) || amount <= 0 || amount >= 1000 || !Number.isInteger(amount)) {
+    const safeAmt = Number.isFinite(amount) ? Math.max(0, Math.round(Math.abs(amount))) : 0;
+    return {
+      amountVnd: safeAmt,
+      originalAmountVnd: safeAmt,
+      recovered: false,
+      suspect: false,
+      flag: '',
+      warningCode: '',
+      balDelta: null,
+      needsAccountantReview: false
+    };
+  }
+
+  const candidate = amount * 1000;
+  const prevBal = parseSheetBalanceVnd(opts?.prevBalanceVnd ?? opts?.prevBalance);
+  const currBal = parseSheetBalanceVnd(opts?.currBalanceVnd ?? opts?.balanceVnd ?? opts?.currBalance);
+  const nextBal = parseSheetBalanceVnd(opts?.nextBalanceVnd ?? opts?.nextBalance);
+  const explicitDelta = opts?.balDelta !== undefined && opts?.balDelta !== null && Number.isFinite(Number(opts.balDelta))
+    ? Math.round(Number(opts.balDelta))
+    : null;
+
+  const candidateDeltas = [];
+  if (explicitDelta !== null) candidateDeltas.push(explicitDelta);
+  if (prevBal !== null && currBal !== null) candidateDeltas.push(Math.round(currBal - prevBal));
+  if (currBal !== null && nextBal !== null) candidateDeltas.push(Math.round(currBal - nextBal));
+
+  const matchedDelta = candidateDeltas.find((d) => d !== 0 && Math.abs(d) === candidate);
+  if (matchedDelta !== undefined) {
+    return {
+      amountVnd: candidate,
+      originalAmountVnd: amount,
+      recovered: true,
+      suspect: true,
+      flag: RECONCILE_AMOUNT_RECOVERY_FLAGS.RECOVERED_X1000_BY_BALANCE_DIFF,
+      warningCode: RECONCILE_AMOUNT_RECOVERY_FLAGS.RECOVERED_X1000_BY_BALANCE_DIFF,
+      balDelta: matchedDelta,
+      needsAccountantReview: true
+    };
+  }
+
+  return {
+    amountVnd: amount,
+    originalAmountVnd: amount,
+    recovered: false,
+    suspect: true,
+    flag: RECONCILE_AMOUNT_RECOVERY_FLAGS.SUSPECT_US_LOCALE_AMOUNT_LT_1000,
+    warningCode: RECONCILE_AMOUNT_RECOVERY_FLAGS.SUSPECT_US_LOCALE_AMOUNT_LT_1000,
+    balDelta: candidateDeltas.length > 0 ? candidateDeltas[0] : null,
+    needsAccountantReview: true
+  };
+}
 
 /**
  * Normalize money values strictly on mapped debit/credit columns (honoring dynamic headerCols if provided),
@@ -831,17 +931,30 @@ export function parseReconcile2027SheetTabRow(tabOrSourceOrGid, rawRow = {}, opt
   const debitCol = String(dynCols.debitCol || schema.debitCol).trim().toUpperCase();
   const creditCol = String(dynCols.creditCol || schema.creditCol).trim().toUpperCase();
   const txDate = String(readSheetRowColValue(rawRow, schema.dateCol) || rawRow.txDate || rawRow.date || '').trim();
-  const debitVnd = parseSheetMoneyVnd(readSheetRowColValue(rawRow, debitCol) || rawRow.debitVnd || rawRow.debit || '');
-  const creditVnd = parseSheetMoneyVnd(readSheetRowColValue(rawRow, creditCol) || rawRow.creditVnd || rawRow.credit || '');
+  const debitVndRaw = parseSheetMoneyVnd(readSheetRowColValue(rawRow, debitCol) || rawRow.debitVnd || rawRow.debit || '');
+  const creditVndRaw = parseSheetMoneyVnd(readSheetRowColValue(rawRow, creditCol) || rawRow.creditVnd || rawRow.credit || '');
   // Strict outflow integrity: debitVnd > 0 && creditVnd <= 0 MUST ALWAYS resolve to OUT
-  const direction = debitVnd > 0 && creditVnd <= 0
+  const direction = debitVndRaw > 0 && creditVndRaw <= 0
     ? BANK_TX_DIRECTIONS.OUT
-    : (creditVnd > 0 && debitVnd <= 0 ? BANK_TX_DIRECTIONS.IN : normalizeDirection(rawRow.direction));
-  const amountVnd = direction === BANK_TX_DIRECTIONS.OUT && debitVnd > 0
-    ? debitVnd
-    : (direction === BANK_TX_DIRECTIONS.IN && creditVnd > 0
-        ? creditVnd
+    : (creditVndRaw > 0 && debitVndRaw <= 0 ? BANK_TX_DIRECTIONS.IN : normalizeDirection(rawRow.direction));
+  const amountVndRaw = direction === BANK_TX_DIRECTIONS.OUT && debitVndRaw > 0
+    ? debitVndRaw
+    : (direction === BANK_TX_DIRECTIONS.IN && creditVndRaw > 0
+        ? creditVndRaw
         : Math.round(Math.abs(Number(rawRow.amountVnd ?? rawRow.amount) || 0)));
+  const balanceCol = String(dynCols.balanceCol || schema.balanceCol || '').trim().toUpperCase();
+  const currBalanceVnd = parseSheetBalanceVnd(
+    opts?.currBalanceVnd ?? opts?.balanceVnd ?? rawRow.currBalanceVnd ?? rawRow.balanceVnd ?? (balanceCol ? readSheetRowColValue(rawRow, balanceCol) : null)
+  );
+  const amountRecovery = recoverLocaleAmountByBalanceDiff(amountVndRaw, {
+    prevBalanceVnd: opts?.prevBalanceVnd ?? rawRow.prevBalanceVnd,
+    currBalanceVnd,
+    nextBalanceVnd: opts?.nextBalanceVnd ?? rawRow.nextBalanceVnd,
+    balDelta: opts?.balDelta ?? rawRow.balDelta
+  });
+  const amountVnd = amountRecovery.amountVnd;
+  const debitVnd = (direction === BANK_TX_DIRECTIONS.OUT && debitVndRaw > 0 && amountRecovery.recovered) ? amountVnd : debitVndRaw;
+  const creditVnd = (direction === BANK_TX_DIRECTIONS.IN && creditVndRaw > 0 && amountRecovery.recovered) ? amountVnd : creditVndRaw;
   const description = sanitizeOpsText(readSheetRowColValue(rawRow, schema.descriptionCol) || rawRow.description || rawRow.memo || '', 500);
   const bankPayerName = sanitizeOpsText(
     readSheetRowColValue(rawRow, schema.partnerCol)
@@ -858,6 +971,10 @@ export function parseReconcile2027SheetTabRow(tabOrSourceOrGid, rawRow = {}, opt
   const confirmedCodeCell = String(readSheetRowColValue(rawRow, schema.confirmCol) || '').trim();
   // Suggestion column ('M' or 'X') is strictly READ-ONLY — NEVER used as confirmed order code!
   const suggestedCodeCellReadOnly = String(readSheetRowColValue(rawRow, schema.suggestCol) || '').trim();
+  const suggestionMatch = resolveReconcileSuggestionMatch({
+    suggestedCodeCellReadOnly,
+    description
+  });
   const category30 = String(readSheetRowColValue(rawRow, schema.categoryCol) || rawRow.category30 || '').trim();
   const rowId = schema.rowIdCol ? String(readSheetRowColValue(rawRow, schema.rowIdCol) || rawRow.rowId || '').trim() : String(rawRow.rowId || '').trim();
   const allocatedColValue = readSheetRowColValue(rawRow, schema.allocatedCol);
@@ -884,6 +1001,14 @@ export function parseReconcile2027SheetTabRow(tabOrSourceOrGid, rawRow = {}, opt
     debitVnd,
     creditVnd,
     amountVnd,
+    ...(amountRecovery.flag ? {
+      amountRecoveryFlag: amountRecovery.flag,
+      moneyLocaleWarning: amountRecovery.warningCode,
+      recoveredByBalanceDiff: amountRecovery.recovered,
+      originalAmountVnd: amountRecovery.originalAmountVnd,
+      balanceDiffEvidenceVnd: amountRecovery.balDelta,
+      needsAccountantReview: amountRecovery.needsAccountantReview
+    } : {}),
     description,
     bankPayerName,
     payerName: bankPayerName,
@@ -892,6 +1017,10 @@ export function parseReconcile2027SheetTabRow(tabOrSourceOrGid, rawRow = {}, opt
     suggestedCodeCellReadOnly,
     hasConfirmedCode: Boolean(confirmedCodeCell),
     isSuggestionOnly: !confirmedCodeCell && Boolean(suggestedCodeCellReadOnly),
+    matchSource: suggestionMatch.matchSource,
+    fallbackSuggestedCodes: suggestionMatch.matchSource === RECONCILE_MATCH_SOURCES.REGEX_FALLBACK ? suggestionMatch.suggestedCodes : [],
+    aiPending: suggestionMatch.aiPending,
+    brokenOrderFragments: suggestionMatch.brokenFragments,
     category30: category30 || (supplierTopup ? supplierTopup.category30Label : ''),
     isSupplierFundTopup: Boolean(supplierTopup?.matched),
     supplierTopupCode: supplierTopup?.supplierCode || '',
@@ -3482,6 +3611,59 @@ export function inspectSuggestedOrderCodes(text) {
 
 export function extractSuggestedOrderCodes(text) {
   return inspectSuggestedOrderCodes(text).codes;
+}
+
+export const RECONCILE_MATCH_SOURCES = Object.freeze({
+  FORMULA_MX: 'formula_mx',
+  REGEX_FALLBACK: 'regex_fallback',
+  AI_PENDING: 'ai_pending'
+});
+
+/**
+ * Formula-first suggestion matcher (M/X priority):
+ *  1) If Sheet formula suggestion column M/X has a non-empty value -> `matchSource = 'formula_mx'`
+ *     (NEVER overwrites M/X and NEVER invokes regex/AI fallback over M/X).
+ *  2) Only when M/X is blank -> runs strict regex fallback (`inspectSuggestedOrderCodes`) -> `matchSource = 'regex_fallback'`.
+ *  3) Only when both M/X is blank AND regex finds 0 codes -> `matchSource = 'ai_pending'` (marks pending, NEVER fakes an AI call).
+ */
+export function resolveReconcileSuggestionMatch({ suggestedCodeCellReadOnly = '', description = '' } = {}) {
+  const formulaRaw = String(suggestedCodeCellReadOnly ?? '').trim();
+  const hasFormulaValue = Boolean(formulaRaw && formulaRaw !== '-' && formulaRaw !== '—' && formulaRaw !== '–');
+  if (hasFormulaValue) {
+    return {
+      matchSource: RECONCILE_MATCH_SOURCES.FORMULA_MX,
+      suggestedCode: formulaRaw,
+      suggestedCodes: extractSuggestedOrderCodes(formulaRaw),
+      suggestedCodeCellReadOnly: formulaRaw,
+      fallbackUsed: false,
+      aiPending: false,
+      aiInvoked: false,
+      brokenFragments: []
+    };
+  }
+  const inspected = inspectSuggestedOrderCodes(description || '');
+  if (inspected.codes.length > 0) {
+    return {
+      matchSource: RECONCILE_MATCH_SOURCES.REGEX_FALLBACK,
+      suggestedCode: inspected.codes.join(', '),
+      suggestedCodes: inspected.codes,
+      suggestedCodeCellReadOnly: '',
+      fallbackUsed: true,
+      aiPending: false,
+      aiInvoked: false,
+      brokenFragments: inspected.brokenFragments
+    };
+  }
+  return {
+    matchSource: RECONCILE_MATCH_SOURCES.AI_PENDING,
+    suggestedCode: '',
+    suggestedCodes: [],
+    suggestedCodeCellReadOnly: '',
+    fallbackUsed: true,
+    aiPending: true,
+    aiInvoked: false,
+    brokenFragments: inspected.brokenFragments
+  };
 }
 
 function parseReconcileRowAllocationPlan(raw, amount, opts = {}) {
@@ -11115,13 +11297,20 @@ export function validateReconcile2027StatementRow(tabMetaOrId, rawValues = [], r
   const rawDate = getCol(schema.dateCol);
   const isPl = schema.columnLayout === 'PL';
   const rawPostingDate = !isPl ? getCol('D') : '';
-  const debitVnd = parseSheetMoneyVnd(getCol(debitCol));
-  const creditVnd = parseSheetMoneyVnd(getCol(creditCol));
+  const debitVndRaw = parseSheetMoneyVnd(getCol(debitCol));
+  const creditVndRaw = parseSheetMoneyVnd(getCol(creditCol));
+  const balanceCol = String(dynCols.balanceCol || schema.balanceCol || '').trim().toUpperCase();
+  const balIdx = balanceCol ? colLetterToIndex0(balanceCol) : -1;
+  const readArrBal = (rowArr) => (balIdx >= 0 && Array.isArray(rowArr) ? parseSheetBalanceVnd(rowArr[balIdx]) : null);
   const txRef = sanitizeOpsText(getCol(schema.txRefCol), 120);
   const description = sanitizeOpsText(getCol(schema.descriptionCol), 500);
   const bankPayerName = sanitizeOpsText(getCol(schema.partnerCol), 160);
   const confirmedCodeCell = getCol(schema.confirmCol);
   const suggestedCodeReadOnly = getCol(schema.suggestCol);
+  const suggestionMatch = resolveReconcileSuggestionMatch({
+    suggestedCodeCellReadOnly: suggestedCodeReadOnly,
+    description
+  });
   const category30 = getCol(schema.categoryCol);
   const noteCol = getCol(isPl ? 'Z' : 'O');
   const existingVoucherCode = getCol(isPl ? 'AC' : 'U');
@@ -11137,16 +11326,27 @@ export function validateReconcile2027StatementRow(tabMetaOrId, rawValues = [], r
   );
 
   // Completely blank row -> skip silently
-  if (!rawDate && !debitVnd && !creditVnd && !txRef && !confirmedCodeCell && !description && !category30 && !hasBooking2026Token) {
+  if (!rawDate && !debitVndRaw && !creditVndRaw && !txRef && !confirmedCodeCell && !description && !category30 && !hasBooking2026Token) {
     return { ok: false, isBlankRow: true, skipRow: true, errorCode: 'EMPTY_ROW', rowColorState: 'white', rowIndex, tabMeta, schema };
   }
 
   const txDateIso = parseReconcile2027StrictDateIso(rawDate);
   const postingDateIso = rawPostingDate ? parseReconcile2027StrictDateIso(rawPostingDate) : '';
-  const direction = creditVnd > 0 && debitVnd === 0
+  const direction = creditVndRaw > 0 && debitVndRaw === 0
     ? BANK_TX_DIRECTIONS.IN
-    : (debitVnd > 0 && creditVnd === 0 ? BANK_TX_DIRECTIONS.OUT : '');
-  const amountVnd = direction === BANK_TX_DIRECTIONS.IN ? creditVnd : (direction === BANK_TX_DIRECTIONS.OUT ? debitVnd : 0);
+    : (debitVndRaw > 0 && creditVndRaw === 0 ? BANK_TX_DIRECTIONS.OUT : '');
+  const amountVndRaw = direction === BANK_TX_DIRECTIONS.IN ? creditVndRaw : (direction === BANK_TX_DIRECTIONS.OUT ? debitVndRaw : 0);
+  const amountRecovery = amountVndRaw > 0
+    ? recoverLocaleAmountByBalanceDiff(amountVndRaw, {
+        prevBalanceVnd: opts?.prevBalanceVnd !== undefined ? opts.prevBalanceVnd : readArrBal(opts?.prevRowValues),
+        currBalanceVnd: opts?.currBalanceVnd !== undefined ? opts.currBalanceVnd : readArrBal(arr),
+        nextBalanceVnd: opts?.nextBalanceVnd !== undefined ? opts.nextBalanceVnd : readArrBal(opts?.nextRowValues),
+        balDelta: opts?.balDelta
+      })
+    : { amountVnd: 0, originalAmountVnd: 0, recovered: false, suspect: false, flag: '', warningCode: '', balDelta: null, needsAccountantReview: false };
+  const amountVnd = amountRecovery.amountVnd;
+  const debitVnd = (direction === BANK_TX_DIRECTIONS.OUT && debitVndRaw > 0 && amountRecovery.recovered) ? amountVnd : debitVndRaw;
+  const creditVnd = (direction === BANK_TX_DIRECTIONS.IN && creditVndRaw > 0 && amountRecovery.recovered) ? amountVnd : creditVndRaw;
   const supplierTopup = detectSupplierTopupOutflow({
     direction,
     debitVnd,
@@ -11173,12 +11373,24 @@ export function validateReconcile2027StatementRow(tabMetaOrId, rawValues = [], r
     creditVnd,
     direction,
     amountVnd,
+    ...(amountRecovery.flag ? {
+      amountRecoveryFlag: amountRecovery.flag,
+      moneyLocaleWarning: amountRecovery.warningCode,
+      recoveredByBalanceDiff: amountRecovery.recovered,
+      originalAmountVnd: amountRecovery.originalAmountVnd,
+      balanceDiffEvidenceVnd: amountRecovery.balDelta,
+      needsAccountantReview: amountRecovery.needsAccountantReview
+    } : {}),
     description,
     partnerCol: schema.partnerCol,
     bankPayerName,
     payerName: bankPayerName,
     confirmedCodeCell,
     suggestedCodeReadOnly,
+    matchSource: suggestionMatch.matchSource,
+    fallbackSuggestedCodes: suggestionMatch.matchSource === RECONCILE_MATCH_SOURCES.REGEX_FALLBACK ? suggestionMatch.suggestedCodes : [],
+    aiPending: suggestionMatch.aiPending,
+    brokenOrderFragments: suggestionMatch.brokenFragments,
     category30,
     note: noteCol,
     directorParty,
@@ -11490,7 +11702,10 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
 
     for (let idx = 0; idx < rawRows.length; idx += 1) {
       const rowIndex = idx + 2;
-      const v = validateReconcile2027StatementRow(tabMeta, rawRows[idx], rowIndex);
+      const v = validateReconcile2027StatementRow(tabMeta, rawRows[idx], rowIndex, {
+        prevRowValues: idx > 0 ? rawRows[idx - 1] : null,
+        nextRowValues: idx + 1 < rawRows.length ? rawRows[idx + 1] : null
+      });
       if (v.isBlankRow) continue;
       if (v.txRefNormalized) {
         txRefCounts.set(v.txRefNormalized, (txRefCounts.get(v.txRefNormalized) || 0) + 1);

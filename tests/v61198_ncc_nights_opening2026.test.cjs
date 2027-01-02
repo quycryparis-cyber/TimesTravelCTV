@@ -356,7 +356,7 @@ test('v6.11.98 [TC03] Multi-item order aggregates ALL eligible items; draft/send
         primarySupplierCode: 'NCC-000153',
         primarySupplierCodeRef: 'EMP-M1'
       }),
-      // 2. Draft unsent -> EXCLUDED
+      // 2. Saved order not yet emailed (draft_unsent) -> COUNTED immediately per v6.11.99 rule (2r x 5n = 10n in T1)
       TIMESBK1127: opsSchema.encodeOrderIndexEntry({
         orderCode: 'TIMESBK1127',
         status: 'draft_unsent',
@@ -366,9 +366,9 @@ test('v6.11.98 [TC03] Multi-item order aggregates ALL eligible items; draft/send
         itemCount: 1,
         totalRooms: 2,
         primarySupplierCode: 'NCC-000153',
-        primarySupplierCodeRef: 'DRAFT-SHOULD-NOT-COUNT'
+        primarySupplierCodeRef: ''
       }),
-      // 3. Send error -> EXCLUDED
+      // 3. Saved order with email send_error -> COUNTED immediately per v6.11.99 rule (1r x 3n = 3n in T1)
       TIMESBK1227: opsSchema.encodeOrderIndexEntry({
         orderCode: 'TIMESBK1227',
         status: 'send_error',
@@ -523,10 +523,11 @@ test('v6.11.98 [TC03] Multi-item order aggregates ALL eligible items; draft/send
   const emp = board.rows.find((r) => r.canonicalSupplierCode === 'NCC-000153');
   const prc = board.rows.find((r) => r.canonicalSupplierCode === 'NCC-000195');
 
-  // Empyrean = 3 (TIMESBK1027_i1 via NCC-153) + 2 (TIMESBK1427 cancelPending via KS153) + 2 (TIMESBK1527 via EMP_OLD) + 4 (TIMESBK1627 waiting_supplier empty cd) = 11!
-  // Draft (10n), send_error (3n), cancelled order (15n), cancelled item #3 (5n) ALL excluded!
-  assert.equal(emp.webSold, 11, 'Empyrean MUST sum NCC-153 (3) + KS153 cancelPending (2) + EMP_OLD (2) + waiting_supplier pending CODE (4) = 11');
-  assert.equal(emp.monthlyWeb.T1, 5, 'T1 = 3 + 2 = 5');
+  // Empyrean = 3 (TIMESBK1027_i1) + 10 (TIMESBK1127 saved draft_unsent) + 3 (TIMESBK1227 saved send_error)
+  //          + 2 (TIMESBK1427 cancelPending via KS153) + 2 (TIMESBK1527 via EMP_OLD) + 4 (TIMESBK1627 waiting_supplier pending CODE) = 24!
+  // Cancelled order (15n) and cancelled item #3 (5n) are EXCLUDED!
+  assert.equal(emp.webSold, 24, 'Empyrean MUST sum saved orders immediately including draft_unsent (10) & send_error (3) = 24');
+  assert.equal(emp.monthlyWeb.T1, 18, 'T1 = 3 + 10 + 3 + 2 = 18');
   assert.equal(emp.monthlyWeb.T2, 2, 'T2 = 2');
   assert.equal(emp.monthlyWeb.T3, 4, 'T3 = 4 (waiting_supplier pending CODE counted immediately)');
   assert.equal(emp.cancelPendingNights2027, 2, 'cancelPendingNights2027 must track cancel-pending nights');

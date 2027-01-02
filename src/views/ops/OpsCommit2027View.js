@@ -3120,19 +3120,48 @@ function renderSupplierDetailModal(doc, panel, ctx) {
   sumCard.appendChild(sumTop);
 
   // Item #14: Single row "Số dư 2026" right under Commit năm & above Nguồn / Đã bán / Còn lại (matching 06-Prince-O-Nhap-So-Du-2026.png)
-  const openingNumVal = isFiniteNum(row?.opening2026Value)
+  const rawOpeningNumVal = isFiniteNum(row?.opening2026Value)
     ? Number(row.opening2026Value)
     : (isFiniteNum(row?.verifiedOpeningValue) ? Number(row.verifiedOpeningValue) : null);
+  const openingNumVal = isFiniteNum(rawOpeningNumVal)
+    ? convertCommit2027RevenueToMillionOnce(rawOpeningNumVal, { unitShort: uShort })
+    : null;
+  const isManualOpening = Boolean(row?.opening2026ManualOverride === true || row?.openingManualOverride === true);
+  const isSheetAutoOpening = Boolean(
+    isFiniteNum(openingNumVal)
+    && !isManualOpening
+    && (
+      row?.openingAutoInitialized === true
+      || row?.autoInitialized === true
+      || row?.openingSource === 'sheet_opening_auto'
+      || row?.openingSource === 'sheet_sold_fallback_auto'
+    )
+  );
   const openingRow = el(doc, 'div', 'tt-c27-v3-card-row tt-c27-v3-opening-row');
   openingRow.setAttribute('data-commit2027-opening-row', 'true');
   openingRow.style.padding = '4px 0 10px';
   openingRow.style.borderBottom = '1px solid #EEF2F0';
   openingRow.style.marginBottom = '6px';
+
+  const openingLblWrap = el(doc, 'div', 'tt-c27-v3-opening-label-wrap');
+  openingLblWrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;min-width:0;';
   const openingLbl = el(doc, 'strong', 'tt-c27-v3-opening-label', 'Số dư 2026');
   openingLbl.style.fontSize = '14.5px';
   openingLbl.style.fontWeight = '700';
   openingLbl.style.color = '#12372A';
-  openingRow.appendChild(openingLbl);
+  openingLblWrap.appendChild(openingLbl);
+  if (isSheetAutoOpening) {
+    const autoHint = el(doc, 'span', 'tt-c27-v3-opening-source-hint', 'Tự lấy từ Sheet (sửa tay sẽ khóa ghi đè)');
+    autoHint.setAttribute('data-commit2027-opening-source', 'sheet_auto');
+    autoHint.style.cssText = 'font-size:11px;color:#5B6762;font-weight:500;line-height:1.25;';
+    openingLblWrap.appendChild(autoHint);
+  } else if (isManualOpening && isFiniteNum(openingNumVal)) {
+    const manualHint = el(doc, 'span', 'tt-c27-v3-opening-source-hint', 'Đã khóa ghi đè thủ công');
+    manualHint.setAttribute('data-commit2027-opening-source', 'manual_override');
+    manualHint.style.cssText = 'font-size:11px;color:#0F5144;font-weight:600;line-height:1.25;';
+    openingLblWrap.appendChild(manualHint);
+  }
+  openingRow.appendChild(openingLblWrap);
 
   const openingRight = el(doc, 'div', 'tt-c27-v3-opening-controls');
   openingRight.style.display = 'inline-flex';
@@ -3148,7 +3177,7 @@ function renderSupplierDetailModal(doc, panel, ctx) {
     openingInp.setAttribute('aria-label', 'Số dư 2026');
     openingInp.setAttribute('data-commit2027-opening-input', 'true');
     openingInp.value = isFiniteNum(openingNumVal) ? String(openingNumVal) : '';
-    openingInp.style.cssText = 'width:76px;height:34px;border:1px solid #B8D4C7;border-radius:10px;background:#F2F8F5;color:#124E3B;font-size:15px;font-weight:700;text-align:center;padding:0 8px;box-sizing:border-box;font-variant-numeric:tabular-nums;';
+    openingInp.style.cssText = 'width:84px;height:34px;border:1px solid #B8D4C7;border-radius:10px;background:#F2F8F5;color:#124E3B;font-size:15px;font-weight:700;text-align:center;padding:0 8px;box-sizing:border-box;font-variant-numeric:tabular-nums;';
 
     const openingUnitEl = el(doc, 'span', 'tt-c27-v3-opening-unit', unitSuffix);
     openingUnitEl.style.cssText = 'font-size:13.5px;color:#5B6762;font-weight:500;';
@@ -3576,6 +3605,11 @@ function renderSupplierDetailModal(doc, panel, ctx) {
       opDet.appendChild(el(doc, 'summary', '', 'Nhật ký kỹ thuật nguồn đầu kỳ (_WEB_OPENING_2027)'));
       const opStrip = el(doc, 'div', 'tt-c27-v3-perm-strip');
       opStrip.appendChild(el(doc, 'span', 'tt-c27-v3-perm-pill', `Trạng thái: ${row.openingStatus}`));
+      if (isSheetAutoOpening) {
+        opStrip.appendChild(el(doc, 'span', 'tt-c27-v3-perm-pill', 'Nguồn: Tự lấy từ Sheet (sửa tay sẽ khóa ghi đè)'));
+      } else if (isManualOpening) {
+        opStrip.appendChild(el(doc, 'span', 'tt-c27-v3-perm-pill', 'Nguồn: Đã khóa thủ công'));
+      }
       if (row.openingApplied && isFiniteNum(row.verifiedOpeningValue)) {
         opStrip.appendChild(el(doc, 'span', 'tt-c27-v3-perm-pill', `Đầu kỳ xác minh: ${fmtValueByUnit(row.verifiedOpeningValue, uShort, 2)} ${unitSuffix}`));
         opStrip.appendChild(el(doc, 'span', 'tt-c27-v3-perm-pill', `Phát sinh Web mới: ${fmtValueByUnit(row.eligibleNewWebSold, uShort, 2)} ${unitSuffix}`));
