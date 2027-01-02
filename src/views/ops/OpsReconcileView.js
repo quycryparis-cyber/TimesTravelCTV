@@ -10542,7 +10542,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
               td7.appendChild(ptcB26Badge);
             }
 
-            const td8 = doc.createElement('td', 'ops-vch-cell-actions');
+            const td8 = el(doc, 'td', 'ops-vch-cell-actions');
             const actWrap = el(doc, 'div', 'ops-vch-act-wrap');
             if (canMutate) {
               const actBtn = el(doc, 'button', 'ops-vch-row-btn', btnText);
@@ -10640,7 +10640,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
               td7.appendChild(gdB26Badge);
             }
 
-            const td8 = doc.createElement('td', 'ops-vch-cell-actions');
+            const td8 = el(doc, 'td', 'ops-vch-cell-actions');
             const actWrap = el(doc, 'div', 'ops-vch-act-wrap');
             if (canMutate) {
               const actBtn = el(doc, 'button', 'ops-vch-row-btn', 'Phân bổ');
@@ -11024,7 +11024,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           }
 
           // Col 8: Thao tác
-          const td8 = doc.createElement('td', 'ops-vch-cell-actions');
+          const td8 = el(doc, 'td', 'ops-vch-cell-actions');
           const actWrap = el(doc, 'div', 'ops-vch-act-wrap');
           const viewBtn = el(doc, 'button', 'ops-vch-row-btn', 'Xem');
           viewBtn.type = 'button';
@@ -11129,7 +11129,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
             el(doc, 'div', 'ops-vch-cell-sub', formatDateTimeShortVi(tx.txDate, tx.createdAt))
           );
 
-          const td2 = doc.createElement('td', 'ops-vch-cell-bold', oMeta.categoryLabel);
+          const td2 = el(doc, 'td', 'ops-vch-cell-bold', oMeta.categoryLabel);
           if (oMeta.supplierTopupLabel) {
             td2.appendChild(el(doc, 'div', 'ops-vch-cell-sub', oMeta.supplierTopupLabel));
           }
@@ -11137,7 +11137,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           const td3 = doc.createElement('td');
           td3.appendChild(el(doc, 'div', 'ops-vch-cell-bold', tx.bankPayerName || tx.beneficiaryName || tx.partnerName || '—'));
 
-          const td4 = doc.createElement('td', 'ops-vch-cell-note', tx.description || 'Giao dịch chi chờ đối soát');
+          const td4 = el(doc, 'td', 'ops-vch-cell-note', tx.description || 'Giao dịch chi chờ đối soát');
 
           const td5 = doc.createElement('td');
           td5.append(
@@ -11145,12 +11145,12 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
             el(doc, 'div', 'ops-vch-cell-sub', resolveDesktopBranchDisplay(tx))
           );
 
-          const td6 = doc.createElement('td', 'is-num ops-vch-cell-amt', formatVndCommaNumber(tx.remainingAmount ?? tx.amount));
+          const td6 = el(doc, 'td', 'is-num ops-vch-cell-amt', formatVndCommaNumber(tx.remainingAmount ?? tx.amount));
 
           const td7 = doc.createElement('td');
           td7.appendChild(el(doc, 'span', 'ops-vch-status-pill is-amber', oMeta.statusLabel));
 
-          const td8 = doc.createElement('td', 'ops-vch-cell-actions');
+          const td8 = el(doc, 'td', 'ops-vch-cell-actions');
           const actWrap = el(doc, 'div', 'ops-vch-act-wrap');
           if (canMutate) {
             const actBtn = el(doc, 'button', 'ops-vch-row-btn', 'Đối soát chi');
