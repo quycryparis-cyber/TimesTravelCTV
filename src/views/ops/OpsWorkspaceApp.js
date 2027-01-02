@@ -396,15 +396,14 @@ export const OPS_FINANCE_4ZONE_DEEP_LINKS = Object.freeze({
 });
 
 export const MANAGEMENT_MENU_SPECS = Object.freeze([
-  { route: 'attendance', label: 'Chấm công' },
   { route: 'allotment-rooming', label: 'Quỹ ôm' },
   { route: 'kpi', label: 'Thiết lập KPI tháng' },
   { route: 'staff', label: 'Nhân viên' },
   { route: 'customers', label: 'Khách hàng' },
   { route: 'loyalty', label: 'Điểm & Hạng CTV' },
+  { route: 'attendance', label: 'Chấm công' },
   { route: 'go-live', label: 'Cài đặt & Go-Live' },
   { route: 'email-signature', label: 'Chữ ký email', group: 'Cài đặt cá nhân' },
-  { route: 'my-payslip', label: 'Phiếu lương của tôi', group: 'Cài đặt cá nhân' },
   { route: 'gmail-connect', label: 'Kết nối Gmail & Hướng dẫn', group: 'Cài đặt cá nhân' }
 ]);
 
@@ -1204,6 +1203,9 @@ export function canAccessAttendanceRouteUi(actor, sysConfig = null) {
     if (envTag === 'live' && cfg.attendanceEnabledLive === false) return false;
   }
   if (!actor || typeof actor !== 'object') return false;
+  if (actor.active === false || actor.departed === true || actor.isDeleted === true || actor.loginLocked === true) {
+    return false;
+  }
   const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
   if (persona === 'ctv') return false;
   // Strictly hide Chấm công (0-DOM) for NV006 Kế toán thuế
@@ -1240,6 +1242,7 @@ export function canAccessAttendanceRouteUi(actor, sysConfig = null) {
   );
   if (hasExplicitFlags) return false;
   if (persona && persona !== 'accountant_tax') return true;
+  if (actor.email || actor.isSuperAdmin === true || actor.isFounderViewer === true) return true;
   return false;
 }
 
@@ -1684,6 +1687,9 @@ function createManageIconSvg(doc, kind) {
   } else if (kind === 'email-signature') {
     addPath('M4 15.8h12');
     addPath('M12.8 4.2a1.45 1.45 0 0 1 2.05 2.05l-6.9 6.9-3 .7.7-3z');
+  } else if (kind === 'my-payslip') {
+    addPath('M5 3.5h10a1.5 1.5 0 0 1 1.5 1.5v10a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 15V5A1.5 1.5 0 0 1 5 3.5z');
+    addPath('M7 7.5h6M7 10.5h6M7 13.5h4');
   } else if (kind === 'gmail-connect') {
     addPath('M3 5.5A1.5 1.5 0 0 1 4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z');
     addPath('M3.5 6l6.5 4.8L16.5 6');

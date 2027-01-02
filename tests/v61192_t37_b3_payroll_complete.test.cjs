@@ -831,9 +831,9 @@ test('KT37.03B [4/6] ops-reports.js: Jan 2027 accrual (19,253,913) vs Feb 2027 c
   assert.equal(feb.payrollSummary.cashOutVerifiedInPeriodVnd, 15413913);
 });
 
-test('KT37.03B [5/6] Routing & UI contracts: my-payslip for NV002/NV006, 0-DOM attendance for NV006, Chot 7B/6B copy & XLSX', async () => {
+test('KT37.03B [5/6] Routing & UI contracts: my-payslip moved into Attendance tab (route kept backward-compat for NV002/NV006), 0-DOM attendance for NV006, Chot 7B/6B copy & XLSX', async () => {
   const appMod = await importEsm('src', 'views', 'ops', 'OpsWorkspaceApp.js');
-  assert.ok(appMod.MANAGEMENT_MENU_SPECS.some((m) => m.route === 'my-payslip'));
+  assert.equal(appMod.MANAGEMENT_MENU_SPECS.some((m) => m.route === 'my-payslip'), false, 'my-payslip removed from Cài đặt cá nhân and moved into Chấm công');
   const nv006 = { email: 'timestravelvietnam@gmail.com', staffId: 'NV006', staffRole: 'accountant_tax', payrollRbacSource: 'sheet_ch_cl', canViewPersonalPayslip: true, canViewDutySchedule: false, attendanceViewScope: 'none' };
   assert.equal(appMod.canAccessManagementRoute('my-payslip', nv006), true);
   assert.equal(appMod.canAccessManagementRoute('attendance', nv006), false);

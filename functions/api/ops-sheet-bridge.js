@@ -1648,6 +1648,84 @@ function parseBridgeReconcileDateIso(rawVal) {
   return '';
 }
 
+function parseBridgeMoneyVnd(raw) {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? Math.max(0, Math.round(Math.abs(raw))) : 0;
+  }
+  const s = String(raw ?? '').trim();
+  if (!s || s === '-' || s === '—' || s === '–') return 0;
+  if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}/.test(s) || /^\d{4}-\d{2}-\d{2}/.test(s)) return 0;
+  let cleaned = s.replace(/[đĐ]|vnd/gi, '').replace(/\s+/g, '').replace(/[^0-9.,-]/g, '');
+  if (!cleaned || cleaned === '-' || cleaned === '.' || cleaned === ',') return 0;
+  if (/^-?\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(cleaned)) {
+    cleaned = cleaned.replace(/\./g, '').replace(/,\d{1,2}$/, '');
+  } else if (/^-?\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(cleaned)) {
+    cleaned = cleaned.replace(/,/g, '').replace(/\.\d{1,2}$/, '');
+  } else if (/^-?\d+,\d{1,2}$/.test(cleaned)) {
+    cleaned = cleaned.replace(',', '.');
+  } else if (!/^-?\d+\.\d{1,2}$/.test(cleaned)) {
+    cleaned = cleaned.replace(/[.,](?=\d{3}(?:\D|$))/g, '').replace(/,/g, '');
+  }
+  const n = Number(cleaned);
+  return Number.isFinite(n) && n > 0 ? Math.round(Math.abs(n)) : 0;
+}
+
+export function detectSupplierTopupOutflowBridge({
+  direction = '',
+  debitVnd = 0,
+  creditVnd = 0,
+  bankPayerName = '',
+  beneficiaryName = '',
+  partnerName = '',
+  beneficiaryAccount = '',
+  partnerBankColU = '',
+  description = '',
+  note = ''
+} = {}) {
+  const dirUp = String(direction || '').trim().toUpperCase();
+  const isOut = dirUp === 'OUT' || dirUp === 'CHI' || dirUp === 'DEBIT' || (Number(debitVnd) > 0 && Number(creditVnd) <= 0);
+  if (!isOut) return null;
+
+  const beneficiaryText = foldVi([bankPayerName, beneficiaryName, partnerName, beneficiaryAccount, partnerBankColU].filter(Boolean).join(' '));
+  const memoText = foldVi([description, note].filter(Boolean).join(' '));
+
+  if (
+    beneficiaryText.includes('the gioi ve re')
+    || memoText.includes('the gioi ve re')
+    || /\bag29\b/.test(memoText)
+    || /\bmbct\s*ag29\b/.test(memoText)
+    || /\bnap\s*quy\s*ag\b/.test(memoText)
+    || /\btopup\s*ag\b/.test(memoText)
+  ) {
+    return {
+      matched: true,
+      supplierCode: 'AG',
+      supplierKey: 'AG29',
+      supplierLabel: 'AG · Thế Giới Vé Rẻ',
+      category30Id: 'NAP_QUY_NCC',
+      category30Label: 'Nạp quỹ NCC',
+      businessCategory: BUSINESS_CATEGORIES.FUND_COMMIT_ADVANCE
+    };
+  }
+  if (
+    beneficiaryText.includes('kkday')
+    || memoText.includes('kkday')
+    || /\bnap\s*quy\s*kk\b/.test(memoText)
+    || /\btopup\s*kk\b/.test(memoText)
+  ) {
+    return {
+      matched: true,
+      supplierCode: 'KK',
+      supplierKey: 'KKDAY',
+      supplierLabel: 'KK · KKday',
+      category30Id: 'NAP_QUY_NCC',
+      category30Label: 'Nạp quỹ NCC',
+      businessCategory: BUSINESS_CATEGORIES.FUND_COMMIT_ADVANCE
+    };
+  }
+  return null;
+}
+
 export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
   const r = rawRow && typeof rawRow === 'object' ? rawRow : {};
   const tabMeta = resolveReconcile2027BridgeTab(
@@ -1658,13 +1736,35 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
   }
   const tabCols = tabMeta.tabCols || resolveReconcile2027TabCols(tabMeta.id);
   const isPl = tabMeta.columnLayout === 'PL';
-  const amount = Math.max(0, Math.round(Number(r.amountVnd ?? r.amount ?? (Number(r.credit || 0) > 0 ? r.credit : r.debit) ?? 0) || 0));
-  const txDate = parseBridgeReconcileDateIso(r.txDate || r.txDateIso || r.date || '');
+  const headerCols = (r.headerCols && typeof r.headerCols === 'object')
+    ? r.headerCols
+    : (defaults.headerCols && typeof defaults.headerCols === 'object' ? defaults.headerCols : null);
+  const debitColLetter = String(headerCols?.debitCol || (isPl ? 'I' : 'E')).trim().toUpperCase();
+  const creditColLetter = String(headerCols?.creditCol || (isPl ? 'J' : 'F')).trim().toUpperCase();
+  const rawDebitCell = r.debitVnd ?? r.debit ?? r[debitColLetter] ?? r[`col${debitColLetter}`] ?? (isPl ? (r.I ?? r.colI) : (r.E ?? r.colE)) ?? '';
+  const rawCreditCell = r.creditVnd ?? r.credit ?? r[creditColLetter] ?? r[`col${creditColLetter}`] ?? (isPl ? (r.J ?? r.colJ) : (r.F ?? r.colF)) ?? '';
+  const debitVnd = parseBridgeMoneyVnd(rawDebitCell);
+  const creditVnd = parseBridgeMoneyVnd(rawCreditCell);
+  const explicitAmount = parseBridgeMoneyVnd(r.amountVnd ?? r.amount ?? '');
+  const amount = creditVnd > 0 && debitVnd === 0
+    ? creditVnd
+    : (debitVnd > 0 && creditVnd === 0 ? debitVnd : explicitAmount);
+  const txDate = parseBridgeReconcileDateIso(r.txDate || r.txDateIso || r.date || (isPl ? (r.D ?? r.colD) : (r.C ?? r.colC)) || '');
   if (!amount || !/^\d{4}-\d{2}-\d{2}$/.test(txDate)) {
     return { ok: false, error: 'INVALID_AMOUNT_OR_DATE' };
   }
-  const dirRaw = foldVi(r.direction || (Number(r.credit || 0) > 0 ? 'IN' : (Number(r.debit || 0) > 0 ? 'OUT' : 'IN')));
-  const direction = (dirRaw === 'out' || dirRaw === 'chi' || dirRaw === 'debit') ? 'OUT' : 'IN';
+  // Strict outflow integrity: debit > 0 && credit <= 0 MUST ALWAYS be OUT (NEVER coerced to IN!)
+  const dirRaw = foldVi(r.direction || '');
+  let direction = 'IN';
+  if (debitVnd > 0 && creditVnd <= 0) {
+    direction = 'OUT';
+  } else if (creditVnd > 0 && debitVnd <= 0) {
+    direction = 'IN';
+  } else if (dirRaw === 'out' || dirRaw === 'chi' || dirRaw === 'debit') {
+    direction = 'OUT';
+  } else {
+    direction = 'IN';
+  }
 
   // Strictly separate confirmed yellow column (L / W) from read-only suggestion columns (M / Q / X)
   const confirmedCodeCell = sanitizeOpsText(
@@ -1771,12 +1871,25 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
   const legacyDirectorMatch = foldVi(rawCategory30) === 'cong no linh huy'
     || foldVi(rawCategory30) === 'cong_no_linh_huy'
     || foldVi(rawCategory30) === 'linh huy';
-  const normalizedCategory = rawCategory30 ? normalizeReconcile2027Category(rawCategory30) : null;
+  const supplierTopup = detectSupplierTopupOutflowBridge({
+    direction,
+    debitVnd,
+    creditVnd,
+    bankPayerName,
+    beneficiaryName: r.beneficiaryName || r.receiverName || '',
+    partnerName: r.partnerName || '',
+    beneficiaryAccount: r.beneficiaryAccount || '',
+    partnerBankColU,
+    description: sanitizeOpsText(r.description || r.memo || '', 500),
+    note
+  });
+  const effectiveRawCategory30 = rawCategory30 || (supplierTopup ? supplierTopup.category30Label : '');
+  const normalizedCategory = effectiveRawCategory30 ? normalizeReconcile2027Category(effectiveRawCategory30) : null;
   const categoryValidation = rawCategory30 ? validateReconcile2027CategoryDirection(rawCategory30, direction) : null;
   const isOfficeIncome = isOfficeIncomeCategory(normalizedCategory);
   const businessCategory = isOfficeIncome
     ? BUSINESS_CATEGORIES.OFFICE_INCOME
-    : (normalizedCategory?.businessCategory || normalizedCategory?.legacyBusinessCategory || '');
+    : (normalizedCategory?.businessCategory || normalizedCategory?.legacyBusinessCategory || (supplierTopup ? supplierTopup.businessCategory : ''));
   const officeBranchCode = isOfficeIncome ? String(normalizedCategory?.officeBranchCode || '') : '';
   const branchCode = officeBranchCode || '';
   const isSupplierFundOffset = Boolean(normalizedCategory?.isOffset)
@@ -1841,7 +1954,15 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
     txDate,
     wrongYearNot2027,
     direction,
+    debitVnd,
+    creditVnd,
     amount,
+    isSupplierFundTopup: Boolean(supplierTopup?.matched),
+    supplierTopupCode: supplierTopup?.supplierCode || '',
+    supplierTopupKey: supplierTopup?.supplierKey || '',
+    supplierTopupLabel: supplierTopup?.supplierLabel || '',
+    suggestedCategory30Id: supplierTopup?.category30Id || '',
+    suggestedCategory30Label: supplierTopup?.category30Label || '',
     bankTxRef,
     txRefNormalized,
     canonicalTxLockId,
@@ -2039,7 +2160,17 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       sourceType: `reconcile_2027_v23_${parsed.bankTabSourceGroup.toLowerCase()}`,
       txDate: parsed.txDate,
       direction: parsed.direction,
+      debitVnd: parsed.debitVnd,
+      creditVnd: parsed.creditVnd,
       amount: parsed.amount,
+      ...(parsed.isSupplierFundTopup ? {
+        isSupplierFundTopup: true,
+        supplierTopupCode: parsed.supplierTopupCode,
+        supplierTopupKey: parsed.supplierTopupKey,
+        supplierTopupLabel: parsed.supplierTopupLabel,
+        suggestedCategory30Id: parsed.suggestedCategory30Id,
+        suggestedCategory30Label: parsed.suggestedCategory30Label
+      } : {}),
       orderCode: orderKey === 'NONE' ? '' : orderKey
     }, occIdx);
 
@@ -2078,7 +2209,17 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       isSupplierFundOffset: parsed.isSupplierFundOffset,
       txDate: parsed.txDate,
       direction: parsed.direction,
+      debitVnd: parsed.debitVnd,
+      creditVnd: parsed.creditVnd,
       amount: parsed.amount,
+      ...(parsed.isSupplierFundTopup ? {
+        isSupplierFundTopup: true,
+        supplierTopupCode: parsed.supplierTopupCode,
+        supplierTopupKey: parsed.supplierTopupKey,
+        supplierTopupLabel: parsed.supplierTopupLabel,
+        suggestedCategory30Id: parsed.suggestedCategory30Id,
+        suggestedCategory30Label: parsed.suggestedCategory30Label
+      } : {}),
       bankTxRef: parsed.bankTxRef,
       txRef: parsed.txRefNormalized || parsed.bankTxRef,
       bankAccount: parsed.bankAccount,
@@ -2141,16 +2282,29 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
   });
 
   // Check shared CanonicalTxLockId in ops_reconcile_locks so bridge NEVER duplicates or clobbers already-issued PT/PC
+  // AND reuses the exact same bank_transactions txId when updating PTC or Booking 2026 rows 2-way!
   let skippedExistingLockCount = 0;
   const lockIdsToCheck = Array.from(new Set(validTxs.map((t) => t.canonicalTxLockId).filter(Boolean)));
   const existingLockSet = new Set();
+  const reusableTxIdByLock = new Map();
   if (lockIdsToCheck.length > 0) {
     const lockDocNames = lockIdsToCheck.map((id) => fsDocName(env, 'ops_reconcile_locks', id));
     const lockSnaps = await fsBatchGetDocs(env, saToken, lockDocNames, null, fetcher).catch(() => new Map());
     for (let i = 0; i < lockIdsToCheck.length; i += 1) {
       const snap = lockSnaps.get(lockDocNames[i]);
-      if (snap?.exists && snap.data && snap.data.voucherType !== 'PTC') {
-        existingLockSet.add(lockIdsToCheck[i]);
+      if (snap?.exists && snap.data) {
+        const lType = String(snap.data.voucherType || '').trim().toUpperCase();
+        const lVoucherNo = String(snap.data.voucherNo || '').trim().toUpperCase();
+        const isFinal2027Voucher = lType !== 'PTC'
+          && lType !== 'PENDING_RECEIPT'
+          && lType !== 'BOOKING_2026'
+          && Boolean(lVoucherNo)
+          && !lVoucherNo.startsWith('PTC');
+        if (isFinal2027Voucher) {
+          existingLockSet.add(lockIdsToCheck[i]);
+        } else if (snap.data.txId) {
+          reusableTxIdByLock.set(lockIdsToCheck[i], cleanOpsDocId(snap.data.txId, 96));
+        }
       }
     }
   }
@@ -2159,6 +2313,9 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
     if (txItem.canonicalTxLockId && existingLockSet.has(txItem.canonicalTxLockId)) {
       skippedExistingLockCount += 1;
       continue;
+    }
+    if (txItem.canonicalTxLockId && reusableTxIdByLock.has(txItem.canonicalTxLockId)) {
+      txItem.txId = reusableTxIdByLock.get(txItem.canonicalTxLockId);
     }
     txsToWrite.push(txItem);
   }

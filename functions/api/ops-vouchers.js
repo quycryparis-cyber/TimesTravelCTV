@@ -750,6 +750,16 @@ const NON_EXPORTABLE_VOUCHER_STATUSES = new Set([
   'rejected'
 ]);
 
+export function isOutflowVoucherOrTxRecord(doc) {
+  if (!doc || typeof doc !== 'object') return false;
+  const dir = String(doc.direction || '').trim().toUpperCase();
+  if (dir === 'OUT' || dir === 'CHI' || dir === 'DEBIT') return true;
+  const debit = Number(doc.debitVnd ?? doc.debit ?? 0);
+  const credit = Number(doc.creditVnd ?? doc.credit ?? 0);
+  if (Number.isFinite(debit) && debit > 0 && (!Number.isFinite(credit) || credit <= 0)) return true;
+  return false;
+}
+
 export function isPendingOrUnverifiedVoucher(voucher, normalizedType = '') {
   if (!voucher || typeof voucher !== 'object') return false;
   const vt = normalizedType || normalizeVoucherType(voucher.voucherType);
@@ -1211,6 +1221,36 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
   const canInspectTestMode = canManageTestDataFlagActor(actor);
   const includeBooking2026 = body?.includeBooking2026 === true;
   let booking2026Count = 0;
+  let blockedOutflowPtcCount = 0;
+
+  // Batch-load linked bank transactions for PTC / unverified receipt vouchers to detect miscreated outflow PTCs
+  const linkedTxIdSet = new Set();
+  for (const row of (listRes?.docs || [])) {
+    const rd = row?.data;
+    if (!rd) continue;
+    const vNoUp = String(rd.voucherNo || row.id || '').toUpperCase();
+    const rawVtCheck = normalizeVoucherType(rd.voucherType);
+    if (
+      vNoUp.startsWith('PTC')
+      || rawVtCheck === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT
+      || (rawVtCheck === VOUCHER_TYPES.RECEIPT && isPendingOrUnverifiedVoucher(rd, rawVtCheck))
+    ) {
+      const ltx = cleanOpsDocId(rd.linkedBankTxId || rd.bankTxId || '', 96);
+      if (ltx) linkedTxIdSet.add(ltx);
+    }
+  }
+  const linkedTxById = new Map();
+  if (linkedTxIdSet.size > 0) {
+    const txIds = Array.from(linkedTxIdSet).slice(0, 200);
+    const txDocNames = txIds.map((id) => fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, id));
+    const txSnaps = await fsBatchGetDocs(env, saToken, txDocNames, null, fetcher).catch(() => new Map());
+    for (let i = 0; i < txIds.length; i += 1) {
+      const snap = txSnaps.get(txDocNames[i]);
+      if (snap?.exists && snap.data) {
+        linkedTxById.set(txIds[i], snap.data);
+      }
+    }
+  }
 
   for (const row of (listRes?.docs || [])) {
     const v = { ...(row.data || {}), voucherNo: String(row.data?.voucherNo || row.id || '') };
@@ -1270,10 +1310,23 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
     const rawCat30Norm = normalizeReconcile2027Category(
       v.category30 || v.category30Id || v.reconcileCategory30 || v.category30Label || v.categoryLabel || ''
     );
+    const linkedTxId = cleanOpsDocId(v.linkedBankTxId || v.bankTxId || '', 96);
+    const linkedTxDoc = linkedTxId ? (linkedTxById.get(linkedTxId) || null) : null;
+    const isOutflowTaintedReceipt = (
+      vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT
+      || vt === VOUCHER_TYPES.RECEIPT
+    ) && (isOutflowVoucherOrTxRecord(v) || isOutflowVoucherOrTxRecord(linkedTxDoc));
     const enriched = {
       ...v,
       voucherType: vt,
-      direction: v.direction || (vt === VOUCHER_TYPES.PAYMENT ? 'OUT' : (vt === VOUCHER_TYPES.RECEIPT || vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT ? 'IN' : '')),
+      direction: isOutflowTaintedReceipt
+        ? 'OUT'
+        : (v.direction || (vt === VOUCHER_TYPES.PAYMENT ? 'OUT' : (vt === VOUCHER_TYPES.RECEIPT || vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT ? 'IN' : ''))),
+      ...(isOutflowTaintedReceipt ? {
+        outflowBlockedAsReceipt: true,
+        outflowBlockCode: 'OUTFLOW_NOT_ALLOWED_AS_RECEIPT',
+        canConfirmAsReceipt: false
+      } : {}),
       ...(rawCat30Norm ? {
         category30: rawCat30Norm.id,
         category30Id: rawCat30Norm.id,
@@ -1283,7 +1336,7 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
       fundAccountGroup,
       paymentMethodLabel: formatPaymentMethodVi(v.paymentMethod || '', fundAccountGroup, v.bankAccount || ''),
       qrEligibleAccountGroup: isQrEligibleAccountGroup(fundAccountGroup),
-      exportablePdf: computeVoucherExportablePdf({ ...v, voucherType: vt }),
+      exportablePdf: isOutflowTaintedReceipt ? false : computeVoucherExportablePdf({ ...v, voucherType: vt }),
       statementDate: normStatementDate,
       statementDateLabel: normStatementDate || OUTSIDE_VOUCHER_STATUS_LABELS.waiting_statement,
       ...(isOutsidePc ? {
@@ -1297,6 +1350,19 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
 
     // Backdoor #2 guard: completely strip PC, CQ, COST_ADJUST, operating_expense for Sales
     if (!canSeeActual && isPaymentSensitiveVoucher(enriched)) continue;
+    if (isOutflowTaintedReceipt) {
+      blockedOutflowPtcCount += 1;
+      // Never show outflow-tainted PTC / receipt in PTC or PT tab queries (statement totals remain 100% preserved)
+      if (
+        isPendingTabQuery
+        || isReceiptTabQuery
+        || filterType === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT
+        || filterType === VOUCHER_TYPES.RECEIPT
+        || filterVoucherPreset === 'pending_ptc'
+      ) {
+        continue;
+      }
+    }
 
     if (filterOrderCode && String(enriched.orderCode || '').toUpperCase() !== filterOrderCode) continue;
     // The 20 #14 P0.2: HARD SEPARATION of PTC & pending/pending_verify/unverified from PT (Phiếu thu) tab
@@ -1337,16 +1403,18 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
       const rawAmt = Math.max(0, Math.round(Number(enriched.amount) || 0));
       const amt = Math.max(0, rawAmt - getBooking2026SliceVnd(enriched, rawAmt));
       if (vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT || (vt === VOUCHER_TYPES.RECEIPT && pendingLike)) {
-        if (PENDING_RECEIPT_STATUSES.has(String(enriched.status || 'pending').toLowerCase())) {
+        if (!isOutflowTaintedReceipt && PENDING_RECEIPT_STATUSES.has(String(enriched.status || 'pending').toLowerCase())) {
           pendingReceiptCount += 1;
           totalPendingReceiptAmount += amt;
         }
       } else if (vt === VOUCHER_TYPES.RECEIPT) {
-        receiptCount += 1;
-        totalReceiptAmount += amt;
-        if (isQrAutoReceiptVoucher(enriched)) {
-          qrAutoReceiptCount += 1;
-          totalQrAutoReceiptAmount += amt;
+        if (!isOutflowTaintedReceipt) {
+          receiptCount += 1;
+          totalReceiptAmount += amt;
+          if (isQrAutoReceiptVoucher(enriched)) {
+            qrAutoReceiptCount += 1;
+            totalQrAutoReceiptAmount += amt;
+          }
         }
       } else if (vt === VOUCHER_TYPES.PAYMENT && canSeeActual) {
         paymentCount += 1;
@@ -1381,6 +1449,7 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
   const summary = {
     totalCount: vouchers.length,
     booking2026Count,
+    blockedOutflowPtcCount,
     pendingReceiptCount,
     totalPendingReceiptAmount,
     qrAutoReceiptCount,
@@ -1481,6 +1550,20 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
     );
   }
   const voucherDirection = voucherType === VOUCHER_TYPES.PAYMENT ? 'OUT' : 'IN';
+  if (
+    (voucherType === VOUCHER_TYPES.RECEIPT || voucherType === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT)
+    && (isOutflowVoucherOrTxRecord(raw) || isOutflowVoucherOrTxRecord(body))
+  ) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'OUTFLOW_NOT_ALLOWED_AS_RECEIPT',
+        message: 'Giao dịch chiều CHI (OUT / cột Chi) tuyệt đối không được lập Phiếu thu (PT) hoặc Phiếu thu chờ (PTC).'
+      },
+      409,
+      corsHeaders
+    );
+  }
   let category30 = '';
   let category30Label = '';
   let category30Meta = null;
@@ -1777,10 +1860,25 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
 
   const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
     let order = null;
+    const txCheckId = bankTxId || linkedBankTxIdRaw || reconcileTxIdRaw || '';
+    const preReadNames = [];
+    if (orderCode) preReadNames.push(fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode));
+    if (txCheckId && (voucherType === VOUCHER_TYPES.RECEIPT || voucherType === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT)) {
+      preReadNames.push(fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, txCheckId));
+    }
+    const preMap = preReadNames.length ? await tx.batchGet(preReadNames) : new Map();
+    if (txCheckId && (voucherType === VOUCHER_TYPES.RECEIPT || voucherType === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT)) {
+      const linkedTxSnap = preMap.get(fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, txCheckId));
+      if (linkedTxSnap?.exists && linkedTxSnap.data && isOutflowVoucherOrTxRecord(linkedTxSnap.data)) {
+        throw Object.assign(
+          new Error('Giao dịch sao kê chiều CHI (OUT) không được lập Phiếu thu (PT) hoặc Phiếu thu chờ (PTC).'),
+          { status: 409, code: 'OUTFLOW_NOT_ALLOWED_AS_RECEIPT' }
+        );
+      }
+    }
     if (orderCode) {
       const ordDocName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
-      const ordMap = await tx.batchGet([ordDocName]);
-      const ordSnap = ordMap.get(ordDocName);
+      const ordSnap = preMap.get(ordDocName);
       if (!ordSnap?.exists || !ordSnap.data) {
         throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
       }
@@ -2540,6 +2638,25 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
     if (normalizeVoucherType(ptc.voucherType) !== EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT) {
       throw Object.assign(new Error('NOT_PENDING_RECEIPT'), { status: 409, code: 'NOT_PENDING_RECEIPT' });
     }
+    // Hard v6.11.94 outflow guard: block approving any PTC tainted with OUT direction or debit > 0 && credit <= 0
+    if (isOutflowVoucherOrTxRecord(ptc)) {
+      throw Object.assign(
+        new Error('Chặn xác nhận: Giao dịch chiều CHI (OUT) không được duyệt thành Phiếu thu (PT) hay ghi nhận doanh thu.'),
+        { status: 409, code: 'OUTFLOW_NOT_ALLOWED_AS_RECEIPT' }
+      );
+    }
+    const preCheckGdId = cleanOpsDocId(ptc.linkedBankTxId || ptc.bankTxId || '', 96);
+    if (preCheckGdId) {
+      const gdCheckName = fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, preCheckGdId);
+      const gdCheckMap = await tx.batchGet([gdCheckName]);
+      const gdCheckSnap = gdCheckMap.get(gdCheckName);
+      if (gdCheckSnap?.exists && gdCheckSnap.data && isOutflowVoucherOrTxRecord(gdCheckSnap.data)) {
+        throw Object.assign(
+          new Error('Chặn xác nhận: Giao dịch sao kê gốc là chiều CHI (OUT) — tuyệt đối không được duyệt thành Phiếu thu (PT).'),
+          { status: 409, code: 'OUTFLOW_NOT_ALLOWED_AS_RECEIPT' }
+        );
+      }
+    }
     if (
       String(ptc.status || '').trim().toLowerCase() === 'classified_booking_2026'
       || isPureBooking2026Record(ptc)
@@ -3259,6 +3376,25 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
     const ptc = { ...ptcSnap.data, voucherNo: ptcSnap.data.voucherNo || ptcVoucherNo };
     if (normalizeVoucherType(ptc.voucherType) !== EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT) {
       throw Object.assign(new Error('NOT_PENDING_RECEIPT'), { status: 409, code: 'NOT_PENDING_RECEIPT' });
+    }
+    // Hard v6.11.94 outflow guard: block converting any PTC tainted with OUT direction or linked to an OUT bank tx
+    if (isOutflowVoucherOrTxRecord(ptc)) {
+      throw Object.assign(
+        new Error('Chặn chuyển đổi: Giao dịch chiều CHI (OUT) không được chuyển thành Phiếu thu (PT) cho đơn hàng.'),
+        { status: 409, code: 'OUTFLOW_NOT_ALLOWED_AS_RECEIPT' }
+      );
+    }
+    const convertGdId = cleanOpsDocId(ptc.linkedBankTxId || ptc.bankTxId || '', 96);
+    if (convertGdId) {
+      const gdCheckName = fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, convertGdId);
+      const gdCheckMap = await tx.batchGet([gdCheckName]);
+      const gdCheckSnap = gdCheckMap.get(gdCheckName);
+      if (gdCheckSnap?.exists && gdCheckSnap.data && isOutflowVoucherOrTxRecord(gdCheckSnap.data)) {
+        throw Object.assign(
+          new Error('Chặn chuyển đổi: Giao dịch sao kê gốc là chiều CHI (OUT) — tuyệt đối không được chuyển thành Phiếu thu (PT).'),
+          { status: 409, code: 'OUTFLOW_NOT_ALLOWED_AS_RECEIPT' }
+        );
+      }
     }
     if (
       String(ptc.status || '').trim().toLowerCase() === 'classified_booking_2026'

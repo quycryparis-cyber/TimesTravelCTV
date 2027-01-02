@@ -37,7 +37,8 @@ export const ATTENDANCE_TAB_DEFS_UI = Object.freeze({
   monthly: Object.freeze({ key: 'monthly', labelDesktop: 'Bảng công tháng', labelMobile: 'Bảng tháng' }),
   duty: Object.freeze({ key: 'duty', labelDesktop: 'Lịch trực', labelMobile: 'Lịch trực' }),
   leave: Object.freeze({ key: 'leave', labelDesktop: 'Phép năm', labelMobile: 'Phép năm' }),
-  reconcile: Object.freeze({ key: 'reconcile', labelDesktop: 'Đối soát & chốt công', labelMobile: 'Chốt công' })
+  reconcile: Object.freeze({ key: 'reconcile', labelDesktop: 'Đối soát & chốt công', labelMobile: 'Chốt công' }),
+  my_payslip: Object.freeze({ key: 'my_payslip', labelDesktop: 'Phiếu lương của tôi', labelMobile: 'Phiếu lương' })
 });
 
 export const COMPANY_EVENT_TYPE_DEFS_UI = Object.freeze([
@@ -147,7 +148,21 @@ function readBoolFlagUi(actor, key, colKey = '') {
   return Boolean(p[key] === true || (colKey && p[colKey] === true));
 }
 
-export function resolveAttendanceTabsUi(actor) {
+function canViewPersonalPayslipTabUi(actor, sysConfig = null) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.active === false || actor.departed === true || actor.isDeleted === true || actor.loginLocked === true) return false;
+  if (String(actor.pilotPersonaActive || '').trim().toLowerCase() === 'ctv') return false;
+  const cfg = sysConfig && typeof sysConfig === 'object' ? sysConfig : null;
+  if (cfg && String(cfg.activeDataEnv || '').trim().toLowerCase() === 'live') {
+    if (cfg.payrollEnabledLive === false || cfg.payrollEnabledEffective === false) return false;
+  }
+  return Boolean(
+    readBoolFlagUi(actor, 'canViewPersonalPayslip', 'col_CL')
+    || readBoolFlagUi(actor, 'canViewOwnPayslip', 'col_CL')
+  );
+}
+
+export function resolveAttendanceTabsUi(actor, sysConfig = null) {
   if (!actor || typeof actor !== 'object') return [];
   if (actor.active === false || actor.departed === true || actor.isDeleted === true || actor.loginLocked === true) return [];
   if (String(actor.pilotPersonaActive || '').trim().toLowerCase() === 'ctv') return [];
@@ -183,6 +198,9 @@ export function resolveAttendanceTabsUi(actor) {
   }
   if (canReconcile || canClose) {
     tabs.push('reconcile');
+  }
+  if (canViewPersonalPayslipTabUi(actor, sysConfig)) {
+    tabs.push('my_payslip');
   }
   return tabs;
 }
@@ -297,6 +315,13 @@ export function computeStandardWorkdaysUi(ym, saturdays = [], companyEvents = []
     if (!ev?.date || !ev?.type) continue;
     if (!eventsByDate.has(ev.date)) eventsByDate.set(ev.date, []);
     eventsByDate.get(ev.date).push(ev);
+  }
+  // Fixed statutory solar holiday 01/01 (Tết Dương lịch) applies by default unless overridden on the same date
+  if (isValidYmUi(ym) && ym.endsWith('-01')) {
+    const jan1 = `${ym.slice(0, 4)}-01-01`;
+    if (!eventsByDate.has(jan1)) {
+      eventsByDate.set(jan1, [{ date: jan1, type: 'HOLIDAY', label: 'Tết Dương lịch', isDefaultHoliday: true }]);
+    }
   }
 
   const out = {};
@@ -562,9 +587,10 @@ function drawRoundedRectPath(ctx2d, x, y, w, h, r) {
 }
 
 /**
- * Draws the clean 1240x700 PNG Zalo Poster strictly matching IMG_04
+ * Draws the clean 1240x700 PNG Zalo Poster strictly matching IMG_04.
+ * When `published === false`, unticked Saturdays display `Chưa công bố` (NEVER `Nghỉ toàn công ty`).
  */
-export function renderDutyScheduleCanvas({ ym, saturdays = [], doc = globalThis.document } = {}) {
+export function renderDutyScheduleCanvas({ ym, saturdays = [], published = true, doc = globalThis.document } = {}) {
   const canvas = doc.createElement('canvas');
   const W = 1240;
   const H = 700;
@@ -573,6 +599,7 @@ export function renderDutyScheduleCanvas({ ym, saturdays = [], doc = globalThis.
   const c = canvas.getContext ? canvas.getContext('2d') : null;
   if (!c) return canvas;
 
+  const isPublished = published !== false;
   const rows = Array.isArray(saturdays) && saturdays.length
     ? saturdays
     : listSaturdaysInMonthUi(ym).map((date) => ({ date, offices: [] }));
@@ -610,7 +637,7 @@ export function renderDutyScheduleCanvas({ ym, saturdays = [], doc = globalThis.
 
   c.fillStyle = '#DCECE5';
   c.font = '600 25px Arial, sans-serif';
-  c.fillText(formatMonthVi(ym), cardX + 34, cardY + 134);
+  c.fillText(isPublished ? formatMonthVi(ym) : `${formatMonthVi(ym)} · Chưa công bố`, cardX + 34, cardY + 134);
 
   const tableHeadY = cardY + headerH;
   const tableHeadH = 62;
@@ -638,10 +665,13 @@ export function renderDutyScheduleCanvas({ ym, saturdays = [], doc = globalThis.
     const ry = rowsTopY + idx * rowH;
     const actualH = idx === rowCount - 1 ? (rowsTopY + availRowsH - ry) : rowH;
     const offices = Array.isArray(sat?.offices) ? sat.offices : [];
-    const isCompanyOff = offices.length === 0;
+    const isUnpublishedRow = !isPublished && offices.length === 0;
+    const isCompanyOff = isPublished && offices.length === 0;
 
     if (isCompanyOff) {
       c.fillStyle = '#FCEFD3';
+    } else if (isUnpublishedRow) {
+      c.fillStyle = '#F8FAFC';
     } else {
       c.fillStyle = idx % 2 === 1 ? '#F4F9F6' : '#FFFFFF';
     }
@@ -654,7 +684,12 @@ export function renderDutyScheduleCanvas({ ym, saturdays = [], doc = globalThis.
     const dateLabel = formatFullDateVi(sat?.date);
 
     c.textBaseline = 'middle';
-    if (isCompanyOff) {
+    if (isUnpublishedRow) {
+      c.fillStyle = '#475569';
+      c.font = 'bold 26px Arial, sans-serif';
+      c.fillText(dateLabel, colDateX, midY);
+      c.fillText('Chưa công bố', colOfficesX, midY);
+    } else if (isCompanyOff) {
       c.fillStyle = '#9A5B13';
       c.font = 'bold 26px Arial, sans-serif';
       c.fillText(dateLabel, colDateX, midY);
@@ -680,7 +715,11 @@ export function renderDutyScheduleCanvas({ ym, saturdays = [], doc = globalThis.
   c.fillStyle = '#5A6F67';
   c.font = '400 22px Arial, sans-serif';
   c.textBaseline = 'middle';
-  c.fillText('VP không có tên trong ngày: nghỉ theo lịch.', colDateX, footerY + footerH / 2);
+  c.fillText(
+    isPublished ? 'VP không có tên trong ngày: nghỉ theo lịch.' : 'Lịch trực tháng này chưa công bố chính thức.',
+    colDateX,
+    footerY + footerH / 2
+  );
 
   c.restore();
 
@@ -845,6 +884,7 @@ function readDailyRowNormalized(raw = {}, fallbackDate = '') {
     note,
     kind,
     eventLabel: String(cell.eventLabel ?? raw.eventLabel ?? '').trim(),
+    isUnpublishedDuty: Boolean(cell.isUnpublishedDuty ?? raw.isUnpublishedDuty),
     isOffDay,
     isFuture,
     editable: Boolean(raw.editable === true && !isOffDay && !isFuture),
@@ -990,7 +1030,8 @@ function getCodeDisplayShort(code) {
   return code || '';
 }
 
-function getCodeDisplayDaily(code, isOffDay = false, isFuture = false) {
+function getCodeDisplayDaily(code, isOffDay = false, isFuture = false, isUnpublishedDuty = false) {
+  if (isUnpublishedDuty) return 'Chưa công bố';
   if (isOffDay || code === 'OFF') return 'Nghỉ';
   if (isFuture && code === 'NL') return 'NL';
   if (isFuture && !code) return 'Chưa đến ngày';
@@ -999,7 +1040,8 @@ function getCodeDisplayDaily(code, isOffDay = false, isFuture = false) {
   return code || 'Chưa chấm';
 }
 
-function getCodeDisplayCalendar(code, isOffDay = false, isFuture = false) {
+function getCodeDisplayCalendar(code, isOffDay = false, isFuture = false, isUnpublishedDuty = false) {
+  if (isUnpublishedDuty) return 'Chưa công bố';
   if (isOffDay || code === 'OFF') return 'Nghỉ';
   if (isFuture && code === 'NL') return 'NL';
   if (isFuture) return '';
@@ -1065,13 +1107,24 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
 
   let isDestroyed = false;
   let loadSeq = 0;
+  let myPayslipCleanup = null;
+  let myPayslipMountSeq = 0;
   const tabSeq = { my_attendance: 0, daily: 0, monthly: 0, leave: 0, reconcile: 0 };
 
+  function unmountMyPayslipSubView() {
+    myPayslipMountSeq += 1;
+    if (typeof myPayslipCleanup === 'function') {
+      try { myPayslipCleanup(); } catch { /* noop */ }
+    }
+    myPayslipCleanup = null;
+  }
+
+  const sysConfig = ctx?.sysConfig || ctx?.bootstrap?.config || null;
   const initialToday = getCurrentVnDateIsoUi();
   const initialYm = isValidYmUi(routeParams?.ym) ? String(routeParams.ym).trim() : initialToday.slice(0, 7);
   const initialYear = Number(initialYm.split('-')[0]) || 2027;
   const initialActor = ctx?.actor && typeof ctx.actor === 'object' ? ctx.actor : {};
-  const initialTabs = resolveAttendanceTabsUi(initialActor);
+  const initialTabs = resolveAttendanceTabsUi(initialActor, sysConfig);
   const requestedRouteTab = String(routeParams?.tab || '').trim().toLowerCase();
 
   function pickFallbackDefaultTab(tabs, caps) {
@@ -1120,6 +1173,8 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     saving: false,
     errorMessage: '',
     version: 0,
+    dutyExists: false,
+    dutyPublished: false,
     monthLocked: false,
     closedAt: '',
     closedByName: '',
@@ -1139,6 +1194,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       monthLocked: false,
       monthClosure: null,
       dutyScheduleExists: true,
+      dutySchedulePublished: true,
       staff: null,
       standardDays: 0,
       daysMeta: [],
@@ -1162,6 +1218,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       monthLocked: false,
       monthClosure: null,
       dutyScheduleExists: true,
+      dutySchedulePublished: true,
       allowedOfficeFilter: false,
       selectedOffice: '',
       rows: [],
@@ -1183,6 +1240,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       monthLocked: false,
       monthClosure: null,
       dutyScheduleExists: true,
+      dutySchedulePublished: true,
       standardWorkdaysByOffice: {},
       daysMeta: [],
       allowedOfficeFilter: false,
@@ -1292,8 +1350,13 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       ? cloneSaturdays(scheduleObj.saturdays)
       : listSaturdaysInMonthUi(safeYm).map((date) => ({ date, offices: [] }));
     const rawEvents = cloneEvents(scheduleObj?.companyEvents || []);
+    const existsFlag = Boolean(scheduleObj?.exists === true || Number(scheduleObj?.version) > 0);
+    const publishedFlag = scheduleObj?.published === true
+      || (scheduleObj?.published !== false && existsFlag);
     state.ym = safeYm;
     state.version = Number(scheduleObj?.version) || 0;
+    state.dutyExists = existsFlag;
+    state.dutyPublished = publishedFlag;
     state.monthLocked = Boolean(scheduleObj?.monthClosure?.locked === true);
     state.closedAt = String(scheduleObj?.monthClosure?.closedAt || '');
     state.closedByName = String(scheduleObj?.monthClosure?.closedByName || '');
@@ -1393,8 +1456,19 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       }
 
       const cap = res?.capabilities || res?.actor || {};
+      const payrollGateEnabled = res?.gates?.payrollEnabledEffective !== false;
+      const canSeePayslip = Boolean(
+        payrollGateEnabled
+        && (cap.canViewPersonalPayslip === true
+          || cap.canViewOwnPayslip === true
+          || canViewPersonalPayslipTabUi(initialActor, sysConfig))
+      );
       if (Array.isArray(cap.tabs)) {
-        state.tabs = cap.tabs.filter((k) => Boolean(ATTENDANCE_TAB_DEFS_UI[k]));
+        const baseTabs = cap.tabs.filter((k) => Boolean(ATTENDANCE_TAB_DEFS_UI[k]));
+        if (canSeePayslip && baseTabs.length > 0 && !baseTabs.includes('my_payslip')) {
+          baseTabs.push('my_payslip');
+        }
+        state.tabs = baseTabs;
       }
       if (cap.canEditDutySchedule !== undefined) {
         state.canEditDuty = Boolean(cap.canEditDutySchedule);
@@ -1494,6 +1568,9 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       state.my.monthLocked = Boolean(res?.monthLocked);
       state.my.monthClosure = res?.monthClosure || null;
       state.my.dutyScheduleExists = res?.dutyScheduleExists !== false;
+      state.my.dutySchedulePublished = res?.dutySchedulePublished !== undefined
+        ? Boolean(res.dutySchedulePublished)
+        : state.my.dutyScheduleExists;
       state.my.staff = res?.staff || null;
       state.my.standardDays = Number(res?.standardDays ?? res?.summary?.standardDays ?? 0);
       state.my.daysMeta = Array.isArray(res?.daysMeta) ? res.daysMeta : [];
@@ -1539,6 +1616,9 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       state.daily.monthLocked = Boolean(res?.monthLocked);
       state.daily.monthClosure = res?.monthClosure || null;
       state.daily.dutyScheduleExists = res?.dutyScheduleExists !== false;
+      state.daily.dutySchedulePublished = res?.dutySchedulePublished !== undefined
+        ? Boolean(res.dutySchedulePublished)
+        : state.daily.dutyScheduleExists;
       state.daily.allowedOfficeFilter = Boolean(res?.allowedOfficeFilter);
       state.daily.selectedOffice = String(res?.selectedOffice ?? state.daily.office);
       state.daily.rows = (Array.isArray(res?.rows) ? res.rows : []).map((r) => readDailyRowNormalized(r, state.daily.date));
@@ -1579,6 +1659,9 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       state.monthly.monthLocked = Boolean(res?.monthLocked);
       state.monthly.monthClosure = res?.monthClosure || null;
       state.monthly.dutyScheduleExists = res?.dutyScheduleExists !== false;
+      state.monthly.dutySchedulePublished = res?.dutySchedulePublished !== undefined
+        ? Boolean(res.dutySchedulePublished)
+        : state.monthly.dutyScheduleExists;
       state.monthly.standardWorkdaysByOffice = res?.standardWorkdaysByOffice || {};
       state.monthly.daysMeta = Array.isArray(res?.daysMeta) ? res.daysMeta : [];
       state.monthly.allowedOfficeFilter = Boolean(res?.allowedOfficeFilter);
@@ -1656,6 +1739,9 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       if (res?.todayVnIso && isValidIsoDateUi(res.todayVnIso)) state.todayVnIso = res.todayVnIso;
       state.reconcile.ym = res?.ym || cleanYm;
       state.reconcile.dutyScheduleExists = res?.dutyScheduleExists !== false;
+      state.reconcile.dutySchedulePublished = res?.dutySchedulePublished !== undefined
+        ? Boolean(res.dutySchedulePublished)
+        : state.reconcile.dutyScheduleExists;
       state.reconcile.monthLocked = Boolean(res?.monthLocked);
       state.reconcile.monthClosure = res?.monthClosure || null;
       const rows = Array.isArray(res?.rows) ? res.rows : [];
@@ -1740,6 +1826,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     const canvas = renderDutyScheduleCanvas({
       ym: state.ym,
       saturdays: state.saturdays,
+      published: state.dutyPublished,
       doc
     });
     copyDutyScheduleCanvas3Tier({
@@ -1991,10 +2078,11 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       return;
     }
 
-    const rawDeltaStr = String(m.deltaStr ?? '').trim();
+    const rawDeltaStr = String(m.deltaStr ?? '').trim().replace(',', '.');
     const delta = rawDeltaStr === '' ? 0 : Number(rawDeltaStr);
-    if (!Number.isInteger(delta) || (delta === 0 && !startDateChanged)) {
-      m.error = 'Số ngày tăng/giảm phải là số nguyên khác 0 (ví dụ: 1, 2 hoặc -1).';
+    const isValidHalfStep = Number.isFinite(delta) && Math.abs(delta * 2 - Math.round(delta * 2)) < 1e-9;
+    if (!isValidHalfStep || (delta === 0 && !startDateChanged)) {
+      m.error = 'Số ngày tăng/giảm phải là bội số của 0,5 ngày khác 0 (ví dụ: 0.5, 1, 2 hoặc -0.5, -1).';
       render();
       return;
     }
@@ -2318,10 +2406,11 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
   function renderMyAttendanceTab(shell) {
     const my = state.my;
     if (my.monthLocked) shell.appendChild(createLockedBanner(my.ym, my.monthClosure));
-    if (!my.dutyScheduleExists && my.loaded) {
+    if ((!my.dutyScheduleExists || !my.dutySchedulePublished) && my.loaded) {
       const warn = doc.createElement('div');
       warn.className = 'ops-att-banner ops-att-banner--amber';
-      warn.textContent = 'Chưa lưu Lịch trực tháng này — số công chuẩn có thể chưa đầy đủ.';
+      warn.setAttribute('data-ops-att-unpublished-banner', '1');
+      warn.textContent = `Lịch trực ${formatMonthVi(my.ym)}: Chưa công bố — số công chuẩn có thể chưa đầy đủ.`;
       shell.appendChild(warn);
     }
     if (my.error) {
@@ -2463,7 +2552,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
         dayNum.textContent = String(cell.day ?? Number(String(cell.date || '').slice(8, 10) || 0));
         el.appendChild(dayNum);
 
-        const statusTxt = getCodeDisplayCalendar(normCode, isOff, isFuture);
+        const statusTxt = getCodeDisplayCalendar(normCode, isOff, isFuture, Boolean(cell.isUnpublishedDuty));
         if (statusTxt) {
           const tag = doc.createElement('div');
           tag.className = 'ops-att-cal-tag';
@@ -2562,10 +2651,11 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     const canMarkRole = Boolean(state.capabilities.canMarkAttendance && !state.capabilities.isPersonaReadOnly);
 
     if (dState.monthLocked) shell.appendChild(createLockedBanner(dState.ym, dState.monthClosure));
-    if (!dState.dutyScheduleExists && dState.loaded) {
+    if ((!dState.dutyScheduleExists || !dState.dutySchedulePublished) && dState.loaded) {
       const warn = doc.createElement('div');
       warn.className = 'ops-att-banner ops-att-banner--amber';
-      warn.textContent = 'Chưa lưu Lịch trực tháng này — vui lòng lưu Lịch trực trước khi chốt công.';
+      warn.setAttribute('data-ops-att-unpublished-banner', '1');
+      warn.textContent = `Lịch trực ${formatMonthVi(dState.ym)}: Chưa công bố — chờ Phương Linh cập nhật và công bố lịch trực.`;
       shell.appendChild(warn);
     }
     if (dState.isFutureDate && dState.loaded) {
@@ -2855,7 +2945,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
           pillBtn.setAttribute('data-daily-status-btn', row.staffId);
           pillBtn.setAttribute('aria-expanded', state.activePopover?.type === 'daily_status' && state.activePopover?.staffId === row.staffId ? 'true' : 'false');
           const lblSpan = doc.createElement('span');
-          lblSpan.textContent = getCodeDisplayDaily(eff.code, row.isOffDay, row.isFuture);
+          lblSpan.textContent = getCodeDisplayDaily(eff.code, row.isOffDay, row.isFuture, row.isUnpublishedDuty);
           pillBtn.appendChild(lblSpan);
           pillBtn.appendChild(createChevronDownSvg(doc));
           pillBtn.addEventListener('click', (ev) => {
@@ -2880,7 +2970,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
           const roPill = doc.createElement('span');
           const tone = row.isOffDay ? 'off' : (row.isFuture && eff.code !== 'NL' ? 'future' : getToneClassForCode(eff.code));
           roPill.className = `ops-att-status-pill is-readonly is-tone-${tone}`;
-          roPill.textContent = getCodeDisplayDaily(eff.code, row.isOffDay, row.isFuture);
+          roPill.textContent = getCodeDisplayDaily(eff.code, row.isOffDay, row.isFuture, row.isUnpublishedDuty);
           statusWrap.appendChild(roPill);
         }
 
@@ -3050,10 +3140,11 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     const canReconcileRole = Boolean(state.capabilities.canReconcileAttendance || state.capabilities.canCloseCompanyAttendance);
 
     if (mState.monthLocked) shell.appendChild(createLockedBanner(mState.ym, mState.monthClosure));
-    if (!mState.dutyScheduleExists && mState.loaded) {
+    if ((!mState.dutyScheduleExists || !mState.dutySchedulePublished) && mState.loaded) {
       const warn = doc.createElement('div');
       warn.className = 'ops-att-banner ops-att-banner--amber';
-      warn.textContent = 'Chưa lưu Lịch trực tháng này — số công chuẩn đang ở chế độ tạm tính.';
+      warn.setAttribute('data-ops-att-unpublished-banner', '1');
+      warn.textContent = `Lịch trực ${formatMonthVi(mState.ym)}: Chưa công bố — số công chuẩn đang ở chế độ tạm tính.`;
       shell.appendChild(warn);
     }
     if (mState.error) {
@@ -3352,6 +3443,11 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
             const sp = doc.createElement('span');
             sp.className = `ops-att-cell-static is-tone-${tone}`;
             sp.textContent = displayShort;
+            if (eff.isUnpublishedDuty) {
+              sp.title = 'Lịch trực thứ Bảy: Chưa công bố';
+            } else if (eff.eventLabel) {
+              sp.title = eff.eventLabel;
+            }
             if (eff.overtime > 0) {
               const dot = doc.createElement('span');
               dot.className = 'ops-att-cell-ot-dot';
@@ -3817,9 +3913,9 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     if (rState.monthLocked) {
       hint.classList.add('is-emerald');
       hint.textContent = 'Kỳ công đã chốt toàn công ty';
-    } else if (!rState.dutyScheduleExists) {
+    } else if (!rState.dutyScheduleExists || rState.dutySchedulePublished === false) {
       hint.classList.add('is-amber');
-      hint.textContent = 'Chưa lưu Lịch trực tháng này';
+      hint.textContent = 'Lịch trực tháng này chưa công bố';
     } else if (counts.unmatched > 0) {
       hint.classList.add('is-amber');
       hint.textContent = `Còn ${counts.unmatched} dòng cần VP chỉnh sửa`;
@@ -4075,8 +4171,8 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       lockInfo.textContent = `Kỳ công ${formatMonthVi(rState.ym)} đã khóa vĩnh viễn.`;
     } else if (!canClose) {
       lockInfo.textContent = 'Tài khoản không có quyền chốt công toàn công ty.';
-    } else if (!rState.dutyScheduleExists) {
-      lockInfo.textContent = 'Chưa lưu Lịch trực tháng này.';
+    } else if (!rState.dutyScheduleExists || rState.dutySchedulePublished === false) {
+      lockInfo.textContent = 'Lịch trực tháng này chưa công bố.';
     } else if (!rState.canCloseNow || counts.unmatched > 0) {
       lockInfo.textContent = `Còn ${counts.unmatched} nhân sự chưa khớp — chưa thể chốt.`;
     } else {
@@ -4115,6 +4211,12 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       lockBanner.setAttribute('data-ops-att-locked', 'true');
       lockBanner.textContent = `Tháng ${state.ym.slice(5)}/${state.ym.slice(0, 4)} đã chốt công toàn công ty. Lịch trực đang ở chế độ khóa chỉ xem.`;
       shell.appendChild(lockBanner);
+    } else if (!state.loading && !state.dutyPublished) {
+      const unpubBanner = doc.createElement('div');
+      unpubBanner.className = 'ops-att-banner ops-att-banner--amber';
+      unpubBanner.setAttribute('data-ops-att-unpublished-banner', '1');
+      unpubBanner.textContent = `Lịch trực ${formatMonthVi(state.ym)}: Chưa công bố. Chờ Phương Linh (NV007) cập nhật và công bố lịch áp dụng.`;
+      shell.appendChild(unpubBanner);
     }
 
     if (state.errorMessage) {
@@ -4161,8 +4263,8 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       saveBtn.type = 'button';
       saveBtn.className = 'ops-att-btn-primary';
       saveBtn.setAttribute('data-ops-att-save-duty', '1');
-      saveBtn.disabled = state.loading || state.saving || state.monthLocked || !isDutyDirty();
-      saveBtn.textContent = state.saving ? 'Đang lưu...' : 'Lưu thay đổi';
+      saveBtn.disabled = state.loading || state.saving || state.monthLocked || (state.dutyPublished && !isDutyDirty());
+      saveBtn.textContent = state.saving ? 'Đang lưu...' : (state.dutyPublished ? 'Lưu thay đổi' : 'Lưu & công bố lịch');
       saveBtn.addEventListener('click', () => handleSaveDuty());
       controls.appendChild(saveBtn);
     }
@@ -4251,7 +4353,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
 
       const note = doc.createElement('p');
       note.className = 'ops-att-card-note';
-      note.textContent = 'Bỏ tích cả 3 VP = nghỉ toàn công ty.';
+      note.textContent = 'Bỏ tích cả 3 VP sau khi công bố = nghỉ toàn công ty.';
       matrixCard.appendChild(note);
       leftCol.appendChild(matrixCard);
 
@@ -4417,7 +4519,9 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     pTitle.textContent = 'Thông báo lịch trực';
     const pSub = doc.createElement('p');
     pSub.className = 'ops-att-card-sub';
-    pSub.textContent = state.loading ? 'Đang tải lịch trực...' : 'Bảng tự cập nhật theo lịch đã chọn';
+    pSub.textContent = state.loading
+      ? 'Đang tải lịch trực...'
+      : (state.dutyPublished ? 'Bảng tự cập nhật theo lịch đã công bố' : 'Trạng thái: Chưa công bố');
     pHeadText.appendChild(pTitle);
     pHeadText.appendChild(pSub);
 
@@ -4450,7 +4554,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     pMainTitle.textContent = 'LỊCH ĐI LÀM THỨ BẢY';
     const pMonth = doc.createElement('div');
     pMonth.className = 'ops-att-poster-month';
-    pMonth.textContent = formatMonthVi(state.ym);
+    pMonth.textContent = state.dutyPublished ? formatMonthVi(state.ym) : `${formatMonthVi(state.ym)} · Chưa công bố`;
     posterHead.appendChild(pBrand);
     posterHead.appendChild(pMainTitle);
     posterHead.appendChild(pMonth);
@@ -4472,16 +4576,21 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     const pTbody = doc.createElement('tbody');
     for (const sat of state.saturdays) {
       const tr = doc.createElement('tr');
-      const isOff = !sat.offices.length;
-      if (isOff) tr.className = 'is-company-off';
+      const isEmptyOff = !sat.offices.length;
+      const isUnpublishedRow = !state.dutyPublished && isEmptyOff;
+      const isCompanyOff = state.dutyPublished && isEmptyOff;
+      if (isCompanyOff) tr.className = 'is-company-off';
+      else if (isUnpublishedRow) tr.className = 'is-unpublished';
 
       const tdDate = doc.createElement('td');
       tdDate.textContent = formatFullDateVi(sat.date);
 
       const tdVal = doc.createElement('td');
-      tdVal.textContent = isOff
-        ? 'Nghỉ toàn công ty'
-        : sat.offices.map((code) => ATTENDANCE_OFFICE_LABEL_MAP_UI[code] || code).join(' + ');
+      tdVal.textContent = isUnpublishedRow
+        ? 'Chưa công bố'
+        : (isCompanyOff
+          ? 'Nghỉ toàn công ty'
+          : sat.offices.map((code) => ATTENDANCE_OFFICE_LABEL_MAP_UI[code] || code).join(' + '));
       tr.appendChild(tdDate);
       tr.appendChild(tdVal);
       pTbody.appendChild(tr);
@@ -4491,7 +4600,9 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
 
     const pFoot = doc.createElement('div');
     pFoot.className = 'ops-att-poster-foot';
-    pFoot.textContent = 'VP không có tên trong ngày: nghỉ theo lịch.';
+    pFoot.textContent = state.dutyPublished
+      ? 'VP không có tên trong ngày: nghỉ theo lịch.'
+      : 'Lịch trực tháng này chưa công bố chính thức.';
     poster.appendChild(pFoot);
 
     previewCard.appendChild(poster);
@@ -4500,7 +4611,9 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     stdStrip.className = 'ops-att-std-strip';
     stdStrip.setAttribute('data-ops-att-std-strip', '1');
     const stdLabel = doc.createElement('span');
-    stdLabel.textContent = `Công chuẩn ${formatMonthVi(state.ym)}: `;
+    stdLabel.textContent = state.dutyPublished
+      ? `Công chuẩn ${formatMonthVi(state.ym)}: `
+      : `Công chuẩn ${formatMonthVi(state.ym)} (Chưa công bố · tạm tính): `;
     stdStrip.appendChild(stdLabel);
     ATTENDANCE_OFFICES_UI.forEach(({ code, label }, idx) => {
       const item = doc.createElement('span');
@@ -5127,9 +5240,9 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       ? estimateLeaveEntitlementUi(state.leave.year, curStart)
       : null;
     const baseRemInit = estEntInit !== null ? roundHalfStepUi(estEntInit + adjTotal - used) : rem;
-    const rawDeltaInit = String(m.deltaStr ?? '').trim();
+    const rawDeltaInit = String(m.deltaStr ?? '').trim().replace(',', '.');
     const parsedDelta = rawDeltaInit === '' ? 0 : Number(rawDeltaInit);
-    const validDelta = Number.isInteger(parsedDelta) && parsedDelta !== 0;
+    const validDelta = Number.isFinite(parsedDelta) && parsedDelta !== 0 && Math.abs(parsedDelta * 2 - Math.round(parsedDelta * 2)) < 1e-9;
     const previewAfter = validDelta ? roundHalfStepUi(baseRemInit + parsedDelta) : baseRemInit;
     const invalidAfter = validDelta && previewAfter < 0;
     const disableSaveInit = !validStartInit || invalidAfter;
@@ -5225,10 +5338,10 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       const f1 = doc.createElement('div');
       const l1 = doc.createElement('label');
       l1.className = 'ops-att-field-label';
-      l1.textContent = 'Số ngày tăng/giảm (nguyên khác 0)';
+      l1.textContent = 'Số ngày tăng/giảm (bội số 0,5 ngày khác 0)';
       const i1 = doc.createElement('input');
       i1.type = 'number';
-      i1.step = '1';
+      i1.step = '0.5';
       i1.className = 'ops-att-input';
       i1.value = m.deltaStr;
       i1.setAttribute('data-leave-delta-input', '1');
@@ -5308,9 +5421,9 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
         if (entValEl) entValEl.textContent = formatNumVi(estEnt !== null ? estEnt : ent);
         if (remValEl) remValEl.textContent = formatNumVi(baseRem);
 
-        const rawD = String(m.deltaStr ?? '').trim();
+        const rawD = String(m.deltaStr ?? '').trim().replace(',', '.');
         const d = rawD === '' ? 0 : Number(rawD);
-        const okDelta = Number.isInteger(d) && d !== 0;
+        const okDelta = Number.isFinite(d) && d !== 0 && Math.abs(d * 2 - Math.round(d * 2)) < 1e-9;
         const after = okDelta ? roundHalfStepUi(baseRem + d) : baseRem;
         const bad = !startValid || (okDelta && after < 0);
         previewBox.className = `ops-att-leave-preview${bad ? ' is-error' : ''}`;
@@ -5544,11 +5657,48 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
     if (state.activeTab === 'monthly') return 'Tổng hợp công cả tháng theo văn phòng';
     if (state.activeTab === 'leave') return 'Quản lý quỹ phép năm dương lịch (01/01–31/12)';
     if (state.activeTab === 'reconcile') return 'Đối soát 3 văn phòng và chốt công vĩnh viễn';
+    if (state.activeTab === 'my_payslip') return 'Xem phiếu lương cá nhân sau khi kỳ lương đã chốt';
     return 'Lịch làm việc và chấm công văn phòng';
+  }
+
+  function renderMyPayslipEmbeddedTab(shell) {
+    const host = doc.createElement('div');
+    host.className = 'ops-att-my-payslip-host';
+    host.setAttribute('data-ops-att-my-payslip-host', '1');
+    host.textContent = 'Đang tải Phiếu lương của tôi...';
+    shell.appendChild(host);
+
+    const seq = ++myPayslipMountSeq;
+    import('./OpsPayrollInsuranceView.js')
+      .then((mod) => {
+        if (isDestroyed || seq !== myPayslipMountSeq || state.activeTab !== 'my_payslip') return null;
+        const fn = mod?.mountOpsPayrollInsuranceView || mod?.renderOpsPayrollInsuranceView || mod?.default;
+        if (typeof fn !== 'function') throw new Error('PAYROLL_VIEW_UNAVAILABLE');
+        return fn(host, ctx, { mode: 'personal_only', initialTab: 'my_payslip', initialYm: state.ym });
+      })
+      .then((cleanup) => {
+        if (typeof cleanup === 'function') {
+          if (isDestroyed || seq !== myPayslipMountSeq || state.activeTab !== 'my_payslip') {
+            try { cleanup(); } catch { /* noop */ }
+          } else {
+            myPayslipCleanup = cleanup;
+          }
+        }
+      })
+      .catch((err) => {
+        if (isDestroyed || seq !== myPayslipMountSeq || state.activeTab !== 'my_payslip') return;
+        host.innerHTML = '';
+        const errBox = doc.createElement('div');
+        errBox.className = 'ops-att-banner ops-att-banner--error';
+        errBox.textContent = `Không thể tải Phiếu lương của tôi (${err?.message || 'lỗi tải module'}).`;
+        host.appendChild(errBox);
+      });
   }
 
   function render() {
     if (isDestroyed || !container) return;
+
+    unmountMyPayslipSubView();
 
     // Preserve horizontal/vertical scroll inside monthly grid & outer scroll container
     const prevGrid = container.querySelector('[data-ops-att-monthly-grid="1"]');
@@ -5697,6 +5847,8 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
       renderLeaveTab(shell);
     } else if (state.activeTab === 'reconcile') {
       renderReconcileTab(shell);
+    } else if (state.activeTab === 'my_payslip') {
+      renderMyPayslipEmbeddedTab(shell);
     }
 
     page.appendChild(shell);
@@ -5726,6 +5878,7 @@ export async function mountOpsAttendanceView(container, ctx = {}, routeParams = 
   return {
     destroy() {
       isDestroyed = true;
+      unmountMyPayslipSubView();
       closePreviewModal();
       if (doc && typeof doc.removeEventListener === 'function') {
         doc.removeEventListener('keydown', handleDocKeyDown);

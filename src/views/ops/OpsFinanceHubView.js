@@ -77,11 +77,12 @@ export const FINANCE_HUB_4_ZONES = Object.freeze([
     id: 'reports',
     legacyKey: 'reports',
     label: 'Báo cáo',
-    desc: 'Báo cáo tổng hợp 7 nhóm (Tháng/Quý/Năm) & Quỹ dự phòng',
+    desc: 'Báo cáo tổng hợp 7 nhóm (Tháng/Quý/Năm), Quỹ dự phòng & Sản lượng NCC',
     readOnly: true,
     subTabs: Object.freeze([
       Object.freeze({ id: 'unified_summary', label: 'Báo cáo tổng hợp' }),
-      Object.freeze({ id: 'reserve_funds', label: 'Quỹ dự phòng', legacyKey: 'report_2027_dp' })
+      Object.freeze({ id: 'reserve_funds', label: 'Quỹ dự phòng', legacyKey: 'report_2027_dp' }),
+      Object.freeze({ id: 'supplier_nights', label: 'Sản lượng NCC', legacyKey: 'hotel_room_nights' })
     ])
   })
 ]);
@@ -1408,6 +1409,73 @@ export function exportReport2027Xlsx({
 }
 
 /**
+ * Item #7 (v6.11.94): Split GROUP_VII_COMPANY_NET_PL sub-rows into pre-VII rows (Trích dự phòng, Thực chi quỹ dự phòng)
+ * displayed STRICTLY BEFORE VII. Lỗ / Lãi công ty and post-VII reconciliation rows (Chênh lệch trích vs thực chi).
+ */
+export function splitUnifiedGroupRowsForDisplay(group = {}) {
+  if (!group || typeof group !== 'object') return { preRows: [], postRows: [] };
+  const rawSubs = Array.isArray(group.subRows) ? group.subRows : [];
+  if (group.id !== 'GROUP_VII_COMPANY_NET_PL') {
+    return { preRows: [], postRows: rawSubs };
+  }
+  const preByKey = new Map();
+  const explicitPre = Array.isArray(group.preRows) ? group.preRows : [];
+  for (const r of explicitPre) {
+    if (r && r.key && !preByKey.has(r.key)) preByKey.set(r.key, r);
+  }
+  for (const sr of rawSubs) {
+    if (!sr || !sr.key) continue;
+    const isPre = sr.placement === 'before_vii'
+      || sr.key === 'reserve_fund_accrual'
+      || sr.key === 'reserve_fund_actual_spend';
+    if (isPre && !preByKey.has(sr.key)) preByKey.set(sr.key, sr);
+  }
+  const preRows = Array.from(preByKey.values());
+  const postRows = rawSubs.filter((sr) => sr && sr.key && !preByKey.has(sr.key));
+  return { preRows, postRows };
+}
+
+/**
+ * Item #7 (v6.11.94): Resolve explicit "Tạm tính" + "Chờ NET" (V5) provisional note for Dự kiến column.
+ */
+export function formatUnifiedProjectedNote(report = {}, activeColKey = 'TOTAL') {
+  const safe = report && typeof report === 'object' ? report : {};
+  const col = ['VPPT', 'VPDN', 'VPHN', 'HQ', 'TOTAL'].includes(String(activeColKey || '').toUpperCase())
+    ? String(activeColKey).toUpperCase()
+    : 'TOTAL';
+  let v5Count = null;
+  if (safe.projectedStatus?.byOffice && Number.isFinite(Number(safe.projectedStatus.byOffice[col]))) {
+    v5Count = Math.max(0, Math.round(Number(safe.projectedStatus.byOffice[col])));
+  } else if (col === 'TOTAL' && Number.isFinite(Number(safe.projectedStatus?.v5PendingCompletionCount))) {
+    v5Count = Math.max(0, Math.round(Number(safe.projectedStatus.v5PendingCompletionCount)));
+  }
+  if (v5Count === null) {
+    const groups = Array.isArray(safe.groups) ? safe.groups : [];
+    const g5 = groups.find((g) => g && g.id === 'GROUP_V_TOTAL_ORDERS');
+    const v5Sub = Array.isArray(g5?.subRows) ? g5.subRows.find((s) => s && s.key === 'v5_pending_completion') : null;
+    const rawV5 = v5Sub?.projected?.[col] ?? v5Sub?.actual?.[col] ?? v5Sub?.projected?.TOTAL ?? v5Sub?.actual?.TOTAL;
+    if (rawV5 !== null && rawV5 !== undefined && Number.isFinite(Number(rawV5))) {
+      v5Count = Math.max(0, Math.round(Number(rawV5)));
+    }
+  }
+  if (v5Count === null) {
+    const fromV3V10 = safe.v3ToV10?.byOffice?.[col]?.v5 ?? safe.v3ToV10?.total?.v5 ?? safe.v5OrderCounters?.v5;
+    if (fromV3V10 !== null && fromV3V10 !== undefined && Number.isFinite(Number(fromV3V10))) {
+      v5Count = Math.max(0, Math.round(Number(fromV3V10)));
+    }
+  }
+  if (v5Count === null) {
+    const missWarn = Array.isArray(safe.warnings) ? safe.warnings.find((w) => w && w.code === 'MISSING_NET') : null;
+    if (missWarn && Number.isFinite(Number(missWarn.count))) {
+      v5Count = Math.max(0, Math.round(Number(missWarn.count)));
+    }
+  }
+  const cleanCount = Math.max(0, Number(v5Count) || 0);
+  const text = cleanCount > 0 ? `Tạm tính · còn ${cleanCount} đơn Chờ NET` : 'Tạm tính';
+  return { v5Count: cleanCount, isProvisional: true, text };
+}
+
+/**
  * v6.11.65 (Item #6): Export Unified Summary Report (7 Lan Anh groups I..VII) to .xlsx.
  * Delegates to OpsXlsxBuilder.buildUnifiedSummaryReportXlsx when available, with full built-in
  * fallback via buildOpsWorkbookXlsx supporting single-mode and side-by-side Compare (Dự kiến | Thực tế).
@@ -1500,8 +1568,12 @@ export function exportUnifiedSummaryReportXlsx({
       }
       rows.push(rec);
     };
+    const { preRows, postRows } = splitUnifiedGroupRowsForDisplay(g);
+    for (const pr of preRows) {
+      pushRow(`   ${pr.label}`, pr.actual, pr.projected);
+    }
     pushRow(g.label || g.id, g.actual, g.projected);
-    for (const sr of (Array.isArray(g.subRows) ? g.subRows : [])) {
+    for (const sr of postRows) {
       if (g.id === 'GROUP_I_REVENUE' && sr.key !== 'office_income') continue;
       pushRow(`   ${sr.label}`, sr.actual, sr.projected);
     }
@@ -2028,9 +2100,10 @@ export function resolveZoneAndSubTab(rawSection, rawSubTab, actor = {}, rawParam
     const wantsPayroll = sec === 'payroll' || sec === 'luong' || sub === 'payroll_multi_period' || sub === 'payroll' || sub === 'multi_period_cost';
     return { zone: 'payroll_commissions', subTab: wantsPayroll ? 'payroll_multi_period' : 'commissions' };
   }
-  if (sec === 'reports' || sec === 'baocao' || sec === 'report' || sec === 'reserve_funds' || sec === 'report_2027' || sec === 'mau6' || sec === 'finance_report' || sec === 'unified_summary') {
+  if (sec === 'reports' || sec === 'baocao' || sec === 'report' || sec === 'reserve_funds' || sec === 'report_2027' || sec === 'mau6' || sec === 'finance_report' || sec === 'unified_summary' || sec === 'supplier_nights' || sec === 'hotel_room_nights') {
     const wantsReserve = sec === 'reserve_funds' || sub === 'reserve_funds' || sub === 'report_2027_dp';
-    return { zone: 'reports', subTab: wantsReserve ? 'reserve_funds' : 'unified_summary' };
+    const wantsSupplierNights = sec === 'supplier_nights' || sec === 'hotel_room_nights' || sub === 'supplier_nights' || sub === 'hotel_room_nights';
+    return { zone: 'reports', subTab: wantsReserve ? 'reserve_funds' : (wantsSupplierNights ? 'supplier_nights' : 'unified_summary') };
   }
   return { zone: 'hub', subTab: '' };
 }
@@ -5246,7 +5319,11 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       const stayReserveBtn = el(doc, 'button', 'ops-ur-view-btn is-active', 'Quỹ dự phòng');
       stayReserveBtn.type = 'button';
       stayReserveBtn.setAttribute('data-report-view-tab', 'reserve_funds');
-      rfViewSwitch.append(goUnifiedBtn, stayReserveBtn);
+      const goSupplierNightsBtn = el(doc, 'button', 'ops-ur-view-btn', 'Sản lượng NCC');
+      goSupplierNightsBtn.type = 'button';
+      goSupplierNightsBtn.setAttribute('data-report-view-tab', 'supplier_nights');
+      goSupplierNightsBtn.addEventListener('click', () => openSection('reports', { subTab: 'supplier_nights' }));
+      rfViewSwitch.append(goUnifiedBtn, stayReserveBtn, goSupplierNightsBtn);
       rfRightControls.appendChild(rfViewSwitch);
 
       const rfControlsBar = el(doc, 'div', `ops-rf-mobile-controls${canEditReserveFunds ? '' : ' is-readonly'}`);
@@ -6193,7 +6270,11 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       btnReserve.type = 'button';
       btnReserve.setAttribute('data-report-view-tab', 'reserve_funds');
       btnReserve.addEventListener('click', () => openSection('reports', { subTab: 'reserve_funds' }));
-      viewSwitch.append(btnUnified, btnReserve);
+      const btnSupplierNights = el(doc, 'button', 'ops-ur-view-btn', 'Sản lượng NCC');
+      btnSupplierNights.type = 'button';
+      btnSupplierNights.setAttribute('data-report-view-tab', 'supplier_nights');
+      btnSupplierNights.addEventListener('click', () => openSection('reports', { subTab: 'supplier_nights' }));
+      viewSwitch.append(btnUnified, btnReserve, btnSupplierNights);
       headLeft.appendChild(viewSwitch);
 
       const ctrlRight = el(doc, 'div', 'ops-ur-ctrl-right');
@@ -6349,6 +6430,13 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       ].forEach((axLbl) => {
         axesPills.appendChild(el(doc, 'span', 'ops-ur-axis-pill', axLbl));
       });
+      const projNoteInfo = formatUnifiedProjectedNote(report, activeColKey);
+      if (mode === 'projected' || mode === 'compare') {
+        const projBadge = el(doc, 'span', 'ops-ur-axis-pill', `Dự kiến: ${projNoteInfo.text}`);
+        projBadge.setAttribute('data-unified-projected-note', 'true');
+        projBadge.setAttribute('data-projected-pending-net-count', String(projNoteInfo.v5Count));
+        axesPills.appendChild(projBadge);
+      }
       metaStrip.appendChild(axesPills);
       wrap.appendChild(metaStrip);
 
@@ -6402,6 +6490,11 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           fmtCell(kd.val, 'VND', true)
         );
         card.append(el(doc, 'div', 'ops-ur-kpi-lbl', kd.lbl), vEl);
+        if (kd.key === 'proj_pl') {
+          const pSub = el(doc, 'div', 'ops-ur-kpi-lbl', projNoteInfo.text);
+          pSub.setAttribute('data-projected-provisional-badge', 'true');
+          card.appendChild(pSub);
+        }
         kpiGrid.appendChild(card);
       }
       wrap.appendChild(kpiGrid);
@@ -6418,9 +6511,12 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         mobileHero.appendChild(el(doc, 'div', 'ops-ur-mobile-hero-title', 'Lỗ / Lãi công ty'));
         const cols2 = el(doc, 'div', 'ops-ur-mobile-hero-cols');
         const cProj = el(doc, 'div', '');
+        const cProjSub = el(doc, 'div', 'ops-ur-kpi-lbl', projNoteInfo.text);
+        cProjSub.setAttribute('data-projected-provisional-badge', 'true');
         cProj.append(
           el(doc, 'div', 'ops-ur-kpi-lbl', 'Dự kiến'),
-          el(doc, 'div', `ops-ur-kpi-val${(mobileHeroProjPL !== null && mobileHeroProjPL < 0) ? ' is-neg' : ''}`, fmtCell(mobileHeroProjPL, 'VND', true))
+          el(doc, 'div', `ops-ur-kpi-val${(mobileHeroProjPL !== null && mobileHeroProjPL < 0) ? ' is-neg' : ''}`, fmtCell(mobileHeroProjPL, 'VND', true)),
+          cProjSub
         );
         const cAct = el(doc, 'div', '');
         cAct.append(
@@ -6435,6 +6531,11 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           el(doc, 'div', 'ops-ur-mobile-hero-title', mode === 'projected' ? 'VII. Lỗ / Lãi dự kiến' : 'VII. Lỗ / Lãi công ty'),
           el(doc, 'div', `ops-ur-kpi-val${(heroVal !== null && heroVal < 0) ? ' is-neg' : ''}`, fmtCell(heroVal, 'VND', true))
         );
+        if (mode === 'projected') {
+          const heroSub = el(doc, 'div', 'ops-ur-kpi-lbl', projNoteInfo.text);
+          heroSub.setAttribute('data-projected-provisional-badge', 'true');
+          mobileHero.appendChild(heroSub);
+        }
       }
       wrap.appendChild(mobileHero);
 
@@ -6470,7 +6571,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         }
         const r2 = el(doc, 'tr', 'ops-ur-subhdr');
         for (const col of visibleCols) {
-          const thP = el(doc, 'th', '', 'Dự kiến');
+          const thP = el(doc, 'th', '', 'Dự kiến (Tạm tính)');
           thP.setAttribute('data-compare-subcol', `${col.key}_projected`);
           const thA = el(doc, 'th', '', 'Thực tế');
           thA.setAttribute('data-compare-subcol', `${col.key}_actual`);
@@ -6480,7 +6581,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       } else {
         const r1 = doc.createElement('tr');
         r1.appendChild(el(doc, 'th', '', 'Nội dung'));
-        const subLbl = mode === 'projected' ? 'Dự kiến' : 'Thực tế';
+        const subLbl = mode === 'projected' ? 'Dự kiến (Tạm tính)' : 'Thực tế';
         for (const col of visibleCols) {
           const th = doc.createElement('th');
           th.setAttribute('data-report-col', col.key);
@@ -6515,6 +6616,18 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
       for (const g of groups) {
         const isVii = g.id === 'GROUP_VII_COMPANY_NET_PL';
+        const { preRows, postRows } = splitUnifiedGroupRowsForDisplay(g);
+
+        // Item #7 (v6.11.94): Render Trích dự phòng & Thực chi quỹ dự phòng STRICTLY BEFORE VII. Lỗ / Lãi công ty
+        for (const pr of preRows) {
+          const preTr = el(doc, 'tr', 'is-sub-row is-pre-vii-row');
+          preTr.setAttribute('data-unified-subrow', pr.key);
+          preTr.setAttribute('data-pre-vii-row', 'true');
+          preTr.appendChild(el(doc, 'td', '', pr.label));
+          appendMetricCells(preTr, pr.actual, pr.projected, g.unit || 'VND', false);
+          tbody.appendChild(preTr);
+        }
+
         const tr = el(doc, 'tr', isVii ? 'is-vii-row' : 'is-group-row');
         tr.setAttribute('data-unified-group-row', g.id);
         tr.setAttribute('data-report-group', g.id);
@@ -6534,8 +6647,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         appendMetricCells(tr, g.actual, g.projected, g.unit || 'VND', true);
         tbody.appendChild(tr);
 
-        const subRows = Array.isArray(g.subRows) ? g.subRows : [];
-        for (const sr of subRows) {
+        for (const sr of postRows) {
           // For I. Thu: show Thu văn phòng sub-row cleanly when > 0 so office income is transparent without cluttering B01 when 0
           if (g.id === 'GROUP_I_REVENUE') {
             if (sr.key !== 'office_income') continue;
@@ -6593,6 +6705,22 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         const mTbody = doc.createElement('tbody');
         for (const g of groups) {
           const isVii = g.id === 'GROUP_VII_COMPANY_NET_PL';
+          const { preRows: mPreRows } = splitUnifiedGroupRowsForDisplay(g);
+          if (isVii && mPreRows.length > 0) {
+            for (const pr of mPreRows) {
+              const pTr = el(doc, 'tr', 'is-m-sub is-pre-vii-row');
+              pTr.setAttribute('data-unified-mobile-subrow', pr.key);
+              pTr.setAttribute('data-pre-vii-row', 'true');
+              const ppv = pr.projected?.[activeColKey] ?? null;
+              const pav = pr.actual?.[activeColKey] ?? null;
+              pTr.append(
+                el(doc, 'td', '', pr.key === 'reserve_fund_accrual' ? 'Trích dự phòng' : 'Thực chi quỹ DP'),
+                el(doc, 'td', ppv === null ? 'is-muted' : (ppv < 0 ? 'is-neg' : ''), fmtCell(ppv, 'VND', false)),
+                el(doc, 'td', pav === null ? 'is-muted' : (pav < 0 ? 'is-neg' : ''), fmtCell(pav, 'VND', false))
+              );
+              mTbody.appendChild(pTr);
+            }
+          }
           const shortLbl = MOBILE_UNIFIED_GROUP_LABELS[g.id] || g.label;
           const unitForGroup = (g.unit === 'COUNT' || g.id === 'GROUP_V_TOTAL_ORDERS') ? 'COUNT' : (g.unit || 'VND');
           const tr = el(doc, 'tr', isVii ? 'is-m-vii' : 'is-m-group');
@@ -6636,6 +6764,21 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       } else {
         for (const g of groups) {
           const isVii = g.id === 'GROUP_VII_COMPANY_NET_PL';
+          const { preRows: mSinglePreRows } = splitUnifiedGroupRowsForDisplay(g);
+          if (isVii && mSinglePreRows.length > 0) {
+            for (const pr of mSinglePreRows) {
+              const pSrc = mode === 'projected' ? pr.projected : pr.actual;
+              const pv = pSrc?.[activeColKey] ?? null;
+              const pRow = el(doc, 'div', 'ops-ur-mobile-row is-m-sub-row is-pre-vii-row');
+              pRow.setAttribute('data-unified-mobile-subrow', pr.key);
+              pRow.setAttribute('data-pre-vii-row', 'true');
+              pRow.append(
+                el(doc, 'div', 'ops-ur-mobile-row-lbl', pr.key === 'reserve_fund_accrual' ? 'Trích dự phòng' : 'Thực chi quỹ DP'),
+                el(doc, 'div', 'ops-ur-mobile-row-val', fmtCell(pv, 'VND', true))
+              );
+              mobileCard.appendChild(pRow);
+            }
+          }
           const shortLbl = MOBILE_UNIFIED_GROUP_LABELS[g.id] || g.label;
           const unitForGroup = (g.unit === 'COUNT' || g.id === 'GROUP_V_TOTAL_ORDERS') ? 'COUNT' : (g.unit || 'VND');
           const src = mode === 'projected' ? g.projected : g.actual;
@@ -6709,7 +6852,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         wrap.appendChild(vCard);
       }
 
-      wrap.appendChild(el(doc, 'p', 'ops-ur-footnote', 'Đơn vị: VND, trừ số đơn · Thực tế = Đã chi đã đối soát sao kê'));
+      wrap.appendChild(el(doc, 'p', 'ops-ur-footnote', `Đơn vị: VND, trừ số đơn · Dự kiến = ${projNoteInfo.text} · Thực tế = Đã chi đã đối soát sao kê`));
 
       // Mobile Bottom Action Buttons (Dòng tiền | Kiểm tra số liệu | Xuất Excel)
       const mobileActions = el(doc, 'div', 'ops-ur-mobile-actions');
@@ -6734,6 +6877,182 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
     subHost.innerHTML = '<div class="ops-loading-box">Đang tải Báo cáo tổng hợp...</div>';
     await loadUnifiedSummaryData();
+    paint();
+  }
+
+  // --------------------------------------------------------------------------
+  // Zone 4 Sub-Tab 3 (Item #9 v6.11.94): Sản lượng NCC (Đêm đã bán vs Đêm thực ở)
+  // --------------------------------------------------------------------------
+  const supplierNightsState = {
+    year: String(vnCurrentYm.year),
+    month: '',
+    loading: false,
+    error: '',
+    data: null
+  };
+
+  async function loadSupplierRoomNightsData() {
+    supplierNightsState.loading = true;
+    supplierNightsState.error = '';
+    try {
+      const payload = {
+        year: supplierNightsState.year,
+        ...(supplierNightsState.month ? { month: supplierNightsState.month } : {})
+      };
+      let res = null;
+      if (ctx.client && typeof ctx.client.getHotelRoomNightsReport === 'function') {
+        res = await ctx.client.getHotelRoomNightsReport(payload);
+      } else if (ctx.client && typeof ctx.client._request === 'function') {
+        res = await ctx.client._request('/api/ops-reports', {
+          method: 'POST',
+          body: { action: 'hotel_room_nights', ...payload }
+        });
+      }
+      if (destroyed) return;
+      supplierNightsState.data = res && res.ok !== false ? res : { ok: true, rows: [], months: [], totalSoldRoomNights: 0, totalStayedRoomNights: 0 };
+    } catch (err) {
+      if (destroyed) return;
+      supplierNightsState.error = err?.message || 'Không thể tải sản lượng NCC.';
+      supplierNightsState.data = { ok: false, rows: [], months: [], totalSoldRoomNights: 0, totalStayedRoomNights: 0 };
+    } finally {
+      supplierNightsState.loading = false;
+    }
+  }
+
+  async function renderSupplierRoomNightsPanel(subHost) {
+    ensureReserveFundM02Styles(doc);
+
+    const paint = () => {
+      if (destroyed) return;
+      subHost.innerHTML = '';
+      const data = supplierNightsState.data || { rows: [], months: [], totalSoldRoomNights: 0, totalStayedRoomNights: 0 };
+      const rows = Array.isArray(data.rows) ? data.rows : [];
+      const months = Array.isArray(data.months) ? data.months : [];
+      const totalSold = Number(data.totalSoldRoomNights ?? data.totalRoomNights ?? 0) || 0;
+      const totalStayed = Number(data.totalStayedRoomNights ?? data.totalActualStayedNights ?? 0) || 0;
+
+      const wrap = el(doc, 'div', 'ops-ur-wrap');
+      wrap.setAttribute('data-supplier-nights-panel', 'true');
+
+      const head = el(doc, 'div', 'ops-ur-head');
+      const headLeft = el(doc, 'div', 'ops-ur-head-left');
+      headLeft.appendChild(el(doc, 'h2', 'ops-ur-title', 'Sản lượng NCC'));
+      const viewSwitch = el(doc, 'div', 'ops-ur-view-switch');
+      viewSwitch.setAttribute('data-report-view-switch', 'true');
+      const bUnified = el(doc, 'button', 'ops-ur-view-btn', 'Báo cáo tổng hợp');
+      bUnified.type = 'button';
+      bUnified.setAttribute('data-report-view-tab', 'unified');
+      bUnified.addEventListener('click', () => openSection('reports', { subTab: 'unified_summary' }));
+      const bReserve = el(doc, 'button', 'ops-ur-view-btn', 'Quỹ dự phòng');
+      bReserve.type = 'button';
+      bReserve.setAttribute('data-report-view-tab', 'reserve_funds');
+      bReserve.addEventListener('click', () => openSection('reports', { subTab: 'reserve_funds' }));
+      const bSup = el(doc, 'button', 'ops-ur-view-btn is-active', 'Sản lượng NCC');
+      bSup.type = 'button';
+      bSup.setAttribute('data-report-view-tab', 'supplier_nights');
+      viewSwitch.append(bUnified, bReserve, bSup);
+      headLeft.appendChild(viewSwitch);
+      head.appendChild(headLeft);
+      wrap.appendChild(head);
+
+      const ctrl = el(doc, 'div', 'ops-ur-controls');
+      const yrSeg = el(doc, 'div', 'ops-ur-seg');
+      const curYr = Number(vnCurrentYm.year) || 2027;
+      for (const yr of [String(curYr), String(curYr - 1), '']) {
+        const lbl = yr ? `Năm ${yr}` : 'Tất cả năm';
+        const b = el(doc, 'button', `ops-ur-pill${supplierNightsState.year === yr ? ' is-active' : ''}`, lbl);
+        b.type = 'button';
+        b.setAttribute('data-supplier-nights-year', yr || 'ALL');
+        b.addEventListener('click', async () => {
+          supplierNightsState.year = yr;
+          supplierNightsState.month = '';
+          await loadSupplierRoomNightsData();
+          paint();
+        });
+        yrSeg.appendChild(b);
+      }
+      ctrl.appendChild(yrSeg);
+      wrap.appendChild(ctrl);
+
+      const kpiGrid = el(doc, 'div', 'ops-ur-kpi-grid');
+      kpiGrid.setAttribute('data-supplier-nights-kpis', 'true');
+      [
+        { key: 'sold_nights', lbl: 'Số đêm đã bán (lưu đơn hợp lệ)', val: `${formatReserveCommaNumber(totalSold)} đêm`, tone: 'is-mint' },
+        { key: 'stayed_nights', lbl: 'Số đêm thực ở (đã qua lưu trú / CO)', val: `${formatReserveCommaNumber(totalStayed)} đêm`, tone: '' },
+        { key: 'supplier_count', lbl: 'Số NCC phát sinh sản lượng', val: `${formatReserveCommaNumber(rows.length)} NCC`, tone: '' }
+      ].forEach((k) => {
+        const card = el(doc, 'div', `ops-ur-kpi-card${k.tone ? ` ${k.tone}` : ''}`);
+        card.setAttribute('data-supplier-nights-kpi', k.key);
+        card.append(
+          el(doc, 'div', 'ops-ur-kpi-lbl', k.lbl),
+          el(doc, 'div', 'ops-ur-kpi-val', k.val)
+        );
+        kpiGrid.appendChild(card);
+      });
+      wrap.appendChild(kpiGrid);
+
+      if (supplierNightsState.error) {
+        wrap.appendChild(el(doc, 'div', 'ops-alert ops-alert-red', supplierNightsState.error));
+      } else if (!rows.length) {
+        wrap.appendChild(el(doc, 'div', 'ops-help', 'Chưa có sản lượng đêm phòng hợp lệ trong kỳ đang chọn.'));
+      } else {
+        const desktopCard = el(doc, 'div', 'ops-ur-desktop-card');
+        desktopCard.style.display = 'block';
+        const scroll = el(doc, 'div', 'ops-ur-table-scroll');
+        const tbl = el(doc, 'table', 'ops-ur-table');
+        tbl.setAttribute('data-supplier-nights-table', 'true');
+        const thead = doc.createElement('thead');
+        const hr = doc.createElement('tr');
+        hr.appendChild(el(doc, 'th', '', 'Khách sạn / NCC'));
+        for (const ym of months) hr.appendChild(el(doc, 'th', '', ym));
+        hr.appendChild(el(doc, 'th', '', 'Số đêm đã bán'));
+        hr.appendChild(el(doc, 'th', '', 'Số đêm thực ở'));
+        thead.appendChild(hr);
+        tbl.appendChild(thead);
+
+        const tbody = doc.createElement('tbody');
+        for (const r of rows) {
+          const tr = doc.createElement('tr');
+          const code = String(r.supplierCode || r.supplierName || '').trim();
+          tr.setAttribute('data-supplier-row', code);
+          const tdName = doc.createElement('td');
+          tdName.append(
+            el(doc, 'strong', '', r.supplierName || code),
+            code && r.supplierName && code !== r.supplierName ? el(doc, 'div', 'ops-help', code) : doc.createTextNode('')
+          );
+          tr.appendChild(tdName);
+          for (const ym of months) {
+            const mv = Number(r.soldByMonth?.[ym] ?? r.byMonth?.[ym] ?? 0) || 0;
+            tr.appendChild(el(doc, 'td', mv > 0 ? '' : 'is-muted', mv > 0 ? formatReserveCommaNumber(mv) : '\u2014'));
+          }
+          const soldVal = Number(r.soldRoomNights ?? r.totalRoomNights ?? 0) || 0;
+          const stayedVal = Number(r.stayedRoomNights ?? r.actualStayedNights ?? 0) || 0;
+          const tdSold = el(doc, 'td', '', formatReserveCommaNumber(soldVal));
+          tdSold.style.fontWeight = '800';
+          tdSold.setAttribute('data-supplier-sold-nights', String(soldVal));
+          const tdStayed = el(doc, 'td', stayedVal > 0 ? '' : 'is-muted', formatReserveCommaNumber(stayedVal));
+          tdStayed.setAttribute('data-supplier-stayed-nights', String(stayedVal));
+          tr.append(tdSold, tdStayed);
+          tbody.appendChild(tr);
+        }
+        tbl.appendChild(tbody);
+        scroll.appendChild(tbl);
+        desktopCard.appendChild(scroll);
+        wrap.appendChild(desktopCard);
+      }
+
+      wrap.appendChild(el(
+        doc,
+        'p',
+        'ops-ur-footnote',
+        'Số đêm đã bán tính ngay khi Sales lưu đơn hợp lệ (không đợi CODE / xác nhận NCC / CO / thanh toán). Nháp không tính · Chờ hủy vẫn giữ · Hủy chính thức mới trừ. Số đêm thực ở tách riêng theo các đêm đã qua ngày lưu trú / CO thực tế.'
+      ));
+
+      subHost.appendChild(wrap);
+    };
+
+    subHost.innerHTML = '<div class="ops-loading-box">Đang tải Sản lượng NCC...</div>';
+    await loadSupplierRoomNightsData();
     paint();
   }
 
@@ -7171,6 +7490,8 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       } else if (zoneDef.id === 'reports') {
         if (effectiveSubTab === 'reserve_funds' || effectiveSubTab === 'report_2027_dp') {
           await renderReports2027AndReservePanel(subHost);
+        } else if (effectiveSubTab === 'supplier_nights' || effectiveSubTab === 'hotel_room_nights') {
+          await renderSupplierRoomNightsPanel(subHost);
         } else {
           await renderUnifiedSummaryReportPanel(subHost);
         }

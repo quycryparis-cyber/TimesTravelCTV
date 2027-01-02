@@ -34,6 +34,8 @@ export const PAYROLL_COST_UNIT_LABELS = Object.freeze({
 
 export const PAYROLL_TYPES = Object.freeze(['by_days', 'fixed', 'custom']);
 
+export const NON_ATTENDANCE_STAFF_IDS = Object.freeze(['NV001', 'NV002', 'NV005', 'NV006']);
+
 export const PAYROLL_TYPE_LABELS = Object.freeze({
   by_days: 'Theo ngày công',
   fixed: 'Lương cố định',
@@ -165,6 +167,60 @@ function foldAsciiLower(raw) {
 function cleanText(raw, maxLen = 240) {
   const s = String(raw ?? '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').trim();
   return s.length > maxLen ? s.slice(0, maxLen) : s;
+}
+
+function cleanRoleToken(raw, maxLen = 120) {
+  if (raw === null || raw === undefined) return '';
+  const s = cleanText(raw, maxLen);
+  if (!s) return '';
+  const low = s.toLowerCase();
+  if (low === 'null' || low === 'undefined' || low === 'nan' || low === 'none' || low === 'n/a') return '';
+  return s;
+}
+
+export function cleanPayrollRoleText(...sources) {
+  for (const src of sources) {
+    if (!src) continue;
+    if (typeof src === 'string') {
+      const cleaned = cleanRoleToken(src);
+      if (cleaned) return cleaned;
+      continue;
+    }
+    if (typeof src === 'object') {
+      const fields = [
+        src.position,
+        src.roleTitle,
+        src.jobTitle,
+        src.roleLabel,
+        src.title,
+        src.role,
+        src.staffRole,
+        src.department
+      ];
+      for (const f of fields) {
+        const cleaned = cleanRoleToken(f);
+        if (cleaned) return cleaned;
+      }
+    }
+  }
+  return '';
+}
+
+export function isNonAttendancePayrollStaff(info = {}) {
+  if (!info || typeof info !== 'object') return false;
+  const sid = String(info.staffId || '').trim().toUpperCase();
+  if (NON_ATTENDANCE_STAFF_IDS.includes(sid)) return true;
+  const rawAo = info.attendanceOffice ?? info.permissions?.attendanceOffice ?? info.permissions?.col_CG ?? '';
+  const compact = foldCompactUpper(rawAo);
+  if (!compact) return false;
+  return (
+    compact === 'NONE'
+    || compact === 'HQ'
+    || compact === 'HO'
+    || compact === 'TRUSO'
+    || compact === 'KHONGCHAMCONG'
+    || compact === 'KHONG'
+  );
 }
 
 function cleanDocSegment(raw, maxLen = 64) {
@@ -540,7 +596,13 @@ export function validatePayrollRuleInput(input) {
     errors.push({ code: 'MISSING_STAFF_ID', message: 'Thiếu mã nhân viên (staffId).' });
   }
 
-  const rawPayType = String(input.payType ?? 'by_days').trim().toLowerCase();
+  const defaultPayTypeForInput = isNonAttendancePayrollStaff({
+    staffId,
+    attendanceOffice: input.attendanceOffice ?? input.permissions?.attendanceOffice ?? input.permissions?.col_CG
+  }) ? 'fixed' : 'by_days';
+  const rawPayType = (input.payType === undefined || input.payType === null || String(input.payType).trim() === '')
+    ? defaultPayTypeForInput
+    : String(input.payType).trim().toLowerCase();
   const payType = PAYROLL_TYPES.includes(rawPayType) ? rawPayType : '';
   if (!payType) {
     errors.push({ code: 'INVALID_PAY_TYPE', value: input.payType, message: `Loại lương "${input.payType}" không hợp lệ (chỉ nhận by_days, fixed, custom).` });
@@ -1090,10 +1152,12 @@ export function computePayrollLine({
     32
   );
   const name = cleanText(attendanceSnap?.name || staffProfile?.name || ruleDoc?.name || staffId, 120);
-  const role = cleanText(attendanceSnap?.role || staffProfile?.role || ruleDoc?.role || '', 120);
+  const role = cleanPayrollRoleText(staffProfile, attendanceSnap, ruleDoc);
   const attendanceOffice = String(
     attendanceSnap?.attendanceOffice || staffProfile?.attendanceOffice || ruleDoc?.attendanceOffice || 'NONE'
   ).trim().toUpperCase() || 'NONE';
+  const isNoAttendance = isNonAttendancePayrollStaff({ staffId, attendanceOffice });
+  const defaultPayType = isNoAttendance ? 'fixed' : 'by_days';
 
   // Cost center office is independent from attendance office (keeps NV007 & NV009 in HQ).
   const explicitCostUnit = ruleDoc?.costCenterOffice ?? staffProfile?.costCenterOffice ?? attendanceSnap?.costCenterOffice;
@@ -1142,9 +1206,13 @@ export function computePayrollLine({
     name,
     role,
     attendanceOffice,
+    isNoAttendance,
     costCenterOffice,
     costCenterOfficeAscii,
-    payType: extra.payType || (ruleDoc?.payType && PAYROLL_TYPES.includes(ruleDoc.payType) ? ruleDoc.payType : null),
+    payType: extra.payType || (ruleDoc?.payType && PAYROLL_TYPES.includes(ruleDoc.payType) ? ruleDoc.payType : defaultPayType),
+    payModeCode: isNoAttendance && (extra.payType || (ruleDoc?.payType && PAYROLL_TYPES.includes(ruleDoc.payType) ? ruleDoc.payType : defaultPayType)) === 'fixed'
+      ? 'FIXED_MONTHLY'
+      : (extra.payType || (ruleDoc?.payType && PAYROLL_TYPES.includes(ruleDoc.payType) ? ruleDoc.payType : defaultPayType)),
     paidDaysE: paidDaysRaw,
     standardDaysF: standardDaysRaw,
     actualWorkDays,
@@ -1207,7 +1275,8 @@ export function computePayrollLine({
   const lastSeg = effectiveSegments[effectiveSegments.length - 1];
   const payType = PAYROLL_TYPES.includes(lastSeg.payType)
     ? lastSeg.payType
-    : (PAYROLL_TYPES.includes(ruleDoc.payType) ? ruleDoc.payType : 'by_days');
+    : (PAYROLL_TYPES.includes(ruleDoc.payType) ? ruleDoc.payType : defaultPayType);
+  const payModeCode = isNoAttendance && payType === 'fixed' ? 'FIXED_MONTHLY' : payType;
   const baseSalaryG = lastSeg.baseSalaryVnd;
   const probationRate = lastSeg.probationRate ?? 1;
 
@@ -1436,9 +1505,11 @@ export function computePayrollLine({
       name,
       role,
       attendanceOffice,
+      isNoAttendance,
       costCenterOffice,
       costCenterOfficeAscii,
       payType,
+      payModeCode,
       paidDaysE,
       standardDaysF,
       actualWorkDays,
@@ -1491,9 +1562,11 @@ export function computePayrollLine({
     name,
     role,
     attendanceOffice,
+    isNoAttendance,
     costCenterOffice,
     costCenterOfficeAscii,
     payType,
+    payModeCode,
     paidDaysE,
     standardDaysF,
     actualWorkDays,

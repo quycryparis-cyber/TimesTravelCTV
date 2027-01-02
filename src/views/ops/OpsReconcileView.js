@@ -1386,6 +1386,222 @@ export function resolveOutflowPcMatchFirstStatusUi(row = {}) {
   };
 }
 
+export function isOutflowRecordUi(item) {
+  if (!item || typeof item !== 'object') return false;
+  if (item.outflowBlockedAsReceipt === true) return true;
+  const dir = String(item.direction || '').trim().toUpperCase();
+  if (dir === 'OUT' || dir === 'CHI' || dir === 'DEBIT') return true;
+  const debit = Number(item.debitVnd ?? item.debit ?? 0);
+  const credit = Number(item.creditVnd ?? item.credit ?? 0);
+  if (Number.isFinite(debit) && debit > 0 && (!Number.isFinite(credit) || credit <= 0)) return true;
+  return false;
+}
+
+export function detectSupplierTopupOutflowUi(tx = {}) {
+  if (!tx || typeof tx !== 'object') return null;
+  if (!isOutflowRecordUi(tx)) return null;
+  if (tx.isSupplierFundTopup === true && tx.supplierTopupCode) {
+    return {
+      supplierCode: String(tx.supplierTopupCode).toUpperCase(),
+      supplierLabel: tx.supplierTopupLabel || (String(tx.supplierTopupCode).toUpperCase() === 'AG' ? 'AG · Thế Giới Vé Rẻ' : String(tx.supplierTopupCode)),
+      category30Id: tx.suggestedCategory30Id || 'NAP_QUY_NCC',
+      category30Label: tx.suggestedCategory30Label || 'Nạp quỹ NCC'
+    };
+  }
+  const beneficiary = normalizeAsciiTextKey([
+    tx.bankPayerName,
+    tx.beneficiaryName,
+    tx.partnerName,
+    tx.receiverName,
+    tx.beneficiaryAccount,
+    tx.partyName
+  ].filter(Boolean).join(' '));
+  const memo = normalizeAsciiTextKey([
+    tx.description,
+    tx.memo,
+    tx.note
+  ].filter(Boolean).join(' '));
+  if (
+    beneficiary.includes('the gioi ve re')
+    || memo.includes('the gioi ve re')
+    || /\bag29\b/.test(memo)
+    || /\bmbct\s*ag29\b/.test(memo)
+    || /\bnap\s*quy\s*ag\b/.test(memo)
+    || /\btopup\s*ag\b/.test(memo)
+  ) {
+    return {
+      supplierCode: 'AG',
+      supplierLabel: 'AG · Thế Giới Vé Rẻ',
+      category30Id: 'NAP_QUY_NCC',
+      category30Label: 'Nạp quỹ NCC'
+    };
+  }
+  if (beneficiary.includes('kkday') || memo.includes('kkday') || /\bnap\s*quy\s*kk\b/.test(memo)) {
+    return {
+      supplierCode: 'KK',
+      supplierLabel: 'KK · KKday',
+      category30Id: 'NAP_QUY_NCC',
+      category30Label: 'Nạp quỹ NCC'
+    };
+  }
+  return null;
+}
+
+/**
+ * True surplus ("Tiền thừa chờ") applies ONLY to IN items that ALREADY had a prior order allocation
+ * and still have remaining > 0 (allocatedAmount > 0 && remainingAmount > 0), or a PARTIAL_SURPLUS_REMAINDER PTC.
+ * Fresh unallocated IN transactions (allocatedAmount === 0) are NEVER "Tiền thừa chờ".
+ */
+export function isTrueSurplusPendingUi(item = {}) {
+  if (!item || typeof item !== 'object') return false;
+  if (isOutflowRecordUi(item)) return false;
+  const totalAmt = Math.max(0, Math.round(Number(item.allocatable2027Vnd ?? item.amount) || 0));
+  const remainingAmt = item.remainingAmount !== undefined && item.remainingAmount !== null
+    ? Math.max(0, Math.round(Number(item.remainingAmount) || 0))
+    : Math.max(0, totalAmt - Math.max(0, Math.round(Number(item.allocatedAmount) || 0)));
+  const allocatedAmt = item.allocatedAmount !== undefined && item.allocatedAmount !== null
+    ? Math.max(0, Math.round(Number(item.allocatedAmount) || 0))
+    : Math.max(0, totalAmt - remainingAmt);
+  if (remainingAmt <= 0) return false;
+  if (allocatedAmt > 0 && remainingAmt > 0) return true;
+  const reasonUp = String(item.pendingReason || '').trim().toUpperCase();
+  if (reasonUp === 'PARTIAL_SURPLUS_REMAINDER') return true;
+  return false;
+}
+
+export function resolvePendingInflowStatusUi(item = {}, { isPtcVoucher = false } = {}) {
+  if (isTrueSurplusPendingUi(item)) {
+    return { key: 'SURPLUS', label: 'Tiền thừa chờ', pillClass: 'is-rose', actionLabel: 'Phân bổ' };
+  }
+  const hasOrder = Boolean(String(item?.orderCode || item?.confirmedCodeCell || '').trim());
+  const reasonUp = String(item?.pendingReason || '').trim().toUpperCase();
+  const isMissing = reasonUp.includes('MISSING') || (isPtcVoucher && !hasOrder);
+  if (isMissing) {
+    return { key: 'MISSING_CODE', label: 'Thiếu mã', pillClass: 'is-rose', actionLabel: isPtcVoucher ? 'Gắn đơn' : 'Phân bổ' };
+  }
+  return { key: 'PENDING', label: 'Chờ đối soát', pillClass: 'is-amber', actionLabel: isPtcVoucher ? 'Đối chiếu' : 'Phân bổ' };
+}
+
+export function resolvePendingOutflowMetaUi(tx = {}) {
+  const topup = detectSupplierTopupOutflowUi(tx);
+  const rawCatId = String(tx?.category30Id || tx?.category30 || '').trim().toUpperCase();
+  const catMatch = rawCatId
+    ? RECONCILE_2027_CATEGORIES_30_UI.find((c) => c.id === rawCatId && c.directions.includes('OUT'))
+    : null;
+  const rawCatLbl = String(tx?.category30Label || '').trim();
+  const safeCatLbl = (rawCatLbl && normalizeAsciiTextKey(rawCatLbl) !== 'thu khac') ? rawCatLbl : '';
+  const categoryLabel = catMatch?.label
+    || safeCatLbl
+    || (topup ? topup.category30Label : 'Chi khác');
+  return {
+    direction: 'OUT',
+    category30Id: catMatch?.id || (topup ? topup.category30Id : ''),
+    categoryLabel,
+    statusKey: 'PENDING_OUTFLOW',
+    statusLabel: 'Chờ đối soát chi',
+    isSupplierFundTopup: Boolean(topup),
+    supplierTopupCode: topup?.supplierCode || '',
+    supplierTopupLabel: topup?.supplierLabel || ''
+  };
+}
+
+/**
+ * Partition pending receipts (Phiếu thu chờ — strictly IN only) vs pending outflows (Chi chờ đối soát — strictly OUT only).
+ * Guarantees 0 outflow rows leak into Phiếu thu chờ and prevents duplicate counting when a GD tx already has an active PTC.
+ */
+export function partitionReconcilePendingFeedsUi({
+  vouchers = [],
+  transactions = [],
+  canSeeActualPaid = false,
+  voucherFilterFn = null,
+  txFilterFn = null
+} = {}) {
+  const vList = Array.isArray(vouchers) ? vouchers : [];
+  const tList = Array.isArray(transactions) ? transactions : [];
+  const txById = new Map();
+  for (const t of tList) {
+    if (!t || typeof t !== 'object') continue;
+    for (const k of [t.txId, t.gdCode, t.canonicalTxCode]) {
+      if (k) txById.set(String(k).trim(), t);
+    }
+  }
+
+  const ptcCandidates = vList.filter((v) => {
+    if (!v || typeof v !== 'object') return false;
+    const vt = normalizeVoucherType(v);
+    const st = String(v?.status || '').trim().toLowerCase();
+    if (st === 'approved' || st === 'voided' || st === 'cancelled' || st === 'deleted' || st === 'classified_booking_2026') return false;
+    if (v?.isPureBooking2026 === true || v?.booking2026Classification === 'PURE_2026') return false;
+    if (isOutflowRecordUi(v)) return false;
+    const linkedTxKey = String(v?.linkedBankTxId || v?.bankTxId || '').trim();
+    const linkedTx = linkedTxKey ? txById.get(linkedTxKey) : null;
+    if (linkedTx && isOutflowRecordUi(linkedTx)) return false;
+    const isPtcRow = vt === 'PTC' || (vt === 'PT' && !isVerifiedReceiptVoucher(v));
+    if (!isPtcRow) return false;
+    return typeof voucherFilterFn === 'function' ? voucherFilterFn(v) : true;
+  });
+
+  const ptcList = [];
+  const seenPtcKeys = new Set();
+  const coveredTxIds = new Set();
+  const coveredPtcNos = new Set();
+  for (const v of ptcCandidates) {
+    const key = String(v?.voucherNo || v?.voucherId || v?.id || '').trim().toUpperCase();
+    if (key && seenPtcKeys.has(key)) continue;
+    if (key) {
+      seenPtcKeys.add(key);
+      coveredPtcNos.add(key);
+    }
+    const ltx = String(v?.linkedBankTxId || v?.bankTxId || '').trim();
+    if (ltx) coveredTxIds.add(ltx);
+    ptcList.push(v);
+  }
+
+  const unallocInTxs = [];
+  const pendingOutflowTxs = [];
+  const seenTxKeys = new Set();
+  for (const t of tList) {
+    if (!t || typeof t !== 'object') continue;
+    const rem = Math.max(0, Math.round(Number(t.remainingAmount) || 0));
+    if (rem <= 0) continue;
+    if (t.isPureBooking2026 === true || t.booking2026Classification === 'PURE_2026' || String(t.status || '').toLowerCase() === 'classified_booking_2026') continue;
+    if (typeof txFilterFn === 'function' && !txFilterFn(t)) continue;
+    const dedupKey = String(t.txId || t.gdCode || t.txRef || '').trim();
+    if (dedupKey && seenTxKeys.has(dedupKey)) continue;
+    if (dedupKey) seenTxKeys.add(dedupKey);
+
+    if (isOutflowRecordUi(t)) {
+      if (canSeeActualPaid) {
+        pendingOutflowTxs.push({
+          ...t,
+          direction: 'OUT',
+          pendingOutflowMeta: resolvePendingOutflowMetaUi(t)
+        });
+      }
+      continue;
+    }
+
+    const linkedPtc = String(t.linkedPtcVoucherNo || '').trim().toUpperCase();
+    if ((linkedPtc && coveredPtcNos.has(linkedPtc)) || (t.txId && coveredTxIds.has(String(t.txId).trim()))) {
+      continue;
+    }
+    unallocInTxs.push({ ...t, direction: 'IN' });
+  }
+
+  const ptcFeedAll = [
+    ...ptcList.map((v) => ({ kind: 'ptc', v })),
+    ...unallocInTxs.map((tx) => ({ kind: 'gd', tx }))
+  ];
+
+  return {
+    ptcList,
+    unallocInTxs,
+    ptcFeedAll,
+    pendingOutflowTxs,
+    unallocTxsAll: [...unallocInTxs, ...pendingOutflowTxs]
+  };
+}
+
 function isVoucherQrAutoReceipt(v) {
   if (!v || typeof v !== 'object') return false;
   const tag = String(v.sourceTag || '').trim().toUpperCase();
@@ -4063,6 +4279,10 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   function openConvertPtcToOrderModal(voucher) {
     if (!canMutate || !voucher?.voucherNo) {
       toast('Chế độ Chỉ xem (chỉ Kế toán thực được chuyển phiếu thu chờ sang đơn hàng).', 'warn');
+      return;
+    }
+    if (isOutflowRecordUi(voucher)) {
+      toast('Chặn xác nhận: Giao dịch chiều CHI (OUT) tuyệt đối không được chuyển thành Phiếu thu đơn hàng.', 'error');
       return;
     }
     closeModal();
@@ -9167,18 +9387,14 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       };
     }
 
-    const ptcList = dedupeByKey(
-      vouchers.filter((v) => {
-        const vt = normalizeVoucherType(v);
-        const st = String(v?.status || '').trim().toLowerCase();
-        if (st === 'approved' || st === 'voided' || st === 'cancelled' || st === 'deleted' || st === 'classified_booking_2026') return false;
-        if (v?.isPureBooking2026 === true || v?.booking2026Classification === 'PURE_2026') return false;
-        if (vt === 'PTC') return true;
-        if (vt === 'PT' && isPendingOrUnverifiedVoucher(v)) return true;
-        return false;
-      }).filter(matchesCommonFilters),
-      (v) => v?.voucherNo || v?.voucherId || v?.id
-    );
+    const partitionedFeeds = partitionReconcilePendingFeedsUi({
+      vouchers,
+      transactions,
+      canSeeActualPaid,
+      voucherFilterFn: matchesCommonFilters,
+      txFilterFn: matchesCommonFilters
+    });
+    const ptcList = partitionedFeeds.ptcList;
     // The 20 #14 P0.2: HARD-EXCLUDE 100% of PTC & pending/pending_verify/unverified receipts from Phiếu thu (PT) tab
     const allPtList = dedupeByKey(
       vouchers.filter((v) => {
@@ -9186,6 +9402,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         const st = String(v?.status || 'active').trim().toLowerCase();
         if (vt !== 'PT') return false;
         if (st === 'voided' || st === 'cancelled' || st === 'deleted') return false;
+        if (isOutflowRecordUi(v)) return false;
         if (isPendingOrUnverifiedVoucher(v)) return false;
         return true;
       }).filter(matchesCommonFilters),
@@ -9207,7 +9424,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     const pcListCatFiltered = (thuchiTab === 'PC' && voucherCategoryFilter && voucherCategoryFilter !== 'ALL')
       ? pcListBase.filter((v) => matchesVoucherCategoryFilterUi(v, voucherCategoryFilter, 'PC'))
       : pcListBase;
-    const pcList = (thuchiTab === 'PC' && pcStatusFilter !== 'ALL')
+    const pcList = (thuchiTab === 'PC' && pcStatusFilter !== 'ALL' && pcStatusFilter !== 'PENDING_OUTFLOW')
       ? pcListCatFiltered.filter((v) => {
           if (normalizeVoucherType(v) !== 'PC') return false;
           const ovM = getOutsideVoucherStatusMeta(v);
@@ -9215,41 +9432,44 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           const st = resolvePcMau4AutoReconcileState(v, mTx, ovM, { sheetUrl: sheetConfigUrl, sheetId: sheetConfigId });
           return st.statusKey.toUpperCase() === pcStatusFilter;
         })
-      : pcListCatFiltered;
+      : (pcStatusFilter === 'PENDING_OUTFLOW' ? [] : pcListCatFiltered);
+    const pendingOutflowTxs = partitionedFeeds.pendingOutflowTxs;
+    const pendingOutflowFiltered = (thuchiTab === 'PC' && voucherCategoryFilter && voucherCategoryFilter !== 'ALL')
+      ? pendingOutflowTxs.filter((tx) => {
+          const meta = tx.pendingOutflowMeta || resolvePendingOutflowMetaUi(tx);
+          return matchesVoucherCategoryFilterUi({ ...tx, direction: 'OUT', category30Id: meta.category30Id, category30Label: meta.categoryLabel }, voucherCategoryFilter, 'PC');
+        })
+      : pendingOutflowTxs;
     const cqList = canSeeActualPaid
       ? dedupeByKey(
           vouchers.filter((v) => normalizeVoucherType(v) === 'CQ' && v.status !== 'voided').filter(matchesCommonFilters),
           (v) => v?.voucherNo || v?.voucherId || v?.id
         )
       : [];
-    const unallocTxs = dedupeByKey(
-      transactions.filter((t) => t.remainingAmount > 0 && !t.isPureBooking2026 && (canSeeActualPaid || t.direction === 'IN')).filter(matchesCommonFilters),
-      (t) => t?.txId || t?.gdCode || t?.txRef
-    );
+    const unallocTxs = partitionedFeeds.unallocTxsAll;
     const totalUnallocAmt = unallocTxs.reduce((s, t) => s + t.remainingAmount, 0);
     const openReviewItems = getOpenReviewQueueItems();
     const openReviewCount = openReviewItems.length;
 
-    const ptcFeedAll = [
-      ...ptcList.map((v) => ({ kind: 'ptc', v })),
-      ...unallocTxs.map((tx) => ({ kind: 'gd', tx }))
-    ];
+    // Phiếu thu chờ (PTC) feed: STRICTLY IN-ONLY (0 outflow rows!)
+    const ptcFeedAll = partitionedFeeds.ptcFeedAll;
     const ptcFeed = ptcFeedAll.filter((entry) => {
       if (ptcStatusFilter !== 'ALL') {
-        if (entry.kind === 'gd') {
-          if (ptcStatusFilter !== 'SURPLUS') return false;
-        } else {
-          const v = entry.v;
-          const isMissing = !String(v.orderCode || '').trim() || String(v.pendingReason || '').toUpperCase().includes('MISSING');
-          const isSurplus = String(v.pendingReason || '').toUpperCase().includes('SURPLUS');
-          if (ptcStatusFilter === 'MISSING_CODE' && !isMissing) return false;
-          if (ptcStatusFilter === 'SURPLUS' && !isSurplus) return false;
-          if (ptcStatusFilter === 'PENDING' && (isMissing || isSurplus)) return false;
-        }
+        const stInfo = entry.kind === 'gd'
+          ? resolvePendingInflowStatusUi(entry.tx, { isPtcVoucher: false })
+          : resolvePendingInflowStatusUi(entry.v, { isPtcVoucher: true });
+        if (ptcStatusFilter === 'MISSING_CODE' && stInfo.key !== 'MISSING_CODE') return false;
+        if (ptcStatusFilter === 'SURPLUS' && stInfo.key !== 'SURPLUS') return false;
+        if (ptcStatusFilter === 'PENDING' && stInfo.key !== 'PENDING') return false;
       }
       if (ptcCategoryFilter !== 'ALL') {
         if (entry.kind === 'gd') {
-          if (ptcCategoryFilter !== 'THU_KHAC' && ptcCategoryFilter !== 'UNKNOWN') return false;
+          const tx = entry.tx;
+          if (ptcCategoryFilter === 'UNKNOWN') {
+            if (String(tx.orderCode || '').trim() || String(tx.category30Id || '').trim()) return false;
+          } else if (!matchesVoucherCategoryFilterUi(tx, ptcCategoryFilter, 'PT')) {
+            return false;
+          }
         } else {
           const v = entry.v;
           if (ptcCategoryFilter === 'UNKNOWN') {
@@ -9266,19 +9486,25 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     const activeExportList = activeExportTab === 'PC'
       ? pcList
       : (activeExportTab === 'PTC'
-          ? ptcFeed.map((e) => (e.kind === 'ptc' ? e.v : {
-              voucherNo: e.tx.gdCode || e.tx.txId || 'GD',
-              voucherType: 'PTC',
-              voucherDate: e.tx.txDate || '',
-              statementDate: e.tx.txDate || '',
-              businessCategory: 'OTHER_INCOME',
-              orderCode: '',
-              fundAccountGroup: resolveUiFundAccountGroup(e.tx),
-              branchOffice: e.tx.branchCode || e.tx.branch || '',
-              partyName: 'Chưa phân bổ',
-              amount: e.tx.remainingAmount || e.tx.amount || 0,
-              reason: e.tx.description || 'Tiền thừa chờ xử lý'
-            }))
+          ? ptcFeed.map((e) => {
+              if (e.kind === 'ptc') return e.v;
+              const gdStatus = resolvePendingInflowStatusUi(e.tx, { isPtcVoucher: false });
+              return {
+                voucherNo: e.tx.gdCode || e.tx.txId || 'GD',
+                voucherType: 'PTC',
+                voucherDate: e.tx.txDate || '',
+                statementDate: e.tx.txDate || '',
+                businessCategory: e.tx.businessCategory || '',
+                category30Id: e.tx.category30Id || '',
+                category30Label: e.tx.category30Label || (e.tx.orderCode ? 'Thu tiền đơn' : 'Chưa xác định'),
+                orderCode: e.tx.orderCode || '',
+                fundAccountGroup: resolveUiFundAccountGroup(e.tx),
+                branchOffice: e.tx.branchCode || e.tx.branch || '',
+                partyName: e.tx.bankPayerName || e.tx.payerName || 'Chưa phân bổ',
+                amount: e.tx.remainingAmount || e.tx.amount || 0,
+                reason: e.tx.description || (gdStatus.key === 'SURPLUS' ? 'Tiền thừa chờ xử lý' : 'Chờ đối soát')
+              };
+            })
           : ptList);
     const activeExportTotalAmt = activeExportList.reduce((sum, item) => {
       const vtItem = normalizeVoucherType(item);
@@ -9800,6 +10026,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       barStSel.setAttribute('data-pc-filter', 'status');
       [
         { value: 'ALL', label: 'Tất cả trạng thái' },
+        { value: 'PENDING_OUTFLOW', label: `Chi chờ đối soát (${pendingOutflowTxs.length})` },
         { value: 'PAID', label: 'Đã chi' },
         { value: 'WAITING_TRANSFER', label: 'Chờ chuyển' },
         { value: 'PARTIAL_PAID', label: 'Chi một phần' },
@@ -10255,11 +10482,11 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
             }
             tr.setAttribute('data-desktop-voucher-no', v.voucherNo || '');
             const hasOrder = Boolean(String(v.orderCode || '').trim());
-            const isMissingCode = !hasOrder || String(v.pendingReason || '').toUpperCase().includes('MISSING');
-            const isSurplus = String(v.pendingReason || '').toUpperCase().includes('SURPLUS');
-            const statusText = isSurplus ? 'Tiền thừa chờ' : (isMissingCode ? 'Thiếu mã' : 'Chờ đối soát');
-            const statusCls = (isSurplus || isMissingCode) ? 'is-rose' : 'is-amber';
-            const btnText = isSurplus ? 'Phân bổ' : (isMissingCode ? 'Gắn đơn' : 'Đối chiếu');
+            const ptcStatusInfo = resolvePendingInflowStatusUi({ ...v, remainingAmount: ptcRem }, { isPtcVoucher: true });
+            const isSurplus = ptcStatusInfo.key === 'SURPLUS';
+            const statusText = ptcStatusInfo.label;
+            const statusCls = ptcStatusInfo.pillClass;
+            const btnText = ptcStatusInfo.actionLabel;
             const rowKey = `ptc_${v.voucherNo || v.id || ''}`;
 
             const td1 = doc.createElement('td');
@@ -10363,15 +10590,18 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
             tr.append(td1, td2, td3, td4, td5, td6, td7, td8);
           } else {
             const tx = entry.tx;
+            const gdStatusInfo = resolvePendingInflowStatusUi(tx, { isPtcVoucher: false });
             const rowClr = resolveRowColorStateForItem(tx);
             if (rowClr) {
               tr.setAttribute('data-row-color-state', rowClr);
               tr.classList.add(`is-row-${rowClr}`);
             }
+            tr.setAttribute('data-desktop-tx-id', tx.txId || '');
+            tr.setAttribute('data-tx-direction', 'IN');
             const rowKey = `gd_${tx.txId}`;
 
             const td1 = doc.createElement('td');
-            const codeBtn = el(doc, 'button', 'ops-vch-code-link', 'Chưa phân bổ');
+            const codeBtn = el(doc, 'button', 'ops-vch-code-link', tx.orderCode || 'Chưa phân bổ');
             codeBtn.type = 'button';
             codeBtn.addEventListener('click', () => {
               selectedTxId = tx.txId;
@@ -10381,15 +10611,16 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
             });
             td1.append(codeBtn, el(doc, 'div', 'ops-vch-cell-sub', formatDateTimeShortVi(tx.txDate, tx.createdAt)));
 
-            const td2 = el(doc, 'td', 'ops-vch-cell-bold', tx.category30Label || 'Thu khác');
+            const gdCatLabel = tx.category30Label || (tx.orderCode ? 'Thu tiền đơn' : 'Chưa xác định');
+            const td2 = el(doc, 'td', 'ops-vch-cell-bold', gdCatLabel);
 
             const td3 = doc.createElement('td');
             td3.append(
-              el(doc, 'div', 'ops-vch-cell-bold', tx.gdCode || tx.txRef || 'Giao dịch'),
-              el(doc, 'div', 'ops-vch-cell-sub', 'Chưa phân bổ')
+              el(doc, 'div', 'ops-vch-cell-bold', tx.bankPayerName || tx.payerName || tx.gdCode || tx.txRef || 'Giao dịch'),
+              el(doc, 'div', 'ops-vch-cell-sub', tx.gdCode || tx.txRef || 'Chưa phân bổ')
             );
 
-            const td4 = el(doc, 'td', 'ops-vch-cell-note', tx.description || 'Tiền thừa chờ xử lý');
+            const td4 = el(doc, 'td', 'ops-vch-cell-note', tx.description || (gdStatusInfo.key === 'SURPLUS' ? 'Tiền thừa chờ xử lý' : 'Chờ đối soát'));
 
             const td5 = doc.createElement('td');
             td5.append(
@@ -10400,7 +10631,9 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
             const td6 = el(doc, 'td', 'is-num ops-vch-cell-amt', formatVndCommaNumber(tx.remainingAmount));
 
             const td7 = doc.createElement('td');
-            td7.appendChild(el(doc, 'span', 'ops-vch-status-pill is-rose', 'Tiền thừa chờ'));
+            const gdStatusPill = el(doc, 'span', `ops-vch-status-pill ${gdStatusInfo.pillClass}`, gdStatusInfo.label);
+            gdStatusPill.setAttribute('data-ptc-gd-status', gdStatusInfo.key);
+            td7.appendChild(gdStatusPill);
             const gdB26Badge = createBooking2026BadgeEl(tx, { compact: true });
             if (gdB26Badge) {
               gdB26Badge.style.marginTop = '4px';
@@ -10567,11 +10800,13 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           cardsWrap.appendChild(card);
         } else {
           const tx = entry.tx;
+          const gdMobStatus = resolvePendingInflowStatusUi(tx, { isPtcVoucher: false });
           const card = el(doc, 'article', 'ops-fin-m-card');
           card.setAttribute('data-gd-id', tx.txId);
+          card.setAttribute('data-tx-direction', 'IN');
           const top = el(doc, 'div', 'ops-fin-m-card-top');
           top.append(
-            el(doc, 'span', 'ops-fin-pill-tag is-lavender', 'CHƯA PHÂN BỔ'),
+            el(doc, 'span', `ops-fin-pill-tag ${gdMobStatus.key === 'SURPLUS' ? 'is-peach' : 'is-lavender'}`, gdMobStatus.label.toUpperCase()),
             el(doc, 'strong', 'ops-fin-m-amount', formatVnd(tx.remainingAmount))
           );
           const codeRow = el(doc, 'div', 'ops-fin-m-code-row');
@@ -10774,7 +11009,18 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
             }
           } else {
             const canExp = isVoucherPdfExportable(v);
-            td7.appendChild(el(doc, 'span', `ops-vch-status-pill ${canExp ? 'is-mint' : 'is-amber'}`, canExp ? 'Đã thu' : 'Chờ xác nhận'));
+            const isQrVerified = Boolean(
+              v.qrReconcileStatusLabel === 'Đã đối soát QR'
+              || (isVoucherQrAutoReceipt(v) && v.statementVerified === true)
+            );
+            const ptPill = el(
+              doc,
+              'span',
+              `ops-vch-status-pill ${canExp ? 'is-mint' : 'is-amber'}`,
+              isQrVerified ? 'Đã đối soát QR' : (canExp ? 'Đã thu' : 'Chờ xác nhận')
+            );
+            if (isQrVerified) ptPill.setAttribute('data-qr-reconcile-badge', 'true');
+            td7.appendChild(ptPill);
           }
 
           // Col 8: Thao tác
@@ -10840,6 +11086,97 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       desktopWrap.appendChild(tableCard);
       container.appendChild(desktopWrap);
 
+      // Dedicated Chi chờ đối soát (OUTFLOW) section on Phiếu chi (PC) tab — strictly separated from Phiếu thu chờ!
+      if (thuchiTab === 'PC' && canSeeActualPaid && pendingOutflowFiltered.length > 0 && (pcStatusFilter === 'ALL' || pcStatusFilter === 'PENDING_OUTFLOW')) {
+        const outTotalAmt = pendingOutflowFiltered.reduce((s, t) => s + Math.max(0, Math.round(Number(t.remainingAmount ?? t.amount) || 0)), 0);
+        const outSec = el(doc, 'section', 'ops-card');
+        outSec.style.marginTop = '12px';
+        outSec.setAttribute('data-pending-outflow-section', 'true');
+        outSec.setAttribute('data-pending-outflow-count', String(pendingOutflowFiltered.length));
+        outSec.setAttribute('data-pending-outflow-total', String(outTotalAmt));
+
+        const outHead = el(doc, 'div', 'ops-b26-head');
+        outHead.append(
+          el(doc, 'h2', 'ops-b26-title', `Chi chờ đối soát (${pendingOutflowFiltered.length} giao dịch · ${formatVndCommaNumber(outTotalAmt)}đ)`),
+          el(doc, 'span', 'ops-fin-pill-tag is-peach', 'Tách riêng khỏi Phiếu thu chờ')
+        );
+        outSec.appendChild(outHead);
+
+        const outTable = el(doc, 'table', 'ops-vch-table');
+        outTable.setAttribute('data-pending-outflow-table', 'true');
+        const outThead = doc.createElement('thead');
+        const outTrh = doc.createElement('tr');
+        ['Mã GD / Ngày', 'Loại chi', 'Đơn vị thụ hưởng', 'Nội dung sao kê', 'Nguồn chi', 'Số tiền chi (VND)', 'Trạng thái', 'Thao tác'].forEach((h, idx) => {
+          const th = doc.createElement('th');
+          th.textContent = h;
+          if (idx === 5) th.className = 'is-num';
+          outTrh.appendChild(th);
+        });
+        outThead.appendChild(outTrh);
+        outTable.appendChild(outThead);
+
+        const outTbody = doc.createElement('tbody');
+        for (const tx of pendingOutflowFiltered) {
+          const oMeta = tx.pendingOutflowMeta || resolvePendingOutflowMetaUi(tx);
+          const tr = doc.createElement('tr');
+          tr.setAttribute('data-pending-outflow-tx-id', tx.txId || '');
+          tr.setAttribute('data-tx-direction', 'OUT');
+          if (oMeta.supplierTopupCode) tr.setAttribute('data-supplier-topup-code', oMeta.supplierTopupCode);
+
+          const td1 = doc.createElement('td');
+          td1.append(
+            el(doc, 'div', 'ops-vch-cell-bold', tx.gdCode || tx.txRef || tx.txId || 'GD'),
+            el(doc, 'div', 'ops-vch-cell-sub', formatDateTimeShortVi(tx.txDate, tx.createdAt))
+          );
+
+          const td2 = doc.createElement('td', 'ops-vch-cell-bold', oMeta.categoryLabel);
+          if (oMeta.supplierTopupLabel) {
+            td2.appendChild(el(doc, 'div', 'ops-vch-cell-sub', oMeta.supplierTopupLabel));
+          }
+
+          const td3 = doc.createElement('td');
+          td3.appendChild(el(doc, 'div', 'ops-vch-cell-bold', tx.bankPayerName || tx.beneficiaryName || tx.partnerName || '—'));
+
+          const td4 = doc.createElement('td', 'ops-vch-cell-note', tx.description || 'Giao dịch chi chờ đối soát');
+
+          const td5 = doc.createElement('td');
+          td5.append(
+            createBankSourceBadgeEl(tx),
+            el(doc, 'div', 'ops-vch-cell-sub', resolveDesktopBranchDisplay(tx))
+          );
+
+          const td6 = doc.createElement('td', 'is-num ops-vch-cell-amt', formatVndCommaNumber(tx.remainingAmount ?? tx.amount));
+
+          const td7 = doc.createElement('td');
+          td7.appendChild(el(doc, 'span', 'ops-vch-status-pill is-amber', oMeta.statusLabel));
+
+          const td8 = doc.createElement('td', 'ops-vch-cell-actions');
+          const actWrap = el(doc, 'div', 'ops-vch-act-wrap');
+          if (canMutate) {
+            const actBtn = el(doc, 'button', 'ops-vch-row-btn', 'Đối soát chi');
+            actBtn.type = 'button';
+            actBtn.addEventListener('click', () => {
+              selectedTxId = tx.txId;
+              allocMode = '1_TO_N';
+              thuchiTab = 'UNALLOCATED';
+              render();
+            });
+            actWrap.appendChild(actBtn);
+          } else {
+            actWrap.appendChild(el(doc, 'span', 'ops-vch-cell-sub', 'Chỉ xem'));
+          }
+          const outB26Btn = createBooking2026ButtonEl(tx);
+          if (outB26Btn) actWrap.appendChild(outB26Btn);
+          td8.appendChild(actWrap);
+
+          tr.append(td1, td2, td3, td4, td5, td6, td7, td8);
+          outTbody.appendChild(tr);
+        }
+        outTable.appendChild(outTbody);
+        outSec.appendChild(outTable);
+        container.appendChild(outSec);
+      }
+
       // FOOTER TOTAL BAR (C02 / C03)
       container.appendChild(buildVouchersFooterBar(thuchiTab, slicedDesktop.totalCount, slicedDesktop.shownCount, filteredTotalAmt));
 
@@ -10855,6 +11192,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         stSel.setAttribute('data-pc-filter-mobile', 'status');
         [
           { value: 'ALL', label: 'Tất cả trạng thái' },
+          { value: 'PENDING_OUTFLOW', label: `Chi chờ đối soát (${pendingOutflowTxs.length})` },
           { value: 'PAID', label: 'Đã chi' },
           { value: 'WAITING_TRANSFER', label: 'Chờ chuyển' },
           { value: 'PARTIAL_PAID', label: 'Chi một phần' },

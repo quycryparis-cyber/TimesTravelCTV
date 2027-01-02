@@ -3401,6 +3401,13 @@ async function handleSyncEmailNccFromSheet(env, saToken, actor, body, fetcher, c
     const canonicalCode = cleanOpsDocId(cur.supplierCode || '', 40).toUpperCase();
     if (!canonicalCode) continue;
 
+    const rawSheetName = sanitizeOpsText(r[1] || '', 160);
+    const curName = sanitizeOpsText(cur.name || cur.supplierName || '', 160);
+    const nextName = (rawSheetName && foldVi(rawSheetName).replace(/[^a-z0-9]+/g, '') !== 'tencoso' && foldVi(rawSheetName).replace(/[^a-z0-9]+/g, '') !== 'tenkhachsan')
+      ? rawSheetName
+      : curName;
+    const sameName = !nextName || (curName === nextName && sanitizeOpsText(cur.supplierName || '', 160) === nextName);
+
     const sanitized = sanitizeSupplierBookingToAndCc(r[4] || '', r[5] || '');
     const nextTo = sanitized.to;
     const nextCc = sanitized.ccList;
@@ -3417,13 +3424,20 @@ async function handleSyncEmailNccFromSheet(env, saToken, actor, body, fetcher, c
     const sameCcText = String(cur.bookingCc ?? cur.bookingCcText ?? '').trim() === nextCcText;
     const sameStatus = Boolean(cur.emailVerified === isVerified) && String(cur.emailVerifiedStatus || '').trim() === nextStatus;
 
-    if (curTo === nextTo && sameCc && sameCcText && sameStatus) continue;
+    if (curTo === nextTo && sameCc && sameCcText && sameStatus && sameName) continue;
+
+    const prevNames = Array.isArray(cur.previousNames) ? [...cur.previousNames] : [];
+    if (curName && nextName && curName !== nextName && !prevNames.includes(curName)) {
+      prevNames.push(curName);
+    }
 
     updatesByCode.set(canonicalCode, {
       supplierCode: canonicalCode,
       nextDoc: {
         ...cur,
         supplierCode: canonicalCode,
+        ...(nextName ? { name: nextName, supplierName: nextName } : {}),
+        ...(prevNames.length > 0 ? { previousNames: prevNames.slice(-10) } : {}),
         bookingEmail: nextTo,
         bookingCc: nextCcText,
         bookingCcText: nextCcText,

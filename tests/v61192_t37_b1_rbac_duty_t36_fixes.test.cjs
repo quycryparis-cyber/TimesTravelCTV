@@ -227,14 +227,15 @@ test('T37-B1 [TC04] KT37.07: Approved Tet Email Header PNG CHOT 14:23 (360x200, 
   const pngPath = path.join(REPO_ROOT, 'assets', 'tet-mai-vang-header.png');
   const buf = fs.readFileSync(pngPath);
 
-  assert.equal(buf.length, 94781);
-  assert.equal(tetHdr.TET_EMAIL_HEADER_PNG_BYTE_LENGTH, 94781);
-  assert.equal(buf.readUInt32BE(16), 360, 'PNG width must be 360');
+  assert.equal(buf.length, 98349);
+  assert.equal(tetHdr.TET_EMAIL_HEADER_PNG_BYTE_LENGTH, 98349);
+  assert.equal(buf.readUInt32BE(16), 750, 'PNG width must be 750');
   assert.equal(buf.readUInt32BE(20), 200, 'PNG height must be 200');
   const sha = crypto.createHash('sha256').update(buf).digest('hex');
-  assert.equal(sha, '25cbf274d76c3da7fd87dab1470ffc0d6fdd4d29095a5717abf2e6369c637fb5');
+  assert.equal(sha, '1c0431372b3e41951fc52a598cd7f53b5df7c3a54c93797590d5d22e24b7bc5c');
   assert.ok(tetHdr.TET_EMAIL_HEADER_HTML.includes('bgcolor="#7B1326"'));
-  assert.ok(tetHdr.TET_EMAIL_HEADER_HTML.includes('width="180" height="100"'));
+  assert.ok(tetHdr.TET_EMAIL_HEADER_HTML.includes('width="640"'));
+  assert.ok(tetHdr.TET_EMAIL_HEADER_HTML.includes('#D6AB61'));
 
   // Zero Unicode Emoji & Zero External CDN across all Batch 1/4 UI files
   const uiFiles = [

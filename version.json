@@ -1,7 +1,7 @@
 {
-  "version": "6.11.93",
-  "releasedAt": "2027-01-01T12:40:00Z",
-  "build": "v6.11.93-pro-1",
-  "notes": "v6.11.93 (Thẻ 37 — Kích hoạt Live toàn diện sau khi hoàn tất 5/5 EXT): Hoàn tất bổ sung 5 cột CH:CL trên Sheet PHÂN QUYỀN (90 cột), mở rộng 41 cột AN:AO + vá công thức + Protected Range AN1:AO5000 trên Sheet ĐỐI SOÁT 2027, xác minh Cloudflare Pages, dán & kích hoạt 2 Apps Script v6.11.92 kèm 3 trigger đồng bộ sống, Publish Firestore Rules 8 bảng mới, và bật chính thức toàn bộ 3 cổng Live (Chấm công, Lương/Bảo hiểm & Ghi ngược Booking 2026 AN:AO).",
-  "updatedAt": "2027-01-01T19:40:00+07:00"
+  "version": "6.11.94",
+  "releasedAt": "2027-01-02T02:20:00Z",
+  "build": "v6.11.94-pro-1",
+  "notes": "v6.11.94 (Sửa trọn bộ 11 hạng mục phản hồi bản v6.11.93 từ Chị Linh): Tách tuyệt đối dòng tiền chi ra khỏi Phiếu thu chờ & chặn 409 + phân loại Nạp quỹ NCC (AG); đổi vị trí menu Chấm công (ô 6) & gộp Phiếu lương của tôi vào Chấm công; 01/01=NL & lịch chưa công bố hiện Chưa công bố; khóa cứng Founder chỉ xem ở Lương & BH (CI/CJ/CK chỉ Lan Anh), sạch chữ null & mặc định Cố định cho nhóm không chấm công; chuẩn hóa dán sao kê/QR Tingee/Booking 2026 AN:AO; đẩy Trích dự phòng lên trước VII. Lỗ/Lãi + nhãn Tạm tính; đồng bộ NV021 Sales Executive; tính đêm phòng NCC ngay khi lưu đơn hợp lệ; sync tên 2 Azerai; đổi Header Tết liền nền 750x200 + viền vàng #D6AB61 + sửa tên người gửi From; kiểm tra chuông CTV & modal ? mobile.",
+  "updatedAt": "2027-01-02T09:20:00+07:00"
 }

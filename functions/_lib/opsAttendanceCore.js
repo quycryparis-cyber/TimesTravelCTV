@@ -379,10 +379,30 @@ export function normalizeDutyScheduleInput(ym, payload = {}) {
 }
 
 /**
+ * Fixed statutory solar holidays that apply by default unless overridden by an explicit companyEvent
+ * on the same date (e.g. MAKEUP_WORK / COMPANY_SWAP_OFF / custom HOLIDAY label).
+ * Prevents 01/01 (Tết Dương lịch) from ever defaulting to 'X' (full workday) when not yet entered.
+ */
+export function getDefaultStatutoryHolidaysForMonth(ym) {
+  const cleanYm = String(ym || '').trim();
+  if (!isValidYearMonth(cleanYm)) return [];
+  const [yStr, mStr] = cleanYm.split('-');
+  if (mStr === '01') {
+    return [{
+      date: `${yStr}-01-01`,
+      type: 'HOLIDAY',
+      label: 'Tết Dương lịch',
+      isDefaultHoliday: true
+    }];
+  }
+  return [];
+}
+
+/**
  * Day-Set Model (debate_r2_A Câu 3):
  * Each calendar date `d` for `officeCode` resolves to exactly ONE status:
  *   1) COMPANY_SWAP_OFF -> OFF_DAY (stdCredit: 0, defaultCode: 'OFF')
- *   2) HOLIDAY or COMP_OFF_PAID ->
+ *   2) HOLIDAY or COMP_OFF_PAID (explicit or statutory default 01/01) ->
  *        - if Mon..Fri OR on-duty Saturday for `officeCode` -> HOLIDAY_PAID_STD (stdCredit: 1, defaultCode: 'NL')
  *        - else (Sunday or off-duty Saturday) -> OFF_DAY (stdCredit: 0, defaultCode: 'OFF')
  *   3) Mon..Fri OR on-duty Saturday for `officeCode` OR MAKEUP_WORK -> WORKDAY_STD (stdCredit: 1, defaultCode: 'X')
@@ -393,6 +413,11 @@ export function computeOfficeDaySetForMonth(ym, dutySchedule, officeCode) {
   const office = normalizeAttendanceOfficeCode(officeCode);
   if (!isValidYearMonth(cleanYm) || !ATTENDANCE_OFFICES.includes(office)) return {};
 
+  const isUnpublishedDuty = Boolean(
+    dutySchedule
+    && typeof dutySchedule === 'object'
+    && (dutySchedule.published === false || dutySchedule.exists === false)
+  );
   const norm = normalizeDutyScheduleInput(cleanYm, dutySchedule || {});
   if (!norm.ok) return {};
 
@@ -405,6 +430,11 @@ export function computeOfficeDaySetForMonth(ym, dutySchedule, officeCode) {
   for (const ev of norm.companyEvents) {
     if (!eventsByDate.has(ev.date)) eventsByDate.set(ev.date, []);
     eventsByDate.get(ev.date).push(ev);
+  }
+  for (const defHol of getDefaultStatutoryHolidaysForMonth(cleanYm)) {
+    if (!eventsByDate.has(defHol.date)) {
+      eventsByDate.set(defHol.date, [defHol]);
+    }
   }
 
   const daySet = {};
@@ -428,7 +458,8 @@ export function computeOfficeDaySetForMonth(ym, dutySchedule, officeCode) {
         defaultCode: 'OFF',
         eventType: 'COMPANY_SWAP_OFF',
         eventLabel: swapOffEv.label || 'Nghỉ chung toàn công ty',
-        isOnDutySaturday: false
+        isOnDutySaturday: false,
+        isUnpublishedDuty: false
       };
     } else if (holidayEv) {
       if (isWeekday || isOnDutySat) {
@@ -438,7 +469,8 @@ export function computeOfficeDaySetForMonth(ym, dutySchedule, officeCode) {
           defaultCode: 'NL',
           eventType: holidayEv.type,
           eventLabel: holidayEv.label || (holidayEv.type === 'COMP_OFF_PAID' ? 'Nghỉ bù lễ hưởng lương' : 'Nghỉ lễ'),
-          isOnDutySaturday: isOnDutySat
+          isOnDutySaturday: isOnDutySat,
+          isUnpublishedDuty: false
         };
       } else {
         daySet[iso] = {
@@ -447,7 +479,8 @@ export function computeOfficeDaySetForMonth(ym, dutySchedule, officeCode) {
           defaultCode: 'OFF',
           eventType: holidayEv.type,
           eventLabel: holidayEv.label || '',
-          isOnDutySaturday: false
+          isOnDutySaturday: false,
+          isUnpublishedDuty: false
         };
       }
     } else if (isWeekday || isOnDutySat || makeupEv) {
@@ -457,16 +490,19 @@ export function computeOfficeDaySetForMonth(ym, dutySchedule, officeCode) {
         defaultCode: 'X',
         eventType: makeupEv ? 'MAKEUP_WORK' : '',
         eventLabel: makeupEv ? (makeupEv.label || 'Ngày làm bù') : '',
-        isOnDutySaturday: isOnDutySat
+        isOnDutySaturday: isOnDutySat,
+        isUnpublishedDuty: false
       };
     } else {
+      const satUnpublished = isSaturday && isUnpublishedDuty;
       daySet[iso] = {
         kind: 'OFF_DAY',
         stdCredit: 0,
         defaultCode: 'OFF',
         eventType: '',
-        eventLabel: '',
-        isOnDutySaturday: false
+        eventLabel: satUnpublished ? 'Chưa công bố' : '',
+        isOnDutySaturday: false,
+        isUnpublishedDuty: satUnpublished
       };
     }
   }
@@ -790,6 +826,7 @@ export function resolveDayCellEffective({
     eventType: ds.eventType || '',
     eventLabel: ds.eventLabel || '',
     isOnDutySaturday: Boolean(ds.isOnDutySaturday),
+    isUnpublishedDuty: Boolean(ds.isUnpublishedDuty),
     stdCredit: ds.stdCredit || 0,
     code: '',
     source: 'inactive',

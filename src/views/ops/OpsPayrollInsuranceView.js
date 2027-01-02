@@ -39,6 +39,79 @@ const PAY_TYPE_LABELS = Object.freeze({
   custom: 'Riêng'
 });
 
+const NON_ATTENDANCE_STAFF_IDS_UI = Object.freeze(['NV001', 'NV002', 'NV005', 'NV006']);
+
+function cleanDisplayToken(val) {
+  if (val === null || val === undefined) return '';
+  const s = String(val).trim();
+  if (!s) return '';
+  const low = s.toLowerCase();
+  if (low === 'null' || low === 'undefined' || low === 'nan' || low === 'none' || low === 'n/a') return '';
+  return s;
+}
+
+function cleanStaffRoleUi(row) {
+  if (!row || typeof row !== 'object') return '';
+  const r = row.rule && typeof row.rule === 'object' ? row.rule : {};
+  const candidates = [
+    row.position,
+    row.roleTitle,
+    row.jobTitle,
+    row.roleLabel,
+    row.title,
+    row.role,
+    row.staffRole,
+    row.department,
+    r.position,
+    r.roleTitle,
+    r.jobTitle,
+    r.roleLabel,
+    r.role,
+    r.department
+  ];
+  for (const c of candidates) {
+    const clean = cleanDisplayToken(c);
+    if (clean) return clean;
+  }
+  return '';
+}
+
+function isNonAttendanceStaffUi(row) {
+  if (!row || typeof row !== 'object') return false;
+  if (row.isNoAttendance === true) return true;
+  const sid = String(row.staffId || row.rule?.staffId || '').trim().toUpperCase();
+  if (NON_ATTENDANCE_STAFF_IDS_UI.includes(sid)) return true;
+  const rawAo = row.attendanceOffice ?? row.rule?.attendanceOffice ?? row.permissions?.attendanceOffice ?? row.permissions?.col_CG ?? '';
+  const compact = String(rawAo)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+  if (!compact) return false;
+  return (
+    compact === 'NONE'
+    || compact === 'HQ'
+    || compact === 'HO'
+    || compact === 'TRUSO'
+    || compact === 'KHONGCHAMCONG'
+    || compact === 'KHONG'
+  );
+}
+
+function resolveEffectivePayTypeUi(row) {
+  const r = row?.rule && typeof row.rule === 'object' ? row.rule : row;
+  const raw = cleanDisplayToken(r?.payType || row?.payType).toLowerCase();
+  if (raw === 'by_days' || raw === 'fixed' || raw === 'custom') return raw;
+  return isNonAttendanceStaffUi(row) ? 'fixed' : 'by_days';
+}
+
+function formatPayTypeLabelUi(row) {
+  const pt = resolveEffectivePayTypeUi(row);
+  if (pt === 'fixed' && isNonAttendanceStaffUi(row)) return 'Cố định (không chấm công)';
+  return PAY_TYPE_LABELS[pt] || 'Theo công';
+}
+
 const OT_DAY_TYPES = Object.freeze([
   Object.freeze({ key: 'normal_day', label: 'Ngày thường', legalMin: 1.5 }),
   Object.freeze({ key: 'weekly_off', label: 'Ngày nghỉ tuần', legalMin: 2.0 }),
@@ -371,27 +444,43 @@ function extractPayrollPermissions(bootstrap, actor) {
     : {};
   const pick = (k1, k2, col) => {
     if (typeof p[k1] === 'boolean') return p[k1];
-    if (typeof bootstrap?.[k1] === 'boolean') return bootstrap[k1];
     if (typeof p[k2] === 'boolean') return p[k2];
+    if (typeof bootstrap?.[k1] === 'boolean') return bootstrap[k1];
+    if (typeof bootstrap?.[k2] === 'boolean') return bootstrap[k2];
+    if (typeof actor?.[k1] === 'boolean') return actor[k1];
     if (typeof ap[k1] === 'boolean') return ap[k1];
     if (typeof ap[col] === 'boolean') return ap[col];
     return false;
   };
+  const cj = pick('canDraftPayroll', 'CJ', 'col_CJ');
+  const ck = pick('canClosePayroll', 'CK', 'col_CK');
+  const explicitRecordPay = (
+    typeof p.canRecordObligationPayment === 'boolean'
+      ? p.canRecordObligationPayment
+      : (typeof p.canRecordPayment === 'boolean'
+        ? p.canRecordPayment
+        : (typeof bootstrap?.canRecordObligationPayment === 'boolean'
+          ? bootstrap.canRecordObligationPayment
+          : (typeof bootstrap?.canRecordPayment === 'boolean' ? bootstrap.canRecordPayment : null)))
+  );
+  const sidUpper = String(actor?.staffId || '').trim().toUpperCase();
+  const isFounderLike = Boolean(actor?.isSuperAdmin === true || actor?.isFounderViewer === true || sidUpper === 'NV001');
   return {
     CH: pick('canViewCompanyPayroll', 'CH', 'col_CH'),
     CI: pick('canManagePayrollRules', 'CI', 'col_CI'),
-    CJ: pick('canDraftPayroll', 'CJ', 'col_CJ'),
-    CK: pick('canClosePayroll', 'CK', 'col_CK'),
+    CJ: cj,
+    CK: ck,
     CL: pick('canViewPersonalPayslip', 'CL', 'col_CL')
       || Boolean(bootstrap?.permissions?.canViewOwnPayslip === true || bootstrap?.canViewOwnPayslip === true || actor?.canViewOwnPayslip === true),
-    canRecordPayment: Boolean(
-      bootstrap?.permissions?.canRecordPayment === true
-      || bootstrap?.canRecordPayment === true
-      || actor?.canManagePaymentUnc === true
-      || String(actor?.accountingSubrole || '').toLowerCase() === 'accountant_payment'
-      || pick('canViewCompanyPayroll', 'CH', 'col_CH')
-      || pick('canDraftPayroll', 'CJ', 'col_CJ')
-    )
+    // Strict RBAC: Founder (CH=true only) is strictly READ-ONLY and CANNOT record payments.
+    canRecordPayment: explicitRecordPay !== null
+      ? explicitRecordPay
+      : Boolean(
+        (!isFounderLike && actor?.canManagePaymentUnc === true)
+        || String(actor?.accountingSubrole || '').toLowerCase() === 'accountant_payment'
+        || cj
+        || ck
+      )
   };
 }
 
@@ -1308,21 +1397,29 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
     const errEl = el(doc, 'div', 'ops-prl-banner ops-prl-banner--red');
     errEl.hidden = true;
 
+    const cleanRole = cleanStaffRoleUi(line);
+    const effPayType = resolveEffectivePayTypeUi(line);
+    const payLabel = formatPayTypeLabelUi(line);
+    const subParts = [getCostUnitLabel(line.costCenterOffice)];
+    if (cleanRole) subParts.push(cleanRole);
+    subParts.push(payLabel, `Kỳ ${formatYmVi(state.ym)}`);
+
     openModalFrame(
       `${line.staffId} - ${line.name || line.staffId}`,
-      `${getCostUnitLabel(line.costCenterOffice)} · ${PAY_TYPE_LABELS[line.payType] || line.payType} · Kỳ ${formatYmVi(state.ym)}`,
+      subParts.join(' · '),
       (body) => {
         const kv = el(doc, 'div', 'ops-prl-kv-grid');
+        const isMissingRuleLine = line.ruleStatus === 'MISSING_RULE';
         [
-          ['Công hưởng / chuẩn (E/F - khóa)', line.payType === 'fixed' ? 'Cố định (2B)' : `${formatDaysVi(line.paidDaysE)} / ${formatDaysVi(line.standardDaysF)}`],
-          ['Lương cơ bản (G)', formatVnd(line.baseSalaryG)],
-          ['Lương công / cố định (H)', formatVnd(line.timeSalaryH)],
-          ['Phụ cấp bổ sung (I)', formatVnd(line.allowancesI)],
-          ['Tiền làm thêm', line.overtimeStatus === 'MISSING_OT_RULE' ? 'Chờ quy tắc' : formatVnd(line.overtimePay)],
-          ['Tổng lương gộp (J)', formatVnd(line.grossSalaryJ)],
-          ['BH NLĐ khấu trừ (K)', line.insuranceStatus === 'UNENTERED' ? 'Chưa nhập' : formatVnd(line.employeeInsuranceK)],
-          ['BH DN chịu', line.insuranceStatus === 'UNENTERED' ? 'Chưa nhập' : formatVnd(line.companyInsuranceExpenseVnd)],
-          ['Thực lĩnh (M)', formatVnd(line.netPayM)]
+          ['Công hưởng / chuẩn (E/F - khóa)', effPayType === 'fixed' || isNonAttendanceStaffUi(line) ? 'Không chấm công (Cố định)' : `${formatDaysVi(line.paidDaysE)} / ${formatDaysVi(line.standardDaysF)}`],
+          ['Lương cơ bản (G)', isMissingRuleLine ? '—' : formatVnd(line.baseSalaryG)],
+          ['Lương công / cố định (H)', isMissingRuleLine ? '—' : formatVnd(line.timeSalaryH)],
+          ['Phụ cấp bổ sung (I)', isMissingRuleLine ? '—' : formatVnd(line.allowancesI)],
+          ['Tiền làm thêm', isMissingRuleLine ? '—' : (line.overtimeStatus === 'MISSING_OT_RULE' ? 'Chờ quy tắc' : formatVnd(line.overtimePay))],
+          ['Tổng lương gộp (J)', isMissingRuleLine ? '—' : formatVnd(line.grossSalaryJ)],
+          ['BH NLĐ khấu trừ (K)', line.insuranceStatus === 'UNENTERED' ? 'Chưa nhập' : (isMissingRuleLine ? '—' : formatVnd(line.employeeInsuranceK))],
+          ['BH DN chịu', line.insuranceStatus === 'UNENTERED' ? 'Chưa nhập' : (isMissingRuleLine ? '—' : formatVnd(line.companyInsuranceExpenseVnd))],
+          ['Thực lĩnh (M)', isMissingRuleLine ? '—' : formatVnd(line.netPayM)]
         ].forEach(([l, v]) => {
           const item = el(doc, 'div', 'ops-prl-kv');
           item.append(el(doc, 'span', '', l), el(doc, 'strong', '', v));
@@ -1543,12 +1640,33 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
     container.appendChild(bar);
 
     // 4 KPI Cards
+    const allMissingRules = state.lines.length > 0 && Number(s.missingRuleCount || 0) >= state.lines.length;
     const kpiGrid = el(doc, 'div', 'ops-prl-kpi-grid');
     [
-      { label: closed ? 'Lương gộp đã chốt' : 'Lương gộp tạm tính', value: formatVnd(totals.grossSalaryVnd ?? 0), sub: `${state.lines.length} nhân sự`, cls: '' },
-      { label: 'BH người lao động', value: formatVnd(totals.employeeInsuranceVnd ?? 0), sub: 'Khấu trừ cột K (nhập tay)', cls: '' },
-      { label: closed ? 'Thực lĩnh đã chốt' : 'Thực lĩnh tạm tính', value: formatVnd(totals.netPayVnd ?? 0), sub: 'Tổng cột M', cls: 'is-blush' },
-      { label: 'BH công ty chịu', value: formatVnd(totals.companyInsuranceExpenseVnd ?? 0), sub: 'DN đóng (+ trả thay nếu có)', cls: 'is-highlight' }
+      {
+        label: closed ? 'Lương gộp đã chốt' : 'Lương gộp tạm tính',
+        value: allMissingRules ? '—' : formatVnd(totals.grossSalaryVnd ?? 0),
+        sub: allMissingRules ? `Thiếu quy tắc lương (${s.missingRuleCount}/${state.lines.length} NV)` : `${state.lines.length} nhân sự`,
+        cls: ''
+      },
+      {
+        label: 'BH người lao động',
+        value: allMissingRules ? '—' : formatVnd(totals.employeeInsuranceVnd ?? 0),
+        sub: 'Khấu trừ cột K (nhập tay)',
+        cls: ''
+      },
+      {
+        label: closed ? 'Thực lĩnh đã chốt' : 'Thực lĩnh tạm tính',
+        value: allMissingRules ? '—' : formatVnd(totals.netPayVnd ?? 0),
+        sub: allMissingRules ? 'Chưa thiết lập quy tắc lương' : 'Tổng cột M',
+        cls: 'is-blush'
+      },
+      {
+        label: 'BH công ty chịu',
+        value: allMissingRules ? '—' : formatVnd(totals.companyInsuranceExpenseVnd ?? 0),
+        sub: 'DN đóng (+ trả thay nếu có)',
+        cls: 'is-highlight'
+      }
     ].forEach((k) => {
       const card = el(doc, 'div', `ops-prl-kpi-card ${k.cls}`.trim());
       card.append(
@@ -1612,43 +1730,57 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
 
       const tbody = el(doc, 'tbody');
       filteredLines.forEach((line) => {
+        const isMissingRule = line.ruleStatus === 'MISSING_RULE';
+        const isNoAtt = isNonAttendanceStaffUi(line);
+        const effPayType = resolveEffectivePayTypeUi(line);
+        const cleanRole = cleanStaffRoleUi(line);
         const tr = el(doc, 'tr', 'is-clickable');
         tr.addEventListener('click', () => openLineDetailModal(line));
 
         const tdStaff = el(doc, 'td');
+        const subTokens = [line.staffId];
+        if (cleanRole) subTokens.push(cleanRole);
+        subTokens.push(formatPayTypeLabelUi(line));
         tdStaff.append(
           el(doc, 'span', 'ops-prl-staff-main', line.name || line.staffId),
-          el(doc, 'span', 'ops-prl-staff-sub', `${line.staffId} · ${PAY_TYPE_LABELS[line.payType] || line.payType}`)
+          el(doc, 'span', 'ops-prl-staff-sub', subTokens.join(' · '))
         );
+        if (isMissingRule) {
+          tdStaff.appendChild(el(doc, 'span', 'ops-prl-pill ops-prl-pill--amber', 'Thiếu quy tắc lương'));
+        }
         const tdOff = el(doc, 'td', '', getCostUnitLabel(line.costCenterOffice));
-        const tdDays = el(doc, 'td', 'is-center', line.payType === 'fixed'
-          ? 'Cố định'
+        const tdDays = el(doc, 'td', 'is-center', (effPayType === 'fixed' || isNoAtt)
+          ? 'Không chấm công'
           : `${formatDaysVi(line.paidDaysE)}/${formatDaysVi(line.standardDaysF)}`);
-        const tdOtDays = el(doc, 'td', 'is-center', formatDaysVi(line.overtimeDays));
-        const tdBase = el(doc, 'td', 'is-num', formatVndPlain(line.baseSalaryG));
-        const tdTime = el(doc, 'td', 'is-num', formatVndPlain(line.timeSalaryH));
-        const tdAllow = el(doc, 'td', 'is-num', formatVndPlain(line.allowancesI));
+        const tdOtDays = el(doc, 'td', 'is-center', isNoAtt ? '—' : formatDaysVi(line.overtimeDays));
+        const tdBase = el(doc, 'td', 'is-num', isMissingRule ? '—' : formatVndPlain(line.baseSalaryG));
+        const tdTime = el(doc, 'td', 'is-num', isMissingRule ? '—' : formatVndPlain(line.timeSalaryH));
+        const tdAllow = el(doc, 'td', 'is-num', isMissingRule ? '—' : formatVndPlain(line.allowancesI));
 
         const tdOtPay = el(doc, 'td', 'is-num');
-        if (line.overtimeStatus === 'MISSING_OT_RULE') {
+        if (isMissingRule) {
+          tdOtPay.textContent = '—';
+        } else if (line.overtimeStatus === 'MISSING_OT_RULE') {
           tdOtPay.appendChild(el(doc, 'span', 'ops-prl-pill ops-prl-pill--amber', 'Chờ quy tắc'));
         } else {
           tdOtPay.textContent = formatVndPlain(line.overtimePay, { fallback: '0' });
         }
 
         const tdGross = el(doc, 'td', 'is-num');
-        tdGross.appendChild(el(doc, 'strong', '', formatVndPlain(line.grossSalaryJ)));
+        tdGross.appendChild(el(doc, 'strong', '', isMissingRule ? '—' : formatVndPlain(line.grossSalaryJ)));
 
         const tdInsEe = el(doc, 'td', 'is-num');
         if (line.insuranceStatus === 'UNENTERED') {
           tdInsEe.appendChild(el(doc, 'span', 'ops-prl-pill ops-prl-pill--amber', 'Chưa nhập'));
+        } else if (isMissingRule) {
+          tdInsEe.textContent = '—';
         } else {
           tdInsEe.textContent = formatVndPlain(line.employeeInsuranceK, { fallback: '0' });
         }
 
-        const tdDed = el(doc, 'td', 'is-num', formatVndPlain(line.otherDeductionsL, { fallback: '0' }));
+        const tdDed = el(doc, 'td', 'is-num', isMissingRule ? '—' : formatVndPlain(line.otherDeductionsL, { fallback: '0' }));
         const tdNet = el(doc, 'td', 'is-num');
-        tdNet.appendChild(el(doc, 'strong', '', formatVndPlain(line.netPayM)));
+        tdNet.appendChild(el(doc, 'strong', '', isMissingRule ? '—' : formatVndPlain(line.netPayM)));
 
         const tdAct = el(doc, 'td', 'is-center');
         const detBtn = el(doc, 'button', 'ops-prl-btn--link', 'Chi tiết');
@@ -1672,28 +1804,39 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
       // Mobile Cards (IMG_41)
       const mList = el(doc, 'div', 'ops-prl-mobile-list');
       filteredLines.forEach((line) => {
+        const isMissingRule = line.ruleStatus === 'MISSING_RULE';
+        const isNoAtt = isNonAttendanceStaffUi(line);
+        const effPayType = resolveEffectivePayTypeUi(line);
+        const cleanRole = cleanStaffRoleUi(line);
         const mc = el(doc, 'div', 'ops-prl-mcard');
         const top = el(doc, 'div', 'ops-prl-mcard-top');
         const left = el(doc, 'div');
+        const mSubTokens = [line.staffId];
+        if (cleanRole) mSubTokens.push(cleanRole);
+        mSubTokens.push(getCostUnitLabel(line.costCenterOffice));
         left.append(
           el(doc, 'span', 'ops-prl-staff-main', line.name || line.staffId),
-          el(doc, 'span', 'ops-prl-staff-sub', `${line.staffId} · ${getCostUnitLabel(line.costCenterOffice)}`)
+          el(doc, 'span', 'ops-prl-staff-sub', mSubTokens.join(' · '))
         );
         const right = el(doc, 'div');
         right.append(
-          el(doc, 'div', 'ops-prl-mcard-val', formatVnd(line.netPayM)),
-          el(doc, 'span', 'ops-prl-staff-sub', closed ? 'Thực lĩnh đã chốt' : 'Thực lĩnh tạm tính')
+          el(doc, 'div', 'ops-prl-mcard-val', isMissingRule ? '—' : formatVnd(line.netPayM)),
+          isMissingRule
+            ? el(doc, 'span', 'ops-prl-pill ops-prl-pill--amber', 'Thiếu quy tắc lương')
+            : el(doc, 'span', 'ops-prl-staff-sub', closed ? 'Thực lĩnh đã chốt' : 'Thực lĩnh tạm tính')
         );
         top.append(left, right);
 
         const foot = el(doc, 'div', 'ops-prl-mcard-foot');
         const infoTxt = el(doc, 'div');
-        const dayStr = line.payType === 'fixed'
-          ? 'Lương cố định (2B)'
+        const dayStr = (effPayType === 'fixed' || isNoAtt)
+          ? 'Không chấm công (Cố định)'
           : `Công ${formatDaysVi(line.paidDaysE)}/${formatDaysVi(line.standardDaysF)}`;
-        const otStr = line.overtimeStatus === 'MISSING_OT_RULE'
-          ? ' · Chờ quy tắc OT'
-          : (Number(line.overtimeDays) > 0 ? ` · OT ${formatDaysVi(line.overtimeDays)}` : ' · Không làm thêm');
+        const otStr = isNoAtt
+          ? ''
+          : (line.overtimeStatus === 'MISSING_OT_RULE'
+            ? ' · Chờ quy tắc OT'
+            : (Number(line.overtimeDays) > 0 ? ` · OT ${formatDaysVi(line.overtimeDays)}` : ' · Không làm thêm'));
         infoTxt.textContent = `${dayStr}${otStr}`;
 
         const detBtn = el(doc, 'button', 'ops-prl-btn--link');
@@ -2165,13 +2308,13 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
     return {
       staffId: sid,
       name: String(row.name || r.name || sid),
-      role: String(row.role || r.role || ''),
+      role: cleanStaffRoleUi(row),
+      attendanceOffice: String(row.attendanceOffice || r.attendanceOffice || 'NONE'),
+      isNoAttendance: isNonAttendanceStaffUi(row),
       effectiveFrom: String(r.effectiveFrom || `${state.ym}-01`),
       effectiveTo: String(r.effectiveTo || ''),
       costCenterOffice: resolveDefaultCostUnitForStaff(sid, r.costCenterOffice || row.costCenterOffice),
-      payType: ['by_days', 'fixed', 'custom'].includes(String(r.payType || '').toLowerCase())
-        ? String(r.payType).toLowerCase()
-        : 'by_days',
+      payType: resolveEffectivePayTypeUi(row),
       baseSalaryVnd: nullableVndToInputValue(r.baseSalaryVnd),
       probationRate: r.probationRate !== undefined && r.probationRate !== null ? String(r.probationRate) : '1',
       segments: segs,
@@ -2258,7 +2401,12 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
       typeSel.appendChild(opt);
     });
     typeSel.addEventListener('change', () => { d.payType = typeSel.value; });
-    addField('Kiểu tính lương', typeSel);
+    addField(
+      'Kiểu tính lương',
+      typeSel,
+      false,
+      d.isNoAttendance ? 'Nhân sự không chấm công: mặc định Lương cố định (nhập mức thực lĩnh tháng theo thiết lập).' : ''
+    );
 
     const baseInp = el(doc, 'input', 'ops-prl-input');
     baseInp.type = 'text';
@@ -2695,15 +2843,18 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
         tdAct.appendChild(btn);
 
         const tdStaff = el(doc, 'td');
-        tdStaff.append(el(doc, 'span', 'ops-prl-staff-main', sid), el(doc, 'span', 'ops-prl-staff-sub', row.name || r.name || ''));
+        const cleanRole = cleanStaffRoleUi(row);
+        const rSub = [row.name || r.name || '', cleanRole].filter(Boolean).join(' · ');
+        tdStaff.append(el(doc, 'span', 'ops-prl-staff-main', sid), el(doc, 'span', 'ops-prl-staff-sub', rSub));
 
+        const isRowMissing = stRaw === 'MISSING_RULE';
         tr.append(
           tdStaff,
           el(doc, 'td', '', getCostUnitLabel(resolveDefaultCostUnitForStaff(sid, r.costCenterOffice || row.costCenterOffice))),
-          el(doc, 'td', '', PAY_TYPE_LABELS[r.payType] || 'Theo công'),
-          el(doc, 'td', 'is-num', formatVndPlain(r.baseSalaryVnd)),
-          el(doc, 'td', 'is-num', formatVndPlain(alSum, { fallback: '0' })),
-          el(doc, 'td', 'is-num', formatVndPlain(r.insuranceBase ?? r.insuranceSalaryBaseVnd)),
+          el(doc, 'td', '', formatPayTypeLabelUi(row)),
+          el(doc, 'td', 'is-num', isRowMissing ? '—' : formatVndPlain(r.baseSalaryVnd)),
+          el(doc, 'td', 'is-num', isRowMissing ? '—' : formatVndPlain(alSum, { fallback: '0' })),
+          el(doc, 'td', 'is-num', isRowMissing ? '—' : formatVndPlain(r.insuranceBase ?? r.insuranceSalaryBaseVnd)),
           tdOt,
           el(doc, 'td', 'is-center', r.effectiveFrom ? formatIsoDateVi(r.effectiveFrom) : '—'),
           tdSt,
@@ -2732,11 +2883,11 @@ export async function mountOpsPayrollInsuranceView(host, ctx = {}, params = {}) 
         const left = el(doc, 'div');
         left.append(
           el(doc, 'span', 'ops-prl-staff-main', `${sid} - ${row.name || r.name || ''}`),
-          el(doc, 'span', 'ops-prl-staff-sub', `${getCostUnitLabel(resolveDefaultCostUnitForStaff(sid, r.costCenterOffice || row.costCenterOffice))} · ${PAY_TYPE_LABELS[r.payType] || 'Theo công'}`)
+          el(doc, 'span', 'ops-prl-staff-sub', `${getCostUnitLabel(resolveDefaultCostUnitForStaff(sid, r.costCenterOffice || row.costCenterOffice))} · ${formatPayTypeLabelUi(row)}`)
         );
         const right = el(doc, 'div');
         right.append(
-          el(doc, 'div', 'ops-prl-mcard-val', formatVnd(r.baseSalaryVnd)),
+          el(doc, 'div', 'ops-prl-mcard-val', stRaw === 'MISSING_RULE' ? '—' : formatVnd(r.baseSalaryVnd)),
           el(doc, 'span', `ops-prl-pill ${stCls}`, stLbl)
         );
         top.append(left, right);

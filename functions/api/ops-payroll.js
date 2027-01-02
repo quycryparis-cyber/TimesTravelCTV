@@ -82,6 +82,8 @@ import {
   buildPayrollObligationDocId,
   normalizePayrollCostUnit,
   normalizePayrollCostUnitKeyAscii,
+  cleanPayrollRoleText,
+  isNonAttendancePayrollStaff,
   validatePayrollRuleInput,
   computePayrollLine,
   computePayrollRunSummary,
@@ -241,9 +243,14 @@ function canDisbursePayrollObligationStrict(actor) {
   if (actor.active === false || actor.departed === true || actor.isDeleted === true || actor.loginLocked === true) {
     return false;
   }
+  const sid = String(actor.staffId || '').trim().toUpperCase();
+  // Strict non-bypassable RBAC: Founder / SuperAdmin is READ-ONLY on Payroll & Insurance (CH only)
+  // and must NEVER inherit payment-accountant write access from generic isSuperAdmin -> canManagePaymentUnc.
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true || sid === 'NV001') {
+    return false;
+  }
   const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
   const sub = String(actor.accountingSubrole || '').trim().toLowerCase();
-  const sid = String(actor.staffId || '').trim().toUpperCase();
   return Boolean(
     actor.canManagePaymentUnc === true
     || perms.canManagePaymentUnc === true
@@ -257,24 +264,11 @@ function canDisbursePayrollObligationStrict(actor) {
 function canRecordObligationPaymentStrict(actor) {
   if (!actor || typeof actor !== 'object') return false;
   if (isPilotPersonaReadOnly(actor)) return false;
+  // Strict RBAC: Founder (CH=true only) is READ-ONLY and CANNOT record payments.
   return Boolean(
-    canViewCompanyPayrollStrict(actor)
-    || canDraftPayrollStrict(actor)
+    canDraftPayrollStrict(actor)
+    || canClosePayrollStrict(actor)
     || canDisbursePayrollObligationStrict(actor)
-  );
-}
-
-function isFounderOnPilotStrict(actor, dataEnv) {
-  if (dataEnv !== 'pilot') return false;
-  if (!actor || typeof actor !== 'object') return false;
-  if (isPilotPersonaReadOnly(actor)) return false;
-  const sid = String(actor.staffId || '').trim().toUpperCase();
-  const email = String(actor.email || '').trim().toLowerCase();
-  return Boolean(
-    sid === 'NV001'
-    || email === 'founder@timestravel.vn'
-    || actor.isFounderViewer === true
-    || actor.isSuperAdmin === true
   );
 }
 
@@ -406,13 +400,14 @@ function normalizeStaffProfileRecord(raw, docId) {
     .toLowerCase();
   const rawOrder = Number(src.sheetOrder);
 
+  const cleanRole = cleanPayrollRoleText(src);
   return {
     ...src,
     staffId,
     name: sanitizeOpsText(src.name || src.fullName || email || staffId, 120),
     email,
-    role: sanitizeOpsText(src.roleLabel || src.title || src.position || src.role || src.staffRole || '', 120),
-    roleLabel: sanitizeOpsText(src.roleLabel || src.title || src.position || src.role || src.staffRole || '', 120),
+    role: cleanRole,
+    roleLabel: cleanRole,
     department: sanitizeOpsText(src.department || '', 80),
     sheetOrder: Number.isFinite(rawOrder) && rawOrder > 0 ? rawOrder : 999999,
     attendanceOffice,
@@ -684,13 +679,19 @@ function buildRuleStatusRow(staff, ruleDoc, ym) {
     ruleDoc?.costCenterOffice ?? staff?.costCenterOffice ?? staff?.attendanceOffice ?? 'HQ',
     'HQ'
   );
+  const attendanceOffice = staff.attendanceOffice || ruleDoc?.attendanceOffice || 'NONE';
+  const isNoAttendance = isNonAttendancePayrollStaff({ staffId: staff.staffId, attendanceOffice });
+  const defaultPayType = isNoAttendance ? 'fixed' : 'by_days';
+  const cleanRole = cleanPayrollRoleText(staff, ruleDoc);
   if (!ruleDoc || ruleDoc.active === false) {
     return {
       staffId: staff.staffId,
       name: staff.name || staff.staffId,
       email: staff.email || '',
-      role: staff.role || staff.roleLabel || '',
-      attendanceOffice: staff.attendanceOffice || 'NONE',
+      role: cleanRole,
+      attendanceOffice,
+      isNoAttendance,
+      defaultPayType,
       costCenterOffice,
       ruleStatus: 'MISSING_RULE',
       rule: null,
@@ -714,8 +715,10 @@ function buildRuleStatusRow(staff, ruleDoc, ym) {
     staffId: staff.staffId,
     name: staff.name || ruleDoc.name || staff.staffId,
     email: staff.email || '',
-    role: staff.role || ruleDoc.role || '',
-    attendanceOffice: staff.attendanceOffice || ruleDoc.attendanceOffice || 'NONE',
+    role: cleanRole,
+    attendanceOffice,
+    isNoAttendance,
+    defaultPayType,
     costCenterOffice,
     ruleStatus,
     rule: check.rule ? { ...ruleDoc, ...check.rule, history: undefined } : ruleDoc,
@@ -2704,13 +2707,13 @@ async function handleSeedPilotDemoPost(ctx, body, corsHeaders) {
   if (dataEnv !== 'pilot') {
     return buildForbiddenResponse('Chỉ cho phép nạp dữ liệu mẫu lương (IMG_46) trên môi trường Pilot.', corsHeaders);
   }
+  // Strict CI/CJ only: NO Founder/SuperAdmin bypass!
   const allowed = !isPilotPersonaReadOnly(actor) && (
     canManagePayrollRulesStrict(actor)
     || canDraftPayrollStrict(actor)
-    || isFounderOnPilotStrict(actor, dataEnv)
   );
   if (!allowed) {
-    return buildForbiddenResponse('Chỉ quyền CI/CJ hoặc Founder trên Pilot mới được nạp dữ liệu mẫu lương.', corsHeaders);
+    return buildForbiddenResponse('Chỉ quyền CI/CJ (Lan Anh) mới được nạp dữ liệu mẫu lương trên Pilot.', corsHeaders);
   }
 
   const ym = String(body.ym || '').trim() || getDefaultYearMonth();

@@ -25,6 +25,7 @@
  */
 
 var TT_R27_SCRIPT_VERSION_ = 'v6.11.92';
+var TT_R27_PATCH_LEVEL_ = 'v6.11.94';
 var TT_R27_SHEET_ID_ = '1XWUPvPu7YiTIdauOi6KqKW3E-bXrzj49rBT2JWl_5Vc';
 var TT_R27_DOMAIN_ = 'reconcile_2027_v23';
 var TT_R27_TARGET_YEAR_ = 2027;
@@ -101,20 +102,143 @@ function ttR27FoldVi_(raw) {
     .trim();
 }
 
+/**
+ * Safe VND money parser strictly for mapped money columns (debit / credit).
+ * Converts VN dot-thousands ("11.840.000" -> 11840000, "21.000" -> 21000, "11.840.000,00" -> 11840000)
+ * and US comma-thousands ("92,286,338" -> 92286338) WITHOUT blindly multiplying numbers by 1000.
+ */
 function ttR27ParseVnd_(raw) {
+  if (typeof raw === 'number') {
+    return isFinite(raw) ? Math.max(0, Math.round(Math.abs(raw))) : 0;
+  }
   var s = String(raw === null || raw === undefined ? '' : raw).trim();
-  if (!s || s === '-' || s === '—') return 0;
-  var cleaned = s.replace(/[^\d.,-]/g, '');
-  if (!cleaned) return 0;
-  if (/^-?\d{1,3}(\.\d{3})+$/.test(cleaned)) {
-    cleaned = cleaned.replace(/\./g, '');
-  } else if (/^-?\d{1,3}(,\d{3})+$/.test(cleaned)) {
-    cleaned = cleaned.replace(/,/g, '');
+  if (!s || s === '-' || s === '—' || s === '–') return 0;
+  if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}/.test(s) || /^\d{4}-\d{2}-\d{2}/.test(s)) return 0;
+  var cleaned = s.replace(/[đĐ]|vnd/gi, '').replace(/\s+/g, '').replace(/[^0-9.,-]/g, '');
+  if (!cleaned || cleaned === '-' || cleaned === '.' || cleaned === ',') return 0;
+  // VN dot-thousands with optional decimal comma: 11.840.000 or 11.840.000,00 or 21.000
+  if (/^-?\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(cleaned)) {
+    cleaned = cleaned.replace(/\./g, '').replace(/,\d{1,2}$/, '');
+  } else if (/^-?\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(cleaned)) {
+    // US comma-thousands with optional decimal dot: 11,840,000 or 92,286,338.00
+    cleaned = cleaned.replace(/,/g, '').replace(/\.\d{1,2}$/, '');
+  } else if (/^-?\d+,\d{1,2}$/.test(cleaned)) {
+    cleaned = cleaned.replace(',', '.');
+  } else if (/^-?\d+\.\d{1,2}$/.test(cleaned)) {
+    // Plain decimal like 21000.00 -> keep as decimal (NEVER multiply by 1000!)
   } else {
-    cleaned = cleaned.replace(/,/g, '');
+    cleaned = cleaned.replace(/[.,](?=\d{3}(?:\D|$))/g, '').replace(/,/g, '');
   }
   var n = Number(cleaned);
-  return isFinite(n) ? Math.round(n) : 0;
+  return isFinite(n) ? Math.max(0, Math.round(Math.abs(n))) : 0;
+}
+
+/**
+ * Resolve mapped debit/credit column indices (0-based) for a managed Reconcile 2027 tab,
+ * honoring dynamic header row if shifted while falling back strictly to E/F (3 standard tabs) or I/J (TK PL).
+ */
+function ttR27ResolveDynamicMoneyCols_(tabName, headerRow) {
+  var isPl = (String(tabName || '').trim() === 'TK PL');
+  var result = {
+    debitIdx: isPl ? 8 : 4,
+    creditIdx: isPl ? 9 : 5
+  };
+  if (!headerRow || !headerRow.length) return result;
+  var foundDebit = -1;
+  var foundCredit = -1;
+  for (var c = 0; c < Math.min(headerRow.length, 20); c++) {
+    var h = ttR27FoldVi_(headerRow[c]);
+    if (!h) continue;
+    if (
+      foundDebit < 0
+      && (h.indexOf('ghi no') !== -1 || h.indexOf('phat sinh no') !== -1 || h === 'chi' || h.indexOf('so tien chi') !== -1 || h.indexOf('tien chi') !== -1 || h === 'debit')
+    ) {
+      foundDebit = c;
+    } else if (
+      foundCredit < 0
+      && (h.indexOf('ghi co') !== -1 || h.indexOf('phat sinh co') !== -1 || h === 'thu' || h.indexOf('so tien thu') !== -1 || h.indexOf('tien thu') !== -1 || h === 'credit')
+    ) {
+      foundCredit = c;
+    }
+  }
+  if (foundDebit >= 0 && foundCredit >= 0 && foundDebit !== foundCredit) {
+    result.debitIdx = foundDebit;
+    result.creditIdx = foundCredit;
+  }
+  return result;
+}
+
+/**
+ * Normalize money values ONLY on mapped debit/credit columns (NEVER touches date, txRef, description, or other columns,
+ * and NEVER blindly multiplies by 1000).
+ */
+function ttR27NormalizeMappedMoneyRow_(tabName, rawRow, headerRow) {
+  var out = Array.isArray(rawRow) ? rawRow.slice() : [];
+  var cols = ttR27ResolveDynamicMoneyCols_(tabName, headerRow);
+  if (cols.debitIdx < out.length && String(out[cols.debitIdx] || '').trim() !== '') {
+    out[cols.debitIdx] = ttR27ParseVnd_(out[cols.debitIdx]);
+  }
+  if (cols.creditIdx < out.length && String(out[cols.creditIdx] || '').trim() !== '') {
+    out[cols.creditIdx] = ttR27ParseVnd_(out[cols.creditIdx]);
+  }
+  return out;
+}
+
+/**
+ * Extract suggested order codes safely WITHOUT mis-merging or falsely truncating broken spaced tokens like "TIMESTD42 0".
+ */
+function ttR27ExtractSuggestedOrderCodes_(text) {
+  var src = String(text === null || text === undefined ? '' : text);
+  var re = /\b(?:TIMES(?:BK|TD|DVL)|BOOKING|TOUR|LT|LANDTOUR|VE|VMB|AIR|MB|XE)[A-Z0-9_-]*\d+[A-Z0-9_-]*/gi;
+  var out = [];
+  var seen = {};
+  var m;
+  while ((m = re.exec(src)) !== null) {
+    var code = String(m[0] || '').toUpperCase();
+    var after = src.slice(m.index + m[0].length);
+    // Reject broken split-digit fragment like "TIMESTD42 0" (1-2 stray digits after space, not a date/amount/colon)
+    if (/^[ \t]+\d{1,2}(?=$|[\s,;)\]])/.test(after) && !/^[ \t]+\d{1,2}[\/\-.:]\d/.test(after)) {
+      continue;
+    }
+    if (!seen[code]) {
+      seen[code] = true;
+      out.push(code);
+    }
+  }
+  return out;
+}
+
+/**
+ * Detect AG (Thế Giới Vé Rẻ / AG29) or KK (KKday) supplier fund top-up outflow on Debit rows
+ * so outflow top-ups classify as NAP_QUY_NCC instead of falling into Thu khác.
+ */
+function ttR27DetectSupplierTopupOutflow_(direction, bankPayerName, description, partnerBankU) {
+  if (String(direction || '').toUpperCase() !== 'OUT') return null;
+  var beneficiary = ttR27FoldVi_(String(bankPayerName || '') + ' ' + String(partnerBankU || ''));
+  var memo = ttR27FoldVi_(description || '');
+  if (
+    beneficiary.indexOf('the gioi ve re') !== -1
+    || memo.indexOf('the gioi ve re') !== -1
+    || /\bag29\b/.test(memo)
+    || /\bnap\s*quy\s*ag\b/.test(memo)
+    || /\btopup\s*ag\b/.test(memo)
+  ) {
+    return {
+      supplierCode: 'AG',
+      supplierKey: 'AG29',
+      category30Id: 'NAP_QUY_NCC',
+      category30Label: 'Nạp quỹ NCC'
+    };
+  }
+  if (beneficiary.indexOf('kkday') !== -1 || memo.indexOf('kkday') !== -1 || /\bnap\s*quy\s*kk\b/.test(memo)) {
+    return {
+      supplierCode: 'KK',
+      supplierKey: 'KKDAY',
+      category30Id: 'NAP_QUY_NCC',
+      category30Label: 'Nạp quỹ NCC'
+    };
+  }
+  return null;
 }
 
 function ttR27ParseStrictDateIso_(rawVal) {
@@ -458,6 +582,8 @@ function syncReconcile2027AutoSync(tabNameOrNull, options) {
       if (lastRow < 2) continue;
       var isPl = (tabName === 'TK PL');
       var maxCols = Math.min(Math.max(sh.getLastColumn(), 12), TT_R27_MAX_COLS_);
+      var headerRow = sh.getRange(1, 1, 1, Math.min(maxCols, 20)).getDisplayValues()[0] || [];
+      var moneyCols = ttR27ResolveDynamicMoneyCols_(tabName, headerRow);
       var values = sh.getRange(2, 1, lastRow - 1, maxCols).getDisplayValues();
 
       // Pre-pass: count txRef occurrences in tab for duplicate detection
@@ -474,8 +600,8 @@ function syncReconcile2027AutoSync(tabNameOrNull, options) {
         var rawDate = isPl ? (r[3] || '') : (r[2] || '');
         var rawPostingDate = isPl ? '' : (r[3] || '');
         var rawTxRef = isPl ? (r[5] || '') : (r[9] || '');
-        var rawDebit = isPl ? (r[8] || '') : (r[4] || '');
-        var rawCredit = isPl ? (r[9] || '') : (r[5] || '');
+        var rawDebit = r[moneyCols.debitIdx] || '';
+        var rawCredit = r[moneyCols.creditIdx] || '';
         var rawDesc = isPl ? (r[10] || '') : (r[8] || '');
         // Strictly extract bankPayerName from col H (idx 7, standard 3 tabs) / col O (idx 14, TK PL)
         var rawBankPayerName = isPl ? (r[14] || '') : (r[7] || '');
@@ -545,6 +671,8 @@ function syncReconcile2027AutoSync(tabNameOrNull, options) {
             rawDate: String(rawDate || '').trim(),
             txDate: txDateIso,
             direction: direction,
+            debitVnd: debit,
+            creditVnd: credit,
             amountVnd: amountVnd,
             bankTxRef: txRef,
             bankPayerName: bankPayerName,
@@ -560,12 +688,15 @@ function syncReconcile2027AutoSync(tabNameOrNull, options) {
           continue;
         }
 
+        var topupHint = ttR27DetectSupplierTopupOutflow_(direction, bankPayerName, descStr, rawPartnerBankU);
         var rowObj = {
           sheetTab: tabName,
           sheetRowIndex: rowIndex,
           txDate: txDateIso,
           postingDate: postingDateIso,
           direction: direction,
+          debitVnd: debit,
+          creditVnd: credit,
           amountVnd: amountVnd,
           bankTxRef: txRef,
           requireTxRef: true,
@@ -573,7 +704,7 @@ function syncReconcile2027AutoSync(tabNameOrNull, options) {
           description: descStr,
           confirmedCode: confirmStr,
           suggestedCode: String(rawSuggest || '').trim(),
-          category30: catStr,
+          category30: catStr || (topupHint ? topupHint.category30Label : ''),
           note: String(rawNote || '').trim(),
           webVoucherCode: String(rawWebCode || '').trim(),
           webSyncStatus: String(rawWebStatus || '').trim(),
@@ -585,6 +716,12 @@ function syncReconcile2027AutoSync(tabNameOrNull, options) {
           booking2026Flag: booking2026FlagStr,
           booking2026AmountVnd: booking2026AmountStr
         };
+        if (topupHint) {
+          rowObj.isSupplierFundTopup = true;
+          rowObj.supplierTopupCode = topupHint.supplierCode;
+          rowObj.suggestedCategory30Id = topupHint.category30Id;
+          rowObj.suggestedCategory30Label = topupHint.category30Label;
+        }
         if (isPl) {
           rowObj.O = bankPayerName;
           rowObj.U = String(rawPartnerBankU || '').trim();

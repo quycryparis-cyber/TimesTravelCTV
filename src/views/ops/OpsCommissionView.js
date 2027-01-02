@@ -779,8 +779,17 @@ function createPolicyDraftForStaff(existing = null, targetStaff = null) {
   const defaultStaffId = String(targetStaff?.staffId || existing?.staffId || 'ALL').trim().toUpperCase() || 'ALL';
   const defaultStaffName = String(targetStaff?.staffName || existing?.staffName || (defaultStaffId === 'ALL' ? 'Quy chế chung' : defaultStaffId));
   const defaultEmail = String(targetStaff?.salesEmail || existing?.salesEmail || '').trim().toLowerCase();
+  const defaultRole = String(targetStaff?.role || targetStaff?.staffRole || existing?.role || existing?.staffRole || (defaultStaffId === 'ALL' ? 'shared' : 'sales')).trim().toLowerCase();
+  const defaultStaffTitle = String(
+    targetStaff?.staffTitle || targetStaff?.position || targetStaff?.roleLabel
+    || existing?.staffTitle || existing?.position || existing?.roleLabel
+    || (defaultStaffId === 'ALL' ? 'Quy chế chung' : (defaultRole === 'manager' ? 'Branch Manager' : 'Sales Executive'))
+  ).trim();
 
   if (existing && typeof existing === 'object') {
+    const rawTiers = Array.isArray(existing.profitTiers)
+      ? existing.profitTiers
+      : (Array.isArray(existing.tiers) ? existing.tiers : []);
     return {
       policyId: String(existing.policyId || existing.id || ''),
       version: Math.max(1, Number(existing.version) || 1),
@@ -789,21 +798,35 @@ function createPolicyDraftForStaff(existing = null, targetStaff = null) {
       staffId: defaultStaffId,
       staffName: defaultStaffName,
       salesEmail: defaultEmail,
+      role: defaultRole,
+      staffTitle: defaultStaffTitle,
+      roleSource: String(existing.roleSource || (targetStaff?.staffTitle ? 'ops_staff_profiles' : '')),
+      sheetRoleOriginal: String(existing.sheetRoleOriginal || ''),
+      kpiGroup: String(existing.kpiGroup || ''),
+      flatRatePct: existing.flatRatePct ?? existing.baseRatePct ?? null,
+      exceptionType: String(existing.exceptionType || ''),
+      exceptionCode: String(existing.exceptionCode || ''),
+      exceptionRatePct: existing.exceptionRatePct ?? null,
+      noPenaltyException: existing.noPenaltyException === true,
+      isBranchManager: existing.isBranchManager === true,
+      branchKpiTargetVnd: existing.branchKpiTargetVnd ?? null,
+      branchManagerBonusPct: existing.branchManagerBonusPct ?? null,
+      mentorStartDate: String(existing.mentorStartDate || ''),
+      source: String(existing.source || ''),
+      changeHistory: Array.isArray(existing.changeHistory) ? existing.changeHistory : [],
       kpiTargetVnd: existing.kpiTargetVnd ? String(existing.kpiTargetVnd) : '',
       kpiBonusPct: Number(existing.kpiBonusPct ?? 5),
       kpiPenaltyEnabled: existing.kpiPenaltyEnabled === true,
       kpiPenaltyPct: Number(existing.kpiPenaltyPct ?? 5),
       retentionEnabled: existing.retentionEnabled === true || Number(existing.retentionPct || 0) > 0,
       retentionPct: Number(existing.retentionPct ?? 0),
-      profitTiers: Array.isArray(existing.profitTiers)
-        ? existing.profitTiers.map((t) => ({
-            label: String(t.label || ''),
-            customerSource: String(t.customerSource || 'self_found'),
-            minProfitVnd: String(t.minProfitVnd ?? 0),
-            maxProfitVnd: t.maxProfitVnd === null || t.maxProfitVnd === undefined ? '' : String(t.maxProfitVnd),
-            ratePct: String(t.ratePct ?? '')
-          }))
-        : [],
+      profitTiers: rawTiers.map((t) => ({
+        label: String(t.label || ''),
+        customerSource: String(t.customerSource || 'self_found'),
+        minProfitVnd: String(t.minProfitVnd ?? 0),
+        maxProfitVnd: t.maxProfitVnd === null || t.maxProfitVnd === undefined ? '' : String(t.maxProfitVnd),
+        ratePct: String(t.ratePct ?? '')
+      })),
       mentorshipConfigs: Array.isArray(existing.mentorshipConfigs)
         ? existing.mentorshipConfigs.map((m) => ({
             mentorStaffId: String(m.mentorStaffId || '').toUpperCase(),
@@ -825,6 +848,22 @@ function createPolicyDraftForStaff(existing = null, targetStaff = null) {
     staffId: defaultStaffId,
     staffName: defaultStaffName,
     salesEmail: defaultEmail,
+    role: defaultRole,
+    staffTitle: defaultStaffTitle,
+    roleSource: targetStaff?.staffTitle ? 'ops_staff_profiles' : '',
+    sheetRoleOriginal: '',
+    kpiGroup: '',
+    flatRatePct: null,
+    exceptionType: '',
+    exceptionCode: '',
+    exceptionRatePct: null,
+    noPenaltyException: false,
+    isBranchManager: false,
+    branchKpiTargetVnd: null,
+    branchManagerBonusPct: null,
+    mentorStartDate: '',
+    source: '',
+    changeHistory: [],
     kpiTargetVnd: '',
     kpiBonusPct: 5,
     kpiPenaltyEnabled: false,
@@ -3148,6 +3187,16 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       staffId: String(policyDraft.staffId || selectedPolicyStaffId || 'ALL').trim().toUpperCase() || 'ALL',
       staffName: String(policyDraft.staffName || '').trim(),
       salesEmail: String(policyDraft.salesEmail || '').trim().toLowerCase(),
+      ...(policyDraft.kpiGroup ? { kpiGroup: policyDraft.kpiGroup } : {}),
+      ...(policyDraft.flatRatePct !== null && policyDraft.flatRatePct !== undefined && policyDraft.flatRatePct !== '' ? { flatRatePct: Number(policyDraft.flatRatePct) } : {}),
+      ...(policyDraft.exceptionType ? { exceptionType: policyDraft.exceptionType } : {}),
+      ...(policyDraft.exceptionCode ? { exceptionCode: policyDraft.exceptionCode } : {}),
+      ...(policyDraft.exceptionRatePct !== null && policyDraft.exceptionRatePct !== undefined && policyDraft.exceptionRatePct !== '' ? { exceptionRatePct: Number(policyDraft.exceptionRatePct) } : {}),
+      ...(policyDraft.noPenaltyException === true ? { noPenaltyException: true } : {}),
+      ...(policyDraft.isBranchManager === true ? { isBranchManager: true } : {}),
+      ...(policyDraft.branchKpiTargetVnd !== null && policyDraft.branchKpiTargetVnd !== undefined && policyDraft.branchKpiTargetVnd !== '' ? { branchKpiTargetVnd: Number(policyDraft.branchKpiTargetVnd) } : {}),
+      ...(policyDraft.branchManagerBonusPct !== null && policyDraft.branchManagerBonusPct !== undefined && policyDraft.branchManagerBonusPct !== '' ? { branchManagerBonusPct: Number(policyDraft.branchManagerBonusPct) } : {}),
+      ...(policyDraft.mentorStartDate ? { mentorStartDate: policyDraft.mentorStartDate } : {}),
       kpiTargetVnd: String(policyDraft.kpiTargetVnd || '').trim()
         ? Math.max(0, Math.round(Number(String(policyDraft.kpiTargetVnd).replace(/\D/g, '')) || 0))
         : null,
@@ -6052,8 +6101,29 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     for (const p of policiesList) {
       const sid = String(p.staffId || 'ALL').toUpperCase();
       if (sid === 'ALL') continue;
-      if (!dirMap.has(sid)) {
-        dirMap.set(sid, { staffId: sid, staffName: p.staffName || sid, salesEmail: p.salesEmail || '', branchCode: '', branchLabel: '', policySourceLabel: 'Quy chế riêng' });
+      const pTitle = String(p.staffTitle || p.position || p.roleLabel || '').trim();
+      const existingDir = dirMap.get(sid);
+      if (!existingDir) {
+        dirMap.set(sid, {
+          staffId: sid,
+          staffName: p.staffName || sid,
+          salesEmail: p.salesEmail || '',
+          branchCode: p.branchCode || '',
+          branchLabel: p.branchLabel || p.branchCode || '',
+          role: p.role || p.staffRole || 'sales',
+          staffTitle: pTitle,
+          position: pTitle,
+          roleLabel: pTitle,
+          policySourceLabel: 'Quy chế riêng'
+        });
+      } else if (pTitle && !existingDir.staffTitle) {
+        dirMap.set(sid, {
+          ...existingDir,
+          role: p.role || existingDir.role || 'sales',
+          staffTitle: pTitle,
+          position: pTitle,
+          roleLabel: pTitle
+        });
       }
     }
 
@@ -6061,61 +6131,112 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     const staffEntries = Array.from(dirMap.values()).filter((st) => {
       if (policySidebarBranch && String(st.branchCode || '').toUpperCase() !== policySidebarBranch.toUpperCase()) return false;
       if (qSide) {
-        const hay = `${st.staffName} ${st.staffId} ${st.branchLabel} ${st.salesEmail}`.toLowerCase();
+        const hay = `${st.staffName} ${st.staffId} ${st.branchLabel} ${st.salesEmail} ${st.staffTitle || st.position || ''}`.toLowerCase();
         if (!hay.includes(qSide)) return false;
       }
       return true;
     });
 
     for (const st of staffEntries) {
-      const hasPersonal = policiesList.some((p) => String(p.staffId || '').toUpperCase() === st.staffId);
+      const matchedPol = policiesList.find((p) => String(p.staffId || '').toUpperCase() === st.staffId);
+      const hasPersonal = Boolean(matchedPol);
+      const liveTitle = String(st.staffTitle || st.position || st.roleLabel || matchedPol?.staffTitle || matchedPol?.position || '').trim();
       const btn = el(doc, 'button', `ops-comm-policy-staff-btn${selectedPolicyStaffId === st.staffId ? ' is-active' : ''}`);
       btn.type = 'button';
       btn.setAttribute('data-policy-staff', st.staffId);
+      if (liveTitle) btn.setAttribute('data-policy-staff-role', liveTitle);
       const left = el(doc, 'div', '');
       left.append(
         el(doc, 'span', 'ops-comm-staff-name', st.staffName),
-        el(doc, 'span', 'ops-comm-staff-branch', [st.branchLabel || st.branchCode, hasPersonal ? 'Quy chế riêng' : 'Chờ công thức'].filter(Boolean).join(' · '))
+        el(doc, 'span', 'ops-comm-staff-branch', [liveTitle, st.branchLabel || st.branchCode, hasPersonal ? 'Quy chế riêng' : 'Chờ công thức'].filter(Boolean).join(' · '))
       );
       btn.append(left, createCommSvgIcon(doc, 'chevron'));
-      btn.addEventListener('click', () => selectPolicyStaff(st));
+      btn.addEventListener('click', () => selectPolicyStaff({ ...st, staffTitle: liveTitle }));
       sidebar.appendChild(btn);
     }
 
     const pane = el(doc, 'section', 'ops-comm-policy-editor');
     pane.setAttribute('data-policy-editor-pane', 'true');
 
+    const activeDirEntry = selectedPolicyStaffId !== 'ALL' ? dirMap.get(selectedPolicyStaffId) : null;
+    const editorLiveTitle = selectedPolicyStaffId === 'ALL'
+      ? 'Quy chế chung'
+      : String(activeDirEntry?.staffTitle || policyDraft.staffTitle || policyDraft.position || '').trim();
     const paneHead = el(doc, 'div', 'ops-comm-hero');
     const pTitleWrap = el(doc, 'div', '');
     pTitleWrap.append(
       el(doc, 'h2', 'ops-section-title', `${policyDraft.staffName || policyDraft.staffId} · ${policyDraft.staffId}`),
-      el(doc, 'p', 'ops-help', 'Lưu riêng trong ops_commission_policies_private theo staffId + ngày hiệu lực + phiên bản.')
+      el(doc, 'p', 'ops-help', '1 nguồn quy tắc đồng bộ Web/Sheet theo staffId + ngày hiệu lực (chức vụ nối thời gian thực từ PHÂN QUYỀN, bảo toàn 100% mức % & ngoại lệ).')
     );
+    const headBadges = el(doc, 'div', 'ops-fin-inline-flex');
+    headBadges.style.gap = '6px';
+    headBadges.style.flexWrap = 'wrap';
+    if (editorLiveTitle && selectedPolicyStaffId !== 'ALL') {
+      const roleBadge = el(doc, 'span', 'ops-comm-status-pill is-slate', `Chức vụ: ${editorLiveTitle}`);
+      roleBadge.setAttribute('data-policy-editor-role', editorLiveTitle);
+      headBadges.appendChild(roleBadge);
+    }
     const effBadge = el(doc, 'span', 'ops-comm-status-pill is-mint', `Áp dụng từ ${formatIsoToDdMmYyyy(policyDraft.effectiveFrom)}`);
     effBadge.setAttribute('data-policy-effective-badge', 'true');
-    paneHead.append(pTitleWrap, effBadge);
+    headBadges.appendChild(effBadge);
+    paneHead.append(pTitleWrap, headBadges);
     pane.appendChild(paneHead);
 
+    const preservedMetaParts = [];
+    if (policyDraft.kpiGroup) preservedMetaParts.push(`Nhóm KPI: ${policyDraft.kpiGroup}`);
+    if (policyDraft.exceptionType && policyDraft.exceptionType !== 'NONE') preservedMetaParts.push(`Ngoại lệ: ${policyDraft.exceptionType}`);
+    if (policyDraft.noPenaltyException === true) preservedMetaParts.push('Miễn phạt KPI');
+    if (policyDraft.flatRatePct !== null && policyDraft.flatRatePct !== undefined && policyDraft.flatRatePct !== '') {
+      preservedMetaParts.push(`Mức phẳng: ${policyDraft.flatRatePct}%`);
+    }
+    if (preservedMetaParts.length > 0) {
+      const metaStrip = el(doc, 'div', 'ops-comm-preview-bar', `Thông số bảo toàn: ${preservedMetaParts.join(' · ')}`);
+      metaStrip.setAttribute('data-policy-preserved-meta', 'true');
+      pane.appendChild(metaStrip);
+    }
+
     const staffVersions = policiesList.filter((p) => String(p.staffId || 'ALL').toUpperCase() === selectedPolicyStaffId);
+    const changeHistoryItems = Array.isArray(policyDraft.changeHistory) ? policyDraft.changeHistory : [];
     if (policyHistoryOpen) {
       const histCard = el(doc, 'div', 'ops-comm-policy-mini-card');
       histCard.setAttribute('data-policy-history', 'true');
-      histCard.appendChild(el(doc, 'strong', '', `Lịch sử phiên bản (${staffVersions.length})`));
-      if (!staffVersions.length) {
+      histCard.appendChild(el(doc, 'strong', '', `Lịch sử phiên bản (${staffVersions.length}) · Nhật ký thay đổi (${changeHistoryItems.length})`));
+      if (!staffVersions.length && !changeHistoryItems.length) {
         histCard.appendChild(el(doc, 'div', 'ops-help', 'Chưa có phiên bản nào được lưu cho nhân viên này.'));
       } else {
-        const pillRow = el(doc, 'div', 'ops-fin-pill-row');
-        for (const p of staffVersions) {
-          const pid = String(p.policyId || p.id || '');
-          const b = el(doc, 'button', `ops-fin-pill-btn${policyDraft.policyId === pid ? ' is-active' : ''}`, `v${p.version || 1} · từ ${formatIsoToDdMmYyyy(p.effectiveFrom)}`);
-          b.type = 'button';
-          b.addEventListener('click', () => {
-            policyDraft = createPolicyDraftForStaff(p, { staffId: selectedPolicyStaffId, staffName: policyDraft.staffName });
-            render();
-          });
-          pillRow.appendChild(b);
+        if (staffVersions.length > 0) {
+          const pillRow = el(doc, 'div', 'ops-fin-pill-row');
+          for (const p of staffVersions) {
+            const pid = String(p.policyId || p.id || '');
+            const b = el(doc, 'button', `ops-fin-pill-btn${policyDraft.policyId === pid ? ' is-active' : ''}`, `v${p.version || 1} · từ ${formatIsoToDdMmYyyy(p.effectiveFrom)}`);
+            b.type = 'button';
+            b.addEventListener('click', () => {
+              policyDraft = createPolicyDraftForStaff(p, {
+                staffId: selectedPolicyStaffId,
+                staffName: policyDraft.staffName,
+                staffTitle: editorLiveTitle
+              });
+              render();
+            });
+            pillRow.appendChild(b);
+          }
+          histCard.appendChild(pillRow);
         }
-        histCard.appendChild(pillRow);
+        if (changeHistoryItems.length > 0) {
+          const hList = el(doc, 'div', 'ops-form-stack');
+          hList.setAttribute('data-policy-change-history-list', 'true');
+          for (const h of [...changeHistoryItems].reverse().slice(0, 10)) {
+            const hLine = [
+              `v${h.version || 1}`,
+              h.effectiveFrom ? `hiệu lực ${formatIsoToDdMmYyyy(h.effectiveFrom)}` : '',
+              h.updatedByName || h.updatedBy || '',
+              h.source || '',
+              h.summary || ''
+            ].filter(Boolean).join(' · ');
+            hList.appendChild(el(doc, 'div', 'ops-help', hLine));
+          }
+          histCard.appendChild(hList);
+        }
       }
       pane.appendChild(histCard);
     }

@@ -93,6 +93,7 @@ import {
   canReconcileAttendanceStrict,
   canCloseAttendanceStrict,
   canAdjustAnnualLeaveStrict,
+  canViewPersonalPayslipStrict,
   resolveAttendanceTabsForActor
 } from '../_lib/opsAttendanceCore.js';
 
@@ -399,6 +400,7 @@ function buildActorAttendanceCapabilities(actor) {
     canReconcileAttendance: !isReadOnlyPersona && canReconcileAttendanceStrict(actor),
     canCloseCompanyAttendance: !isReadOnlyPersona && canCloseAttendanceStrict(actor),
     canAdjustAnnualLeave: !isReadOnlyPersona && canAdjustAnnualLeaveStrict(actor),
+    canViewPersonalPayslip: canViewPersonalPayslipStrict(actor),
     canViewReconcile: canReconcileRead,
     canViewLeaveLedger: canAdjustLeaveRead,
     isPersonaReadOnly: isReadOnlyPersona,
@@ -415,12 +417,22 @@ function buildActorAttendanceCapabilities(actor) {
   };
 }
 
+function isDutySchedulePublished(scheduleEntry) {
+  const exists = Boolean(scheduleEntry && (scheduleEntry.exists === true || (scheduleEntry.exists !== false && scheduleEntry.data)));
+  if (!exists) return false;
+  const rawData = scheduleEntry.data && typeof scheduleEntry.data === 'object' ? scheduleEntry.data : {};
+  if (rawData.published === false) return false;
+  if (rawData.published === true) return true;
+  return Number(rawData.version) >= 1 || Array.isArray(rawData.saturdays) || Boolean(rawData.updatedAt);
+}
+
 function buildDutySchedulePayload(dataEnv, ym, scheduleEntry, closureEntry) {
   const exists = Boolean(scheduleEntry && (scheduleEntry.exists === true || (scheduleEntry.exists !== false && scheduleEntry.data)));
+  const published = isDutySchedulePublished(scheduleEntry);
   const rawData = exists && scheduleEntry.data && typeof scheduleEntry.data === 'object' ? scheduleEntry.data : {};
   // Zero auto-copy from previous month: blank month returns empty unchecked Saturdays & empty companyEvents
   const norm = normalizeDutyScheduleInput(ym, rawData);
-  const standardWorkdaysByOffice = computeStandardWorkdaysByOffice(ym, norm);
+  const standardWorkdaysByOffice = computeStandardWorkdaysByOffice(ym, { ...norm, exists, published });
   const saturdayCountsByOffice = computeSaturdayCountsByOffice(norm.saturdays);
   const locked = isAttendanceMonthClosed(closureEntry);
   const closureData = locked && closureEntry?.data ? closureEntry.data : {};
@@ -430,6 +442,8 @@ function buildDutySchedulePayload(dataEnv, ym, scheduleEntry, closureEntry) {
     dataEnv,
     docId: buildDutyScheduleDocId(dataEnv, ym),
     exists,
+    published,
+    status: published ? 'PUBLISHED' : 'UNPUBLISHED',
     version: exists ? (Number(rawData.version) || 0) : 0,
     saturdays: norm.saturdays,
     saturdaysByDate: norm.saturdaysByDate,
@@ -437,6 +451,9 @@ function buildDutySchedulePayload(dataEnv, ym, scheduleEntry, closureEntry) {
     note: norm.note,
     saturdayCountsByOffice,
     standardWorkdaysByOffice,
+    publishedAt: String(rawData.publishedAt || (published ? rawData.updatedAt : '') || ''),
+    publishedByName: String(rawData.publishedByName || (published ? rawData.updatedByName : '') || ''),
+    publishedByStaffId: String(rawData.publishedByStaffId || (published ? rawData.updatedByStaffId : '') || ''),
     updatedAt: String(rawData.updatedAt || ''),
     updatedByEmail: String(rawData.updatedByEmail || ''),
     updatedByName: String(rawData.updatedByName || ''),
@@ -1016,7 +1033,9 @@ async function handleBootstrapAction(ctx, ym, corsHeaders) {
     overtimeValues: ATTENDANCE_OVERTIME_VALUES,
     gates: {
       attendanceEnabledLive: gates.attendanceEnabledLive,
-      attendanceEnabledEffective: gates.attendanceEnabledEffective
+      attendanceEnabledEffective: gates.attendanceEnabledEffective,
+      payrollEnabledLive: gates.payrollEnabledLive,
+      payrollEnabledEffective: gates.payrollEnabledEffective
     },
     actor: capabilities,
     capabilities,
@@ -1092,7 +1111,12 @@ async function handleDailyGetAction(ctx, url, corsHeaders) {
   ]);
 
   const dutyScheduleExists = Boolean(dutySnap?.exists && dutySnap.data);
-  const dutyNorm = normalizeDutyScheduleInput(ym, dutyScheduleExists ? dutySnap.data : {});
+  const dutySchedulePublished = isDutySchedulePublished(dutySnap);
+  const dutyNorm = {
+    ...normalizeDutyScheduleInput(ym, dutyScheduleExists ? dutySnap.data : {}),
+    exists: dutyScheduleExists,
+    published: dutySchedulePublished
+  };
   const monthClosure = buildMonthClosureSummary(closureSnap);
   const monthLocked = monthClosure.locked;
   const markOffice = getActorMarkOffice(actor);
@@ -1196,6 +1220,7 @@ async function handleDailyGetAction(ctx, url, corsHeaders) {
       eventType: cell.eventType,
       eventLabel: cell.eventLabel,
       isOnDutySaturday: Boolean(cell.isOnDutySaturday),
+      isUnpublishedDuty: Boolean(cell.isUnpublishedDuty),
       code: cell.code,
       source: cell.source,
       eligible,
@@ -1227,6 +1252,7 @@ async function handleDailyGetAction(ctx, url, corsHeaders) {
     monthLocked,
     monthClosure,
     dutyScheduleExists,
+    dutySchedulePublished,
     allowedOfficeFilter: scope.allowedOfficeFilter,
     selectedOffice: scope.selectedOffice,
     editableOffice,
@@ -1274,7 +1300,12 @@ async function handleMonthlyGetAction(ctx, url, corsHeaders) {
   ]);
 
   const dutyScheduleExists = Boolean(dutySnap?.exists && dutySnap.data);
-  const dutyNorm = normalizeDutyScheduleInput(ym, dutyScheduleExists ? dutySnap.data : {});
+  const dutySchedulePublished = isDutySchedulePublished(dutySnap);
+  const dutyNorm = {
+    ...normalizeDutyScheduleInput(ym, dutyScheduleExists ? dutySnap.data : {}),
+    exists: dutyScheduleExists,
+    published: dutySchedulePublished
+  };
   const standardWorkdaysByOffice = computeStandardWorkdaysByOffice(ym, dutyNorm);
   const daysMeta = getDaysInMonthMeta(ym);
   const monthClosure = buildMonthClosureSummary(closureSnap);
@@ -1336,6 +1367,7 @@ async function handleMonthlyGetAction(ctx, url, corsHeaders) {
     monthLocked,
     monthClosure,
     dutyScheduleExists,
+    dutySchedulePublished,
     daysMeta,
     standardWorkdaysByOffice,
     allowedOfficeFilter: scope.allowedOfficeFilter,
@@ -1410,7 +1442,12 @@ async function handleMyAttendanceGetAction(ctx, url, corsHeaders, body = null) {
   };
 
   const dutyScheduleExists = Boolean(dutySnap?.exists && dutySnap.data);
-  const dutyNorm = normalizeDutyScheduleInput(ym, dutyScheduleExists ? dutySnap.data : {});
+  const dutySchedulePublished = isDutySchedulePublished(dutySnap);
+  const dutyNorm = {
+    ...normalizeDutyScheduleInput(ym, dutyScheduleExists ? dutySnap.data : {}),
+    exists: dutyScheduleExists,
+    published: dutySchedulePublished
+  };
   const monthClosure = buildMonthClosureSummary(closureSnap);
   const mEntry = monthsBundle.byYmAndStaff.get(`${ym}__${selfStaffId}`) || null;
   const fullSummary = computeStaffMonthSummary({
@@ -1442,6 +1479,7 @@ async function handleMyAttendanceGetAction(ctx, url, corsHeaders, body = null) {
     monthLocked: monthClosure.locked,
     monthClosure,
     dutyScheduleExists,
+    dutySchedulePublished,
     staff: {
       staffId: selfStaff.staffId,
       name: selfStaff.name,
@@ -1558,7 +1596,12 @@ async function handleReconcileGetAction(ctx, url, corsHeaders) {
   ]);
 
   const dutyScheduleExists = Boolean(dutySnap?.exists && dutySnap.data);
-  const dutyNorm = normalizeDutyScheduleInput(ym, dutyScheduleExists ? dutySnap.data : {});
+  const dutySchedulePublished = isDutySchedulePublished(dutySnap);
+  const dutyNorm = {
+    ...normalizeDutyScheduleInput(ym, dutyScheduleExists ? dutySnap.data : {}),
+    exists: dutyScheduleExists,
+    published: dutySchedulePublished
+  };
   const monthClosure = buildMonthClosureSummary(closureSnap);
   const monthLocked = monthClosure.locked;
   const markersByOffice = resolveTargetMarkersByOffice(staffBundle.allStaff);
@@ -1673,6 +1716,7 @@ async function handleReconcileGetAction(ctx, url, corsHeaders) {
     year,
     todayVnIso,
     dutyScheduleExists,
+    dutySchedulePublished,
     monthLocked,
     monthClosure,
     eligibility,
@@ -1799,11 +1843,14 @@ async function handleSaveDutyScheduleAction(ctx, body, corsHeaders) {
       const nextVersion = currentVersion + 1;
       const nowIso = new Date().toISOString();
 
+      const isPublished = body?.published === false ? false : true;
       const nextDoc = {
         docId: dutyDocId,
         dataEnv,
         ym,
         version: nextVersion,
+        published: isPublished,
+        status: isPublished ? 'PUBLISHED' : 'UNPUBLISHED',
         saturdays: normalized.saturdays,
         saturdaysByDate: normalized.saturdaysByDate,
         companyEvents: normalized.companyEvents,
@@ -1811,6 +1858,10 @@ async function handleSaveDutyScheduleAction(ctx, body, corsHeaders) {
         saturdayCountsByOffice,
         standardWorkdaysByOffice,
         createdAt: String(existingEntry?.data?.createdAt || nowIso),
+        publishedAt: isPublished ? nowIso : String(existingEntry?.data?.publishedAt || ''),
+        publishedByEmail: isPublished ? String(actor.email || '').trim().toLowerCase() : String(existingEntry?.data?.publishedByEmail || ''),
+        publishedByName: isPublished ? sanitizeOpsText(actor.name || actor.email || '', 80) : String(existingEntry?.data?.publishedByName || ''),
+        publishedByStaffId: isPublished ? String(actor.staffId || '').trim().toUpperCase() : String(existingEntry?.data?.publishedByStaffId || ''),
         updatedAt: nowIso,
         updatedByEmail: String(actor.email || '').trim().toLowerCase(),
         updatedByName: sanitizeOpsText(actor.name || actor.email || '', 80),
@@ -2557,11 +2608,12 @@ async function handleSaveLeaveAdjustmentAction(ctx, body, corsHeaders) {
     return attJson({ ok: false, error: 'STAFF_ID_REQUIRED', message: 'Thiếu mã nhân viên.' }, 400, corsHeaders);
   }
   const rawDelta = Number(body?.delta);
-  if (!Number.isInteger(rawDelta) || rawDelta === 0) {
+  const isHalfStep = Number.isFinite(rawDelta) && rawDelta !== 0 && Math.abs(rawDelta * 2 - Math.round(rawDelta * 2)) < 1e-9;
+  if (!isHalfStep) {
     return attJson({
       ok: false,
       error: 'INVALID_LEAVE_DELTA',
-      message: 'Số ngày điều chỉnh phải là số nguyên khác 0.'
+      message: 'Số ngày điều chỉnh phải là bội số của 0,5 ngày và khác 0 (VD: +0,5, +1, -0,5, -1).'
     }, 400, corsHeaders);
   }
   const effectiveDate = String(body?.effectiveDate || '').trim();

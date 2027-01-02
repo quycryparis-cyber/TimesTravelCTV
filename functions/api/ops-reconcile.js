@@ -587,30 +587,258 @@ function readSheetRowColValue(rawRow = {}, colLetter = '') {
   return '';
 }
 
-function parseSheetMoneyVnd(raw) {
-  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(0, Math.round(Math.abs(raw)));
-  const cleaned = String(raw ?? '').trim().replace(/[đĐvndVND\s]/g, '').replace(/[.,](?=\d{3}(?:\D|$))/g, '');
+export function parseSheetMoneyVnd(raw) {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? Math.max(0, Math.round(Math.abs(raw))) : 0;
+  }
+  const s = String(raw ?? '').trim();
+  if (!s || s === '-' || s === '—' || s === '–') return 0;
+  // Never mis-parse date/time strings as money
+  if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}/.test(s) || /^\d{4}-\d{2}-\d{2}/.test(s)) return 0;
+  let cleaned = s.replace(/[đĐ]|vnd/gi, '').replace(/\s+/g, '').replace(/[^0-9.,-]/g, '');
+  if (!cleaned || cleaned === '-' || cleaned === '.' || cleaned === ',') return 0;
+  // VN dot-thousands ("11.840.000", "21.000", "11.840.000,00")
+  if (/^-?\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(cleaned)) {
+    cleaned = cleaned.replace(/\./g, '').replace(/,\d{1,2}$/, '');
+  } else if (/^-?\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(cleaned)) {
+    // US comma-thousands ("11,840,000", "92,286,338.00")
+    cleaned = cleaned.replace(/,/g, '').replace(/\.\d{1,2}$/, '');
+  } else if (/^-?\d+,\d{1,2}$/.test(cleaned)) {
+    cleaned = cleaned.replace(',', '.');
+  } else if (!/^-?\d+\.\d{1,2}$/.test(cleaned)) {
+    // Fallback removing thousands separators only (NEVER blindly multiply by 1000!)
+    cleaned = cleaned.replace(/[.,](?=\d{3}(?:\D|$))/g, '').replace(/,/g, '');
+  }
   const n = Number(cleaned);
   return Number.isFinite(n) && n > 0 ? Math.round(Math.abs(n)) : 0;
+}
+
+export const normalizeStatementMoneyCellVnd = parseSheetMoneyVnd;
+
+/**
+ * Normalize money values strictly on mapped debit/credit columns (honoring dynamic headerCols if provided),
+ * leaving date/time, txRef, description, and partner cells 100% verbatim untouched.
+ */
+export function normalizeMappedStatementMoneyRow(tabOrSourceOrGid, rawValues = [], opts = {}) {
+  const tabMeta = resolveReconcile2027TabMeta(tabOrSourceOrGid);
+  const out = Array.isArray(rawValues) ? rawValues.slice() : [];
+  if (!tabMeta) return out;
+  const schema = RECONCILE_2027_4TAB_SCHEMA.tabs[tabMeta.id];
+  const debitCol = String(opts?.resolvedCols?.debitCol || schema.debitCol).trim().toUpperCase();
+  const creditCol = String(opts?.resolvedCols?.creditCol || schema.creditCol).trim().toUpperCase();
+  const dIdx = colLetterToIndex0(debitCol);
+  const cIdx = colLetterToIndex0(creditCol);
+  if (dIdx >= 0 && dIdx < out.length && String(out[dIdx] ?? '').trim() !== '') {
+    out[dIdx] = parseSheetMoneyVnd(out[dIdx]);
+  }
+  if (cIdx >= 0 && cIdx < out.length && String(out[cIdx] ?? '').trim() !== '') {
+    out[cIdx] = parseSheetMoneyVnd(out[cIdx]);
+  }
+  return out;
+}
+
+export function isOutflowBankTxRecord(txObj) {
+  if (!txObj || typeof txObj !== 'object') return false;
+  const dir = String(txObj.direction || '').trim().toUpperCase();
+  if (dir === 'OUT' || dir === 'CHI' || dir === 'DEBIT') return true;
+  const debit = Number(txObj.debitVnd ?? txObj.debit ?? 0);
+  const credit = Number(txObj.creditVnd ?? txObj.credit ?? 0);
+  if (Number.isFinite(debit) && debit > 0 && (!Number.isFinite(credit) || credit <= 0)) return true;
+  return false;
+}
+
+/**
+ * Detect AG (Thế Giới Vé Rẻ / AG29) or KK (KKday) supplier fund top-up on OUT bank rows
+ * so outflow top-ups (e.g. CONG TY TNHH THE GIOI VE RE / MBCT Ag29 up 92,286,338đ)
+ * classify cleanly as NAP_QUY_NCC instead of falling into Thu khác.
+ */
+export function detectSupplierTopupOutflow(row = {}) {
+  if (!row || typeof row !== 'object') return null;
+  if (!isOutflowBankTxRecord(row)) return null;
+  const beneficiary = foldViLowerSimple([
+    row.bankPayerName,
+    row.beneficiaryName,
+    row.partnerName,
+    row.receiverName,
+    row.beneficiaryAccount,
+    row.partnerBankColU,
+    row.partyName
+  ].filter(Boolean).join(' '));
+  const memo = foldViLowerSimple([
+    row.description,
+    row.memo,
+    row.note,
+    row.content
+  ].filter(Boolean).join(' '));
+  if (
+    beneficiary.includes('the gioi ve re')
+    || memo.includes('the gioi ve re')
+    || /\bag29\b/.test(memo)
+    || /\bmbct\s*ag29\b/.test(memo)
+    || /\bnap\s*quy\s*ag\b/.test(memo)
+    || /\btopup\s*ag\b/.test(memo)
+  ) {
+    return {
+      matched: true,
+      supplierCode: 'AG',
+      supplierKey: 'AG29',
+      supplierLabel: 'AG · Thế Giới Vé Rẻ',
+      category30Id: 'NAP_QUY_NCC',
+      category30Label: 'Nạp quỹ NCC',
+      businessCategory: BUSINESS_CATEGORIES.FUND_COMMIT_ADVANCE
+    };
+  }
+  if (
+    beneficiary.includes('kkday')
+    || memo.includes('kkday')
+    || /\bnap\s*quy\s*kk\b/.test(memo)
+    || /\btopup\s*kk\b/.test(memo)
+  ) {
+    return {
+      matched: true,
+      supplierCode: 'KK',
+      supplierKey: 'KKDAY',
+      supplierLabel: 'KK · KKday',
+      category30Id: 'NAP_QUY_NCC',
+      category30Label: 'Nạp quỹ NCC',
+      businessCategory: BUSINESS_CATEGORIES.FUND_COMMIT_ADVANCE
+    };
+  }
+  return null;
+}
+
+/**
+ * Strict QR Tingee cross-reconciliation guard when matching a bank statement row against an existing Tingee PT lock:
+ *   - Must be IN on COMPANY_BANK, exact amount match, compatible orderCode, and no duplicate ref on another row.
+ *   - Returns green 'Đã đối soát QR' + 0 second PT + 0 second QR point + 0 double revenue on match;
+ *     returns red error + review queue flag on amount/order/account/duplicate mismatch!
+ */
+export function evaluateTingeeQrStatementReconcileMatch({ row = {}, existingLock = null } = {}) {
+  const lock = existingLock && typeof existingLock === 'object' ? existingLock : {};
+  const existingVoucher = String(
+    (Array.isArray(lock.voucherNos) && lock.voucherNos[0])
+    || lock.voucherNo
+    || ''
+  ).trim();
+  if (isOutflowBankTxRecord(row)) {
+    return {
+      ok: false,
+      outcome: 'ERROR',
+      errorCode: 'OUTFLOW_NOT_ALLOWED_AS_RECEIPT',
+      rowColorState: 'red',
+      statusLabel: 'Lỗi: Giao dịch CHI không thể đối soát QR Phiếu thu',
+      qrReconcileStatusLabel: '',
+      queueForReview: true,
+      createSecondPt: false,
+      qrPointsDelta: 0,
+      revenueDelta: 0
+    };
+  }
+  const lockSource = String(lock.sourceGroup || lock.fundAccountGroup || '').trim().toUpperCase();
+  const rowSource = String(row.sourceGroup || row.fundAccountGroup || '').trim().toUpperCase();
+  if (lockSource && rowSource && lockSource !== rowSource) {
+    return {
+      ok: false,
+      outcome: 'ERROR',
+      errorCode: 'QR_TINGEE_ACCOUNT_MISMATCH',
+      rowColorState: 'red',
+      statusLabel: `Lệch tài khoản QR Tingee (${rowSource} ≠ ${lockSource})`,
+      qrReconcileStatusLabel: '',
+      queueForReview: true,
+      createSecondPt: false,
+      qrPointsDelta: 0,
+      revenueDelta: 0
+    };
+  }
+  const lockAmount = Math.max(0, Math.round(Number(lock.amountVnd ?? lock.amount) || 0));
+  const rowAmount = Math.max(0, Math.round(Number(row.amountVnd ?? row.amount) || 0));
+  if (lockAmount > 0 && rowAmount > 0 && lockAmount !== rowAmount) {
+    return {
+      ok: false,
+      outcome: 'ERROR',
+      errorCode: 'QR_TINGEE_AMOUNT_MISMATCH',
+      rowColorState: 'red',
+      statusLabel: `Lệch tiền QR Tingee (${rowAmount.toLocaleString('vi-VN')}đ ≠ ${lockAmount.toLocaleString('vi-VN')}đ)`,
+      qrReconcileStatusLabel: '',
+      queueForReview: true,
+      createSecondPt: false,
+      qrPointsDelta: 0,
+      revenueDelta: 0
+    };
+  }
+  const lockOrder = String(lock.orderCode || (Array.isArray(lock.orderCodes) && lock.orderCodes[0]) || '').trim().toUpperCase();
+  const confirmedCodes = extractSuggestedOrderCodes(row.confirmedCodeCell || '');
+  if (lockOrder && confirmedCodes.length === 1 && confirmedCodes[0] !== lockOrder) {
+    return {
+      ok: false,
+      outcome: 'ERROR',
+      errorCode: 'QR_TINGEE_ORDER_MISMATCH',
+      rowColorState: 'red',
+      statusLabel: `Lệch mã đơn QR Tingee (${confirmedCodes[0]} ≠ ${lockOrder})`,
+      qrReconcileStatusLabel: '',
+      queueForReview: true,
+      createSecondPt: false,
+      qrPointsDelta: 0,
+      revenueDelta: 0
+    };
+  }
+  const lockRowIdx = Math.floor(Number(lock.sheetRowIndex) || 0);
+  const curRowIdx = Math.floor(Number(row.rowIndex ?? row.sheetRowIndex) || 0);
+  if (lock.statementVerified === true && lockRowIdx >= 2 && curRowIdx >= 2 && lockRowIdx !== curRowIdx) {
+    return {
+      ok: false,
+      outcome: 'DUPLICATE',
+      errorCode: 'DUPLICATE_TX_REF',
+      rowColorState: 'red',
+      statusLabel: `Trùng mã bút toán QR đã đối soát ở dòng ${lockRowIdx}`,
+      qrReconcileStatusLabel: '',
+      queueForReview: true,
+      createSecondPt: false,
+      qrPointsDelta: 0,
+      revenueDelta: 0
+    };
+  }
+  return {
+    ok: true,
+    outcome: 'STATEMENT_VERIFIED_EXISTING_PT',
+    errorCode: '',
+    voucherNo: existingVoucher,
+    rowColorState: 'green',
+    statusLabel: `Đã đối chiếu sao kê (${existingVoucher})`,
+    qrReconcileStatusLabel: 'Đã đối soát QR',
+    queueForReview: false,
+    needsPatchVerify: lock.statementVerified !== true,
+    createSecondPt: false,
+    qrPointsDelta: 0,
+    revenueDelta: 0
+  };
 }
 
 /**
  * Parse a raw 4-tab File Đối soát 2027 row strictly by its tab schema.
  * NEVER promotes suggestion columns `M` / `X` into `confirmedCodeCell` or `orderCode`!
  */
-export function parseReconcile2027SheetTabRow(tabOrSourceOrGid, rawRow = {}) {
+export function parseReconcile2027SheetTabRow(tabOrSourceOrGid, rawRow = {}, opts = {}) {
   const tabMeta = resolveReconcile2027TabMeta(tabOrSourceOrGid);
   if (!tabMeta) {
     return { ok: false, error: 'INVALID_SHEET_TAB', message: 'Tab khong thuoc 4 tab File Doi soat 2027.' };
   }
   const schema = RECONCILE_2027_4TAB_SCHEMA.tabs[tabMeta.id];
+  const dynCols = opts?.resolvedCols && typeof opts.resolvedCols === 'object' ? opts.resolvedCols : {};
+  const debitCol = String(dynCols.debitCol || schema.debitCol).trim().toUpperCase();
+  const creditCol = String(dynCols.creditCol || schema.creditCol).trim().toUpperCase();
   const txDate = String(readSheetRowColValue(rawRow, schema.dateCol) || rawRow.txDate || rawRow.date || '').trim();
-  const debitVnd = parseSheetMoneyVnd(readSheetRowColValue(rawRow, schema.debitCol));
-  const creditVnd = parseSheetMoneyVnd(readSheetRowColValue(rawRow, schema.creditCol));
-  const direction = creditVnd > 0
-    ? BANK_TX_DIRECTIONS.IN
-    : (debitVnd > 0 ? BANK_TX_DIRECTIONS.OUT : normalizeDirection(rawRow.direction));
-  const amountVnd = creditVnd > 0 ? creditVnd : (debitVnd > 0 ? debitVnd : Math.round(Math.abs(Number(rawRow.amountVnd ?? rawRow.amount) || 0)));
+  const debitVnd = parseSheetMoneyVnd(readSheetRowColValue(rawRow, debitCol) || rawRow.debitVnd || rawRow.debit || '');
+  const creditVnd = parseSheetMoneyVnd(readSheetRowColValue(rawRow, creditCol) || rawRow.creditVnd || rawRow.credit || '');
+  // Strict outflow integrity: debitVnd > 0 && creditVnd <= 0 MUST ALWAYS resolve to OUT
+  const direction = debitVnd > 0 && creditVnd <= 0
+    ? BANK_TX_DIRECTIONS.OUT
+    : (creditVnd > 0 && debitVnd <= 0 ? BANK_TX_DIRECTIONS.IN : normalizeDirection(rawRow.direction));
+  const amountVnd = direction === BANK_TX_DIRECTIONS.OUT && debitVnd > 0
+    ? debitVnd
+    : (direction === BANK_TX_DIRECTIONS.IN && creditVnd > 0
+        ? creditVnd
+        : Math.round(Math.abs(Number(rawRow.amountVnd ?? rawRow.amount) || 0)));
   const description = sanitizeOpsText(readSheetRowColValue(rawRow, schema.descriptionCol) || rawRow.description || rawRow.memo || '', 500);
   const bankPayerName = sanitizeOpsText(
     readSheetRowColValue(rawRow, schema.partnerCol)
@@ -630,6 +858,13 @@ export function parseReconcile2027SheetTabRow(tabOrSourceOrGid, rawRow = {}) {
   const category30 = String(readSheetRowColValue(rawRow, schema.categoryCol) || rawRow.category30 || '').trim();
   const rowId = schema.rowIdCol ? String(readSheetRowColValue(rawRow, schema.rowIdCol) || rawRow.rowId || '').trim() : String(rawRow.rowId || '').trim();
   const allocatedColValue = readSheetRowColValue(rawRow, schema.allocatedCol);
+  const supplierTopup = detectSupplierTopupOutflow({
+    direction,
+    debitVnd,
+    creditVnd,
+    bankPayerName,
+    description
+  });
 
   return {
     ok: true,
@@ -654,7 +889,12 @@ export function parseReconcile2027SheetTabRow(tabOrSourceOrGid, rawRow = {}) {
     suggestedCodeCellReadOnly,
     hasConfirmedCode: Boolean(confirmedCodeCell),
     isSuggestionOnly: !confirmedCodeCell && Boolean(suggestedCodeCellReadOnly),
-    category30,
+    category30: category30 || (supplierTopup ? supplierTopup.category30Label : ''),
+    isSupplierFundTopup: Boolean(supplierTopup?.matched),
+    supplierTopupCode: supplierTopup?.supplierCode || '',
+    supplierTopupLabel: supplierTopup?.supplierLabel || '',
+    suggestedCategory30Id: supplierTopup?.category30Id || '',
+    suggestedCategory30Label: supplierTopup?.category30Label || '',
     rowId,
     allocatedColValue
   };
@@ -3211,9 +3451,32 @@ export function evaluateCommitPoolBankTxPlanB(input = {}) {
   };
 }
 
-function extractSuggestedOrderCodes(text) {
-  const matches = String(text || '').match(/\b(?:TIMES(?:BK|TD|DVL)|BOOKING|TOUR|LT|LANDTOUR|VE|VMB|AIR|MB|XE)[A-Z0-9_-]*\d+[A-Z0-9_-]*/gi) || [];
-  return Array.from(new Set(matches.map((m) => m.toUpperCase())));
+export function inspectSuggestedOrderCodes(text) {
+  const src = String(text || '');
+  const re = /\b(?:TIMES(?:BK|TD|DVL)|BOOKING|TOUR|LT|LANDTOUR|VE|VMB|AIR|MB|XE)[A-Z0-9_-]*\d+[A-Z0-9_-]*/gi;
+  const codes = [];
+  const brokenFragments = [];
+  const seen = new Set();
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    const code = String(m[0] || '').toUpperCase();
+    const after = src.slice(m.index + m[0].length);
+    // Reject broken split-digit fragments like "TIMESTD42 0" (1-2 stray digits after space, not date/amount/colon)
+    const splitDigitM = /^[ \t]+(\d{1,2})(?=$|[\s,;)\]])/.exec(after);
+    if (splitDigitM && !/^[ \t]+\d{1,2}[\/\-.:]\d/.test(after)) {
+      brokenFragments.push(`${code} ${splitDigitM[1]}`);
+      continue;
+    }
+    if (!seen.has(code)) {
+      seen.add(code);
+      codes.push(code);
+    }
+  }
+  return { codes, brokenFragments };
+}
+
+export function extractSuggestedOrderCodes(text) {
+  return inspectSuggestedOrderCodes(text).codes;
 }
 
 function parseReconcileRowAllocationPlan(raw, amount, opts = {}) {
@@ -3712,6 +3975,25 @@ async function handleListTransactions(env, saToken, actor, config, body, nowMs, 
     t.amount = amount;
     t.allocatedAmount = allocatedAmount;
     t.remainingAmount = remainingAmount;
+    // Enforce outflow direction whenever debitVnd > 0 && creditVnd <= 0 (protects existing Live docs too)
+    if (isOutflowBankTxRecord(t)) {
+      t.direction = BANK_TX_DIRECTIONS.OUT;
+      const topup = detectSupplierTopupOutflow(t);
+      if (topup) {
+        t.isSupplierFundTopup = true;
+        t.supplierTopupCode = t.supplierTopupCode || topup.supplierCode;
+        t.supplierTopupKey = t.supplierTopupKey || topup.supplierKey;
+        t.supplierTopupLabel = t.supplierTopupLabel || topup.supplierLabel;
+        t.suggestedCategory30Id = t.suggestedCategory30Id || topup.category30Id;
+        t.suggestedCategory30Label = t.suggestedCategory30Label || topup.category30Label;
+        if (!t.category30Id && !t.category30Label) {
+          t.category30Id = topup.category30Id;
+          t.category30Label = topup.category30Label;
+        }
+      }
+    } else {
+      t.direction = normalizeDirection(t.direction);
+    }
     t.fundAccountGroup = resolveCanonicalFundAccountGroup(t.fundAccountGroup || t.accountGroup || '');
     t.qrEligibleAccountGroup = isQrEligibleAccountGroup(t.fundAccountGroup);
     const isQrTx = Boolean(
@@ -6902,7 +7184,28 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
       );
     }
     const txEnv = bankTx.dataEnv === 'live' ? 'live' : 'pilot';
-    const direction = normalizeDirection(bankTx.direction);
+    const rawStoredDir = String(bankTx.direction || '').trim().toUpperCase();
+    const isBankTxOutflow = isOutflowBankTxRecord(bankTx);
+    const requestedReceiptMode = Boolean(
+      body?.asReceipt === true
+      || String(body?.voucherType || '').trim().toUpperCase() === 'PT'
+      || String(body?.voucherType || '').trim().toUpperCase() === 'PTC'
+      || String(body?.voucherType || '').trim().toUpperCase() === 'PENDING_RECEIPT'
+      || String(body?.targetDirection || body?.direction || '').trim().toUpperCase() === 'IN'
+      || String(body?.mode || '').trim().toUpperCase() === 'RECEIPT'
+    );
+    const corruptedDebitMarkedIn = Boolean(
+      rawStoredDir === 'IN'
+      && Number(bankTx.debitVnd ?? bankTx.debit ?? 0) > 0
+      && Number(bankTx.creditVnd ?? bankTx.credit ?? 0) <= 0
+    );
+    if (isBankTxOutflow && (requestedReceiptMode || corruptedDebitMarkedIn)) {
+      throw Object.assign(
+        new Error('Chặn phân bổ: Giao dịch sao kê chiều CHI (OUT / cột Chi) tuyệt đối không được xác nhận thành Phiếu thu (PT/PTC) hay cộng Thực thu.'),
+        { status: 409, code: 'OUTFLOW_NOT_ALLOWED_AS_RECEIPT' }
+      );
+    }
+    const direction = isBankTxOutflow ? BANK_TX_DIRECTIONS.OUT : normalizeDirection(bankTx.direction);
 
     // Closed-period hard check against ops_operating_closures
     await assertPeriodNotClosedInTx(tx, env, txEnv, bankTx.txDate || nowIso.slice(0, 10));
@@ -10703,7 +11006,7 @@ function buildReconcileReviewQueueDocId(targetEnv, sourceGroup, rowIndex, txRefN
  *   - Bank payer name strictly from col H (3 standard tabs) / col O (TK PL) (M08 / C08)
  *   - Col AI (Director Party) & Col AJ (Reserve Fund Code) read from A2:AM5000 (M02 / C09)
  */
-export function validateReconcile2027StatementRow(tabMetaOrId, rawValues = [], rowIndex = 2) {
+export function validateReconcile2027StatementRow(tabMetaOrId, rawValues = [], rowIndex = 2, opts = {}) {
   const tabMeta = typeof tabMetaOrId === 'string'
     ? resolveReconcile2027TabMeta(tabMetaOrId)
     : (tabMetaOrId?.id ? tabMetaOrId : resolveReconcile2027TabMeta(tabMetaOrId?.sheetTab || ''));
@@ -10712,13 +11015,16 @@ export function validateReconcile2027StatementRow(tabMetaOrId, rawValues = [], r
   }
   const schema = RECONCILE_2027_4TAB_SCHEMA.tabs[tabMeta.id];
   const arr = Array.isArray(rawValues) ? rawValues : [];
+  const dynCols = opts?.resolvedCols && typeof opts.resolvedCols === 'object' ? opts.resolvedCols : {};
+  const debitCol = String(dynCols.debitCol || schema.debitCol).trim().toUpperCase();
+  const creditCol = String(dynCols.creditCol || schema.creditCol).trim().toUpperCase();
   const getCol = (col) => (col ? String(arr[colLetterToIndex0(col)] ?? '').trim() : '');
 
   const rawDate = getCol(schema.dateCol);
   const isPl = schema.columnLayout === 'PL';
   const rawPostingDate = !isPl ? getCol('D') : '';
-  const debitVnd = parseSheetMoneyVnd(getCol(schema.debitCol));
-  const creditVnd = parseSheetMoneyVnd(getCol(schema.creditCol));
+  const debitVnd = parseSheetMoneyVnd(getCol(debitCol));
+  const creditVnd = parseSheetMoneyVnd(getCol(creditCol));
   const txRef = sanitizeOpsText(getCol(schema.txRefCol), 120);
   const description = sanitizeOpsText(getCol(schema.descriptionCol), 500);
   const bankPayerName = sanitizeOpsText(getCol(schema.partnerCol), 160);
@@ -10749,6 +11055,14 @@ export function validateReconcile2027StatementRow(tabMetaOrId, rawValues = [], r
     ? BANK_TX_DIRECTIONS.IN
     : (debitVnd > 0 && creditVnd === 0 ? BANK_TX_DIRECTIONS.OUT : '');
   const amountVnd = direction === BANK_TX_DIRECTIONS.IN ? creditVnd : (direction === BANK_TX_DIRECTIONS.OUT ? debitVnd : 0);
+  const supplierTopup = detectSupplierTopupOutflow({
+    direction,
+    debitVnd,
+    creditVnd,
+    bankPayerName,
+    description,
+    note: noteCol
+  });
 
   const base = {
     rowIndex,
@@ -10781,7 +11095,13 @@ export function validateReconcile2027StatementRow(tabMetaOrId, rawValues = [], r
     rawBooking2026AmountAO,
     existingVoucherCode,
     existingVoucherStatus,
-    allocatedColAE
+    allocatedColAE,
+    isSupplierFundTopup: Boolean(supplierTopup?.matched),
+    supplierTopupCode: supplierTopup?.supplierCode || '',
+    supplierTopupKey: supplierTopup?.supplierKey || '',
+    supplierTopupLabel: supplierTopup?.supplierLabel || '',
+    suggestedCategory30Id: supplierTopup?.category30Id || '',
+    suggestedCategory30Label: supplierTopup?.category30Label || ''
   };
 
   if (!rawDate) {
@@ -11424,14 +11744,26 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
         continue;
       } else if (dupLock.source === 'tingee_webhook' && dupLock.voucherType === VOUCHER_TYPES.RECEIPT) {
         // Case 2: Shared CanonicalTxLockId cross-reconciliation with Tingee Webhook PT (C01)!
-        // NEVER creates a 2nd PT, NEVER double-counts actualReceived -> marks statementVerified = true!
+        // Strictly validates direction, account, exact amount, order, and duplicate ref; NEVER creates a 2nd PT or 2nd QR point!
+        const qrMatch = evaluateTingeeQrStatementReconcileMatch({ row, existingLock: dupLock });
+        if (!qrMatch.ok) {
+          row.ok = false;
+          row.outcome = qrMatch.outcome;
+          row.errorCode = qrMatch.errorCode;
+          row.rowColorState = 'red';
+          row.statusLabel = qrMatch.statusLabel;
+          row.qrReconcileStatusLabel = '';
+          row.queueForReview = true;
+          continue;
+        }
         row.ok = true;
         row.outcome = 'STATEMENT_VERIFIED_EXISTING_PT';
         row.voucherNo = existingVoucher;
         row.rowColorState = 'green';
-        row.statusLabel = `Đã đối chiếu sao kê (${existingVoucher})`;
+        row.statusLabel = qrMatch.statusLabel;
+        row.qrReconcileStatusLabel = qrMatch.qrReconcileStatusLabel;
         row.verifyLockDoc = dupLock;
-        if (dupLock.statementVerified !== true) {
+        if (qrMatch.needsPatchVerify) {
           statementVerifyRows.push(row);
         }
         continue;
@@ -11773,6 +12105,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
       }, 0);
       const ptcNeeded = readyToCommit.reduce((s, r) => {
         if (r.outcome === 'CLASSIFIED_BOOKING_2026') return s;
+        if (r.direction === BANK_TX_DIRECTIONS.OUT || isOutflowBankTxRecord(r)) return s;
         if (r.isAutoPtcCandidate === true) return s + 1;
         return s + (r.surplusAmount > 0 ? 1 : 0);
       }, 0);
@@ -11796,6 +12129,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
         const nextLock = {
           ...lockDoc,
           statementVerified: true,
+          qrReconcileStatusLabel: 'Đã đối soát QR',
           statementVerifiedAt: nowIso,
           statementVerifiedBy: actor.email,
           sheetTab: vRow.sheetTab,
@@ -11812,6 +12146,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, vRow.voucherNo, {
               ...vSnap.data,
               statementVerified: true,
+              qrReconcileStatusLabel: 'Đã đối soát QR',
               statementVerifiedAt: nowIso,
               statementVerifiedBy: actor.email,
               ...(vRow.bankPayerName ? { bankPayerName: vRow.bankPayerName, payerVerificationStatus: 'verified_bank_statement' } : {}),
@@ -11825,6 +12160,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
             tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, lockDoc.txId, {
               ...tSnap.data,
               statementVerified: true,
+              qrReconcileStatusLabel: 'Đã đối soát QR',
               statementVerifiedAt: nowIso,
               sheetTab: vRow.sheetTab,
               sheetRowIndex: vRow.rowIndex,
@@ -11998,8 +12334,8 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
           continue;
         }
 
-        // Branch A: Auto-PTC for valid 2027 uncoded inflows (M04 / C04)
-        if (row.isAutoPtcCandidate === true) {
+        // Branch A: Auto-PTC for valid 2027 uncoded inflows ONLY (M04 / C04 — NEVER for OUTFLOW!)
+        if (row.isAutoPtcCandidate === true && !isOut && !isOutflowBankTxRecord(row)) {
           const ptcNo = ptcCodes[ptcCursor++];
           const ptcRemaining2027Vnd = row.isMixedBooking2026 ? row.allocatable2027Vnd : row.amountVnd;
           rowVoucherNos.push(ptcNo);
@@ -12741,7 +13077,7 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
         }
 
         let surplusPtcNo = '';
-        if (row.surplusAmount > 0) {
+        if (row.surplusAmount > 0 && !isOut && !isOutflowBankTxRecord(row)) {
           surplusPtcNo = ptcCodes[ptcCursor++];
           tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, surplusPtcNo, {
             voucherNo: surplusPtcNo,
@@ -13068,6 +13404,11 @@ async function handleSyncReconcile2027Sheet(env, saToken, actor, config, body, n
       rowColorState: resolveReconcile2027SheetRowColorSpec(r.rowColorState).state,
       rowColorHex: r.rowColorHex,
       statusLabel: r.statusLabel || '',
+      qrReconcileStatusLabel: r.qrReconcileStatusLabel || '',
+      isSupplierFundTopup: Boolean(r.isSupplierFundTopup),
+      supplierTopupCode: r.supplierTopupCode || '',
+      suggestedCategory30Id: r.suggestedCategory30Id || '',
+      suggestedCategory30Label: r.suggestedCategory30Label || '',
       requiresOpenPeriodAdjustment: Boolean(r.requiresOpenPeriodAdjustment)
     }))
   }, 200, corsHeaders);
@@ -15902,6 +16243,27 @@ async function handleClassifyBooking2026(env, saToken, actor, config, rawCfg, bo
       updatedAt: nowIso
     };
     tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, txId, updatedTx);
+
+    // Sync canonical lock doc (same txId 2-way Web <-> Sheet) when canonicalTxLockId exists
+    const lockId = cleanOpsDocId(bankTx.canonicalTxLockId || '', 120);
+    if (lockId) {
+      const lockSnapMap = await tx.batchGet([fsDocName(env, RECONCILE_2027_LOCK_COLLECTION, lockId)]);
+      const lockSnap = lockSnapMap.get(fsDocName(env, RECONCILE_2027_LOCK_COLLECTION, lockId));
+      const baseLock = (lockSnap?.exists && lockSnap.data) ? lockSnap.data : {};
+      tx.set(RECONCILE_2027_LOCK_COLLECTION, lockId, {
+        ...baseLock,
+        lockId,
+        canonicalTxLockId: lockId,
+        dataEnv: txEnv,
+        txId,
+        voucherType: evalRes.isPureBooking2026
+          ? 'BOOKING_2026'
+          : (baseLock.voucherType === 'BOOKING_2026' ? (updatedPtcNos.length > 0 ? EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT : '') : (baseLock.voucherType || '')),
+        booking2026Classification: evalRes.booking2026Classification,
+        booking2026AmountVnd: evalRes.booking2026AmountVnd,
+        updatedAt: nowIso
+      });
+    }
 
     appendOpsAuditInTx(tx, {
       actor,

@@ -2182,8 +2182,8 @@ async function handleHotelRoomNights(env, saToken, actor, body, config, fetcher,
   }
 
   const [orderRows, itemRows] = await Promise.all([
-    listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher),
-    listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, fetcher)
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher, 8, 500),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, fetcher, 8, 500)
   ]);
 
   const filteredOrders = [];
@@ -2204,22 +2204,41 @@ async function handleHotelRoomNights(env, saToken, actor, body, config, fetcher,
       itemsByOrder.set(ord.orderCode, ord.items);
     }
   }
+  const missingItemOrders = filteredOrders.filter(
+    (o) => !isOrderExcludedFromReporting(o)
+      && String(o.status || '').trim().toLowerCase() !== 'draft'
+      && o.isDraft !== true
+      && !(itemsByOrder.get(o.orderCode)?.length > 0)
+  );
+  if (missingItemOrders.length > 0) {
+    const extraItems = await batchLoadReportItemsForOrders(env, saToken, missingItemOrders, fetcher);
+    for (const [oc, its] of extraItems.entries()) {
+      if (its && its.length > 0) itemsByOrder.set(oc, its);
+    }
+  }
   const { activeReportingOrders, cancelledOrdersSummary } = buildReportingDataset(
     filteredOrders,
     itemsByOrder,
     canActorSeeActualPaid(actor)
   );
+  const asOfDate = normalizeIsoDate(body?.asOfDate || '') || getVnDateParts().isoDate;
   const aggregated = aggregateHotelRoomNightsByMonth(activeReportingOrders, itemsByOrder, {
     yearFilter,
-    monthFilter
+    monthFilter,
+    asOfDate
   });
 
-  const totalRoomNights = aggregated.rows.reduce((sum, r) => sum + (Number(r.totalRoomNights) || 0), 0);
+  const totalSoldRoomNights = Number(aggregated.totalSoldRoomNights ?? aggregated.totalRoomNights)
+    || aggregated.rows.reduce((sum, r) => sum + (Number(r.soldRoomNights ?? r.totalRoomNights) || 0), 0);
+  const totalStayedRoomNights = Number(aggregated.totalStayedRoomNights)
+    || aggregated.rows.reduce((sum, r) => sum + (Number(r.stayedRoomNights) || 0), 0);
 
   return jsonResponse({
     ok: true,
     dataEnv: targetEnv,
     scope: clamped.scope,
+    asOfDate: aggregated.asOfDate || asOfDate,
+    countingRule: aggregated.countingRule || 'IMMEDIATE_ON_VALID_SAVE_NO_WAIT_CODE_CO_PAYMENT',
     filters: {
       yearFilter,
       monthFilter,
@@ -2229,7 +2248,12 @@ async function handleHotelRoomNights(env, saToken, actor, body, config, fetcher,
     rows: aggregated.rows,
     months: aggregated.months,
     monthTotals: aggregated.monthTotals,
-    totalRoomNights,
+    soldMonthTotals: aggregated.soldMonthTotals || aggregated.monthTotals,
+    stayedMonthTotals: aggregated.stayedMonthTotals || {},
+    totalRoomNights: totalSoldRoomNights,
+    totalSoldRoomNights,
+    totalStayedRoomNights,
+    totalActualStayedNights: totalStayedRoomNights,
     cancelledOrdersSummary
   }, 200, corsHeaders);
 }
@@ -2390,7 +2414,8 @@ async function handleExcelExportData(env, saToken, actor, body, config, fetcher,
     makeCol('supplierCode', 'Ma NCC', { width: 16 }),
     makeCol('supplierName', 'Ten khach san', { width: 30 }),
     ...rnAgg.months.map((ym) => makeCol(ym, ym, { type: 'number', width: 12 })),
-    makeCol('totalRoomNights', 'Tong Room night', { type: 'number', width: 16 })
+    makeCol('totalRoomNights', 'So dem da ban', { type: 'number', width: 16 }),
+    makeCol('stayedRoomNights', 'So dem thuc o', { type: 'number', width: 16 })
   ];
   const rnRows = rnAgg.rows.map((r) => {
     const out = {
@@ -2400,7 +2425,8 @@ async function handleExcelExportData(env, saToken, actor, body, config, fetcher,
     for (const ym of rnAgg.months) {
       out[ym] = Number(r.byMonth?.[ym] || 0);
     }
-    out.totalRoomNights = Number(r.totalRoomNights || 0);
+    out.totalRoomNights = Number(r.soldRoomNights ?? r.totalRoomNights ?? 0);
+    out.stayedRoomNights = Number(r.stayedRoomNights ?? r.actualStayedNights ?? 0);
     return out;
   });
 
@@ -7973,7 +7999,10 @@ export function computeUnifiedSummaryReport({
     if (amt <= 0) return;
     if (direction === 'OUT') reserveFundActualOutVnd += amt;
     else reserveFundActualInVnd += amt;
-    const rawCode = normalizeReserveFundCode(rawVoucher?.reserveFundCode || rawVoucher?.dpCode || '', { allowDynamic: true }) || 'DP-KHAC';
+    const rawCode = normalizeReserveFundCode(
+      rawVoucher?.reserveFundCode || rawVoucher?.dpCode || rawVoucher?.fundCode || rawVoucher?.dpFundCode || '',
+      { allowDynamic: true }
+    ) || 'DP-KHAC';
     if (!reserveFundActualByCode.has(rawCode)) {
       reserveFundActualByCode.set(rawCode, { code: rawCode, actualOutVnd: 0, actualInVnd: 0, actualNetSpendVnd: 0 });
     }
@@ -8092,7 +8121,8 @@ export function computeUnifiedSummaryReport({
       : mapBranchTo2027Col(v.branchOffice || v.branchCode || v.branch || '');
 
     // Exclude Reserve Fund vouchers from accounting P&L (still visible in cashflow if reconciled)
-    const isReserveFund = catId === 'QUY_DU_PHONG' || Boolean(v.reserveFundCode);
+    const isReserveFund = catId === 'QUY_DU_PHONG'
+      || Boolean(v.reserveFundCode || v.dpCode || v.fundCode || v.dpFundCode);
     const linkedOrderCode = String(v.orderCode || v.linkedOrderCode || '').trim().toUpperCase();
     const isOrderCash = Boolean(linkedOrderCode) && !isOfficeInc && (
       direction === 'IN'
@@ -9369,6 +9399,50 @@ export function computeUnifiedSummaryReport({
   const valOrNull = (row) => (hasData && canViewFinancialColumns ? { ...row } : makeNullFiveColRow());
   const countOrNull = (row) => (hasData ? { ...row } : makeNullFiveColRow());
 
+  const v5PendingTotal = hasData ? (Number(v5Row.TOTAL) || 0) : 0;
+  const projectedNoteText = v5PendingTotal > 0
+    ? `Tạm tính · còn ${v5PendingTotal} đơn Chờ NET`
+    : 'Tạm tính';
+  const projectedStatus = {
+    isProvisional: true,
+    label: 'Tạm tính',
+    v5PendingCompletionCount: v5PendingTotal,
+    missingNetOrdersCount: missingNetOrders.length,
+    byOffice: {
+      VPPT: hasData ? (Number(v5Row.VPPT) || 0) : 0,
+      VPDN: hasData ? (Number(v5Row.VPDN) || 0) : 0,
+      VPHN: hasData ? (Number(v5Row.VPHN) || 0) : 0,
+      HQ: hasData ? (Number(v5Row.HQ) || 0) : 0,
+      TOTAL: v5PendingTotal
+    },
+    note: projectedNoteText
+  };
+
+  // Item #7 (v6.11.94): Place Trích dự phòng & Thực chi quỹ dự phòng BEFORE VII. Lỗ / Lãi công ty
+  // so the deduction happens visibly between VI. Chi phí khác and VII. Lỗ / Lãi công ty, while keeping
+  // g7.subRows backward-compatible with placement metadata ('before_vii' vs 'after_vii').
+  const reserveAccrualRow = {
+    key: 'reserve_fund_accrual',
+    label: 'Trích dự phòng (kế hoạch Dự kiến — không phải dòng tiền)',
+    placement: 'before_vii',
+    actual: makeNullFiveColRow(),
+    projected: hasData && canViewFinancialColumns ? { ...rfAccrualProjRow } : makeNullFiveColRow()
+  };
+  const reserveActualSpendRow = {
+    key: 'reserve_fund_actual_spend',
+    label: 'Thực chi quỹ dự phòng (sao kê đối soát)',
+    placement: 'before_vii',
+    actual: hasData && canViewFinancialColumns ? { ...rfActualSpendRow } : makeNullFiveColRow(),
+    projected: makeNullFiveColRow()
+  };
+  const reserveVarianceRow = {
+    key: 'reserve_fund_variance',
+    label: 'Chênh lệch trích vs thực chi quỹ (quyết toán cuối năm)',
+    placement: 'after_vii',
+    actual: hasData && canViewFinancialColumns ? { ...rfVarianceRow } : makeNullFiveColRow(),
+    projected: makeNullFiveColRow()
+  };
+
   const groups = [
     {
       ...LAN_ANH_SUMMARY_REPORT_7GROUPS[0],
@@ -9429,28 +9503,52 @@ export function computeUnifiedSummaryReport({
       ...LAN_ANH_SUMMARY_REPORT_7GROUPS[6],
       actual: hasData && canViewFinancialColumns ? { ...g7Actual } : makeNullFiveColRow(),
       projected: hasData && canViewFinancialColumns ? { ...g7Proj } : makeNullFiveColRow(),
-      subRows: [
-        {
-          key: 'reserve_fund_accrual',
-          label: 'Trích dự phòng (kế hoạch Dự kiến — không phải dòng tiền)',
-          actual: makeNullFiveColRow(),
-          projected: hasData && canViewFinancialColumns ? { ...rfAccrualProjRow } : makeNullFiveColRow()
-        },
-        {
-          key: 'reserve_fund_actual_spend',
-          label: 'Thực chi quỹ dự phòng (sao kê đối soát)',
-          actual: hasData && canViewFinancialColumns ? { ...rfActualSpendRow } : makeNullFiveColRow(),
-          projected: makeNullFiveColRow()
-        },
-        {
-          key: 'reserve_fund_variance',
-          label: 'Chênh lệch trích vs thực chi quỹ (quyết toán cuối năm)',
-          actual: hasData && canViewFinancialColumns ? { ...rfVarianceRow } : makeNullFiveColRow(),
-          projected: makeNullFiveColRow()
-        }
-      ]
+      projectedNote: projectedNoteText,
+      preRows: [reserveAccrualRow, reserveActualSpendRow],
+      postRows: [reserveVarianceRow],
+      subRows: [reserveAccrualRow, reserveActualSpendRow, reserveVarianceRow]
     }
   ];
+
+  // Canonical visual/accounting row sequence where Trích dự phòng appears STRICTLY BEFORE VII. Lỗ / Lãi công ty
+  const displayRows = [];
+  for (const grp of groups) {
+    const preRows = Array.isArray(grp.preRows) ? grp.preRows : [];
+    for (const pr of preRows) {
+      displayRows.push({
+        rowType: 'pre_group_subrow',
+        groupId: grp.id,
+        key: pr.key,
+        label: pr.label,
+        placement: pr.placement || 'before_vii',
+        unit: grp.unit || 'VND',
+        actual: pr.actual,
+        projected: pr.projected
+      });
+    }
+    displayRows.push({
+      rowType: 'group',
+      groupId: grp.id,
+      key: grp.id,
+      label: grp.label,
+      unit: grp.unit || 'VND',
+      actual: grp.actual,
+      projected: grp.projected
+    });
+    const postList = Array.isArray(grp.postRows) ? grp.postRows : (Array.isArray(grp.subRows) ? grp.subRows : []);
+    for (const sr of postList) {
+      displayRows.push({
+        rowType: 'subrow',
+        groupId: grp.id,
+        key: sr.key,
+        label: sr.label,
+        placement: sr.placement || 'after_group',
+        unit: grp.unit || 'VND',
+        actual: sr.actual,
+        projected: sr.projected
+      });
+    }
+  }
 
   const kpi = {
     actual: {
@@ -9666,6 +9764,9 @@ export function computeUnifiedSummaryReport({
     mode: resolvedMode,
     columns: REPORT_UNIT_COLUMNS,
     groups,
+    displayRows,
+    projectedStatus,
+    projectedNote: projectedNoteText,
     kpi,
     pendingDisbursementVnd: canViewFinancialColumns ? pendingDisbursementByCol.TOTAL : null,
     pendingDisbursement: {
@@ -13990,7 +14091,7 @@ function buildReserveFundDocId(targetEnv, year, code) {
 }
 
 function extractEnvYearReserveFundDocs(rows = [], targetEnv = 'pilot', year = 2027) {
-  const out = [];
+  const byCode = new Map();
   for (const r of (Array.isArray(rows) ? rows : [])) {
     const d = r?.data;
     if (!d || typeof d !== 'object' || d.isDeleted === true) continue;
@@ -13999,9 +14100,22 @@ function extractEnvYearReserveFundDocs(rows = [], targetEnv = 'pilot', year = 20
     if (Number(d.year) !== Number(year)) continue;
     const code = normalizeReserveFundCode(d.code || '', { allowDynamic: true });
     if (!code) continue;
-    out.push({ ...d, code });
+    const candidate = { ...d, code };
+    const prev = byCode.get(code);
+    if (!prev) {
+      byCode.set(code, candidate);
+    } else {
+      // Deduplicate strictly 1 code = 1 row (prevent duplicate subtotal rows), preferring highest lockVersion / latest updatedAt
+      const prevVer = Number(prev.lockVersion) || 0;
+      const candVer = Number(candidate.lockVersion) || 0;
+      const prevTs = String(prev.updatedAt || '');
+      const candTs = String(candidate.updatedAt || '');
+      if (candVer > prevVer || (candVer === prevVer && candTs >= prevTs)) {
+        byCode.set(code, candidate);
+      }
+    }
   }
-  return out;
+  return Array.from(byCode.values()).sort((a, b) => (Number(a.sortOrder || 99) - Number(b.sortOrder || 99)) || a.code.localeCompare(b.code));
 }
 
 async function handleReserveFund2027(env, saToken, actor, body, config, fetcher, corsHeaders) {
@@ -14100,7 +14214,14 @@ async function handleReserveFund2027(env, saToken, actor, body, config, fetcher,
     const st = String(raw.status || '').trim().toLowerCase();
     if (raw.isDeleted === true || st === 'voided' || st === 'cancelled' || st === 'deleted' || st === 'pending' || st === 'classified_booking_2026') return;
     if (isPureBooking2026Record(raw) || raw.isBooking2026 === true || Number(raw.booking2026AmountVnd ?? raw.booking2026Amount ?? 0) > 0) return;
-    const hasCode = Boolean(raw.reserveFundCode || raw.dpCode || (Array.isArray(raw.splits) && raw.splits.length > 0) || String(raw.ledgerType || '').toUpperCase() === 'RESERVE_FUND_DP');
+    const rawReserveCode = raw.reserveFundCode || raw.dpCode || raw.fundCode || raw.dpFundCode || '';
+    const rawCat30 = String(raw.reconcileCategory30 || raw.category30 || raw.categoryId || '').trim().toUpperCase();
+    const hasCode = Boolean(
+      rawReserveCode
+      || rawCat30 === 'QUY_DU_PHONG'
+      || (Array.isArray(raw.splits) && raw.splits.length > 0)
+      || String(raw.ledgerType || '').toUpperCase() === 'RESERVE_FUND_DP'
+    );
     if (!hasCode) return;
     const dedupKey = String(raw.linkedBankTxId || raw.bankTxId || raw.txId || raw.voucherNo || raw.ledgerEntryId || fallbackId || '').trim().toUpperCase();
     if (dedupKey) {
@@ -14109,6 +14230,8 @@ async function handleReserveFund2027(env, saToken, actor, body, config, fetcher,
     }
     actualTxRows.push({
       ...raw,
+      txDate: raw.txDate || raw.statementDate || raw.bankStatementDate || raw.voucherDate || raw.entryDate || raw.date || raw.createdAt || '',
+      ...(rawReserveCode ? { reserveFundCode: normalizeReserveFundCode(rawReserveCode, { allowDynamic: true }) || rawReserveCode } : {}),
       txId: String(raw.txId || raw.voucherNo || raw.ledgerEntryId || fallbackId || '')
     });
   };

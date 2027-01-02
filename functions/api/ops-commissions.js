@@ -423,6 +423,117 @@ function resolveExistingRetentionPctForStaff(existingPolicyDoc = null, retention
   return Math.max(policyRetValid, settingsRetValid);
 }
 
+export function formatCanonicalStaffPositionLabel(rawRole = '', rawTitle = '') {
+  const cleanTitle = sanitizeOpsText(rawTitle || '', 80);
+  if (cleanTitle) return cleanTitle;
+  const r = String(rawRole || '').trim().toLowerCase();
+  if (!r || r === 'sales' || r === 'ops_sales' || r === 'sales_executive') return 'Sales Executive';
+  if (r === 'tour_operator' || r === 'operator' || r === 'op') return 'Điều hành tour';
+  if (r === 'manager' || r === 'branch_manager' || r === 'ops_manager' || r === 'team_lead') return 'Branch Manager';
+  if (r === 'accountant_general' || r === 'chief_accountant' || r === 'accountant' || r === 'ops_accountant') return 'Kế toán tổng hợp';
+  if (r === 'accountant_payment') return 'Kế toán thanh toán';
+  if (r === 'accountant_tax') return 'Kế toán thuế';
+  if (r === 'founder' || r === 'super_admin') return 'Founder';
+  if (r === 'ceo') return 'CEO';
+  return sanitizeOpsText(rawRole || 'Sales Executive', 80);
+}
+
+function buildPolicyRateSnapshot(policy = {}) {
+  const tiers = Array.isArray(policy?.profitTiers)
+    ? policy.profitTiers
+    : (Array.isArray(policy?.tiers) ? policy.tiers : []);
+  return {
+    flatRatePct: policy?.flatRatePct ?? policy?.baseRatePct ?? null,
+    tiersCount: tiers.length,
+    tierRates: tiers.map((t) => Number(t?.ratePct)).filter((n) => Number.isFinite(n)),
+    kpiGroup: String(policy?.kpiGroup || ''),
+    exceptionType: String(policy?.exceptionType || ''),
+    noPenaltyException: policy?.noPenaltyException === true,
+    retentionPct: Number(policy?.retentionPct || 0)
+  };
+}
+
+function appendPolicyChangeHistory(existingHistory = [], entry = {}) {
+  const base = Array.isArray(existingHistory) ? existingHistory.filter((x) => x && typeof x === 'object') : [];
+  const next = [
+    ...base,
+    {
+      version: Math.max(1, Number(entry.version) || 1),
+      effectiveFrom: String(entry.effectiveFrom || '2027-01-01').slice(0, 10),
+      updatedAt: String(entry.updatedAt || new Date().toISOString()),
+      updatedBy: String(entry.updatedBy || ''),
+      updatedByName: sanitizeOpsText(entry.updatedByName || '', 80),
+      source: sanitizeOpsText(entry.source || 'web_policy_editor', 64),
+      summary: sanitizeOpsText(entry.summary || 'Cập nhật thông số hoa hồng', 180),
+      rateSnapshot: entry.rateSnapshot || null
+    }
+  ];
+  return next.slice(-20);
+}
+
+/**
+ * Item #8 (v6.11.94): Join a commission policy record against live `ops_staff_profiles` (PHÂN QUYỀN) by `staffId`
+ * so displayed role/title is always real-time (e.g., NV021 Hoa Hồng Trang = Sales Executive instead of stale static 'manager'),
+ * while STRICTLY preserving 100% of % rates, tiers, exceptions (`exceptionType`, `noPenaltyException`), `effectiveFrom`, and history.
+ */
+export function enrichPolicyWithLiveStaffProfile(policy = {}, staffLookup = null) {
+  if (!policy || typeof policy !== 'object') return policy;
+  const sid = normalizeStaffId(policy.staffId || 'ALL') || 'ALL';
+  const email = String(policy.salesEmail || '').trim().toLowerCase();
+  const byStaffId = staffLookup?.byStaffId instanceof Map ? staffLookup.byStaffId : null;
+  const byEmail = staffLookup?.byEmail instanceof Map ? staffLookup.byEmail : null;
+  const prof = sid !== 'ALL'
+    ? ((byStaffId && byStaffId.get(sid)) || (email && byEmail && byEmail.get(email)) || null)
+    : null;
+
+  if (!prof) {
+    const fallbackRole = String(policy.role || policy.staffRole || (sid === 'ALL' ? 'shared' : 'sales')).trim().toLowerCase();
+    const fallbackTitle = sid === 'ALL'
+      ? 'Quy chế chung'
+      : formatCanonicalStaffPositionLabel(fallbackRole, policy.staffTitle || policy.position || policy.roleLabel || '');
+    return {
+      ...policy,
+      staffId: sid,
+      role: fallbackRole,
+      staffRole: fallbackRole,
+      staffTitle: fallbackTitle,
+      position: fallbackTitle,
+      roleLabel: fallbackTitle,
+      roleSource: sid === 'ALL' ? 'shared_default' : 'policy_record'
+    };
+  }
+
+  const liveRole = String(prof.role || policy.role || 'sales').trim().toLowerCase() || 'sales';
+  const liveTitle = formatCanonicalStaffPositionLabel(liveRole, prof.staffTitle || prof.position || prof.roleLabel || '');
+  const prevStoredRole = String(policy.sheetRoleOriginal || policy.role || '').trim().toLowerCase();
+  const liveIsBranchManager = Boolean(
+    liveRole === 'manager'
+    || liveRole === 'branch_manager'
+    || liveRole === 'ops_manager'
+    || policy.exceptionCode === 'BRANCH_MANAGER_2PCT'
+    || policy.exceptionType === 'BRANCH_MANAGER_2PCT'
+    || sid === 'NV013'
+  );
+
+  return {
+    ...policy,
+    staffId: sid,
+    staffName: prof.staffName || policy.staffName || sid,
+    salesEmail: prof.salesEmail || policy.salesEmail || '',
+    branchCode: prof.branchCode || policy.branchCode || '',
+    branch: prof.branchCode || policy.branch || '',
+    branchLabel: prof.branchLabel || policy.branchLabel || '',
+    role: liveRole,
+    staffRole: liveRole,
+    staffTitle: liveTitle,
+    position: liveTitle,
+    roleLabel: liveTitle,
+    roleSource: 'ops_staff_profiles',
+    ...(prevStoredRole && prevStoredRole !== liveRole ? { sheetRoleOriginal: prevStoredRole } : {}),
+    isBranchManager: liveIsBranchManager
+  };
+}
+
 /**
  * v6.11.62 (Thẻ 35 M35.14): Synchronize THONG_SO_HOA_HONG_2027 (gid=837785818, 11 real Sheet columns)
  * into ops_commission_policies_private with:
@@ -627,6 +738,16 @@ async function syncCommissionPolicies2027FromSheet({
     };
   }
 
+  const staffProfileRowsForSync = await listCollectionBounded(
+    env,
+    saToken,
+    OPS_COLLECTIONS.STAFF_PROFILES,
+    fetcher,
+    2,
+    250
+  ).catch(() => []);
+  const syncStaffLookup = buildStaffLookupFromProfiles(staffProfileRowsForSync);
+
   // Load existing retention_config so Zero-Wipe protects BOTH per-policy retentionPct AND retentionByStaff
   const existingRetSettingsSnap = await fsGetDoc(
     env,
@@ -727,13 +848,40 @@ async function syncCommissionPolicies2027FromSheet({
         : (Number.isFinite(Number(existing?.kpiBonusPct))
           ? Number(existing.kpiBonusPct)
           : resolveDefaultKpiBonusPct(item.row.kpiGroup));
-      const isSyncBranchMgr = Boolean(
-        item.row.isBranchManager === true
-        || existing?.isBranchManager === true
-        || item.row.role === 'manager'
-        || item.row.exceptionCode === 'BRANCH_MANAGER_2PCT'
-        || item.row.staffId === 'NV013'
+      const liveProf = syncStaffLookup.byStaffId.get(normalizeStaffId(item.row.staffId || '')) || null;
+      const resolvedSyncRole = liveProf
+        ? String(liveProf.role || 'sales').trim().toLowerCase()
+        : String(item.row.role || 'sales').trim().toLowerCase();
+      const resolvedSyncTitle = formatCanonicalStaffPositionLabel(
+        resolvedSyncRole,
+        liveProf?.staffTitle || liveProf?.position || ''
       );
+      const sheetOrigRole = String(item.row.role || '').trim().toLowerCase();
+      const isSyncBranchMgr = Boolean(
+        resolvedSyncRole === 'manager'
+        || resolvedSyncRole === 'branch_manager'
+        || item.row.exceptionCode === 'BRANCH_MANAGER_2PCT'
+        || item.row.exceptionType === 'BRANCH_MANAGER_2PCT'
+        || item.row.staffId === 'NV013'
+        || (!liveProf && (item.row.isBranchManager === true || existing?.isBranchManager === true))
+      );
+      const nextChangeHistory = appendPolicyChangeHistory(existing?.changeHistory, {
+        version: nextVersion,
+        effectiveFrom: item.row.effectiveFrom || '2027-01-01',
+        updatedAt: nowIso,
+        updatedBy: actorEmail,
+        updatedByName: actorName,
+        source: sourceTag,
+        summary: `Đồng bộ ${resolvedTab} theo staffId=${item.row.staffId} + effectiveFrom=${item.row.effectiveFrom || '2027-01-01'}`,
+        rateSnapshot: buildPolicyRateSnapshot({
+          tiers: isPending ? [] : (Array.isArray(item.row.tiers) ? item.row.tiers : []),
+          flatRatePct: isPending ? null : item.row.flatRatePct,
+          kpiGroup: item.row.kpiGroup || '',
+          exceptionType: item.row.exceptionType || '',
+          noPenaltyException: item.row.noPenaltyException === true,
+          retentionPct: finalRetPct
+        })
+      });
       const policyDoc = {
         docType: 'policy',
         policyId: item.policyId,
@@ -744,10 +892,16 @@ async function syncCommissionPolicies2027FromSheet({
         staffId: item.row.staffId,
         webStaffUid: item.row.webStaffUid || existing?.webStaffUid || '',
         ...(item.row.isApprovedCompositeSplit ? { isApprovedCompositeSplit: true } : {}),
-        staffName: item.row.staffName,
-        role: item.row.role,
-        branchCode: item.row.branchCode || existing?.branchCode || (item.row.staffId === 'NV013' ? 'VPĐN' : ''),
-        branch: item.row.branchCode || existing?.branch || (item.row.staffId === 'NV013' ? 'VPĐN' : ''),
+        staffName: liveProf?.staffName || item.row.staffName,
+        role: resolvedSyncRole,
+        staffRole: resolvedSyncRole,
+        staffTitle: resolvedSyncTitle,
+        position: resolvedSyncTitle,
+        roleLabel: resolvedSyncTitle,
+        roleSource: liveProf ? 'ops_staff_profiles' : 'sheet_sync',
+        ...(sheetOrigRole && sheetOrigRole !== resolvedSyncRole ? { sheetRoleOriginal: sheetOrigRole } : {}),
+        branchCode: liveProf?.branchCode || item.row.branchCode || existing?.branchCode || (item.row.staffId === 'NV013' ? 'VPĐN' : ''),
+        branch: liveProf?.branchCode || item.row.branchCode || existing?.branch || (item.row.staffId === 'NV013' ? 'VPĐN' : ''),
         effectiveFrom: item.row.effectiveFrom || '2027-01-01',
         effectiveTo: item.row.effectiveTo || '',
         kpiGroup: item.row.kpiGroup || '',
@@ -776,6 +930,7 @@ async function syncCommissionPolicies2027FromSheet({
         ruleStatus: isPending ? 'PENDING_FORMULA' : 'READY',
         ruleStatusLabel: isPending ? 'Chờ công thức' : 'Sẵn sàng chốt',
         version: nextVersion,
+        changeHistory: nextChangeHistory,
         createdBy: existing?.createdBy || actorEmail,
         createdAt: existing?.createdAt || nowIso,
         updatedBy: actorEmail,
@@ -1393,9 +1548,10 @@ async function handleListPolicies(env, saToken, actor, body, config, fetcher, co
   const ownEmail = String(actor?.email || '').trim().toLowerCase();
 
   let ownStaffId = resolveActorOwnStaffId(actor);
-  let staffRows = [];
+  // Item #8 (v6.11.94): Always load ops_staff_profiles (PHÂN QUYỀN) so every policy displays live role/title by staffId
+  const staffRows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, fetcher, 2, 250).catch(() => []);
+  const staffLookup = buildStaffLookupFromProfiles(staffRows);
   if (scope === 'self' && !ownStaffId) {
-    staffRows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, fetcher, 2, 250).catch(() => []);
     ownStaffId = resolveActorOwnStaffId(actor, staffRows);
   }
 
@@ -1418,7 +1574,7 @@ async function handleListPolicies(env, saToken, actor, body, config, fetcher, co
   const policyBundle = await loadPrivatePoliciesAndSettings(env, saToken, targetEnv, '', fetcher);
   const policies = [];
   for (const d of policyBundle.policies) {
-    const rec = { ...d };
+    const rec = enrichPolicyWithLiveStaffProfile({ ...d }, staffLookup);
     const recStaffId = normalizeStaffId(rec.staffId || 'ALL') || 'ALL';
     const recSalesEmail = String(rec.salesEmail || '').trim().toLowerCase();
 
@@ -1450,6 +1606,15 @@ async function handleListPolicies(env, saToken, actor, body, config, fetcher, co
     canEditPolicies: canActorEditPoliciesStrict(actor, rbac),
     commission2027LiveEnabled: config?.financeLiveConfig?.commission2027LiveEnabled === true,
     policySyncStatus: readThroughSync,
+    singleSourceRule: {
+      sourceOfTruth: 'THONG_SO_HOA_HONG_2027 <-> ops_commission_policies_private',
+      keyFields: ['staffId', 'effectiveFrom'],
+      staffProfileJoinCollection: OPS_COLLECTIONS.STAFF_PROFILES,
+      roleSource: 'PHAN_QUYEN_REALTIME',
+      sheetTabName: THONG_SO_HOA_HONG_2027_TAB_NAME,
+      sheetTabGid: THONG_SO_HOA_HONG_2027_TAB_GID,
+      preservesRatesAndExceptionsOnRoleSync: true
+    },
     policies,
     activePolicy: policies[0] || null
   }, 200, corsHeaders);
@@ -1523,6 +1688,8 @@ async function handleSavePolicy(env, saToken, actor, body, config, fetcher, cors
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
   const rawPolicy = (body?.policy && typeof body.policy === 'object') ? body.policy : (body || {});
   const normalized = enrichNormalizedPolicyPayload(rawPolicy);
+  const saveStaffRows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, fetcher, 2, 250).catch(() => []);
+  const saveStaffLookup = buildStaffLookupFromProfiles(saveStaffRows);
 
   const nowIso = new Date().toISOString();
   const explicitId = cleanOpsDocId(normalized.policyId || '', 48);
@@ -1541,19 +1708,48 @@ async function handleSavePolicy(env, saToken, actor, body, config, fetcher, cors
       ? Math.max(Number(existingPrivate.version || 0) + 1, Number(normalized.version || 1))
       : Math.max(1, Number(normalized.version || existingLegacy?.version || 1));
 
-    const policyDoc = {
+    // Preserve existing exceptions / kpiGroup / flatRatePct if omitted in partial Web update (never accidentally wipe!)
+    const preservedExtras = {
+      ...(existing?.kpiGroup && !normalized.kpiGroup ? { kpiGroup: existing.kpiGroup } : {}),
+      ...(existing?.exceptionType && !normalized.exceptionType ? { exceptionType: existing.exceptionType } : {}),
+      ...(existing?.exceptionCode && !rawPolicy?.exceptionCode ? { exceptionCode: existing.exceptionCode } : {}),
+      ...(existing?.exceptionRatePct !== undefined && normalized.exceptionRatePct === undefined ? { exceptionRatePct: existing.exceptionRatePct } : {}),
+      ...(existing?.noPenaltyException === true && rawPolicy?.noPenaltyException === undefined ? { noPenaltyException: true } : {}),
+      ...(existing?.flatRatePct !== undefined && existing?.flatRatePct !== null && normalized.flatRatePct === null && !(normalized.profitTiers?.length > 0) ? { flatRatePct: existing.flatRatePct } : {}),
+      ...(existing?.branchKpiTargetVnd !== undefined && normalized.branchKpiTargetVnd === undefined ? { branchKpiTargetVnd: existing.branchKpiTargetVnd } : {}),
+      ...(existing?.branchManagerBonusPct !== undefined && normalized.branchManagerBonusPct === undefined ? { branchManagerBonusPct: existing.branchManagerBonusPct } : {}),
+      ...(existing?.mentorStartDate && !normalized.mentorStartDate ? { mentorStartDate: existing.mentorStartDate } : {})
+    };
+    const mergedBeforeProfile = {
+      ...preservedExtras,
       ...normalized,
+      ...(rawPolicy?.exceptionCode ? { exceptionCode: sanitizeOpsText(rawPolicy.exceptionCode, 40).toUpperCase() } : {}),
       docType: 'policy',
       policyId,
       version: nextVersion,
       dataEnv: targetEnv,
       storageCollection: COMMISSION_POLICIES_PRIVATE_COLLECTION,
       copiedFromLegacy: Boolean(!existingPrivate && existingLegacy),
+      source: 'web_policy_editor',
       createdBy: existing?.createdBy || actor.email,
       createdAt: existing?.createdAt || nowIso,
       updatedBy: actor.email,
       updatedByName: actor.name,
       updatedAt: nowIso
+    };
+    const enrichedWithRole = enrichPolicyWithLiveStaffProfile(mergedBeforeProfile, saveStaffLookup);
+    const policyDoc = {
+      ...enrichedWithRole,
+      changeHistory: appendPolicyChangeHistory(existing?.changeHistory, {
+        version: nextVersion,
+        effectiveFrom: enrichedWithRole.effectiveFrom,
+        updatedAt: nowIso,
+        updatedBy: actor.email,
+        updatedByName: actor.name,
+        source: 'web_policy_editor',
+        summary: sanitizeOpsText(rawPolicy?.changeNote || rawPolicy?.notes || `Lưu quy chế v${nextVersion} (${enrichedWithRole.staffId})`, 180),
+        rateSnapshot: buildPolicyRateSnapshot(enrichedWithRole)
+      })
     };
 
     tx.set(COMMISSION_POLICIES_PRIVATE_COLLECTION, policyId, policyDoc);
@@ -3449,13 +3645,23 @@ function buildStaffLookupFromProfiles(staffRows = []) {
       || foldedEmp === 'departed'
       || foldedEmp === 'resigned'
       || foldedEmp === 'inactive';
+    const resolvedRole = String(sd.staffRole || sd.role || 'sales').trim().toLowerCase() || 'sales';
+    const resolvedTitle = formatCanonicalStaffPositionLabel(
+      resolvedRole,
+      sd.title || sd.position || sd.chucVu || sd.jobTitle || sd.roleLabel || ''
+    );
     const rec = {
       staffId: sid,
       salesEmail: email,
       staffName: sanitizeOpsText(sd.fullName || sd.name || sd.displayName || sid || email, 80),
       branchCode,
       branchLabel,
-      role: String(sd.staffRole || sd.role || 'sales').trim().toLowerCase(),
+      role: resolvedRole,
+      staffRole: resolvedRole,
+      staffTitle: resolvedTitle,
+      position: resolvedTitle,
+      roleLabel: resolvedTitle,
+      hasLiveProfile: true,
       isProbation: sd.isProbation === true || foldedEmp === 'probation',
       isDeparted,
       employmentStatus: isDeparted ? 'departed' : rawEmp.toLowerCase(),
@@ -3960,6 +4166,10 @@ async function computeMonthlyCommissionDataset({
         branchCode: bc,
         branchLabel: OPS_BRANCH_LABELS[bc] || sanitizeOpsText(prof?.branchLabel || fallbackBranch || bc || '', 40),
         role: prof?.role || 'sales',
+        staffTitle: prof?.staffTitle || formatCanonicalStaffPositionLabel(prof?.role || 'sales', ''),
+        position: prof?.position || prof?.staffTitle || formatCanonicalStaffPositionLabel(prof?.role || 'sales', ''),
+        roleLabel: prof?.roleLabel || prof?.staffTitle || formatCanonicalStaffPositionLabel(prof?.role || 'sales', ''),
+        hasLiveProfile: prof?.hasLiveProfile === true,
         isProbation: prof?.isProbation === true,
         isDeparted: prof?.isDeparted === true,
         employmentStatus: prof?.employmentStatus || 'active',
@@ -4299,14 +4509,15 @@ async function computeMonthlyCommissionDataset({
       : (policy?.noPenaltyException === true
         ? (rawPolKpiGroup === 'REWARD_OVER_5PCT' ? 'REWARD_OVER_5PCT' : 'REWARD_ONLY_NO_PENALTY')
         : rawPolKpiGroup);
-    const effectiveRole = String(policy?.role || bucket.role || 'sales').trim().toLowerCase();
+    // Item #8: Live ops_staff_profiles (PHÂN QUYỀN) role takes precedence over stale static Sheet role
+    const effectiveRole = String((bucket.hasLiveProfile ? bucket.role : (policy?.role || bucket.role)) || 'sales').trim().toLowerCase();
     const isBranchMgr = Boolean(
-      policy?.isBranchManager === true
+      effectiveRole === 'manager'
+      || effectiveRole === 'branch_manager'
       || policy?.exceptionCode === 'BRANCH_MANAGER_2PCT'
       || policy?.exceptionType === 'BRANCH_MANAGER_2PCT'
-      || effectiveRole === 'manager'
-      || effectiveRole === 'branch_manager'
       || bucket.staffId === 'NV013'
+      || (!bucket.hasLiveProfile && policy?.isBranchManager === true)
     );
     const effectiveBranch = bucket.branchCode
       || formatCanonicalBranchCode(policy?.branchCode || policy?.branch || '')
@@ -4387,7 +4598,7 @@ async function computeMonthlyCommissionDataset({
     engineRules.push({
       staffId: bucket.staffId,
       staffName: bucket.staffName,
-      role: policy?.role || bucket.role || 'sales',
+      role: ctxPol?.effectiveRole || bucket.role || 'sales',
       branch: effectiveBranch || policy?.branch || '',
       branchCode: effectiveBranch,
       kpiGroup: effectiveKpiGroup,
@@ -4667,6 +4878,10 @@ async function computeMonthlyCommissionDataset({
       salesEmail: bucket.salesEmail,
       branchCode: bucket.branchCode,
       branchLabel: bucket.branchLabel,
+      role: staffCtxPol?.effectiveRole || bucket.role || 'sales',
+      staffTitle: bucket.staffTitle || formatCanonicalStaffPositionLabel(staffCtxPol?.effectiveRole || bucket.role || 'sales'),
+      position: bucket.position || bucket.staffTitle || formatCanonicalStaffPositionLabel(staffCtxPol?.effectiveRole || bucket.role || 'sales'),
+      roleLabel: bucket.roleLabel || bucket.staffTitle || formatCanonicalStaffPositionLabel(staffCtxPol?.effectiveRole || bucket.role || 'sales'),
       policyId: policy?.policyId || '',
       policyScope: policyInfo.policyScope,
       policySourceLabel: policyInfo.policySourceLabel,
@@ -4753,7 +4968,7 @@ async function computeMonthlyCommissionDataset({
 
   // Build staffDirectory — STRICTLY scoped: self-scoped roles (Sales AND Manager!) see ONLY themselves (0% leak of colleagues' metadata/policyScope!)
   const staffDirectoryMap = new Map();
-  const addDirEntry = (sid, email, name, branchCode, branchLabel) => {
+  const addDirEntry = (sid, email, name, branchCode, branchLabel, roleRaw = '', titleRaw = '') => {
     const cleanSid = normalizeStaffId(sid || '');
     const cleanEmail = String(email || '').trim().toLowerCase();
     if (scope === 'self') {
@@ -4765,22 +4980,30 @@ async function computeMonthlyCommissionDataset({
     if (!key || key === 'ALL' || key === 'UNASSIGNED') return;
     if (!staffDirectoryMap.has(key)) {
       const pInfo = resolveEffectivePolicyForStaff(envPolicies, ym, cleanSid, cleanEmail);
+      const prof = (cleanSid && byStaffId.get(cleanSid)) || (cleanEmail && byEmail.get(cleanEmail)) || null;
+      const liveRole = String(prof?.role || roleRaw || 'sales').trim().toLowerCase();
+      const liveTitle = formatCanonicalStaffPositionLabel(liveRole, prof?.staffTitle || prof?.position || titleRaw || '');
       staffDirectoryMap.set(key, {
         staffId: cleanSid || key,
         salesEmail: cleanEmail,
-        staffName: sanitizeOpsText(name || cleanSid || cleanEmail, 80),
-        branchCode: formatCanonicalBranchCode(branchCode || ''),
-        branchLabel: branchLabel || OPS_BRANCH_LABELS[formatCanonicalBranchCode(branchCode || '')] || '',
+        staffName: sanitizeOpsText(prof?.staffName || name || cleanSid || cleanEmail, 80),
+        branchCode: formatCanonicalBranchCode(prof?.branchCode || branchCode || ''),
+        branchLabel: prof?.branchLabel || branchLabel || OPS_BRANCH_LABELS[formatCanonicalBranchCode(branchCode || '')] || '',
+        role: liveRole,
+        staffRole: liveRole,
+        staffTitle: liveTitle,
+        position: liveTitle,
+        roleLabel: liveTitle,
         policyScope: pInfo.policyScope,
         policySourceLabel: pInfo.policyScope === 'personal' ? 'Quy chế riêng' : (pInfo.policyScope === 'shared' ? 'Quy chế chung' : 'Chưa khai báo'),
         hasPersonalPolicy: pInfo.policyScope === 'personal'
       });
     }
   };
-  for (const r of rows) addDirEntry(r.staffId, r.salesEmail, r.staffName, r.branchCode, r.branchLabel);
+  for (const r of rows) addDirEntry(r.staffId, r.salesEmail, r.staffName, r.branchCode, r.branchLabel, r.role, r.staffTitle);
   if (scope === 'company') {
     for (const prof of byStaffId.values()) {
-      addDirEntry(prof.staffId, prof.salesEmail, prof.staffName, prof.branchCode, prof.branchLabel);
+      addDirEntry(prof.staffId, prof.salesEmail, prof.staffName, prof.branchCode, prof.branchLabel, prof.role, prof.staffTitle);
     }
   }
   const staffDirectory = Array.from(staffDirectoryMap.values()).sort((a, b) => a.staffName.localeCompare(b.staffName, 'vi'));

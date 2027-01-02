@@ -88,6 +88,7 @@ import {
   buildGoogleOAuthAuthorizeUrl,
   buildRfc2822RawEmail,
   decryptSecretPayloadWithMeta,
+  encodeMimeUtf8Word,
   encryptSecretPayload,
   ensureFounderInCc,
   exchangeGoogleOAuthCode,
@@ -107,7 +108,10 @@ import {
   scrubCustomerEmailForbiddenContent
 } from '../_lib/opsEmailTemplates.js';
 import {
+  TET_EMAIL_SIGNATURE_SLOT_MARKER,
+  applyTetGoldFrameBorderToCustomerHtml,
   getTetEmailHeaderInlineImage,
+  injectSignatureIntoTetFramedHtml,
   wrapPlainEmailWithTetHeaderHtml
 } from '../_lib/opsTetEmailHeader.js';
 import {
@@ -464,9 +468,12 @@ async function composeEmailWithSalesSignature({ env, saToken, actor, bodyText = 
   const inlineImages = Array.isArray(extraInlineImages) ? [...extraInlineImages] : [];
 
   if (!sig || sig.enabled === false || !sig.html || baseHtml.includes(SIGNATURE_EMBED_MARKER)) {
+    const cleanedHtml = baseHtml.includes(TET_EMAIL_SIGNATURE_SLOT_MARKER)
+      ? baseHtml.split(TET_EMAIL_SIGNATURE_SLOT_MARKER).join('')
+      : baseHtml;
     return {
       bodyText: String(bodyText || ''),
-      bodyHtml: baseHtml,
+      bodyHtml: cleanedHtml,
       inlineImages,
       signatureApplied: baseHtml.includes(SIGNATURE_EMBED_MARKER),
       signatureStaffId: staffId
@@ -506,7 +513,14 @@ async function composeEmailWithSalesSignature({ env, saToken, actor, bodyText = 
     }
   }
 
-  const finalHtml = `${baseHtml}<div data-tt-sig="v1" style="margin-top:16px;">${SIGNATURE_EMBED_MARKER}${sigHtml}</div>`;
+  const isFramedTetHtml = baseHtml.includes(TET_EMAIL_SIGNATURE_SLOT_MARKER)
+    || baseHtml.includes('timestravel-tet-mai-2027')
+    || baseHtml.includes('data-tt-tet-frame="1"');
+  const sigBlockStyle = isFramedTetHtml
+    ? 'margin-top:18px;padding-top:14px;border-top:1px solid #EFE3C6;'
+    : 'margin-top:16px;';
+  const sigWrapperHtml = `<div data-tt-sig="v1" style="${sigBlockStyle}">${SIGNATURE_EMBED_MARKER}${sigHtml}</div>`;
+  const finalHtml = injectSignatureIntoTetFramedHtml(baseHtml, sigWrapperHtml);
   const plainSig = sig.plainText || stripHtmlToPlainText(sigHtml);
   const finalText = plainSig && !String(bodyText || '').includes(plainSig)
     ? `${String(bodyText || '').trimEnd()}\n\n--\n${plainSig}`
@@ -891,10 +905,194 @@ function resolveDelegationMode(cred, actor) {
   return companyEmail === actorEmail ? 'direct_personal' : 'delegated_personal';
 }
 
-function toSafeMailboxSummary(cred, actor) {
+const COMPANY_DESK_DISPLAY_NAMES = Object.freeze({
+  op: 'Op Timestravel',
+  ops: 'Ops Timestravel',
+  booking: 'Booking Timestravel',
+  sales: 'Sales Timestravel',
+  founder: 'Founder Timestravel',
+  ceo: 'CEO Timestravel',
+  cskh: 'CSKH Timestravel',
+  ketoan: 'Kế Toán Timestravel',
+  touroperators: 'Tour Operators Timestravel',
+  dieuhanh: 'Điều Hành Timestravel',
+  ados: 'ADOS Timestravel',
+  smhn: 'Sales HN Timestravel',
+  ceohn: 'VP Hà Nội Timestravel'
+});
+
+function sanitizeSenderDisplayName(raw) {
+  return String(raw ?? '')
+    .replace(/[\r\n\x00-\x1F\x7F]+/g, ' ')
+    .replace(/["<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60);
+}
+
+/**
+ * Checks whether a candidate display name is a genuine human/desk name and NOT a bare email
+ * or truncated email prefix (e.g. rejects "op" or "op@timestravel.vn" for op@timestravel.vn).
+ */
+export function isUsableSenderDisplayName(rawName, email = '') {
+  const clean = sanitizeSenderDisplayName(rawName);
+  if (!clean || clean.length < 2) return false;
+  if (clean.includes('@')) return false;
+  const emailNorm = String(email || '').trim().toLowerCase();
+  const localPart = emailNorm.includes('@') ? emailNorm.split('@')[0] : '';
+  if (localPart && clean.toLowerCase() === localPart) return false;
+  return true;
+}
+
+/**
+ * Branded fallback display name for @timestravel.vn mailboxes so From NEVER collapses to bare "op".
+ */
+export function deriveCompanyMailboxFallbackDisplayName(companyEmail = '') {
+  const emailNorm = String(companyEmail || '').trim().toLowerCase();
+  if (!emailNorm || !emailNorm.includes('@')) return 'Times Travel';
+  const localPart = emailNorm.split('@')[0].trim().toLowerCase();
+  if (!localPart) return 'Times Travel';
+  if (COMPANY_DESK_DISPLAY_NAMES[localPart]) {
+    return COMPANY_DESK_DISPLAY_NAMES[localPart];
+  }
+  const words = localPart
+    .split(/[._-]+/)
+    .map((w) => w.trim())
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1));
+  if (!words.length) return 'Times Travel';
+  const joined = words.join(' ');
+  return /timestravel|times travel/i.test(joined) ? joined : `${joined} Timestravel`;
+}
+
+/**
+ * Formats an RFC 2822 From header ("Op Timestravel <op@timestravel.vn>" or RFC 2047 UTF-8 for Vietnamese).
+ */
+export function formatRfc2822FromHeader(displayName, email) {
+  const cleanEmail = normalizeValidEmail(email);
+  if (!cleanEmail) return '';
+  const cleanName = isUsableSenderDisplayName(displayName, cleanEmail)
+    ? sanitizeSenderDisplayName(displayName)
+    : deriveCompanyMailboxFallbackDisplayName(cleanEmail);
+  if (!cleanName) return cleanEmail;
+  if (/^[\x20-\x7E]+$/.test(cleanName)) {
+    const needsQuote = /[()<>@,;:\\".[\]]/.test(cleanName);
+    const formattedName = needsQuote
+      ? `"${cleanName.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+      : cleanName;
+    return `${formattedName} <${cleanEmail}>`;
+  }
+  const encodedName = encodeMimeUtf8Word(cleanName).replace(/\r\n\s+/g, ' ');
+  return `${encodedName} <${cleanEmail}>`;
+}
+
+/**
+ * Best-effort Gmail SendAs displayName lookup (`users.settings.sendAs.get`).
+ * Never throws or blocks sending when unavailable (403/404/network/mock).
+ */
+export async function fetchGmailSendAsDisplayName(accessToken, companyEmail, fetcher = fetch) {
+  const cleanToken = String(accessToken || '').trim();
+  const cleanEmail = normalizeValidEmail(companyEmail);
+  if (!cleanToken || !cleanEmail || typeof fetcher !== 'function') return '';
+  try {
+    const url = `https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs/${encodeURIComponent(cleanEmail)}`;
+    const res = await fetcher(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${cleanToken}` }
+    });
+    if (!res?.ok) return '';
+    const data = await res.json().catch(() => null);
+    const sendAsName = sanitizeSenderDisplayName(data?.displayName || '');
+    return isUsableSenderDisplayName(sendAsName, cleanEmail) ? sendAsName : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Resolves the authoritative RFC 2822 From header for outbound web emails:
+ *   1. Gmail SendAs displayName (cached on cred.sendAsDisplayName or fetched live via SendAs API)
+ *   2. Stored cred.displayName (if usable, rejecting legacy raw email / bare prefix)
+ *   3. Staff profile / portal_admins/{companyEmail} name (or actor.name when personal mailbox)
+ *   4. Branded @timestravel.vn desk fallback (e.g. "Op Timestravel <op@timestravel.vn>")
+ * Guarantees From NEVER drops to a truncated prefix like "op".
+ */
+export async function resolveSenderFromHeader({
+  env = null,
+  saToken = '',
+  cred = null,
+  actor = null,
+  accessToken = '',
+  fetcher = fetch
+} = {}) {
+  const email = normalizeValidEmail(cred?.companyEmail || actor?.email || '');
+  if (!email) {
+    return { displayName: '', email: '', fromHeader: '' };
+  }
+
+  let resolvedName = '';
+  if (isUsableSenderDisplayName(cred?.sendAsDisplayName, email)) {
+    resolvedName = sanitizeSenderDisplayName(cred.sendAsDisplayName);
+  }
+  if (!resolvedName && accessToken) {
+    const liveSendAs = await fetchGmailSendAsDisplayName(accessToken, email, fetcher);
+    if (isUsableSenderDisplayName(liveSendAs, email)) {
+      resolvedName = liveSendAs;
+    }
+  }
+  if (!resolvedName && isUsableSenderDisplayName(cred?.displayName, email)) {
+    resolvedName = sanitizeSenderDisplayName(cred.displayName);
+  }
+
+  if (!resolvedName && env && saToken) {
+    const adminDoc = await fsGetDoc(env, saToken, 'portal_admins', email, fetcher).catch(() => null);
+    const adminName = adminDoc?.data?.displayName || adminDoc?.data?.name || adminDoc?.data?.fullName || '';
+    if (isUsableSenderDisplayName(adminName, email)) {
+      resolvedName = sanitizeSenderDisplayName(adminName);
+    } else if (adminDoc?.data?.staffId) {
+      const staffSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, String(adminDoc.data.staffId), fetcher).catch(() => null);
+      const staffName = staffSnap?.data?.displayName || staffSnap?.data?.name || staffSnap?.data?.fullName || '';
+      if (isUsableSenderDisplayName(staffName, email)) {
+        resolvedName = sanitizeSenderDisplayName(staffName);
+      }
+    }
+  }
+
+  const actorEmail = normalizeValidEmail(actor?.email || '');
+  const isActorOwnMailbox = Boolean(
+    actorEmail
+    && (email === actorEmail
+      || (String(cred?.mailboxScope || 'personal').toLowerCase() === 'personal'
+        && normalizeValidEmail(cred?.ownerLoginEmail || cred?.ownerEmail || '') === actorEmail))
+  );
+  if (!resolvedName && isActorOwnMailbox) {
+    const actorCandidate = actor?.displayName || actor?.name || '';
+    if (isUsableSenderDisplayName(actorCandidate, email)) {
+      resolvedName = sanitizeSenderDisplayName(actorCandidate);
+    }
+  }
+
+  if (!resolvedName) {
+    resolvedName = deriveCompanyMailboxFallbackDisplayName(email);
+  }
+
   return {
-    companyEmail: String(cred.companyEmail || '').trim().toLowerCase(),
-    displayName: sanitizeOpsText(cred.displayName || cred.companyEmail || '', 80),
+    displayName: resolvedName,
+    email,
+    fromHeader: formatRfc2822FromHeader(resolvedName, email)
+  };
+}
+
+function toSafeMailboxSummary(cred, actor) {
+  const companyEmail = String(cred.companyEmail || '').trim().toLowerCase();
+  const preferredName = isUsableSenderDisplayName(cred.sendAsDisplayName, companyEmail)
+    ? sanitizeSenderDisplayName(cred.sendAsDisplayName)
+    : (isUsableSenderDisplayName(cred.displayName, companyEmail)
+      ? sanitizeSenderDisplayName(cred.displayName)
+      : deriveCompanyMailboxFallbackDisplayName(companyEmail));
+  return {
+    companyEmail,
+    displayName: sanitizeOpsText(preferredName || companyEmail, 80),
     mailboxScope: String(cred.mailboxScope || 'personal'),
     delegationMode: resolveDelegationMode(cred, actor),
     tokenHealthWarning: Boolean(cred.tokenHealth?.isTestingModeWarning),
@@ -2124,6 +2322,14 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
 
   const delegationMode = resolveDelegationMode(cred, actor);
   const refreshed = await getRefreshedMailboxAccessToken(env, saToken, cred, fetcher);
+  const senderFrom = await resolveSenderFromHeader({
+    env,
+    saToken,
+    cred,
+    actor,
+    accessToken: refreshed.accessToken,
+    fetcher
+  });
   const tetBookingHtml = wrapPlainEmailWithTetHeaderHtml(bodyText);
   const composed = await composeEmailWithSalesSignature({
     env,
@@ -2138,7 +2344,7 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
     ? actor.email
     : (cred.companyEmail || actor.email);
   const builtMime = buildRfc2822RawEmail({
-    from: cred.companyEmail,
+    from: senderFrom.fromHeader,
     to: toEmail,
     cc: forcedCc,
     replyTo: actorReplyTo,
@@ -2608,8 +2814,16 @@ async function handleSendCancelReplyAll({ env, saToken, actor, config, body, fet
 
   const delegationMode = resolveDelegationMode(cred, actor);
   const refreshed = await getRefreshedMailboxAccessToken(env, saToken, cred, fetcher);
+  const senderFrom = await resolveSenderFromHeader({
+    env,
+    saToken,
+    cred,
+    actor,
+    accessToken: refreshed.accessToken,
+    fetcher
+  });
   const builtMime = buildRfc2822RawEmail({
-    from: cred.companyEmail,
+    from: senderFrom.fromHeader,
     to: toEmail,
     cc: mergedCc,
     subject,
@@ -3064,6 +3278,14 @@ async function handleReplySupplierThread({ env, saToken, actor, config, body, fe
 
   const delegationMode = resolveDelegationMode(cred, actor);
   const refreshed = await getRefreshedMailboxAccessToken(env, saToken, cred, fetcher);
+  const senderFrom = await resolveSenderFromHeader({
+    env,
+    saToken,
+    cred,
+    actor,
+    accessToken: refreshed.accessToken,
+    fetcher
+  });
   const tetReplyHtml = wrapPlainEmailWithTetHeaderHtml(bodyText);
   const composed = await composeEmailWithSalesSignature({
     env,
@@ -3079,7 +3301,7 @@ async function handleReplySupplierThread({ env, saToken, actor, config, body, fe
     : (cred.companyEmail || actor.email);
 
   const builtMime = buildRfc2822RawEmail({
-    from: cred.companyEmail,
+    from: senderFrom.fromHeader,
     to: toList,
     cc: forcedCc,
     replyTo: actorReplyTo,
@@ -6355,6 +6577,14 @@ async function handleSendPendingAttachEmail({ env, saToken, actor, config, body,
     delegationMode = resolveDelegationMode(cred, actor);
     const refreshed = await getRefreshedMailboxAccessToken(env, saToken, cred, fetcher);
     tokenHealthWarning = Boolean(refreshed.tokenHealth?.isTestingModeWarning);
+    const senderFrom = await resolveSenderFromHeader({
+      env,
+      saToken,
+      cred,
+      actor,
+      accessToken: refreshed.accessToken,
+      fetcher
+    });
     const tetPendingHtml = wrapPlainEmailWithTetHeaderHtml(bodyText);
     const composedPending = await composeEmailWithSalesSignature({
       env,
@@ -6366,7 +6596,7 @@ async function handleSendPendingAttachEmail({ env, saToken, actor, config, body,
       fetcher
     });
     const builtMime = buildRfc2822RawEmail({
-      from: cred.companyEmail,
+      from: senderFrom.fromHeader,
       to: toEmail,
       cc: forcedCc,
       subject,
@@ -7094,8 +7324,8 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
     });
   }
 
-  // Always use the verified CHOT HTML body template (scrubbed of forbidden content)
-  const htmlBody = builtTpl.bodyHtml;
+  // Always use the verified CHOT HTML body template (scrubbed of forbidden content) with unified gold Tet frame
+  const htmlBody = applyTetGoldFrameBorderToCustomerHtml(builtTpl.bodyHtml);
 
   const composed = await composeEmailWithSalesSignature({
     env,
@@ -7112,8 +7342,15 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
   const nowIso = new Date().toISOString();
   const outboxId = buildOutboxId(order.orderCode, 'customer', 'customer_email');
 
+  const previewSenderFrom = await resolveSenderFromHeader({
+    env,
+    saToken,
+    cred: null,
+    actor,
+    fetcher
+  });
   const builtMimePreview = buildRfc2822RawEmail({
-    from: actor.email,
+    from: previewSenderFrom.fromHeader || actor.email,
     to: toEmail,
     cc: customerCc,
     replyTo: actor.email,
@@ -7246,8 +7483,16 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
 
   const delegationMode = resolveDelegationMode(cred, actor);
   const refreshed = await getRefreshedMailboxAccessToken(env, saToken, cred, fetcher);
+  const senderFrom = await resolveSenderFromHeader({
+    env,
+    saToken,
+    cred,
+    actor,
+    accessToken: refreshed.accessToken,
+    fetcher
+  });
   const builtMime = buildRfc2822RawEmail({
-    from: cred.companyEmail,
+    from: senderFrom.fromHeader,
     to: toEmail,
     cc: customerCc,
     replyTo: actor.email || cred.companyEmail,
@@ -7619,16 +7864,6 @@ async function handleSendTestSignatureEmail({ env, saToken, actor, config, body,
   const sendMode = config.gmailSendMode;
   const cred = await resolveSenderMailboxCredential(env, saToken, actor, body.senderCompanyEmail, fetcher).catch(() => null);
   const testReplyTo = cred?.companyEmail || actor.email;
-  const builtMime = buildRfc2822RawEmail({
-    from: cred?.companyEmail || actor.email,
-    to: toEmail,
-    cc: forcedCc,
-    replyTo: testReplyTo,
-    subject,
-    bodyText: composed.bodyText,
-    bodyHtml: composed.bodyHtml,
-    inlineImages: composed.inlineImages
-  });
 
   const allowlist = Array.isArray(config.pilotEmailAllowlist) ? config.pilotEmailAllowlist : [];
   const actorLower = String(actor.email || '').trim().toLowerCase();
@@ -7643,19 +7878,30 @@ async function handleSendTestSignatureEmail({ env, saToken, actor, config, body,
     && (sendMode !== 'preview_only' || isSafeSelfTestRecipient)
   );
   if (!canSendReal) {
+    const simSenderFrom = await resolveSenderFromHeader({ env, saToken, cred, actor, fetcher });
+    const builtMimeSim = buildRfc2822RawEmail({
+      from: simSenderFrom.fromHeader || cred?.companyEmail || actor.email,
+      to: toEmail,
+      cc: forcedCc,
+      replyTo: testReplyTo,
+      subject,
+      bodyText: composed.bodyText,
+      bodyHtml: composed.bodyHtml,
+      inlineImages: composed.inlineImages
+    });
     return jsonResponse({
       ok: true,
       sent: dataEnv === 'pilot',
       simulated: true,
       deliveryMode: dataEnv === 'pilot' ? 'PILOT_SIMULATED' : 'PREVIEW_ONLY',
       to: toEmail,
-      cc: builtMime.cc,
-      replyTo: builtMime.replyTo,
-      subject: builtMime.subject,
+      cc: builtMimeSim.cc,
+      replyTo: builtMimeSim.replyTo,
+      subject: builtMimeSim.subject,
       signatureApplied: composed.signatureApplied,
-      inlineImageCount: builtMime.inlineImageCount,
-      hasMultipartAlternative: builtMime.mimeText.includes('multipart/alternative'),
-      hasMultipartRelated: builtMime.mimeText.includes('multipart/related'),
+      inlineImageCount: builtMimeSim.inlineImageCount,
+      hasMultipartAlternative: builtMimeSim.mimeText.includes('multipart/alternative'),
+      hasMultipartRelated: builtMimeSim.mimeText.includes('multipart/related'),
       message: 'Đã kiểm thử đóng gói MIME chữ ký CID thành công trên Pilot (chưa kết nối Gmail OAuth cá nhân nên chưa gửi thư thật ra ngoài).'
     }, 200, corsHeaders);
   }
@@ -7676,6 +7922,24 @@ async function handleSendTestSignatureEmail({ env, saToken, actor, config, body,
   }
 
   const refreshed = await getRefreshedMailboxAccessToken(env, saToken, cred, fetcher);
+  const senderFrom = await resolveSenderFromHeader({
+    env,
+    saToken,
+    cred,
+    actor,
+    accessToken: refreshed.accessToken,
+    fetcher
+  });
+  const builtMime = buildRfc2822RawEmail({
+    from: senderFrom.fromHeader,
+    to: toEmail,
+    cc: forcedCc,
+    replyTo: testReplyTo,
+    subject,
+    bodyText: composed.bodyText,
+    bodyHtml: composed.bodyHtml,
+    inlineImages: composed.inlineImages
+  });
   const gmailResult = await gmailSendRawMessage(refreshed.accessToken, { raw: builtMime.raw }, fetcher);
   return jsonResponse({
     ok: true,
@@ -8046,10 +8310,27 @@ export async function onRequestGet(context) {
       companyEmail
     ]);
 
+    const oauthSendAsName = await fetchGmailSendAsDisplayName(exchanged.accessToken, companyEmail, fetcher);
+    const oauthResolvedSender = await resolveSenderFromHeader({
+      env,
+      saToken,
+      cred: {
+        companyEmail,
+        mailboxScope,
+        ownerLoginEmail: mailboxScope === 'personal' ? statePayload.actorEmail : '',
+        sendAsDisplayName: oauthSendAsName || existingDoc?.data?.sendAsDisplayName || '',
+        displayName: existingDoc?.data?.displayName || ''
+      },
+      actor: { email: statePayload.actorEmail, name: statePayload.actorName || '' },
+      accessToken: '',
+      fetcher
+    });
+
     await runFirestoreTransaction(env, saToken, async (tx) => {
       tx.set(OPS_COLLECTIONS.MAIL_CREDENTIALS, companyEmail, {
         companyEmail,
-        displayName: existingDoc?.data?.displayName || companyEmail,
+        displayName: oauthResolvedSender.displayName || deriveCompanyMailboxFallbackDisplayName(companyEmail),
+        sendAsDisplayName: oauthSendAsName || (isUsableSenderDisplayName(existingDoc?.data?.sendAsDisplayName, companyEmail) ? sanitizeSenderDisplayName(existingDoc.data.sendAsDisplayName) : ''),
         mailboxScope,
         ownerLoginEmail: mailboxScope === 'personal' ? statePayload.actorEmail : '',
         allowedLoginEmails,

@@ -26,9 +26,9 @@ import { sanitizeEmailSignatureHtml } from '../../utils/EmailSignatureSanitizer.
 const TET_EMAIL_HEADER_PREVIEW_IMG_SRC = './assets/tet-mai-vang-header.png';
 
 /**
- * Festive Tet header preview HTML matching opsTetEmailHeader.js & Header-Tet-2027-Mau-CHI-DUYET.png 1:1,
- * rendered with local ./assets/tet-mai-vang-header.png (360x200) for all 3 email preview screens
- * (01 Gui booking NCC, 02 Phan hoi NCC, 03 Gui khach / Xac nhan dat phong).
+ * Festive Tet header preview HTML matching opsTetEmailHeader.js & Header-Tet-LIEN-NEN-1621.png 1:1,
+ * rendered with local ./assets/tet-mai-vang-header.png (750x200 seamless full-width banner)
+ * for all 3 email preview screens (01 Gui booking NCC, 02 Phan hoi NCC, 03 Gui khach / Xac nhan dat phong).
  */
 export function buildTetEmailHeaderPreviewHtml({ imageSrc = TET_EMAIL_HEADER_PREVIEW_IMG_SRC } = {}) {
   const safeSrc = String(imageSrc || TET_EMAIL_HEADER_PREVIEW_IMG_SRC)
@@ -36,7 +36,7 @@ export function buildTetEmailHeaderPreviewHtml({ imageSrc = TET_EMAIL_HEADER_PRE
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
-  return `<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" bgcolor="#7B1326" style="width:100%;max-width:640px;border-collapse:separate;border-spacing:0;background-color:#7B1326;background-image:linear-gradient(90deg,#82162A 0%,#7B1326 52%,#650112 100%);border:1px solid #D6AB61;border-top:3px solid #D6AB61;border-radius:8px 8px 0 0;font-family:Arial,Helvetica,sans-serif;"><tr><td valign="middle" style="padding:14px 8px 14px 20px;color:#FFF8E9;"><b style="font-size:21px;line-height:1.1;letter-spacing:.3px;white-space:nowrap;color:#FFF8E9;">TIMES TRAVEL</b><br><span style="font-size:10.5px;line-height:1.65;color:#F6D992;font-weight:bold;letter-spacing:.5px;">CHÀO XUÂN ĐINH MÙI · 2027</span><br><a href="https://timestravel.vn" style="font-size:11px;color:#FFF3D7;text-decoration:none;">timestravel.vn</a></td><td width="180" align="right" valign="bottom" style="width:180px;max-width:46%;padding:0;line-height:0;font-size:0;"><img src="${safeSrc}" width="180" height="100" alt="" style="display:block;width:180px;max-width:100%;height:auto;border:0;border-radius:0 7px 0 0;"/></td></tr></table>`;
+  return `<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" bgcolor="#7B1326" style="width:100%;max-width:640px;border-collapse:separate;border-spacing:0;background-color:#7B1326;border:1px solid #D6AB61;border-bottom:0;border-radius:8px 8px 0 0;overflow:hidden;font-family:Arial,Helvetica,sans-serif;"><tr><td align="center" valign="middle" bgcolor="#7B1326" style="padding:0;margin:0;line-height:0;font-size:0;background-color:#7B1326;border-radius:7px 7px 0 0;"><a href="https://timestravel.vn" target="_blank" rel="noopener noreferrer" style="display:block;text-decoration:none;border:0;"><img src="${safeSrc}" width="640" alt="TIMES TRAVEL · CHÀO XUÂN ĐINH MÙI · 2027 · timestravel.vn" style="display:block;width:100%;max-width:640px;height:auto;border:0;outline:none;text-decoration:none;border-radius:7px 7px 0 0;background-color:#7B1326;color:#FFF8E9;font-family:Arial,Helvetica,sans-serif;font-size:18px;font-weight:bold;line-height:1.4;"/></a></td></tr></table>`;
 }
 
 function createTetEmailHeaderPreviewBanner(doc, flowKey) {
@@ -44,6 +44,8 @@ function createTetEmailHeaderPreviewBanner(doc, flowKey) {
   wrapEl.className = 'ops-tet-header-preview';
   wrapEl.setAttribute('data-tet-email-header-preview', String(flowKey || 'default'));
   wrapEl.style.marginBottom = '8px';
+  wrapEl.style.borderRadius = '8px';
+  wrapEl.style.overflow = 'hidden';
   wrapEl.innerHTML = buildTetEmailHeaderPreviewHtml();
   return wrapEl;
 }
@@ -3523,7 +3525,7 @@ export function buildCustomerChotHtmlPreview({
   const bodyHtml = [
     '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:640px;margin:0 auto;border-collapse:separate;border-spacing:0;font-family:Arial,Helvetica,sans-serif;color:#1F2937;">',
     `<tr><td style="padding:0;">${buildTetEmailHeaderPreviewHtml()}</td></tr>`,
-    '<tr><td style="background:#FFFFFF;border:1px solid #EAE4E0;border-top:0;border-radius:0 0 12px 12px;padding:20px 24px 24px;">',
+    '<tr><td style="background:#FFFFFF;border:1px solid #D6AB61;border-top:0;border-radius:0 0 8px 8px;padding:20px 24px 24px;">',
     `<div style="font-size:24px;font-weight:800;color:#134E3A;margin:0 0 10px;">${escapeHtmlAttrAndText(title)}</div>`,
     `<div style="font-size:13.5px;line-height:1.55;color:#374151;margin-bottom:16px;">${escapeHtmlAttrAndText(greetingLine)}<br>${escapeHtmlAttrAndText(introText)}</div>`,
     allHotelBlocksHtml,

@@ -34,12 +34,12 @@ const UNICODE_EMOJI_RE = /\p{Extended_Pictographic}|[\u{1F300}-\u{1FAFF}]/u;
 const EXTERNAL_IMG_SRC_RE = /<img[^>]+src=["']https?:\/\//i;
 const CDN_RE = /fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com/i;
 
-const EXPECTED_TET_PNG_BYTE_LENGTH = 94781;
-const EXPECTED_TET_PNG_WIDTH = 360;
+const EXPECTED_TET_PNG_BYTE_LENGTH = 98349;
+const EXPECTED_TET_PNG_WIDTH = 750;
 const EXPECTED_TET_PNG_HEIGHT = 200;
-const EXPECTED_TET_PNG_SHA256 = '25cbf274d76c3da7fd87dab1470ffc0d6fdd4d29095a5717abf2e6369c637fb5';
+const EXPECTED_TET_PNG_SHA256 = '1c0431372b3e41951fc52a598cd7f53b5df7c3a54c93797590d5d22e24b7bc5c';
 
-const EXPECTED_TET_HEADER_HTML = '<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" bgcolor="#7B1326" style="width:100%;max-width:640px;border-collapse:separate;border-spacing:0;background-color:#7B1326;background-image:linear-gradient(90deg,#82162A 0%,#7B1326 52%,#650112 100%);border:1px solid #D6AB61;border-top:3px solid #D6AB61;border-radius:8px 8px 0 0;font-family:Arial,Helvetica,sans-serif;"><tr><td valign="middle" style="padding:14px 8px 14px 20px;color:#FFF8E9;"><b style="font-size:21px;line-height:1.1;letter-spacing:.3px;white-space:nowrap;color:#FFF8E9;">TIMES TRAVEL</b><br><span style="font-size:10.5px;line-height:1.65;color:#F6D992;font-weight:bold;letter-spacing:.5px;">CHÀO XUÂN ĐINH MÙI · 2027</span><br><a href="https://timestravel.vn" style="font-size:11px;color:#FFF3D7;text-decoration:none;">timestravel.vn</a></td><td width="180" align="right" valign="bottom" style="width:180px;max-width:46%;padding:0;line-height:0;font-size:0;"><img src="cid:timestravel-tet-mai-2027" width="180" height="100" alt="" style="display:block;width:180px;max-width:100%;height:auto;border:0;border-radius:0 7px 0 0;"/></td></tr></table>';
+const EXPECTED_TET_HEADER_HTML = '<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" bgcolor="#7B1326" style="width:100%;max-width:640px;border-collapse:separate;border-spacing:0;background-color:#7B1326;border:1px solid #D6AB61;border-bottom:0;border-radius:8px 8px 0 0;overflow:hidden;font-family:Arial,Helvetica,sans-serif;"><tr><td align="center" valign="middle" bgcolor="#7B1326" style="padding:0;margin:0;line-height:0;font-size:0;background-color:#7B1326;border-radius:7px 7px 0 0;"><a href="https://timestravel.vn" target="_blank" rel="noopener noreferrer" style="display:block;text-decoration:none;border:0;"><img src="cid:timestravel-tet-mai-2027" width="640" alt="TIMES TRAVEL · CHÀO XUÂN ĐINH MÙI · 2027 · timestravel.vn" style="display:block;width:100%;max-width:640px;height:auto;border:0;outline:none;text-decoration:none;border-radius:7px 7px 0 0;background-color:#7B1326;color:#FFF8E9;font-family:Arial,Helvetica,sans-serif;font-size:18px;font-weight:bold;line-height:1.4;"/></a></td></tr></table>';
 
 const SAMPLE_PDF_B64 = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n', 'utf8').toString('base64');
 const SAMPLE_PNG_BYTES = Buffer.from(
@@ -353,28 +353,26 @@ test('v6.11.89 [TC01] Asset tet-mai-vang-header.png (360x200, 94781B, CHOT 14:23
   const width = pngBytes.readUInt32BE(16);
   const height = pngBytes.readUInt32BE(20);
   const colorType = pngBytes[25];
-  assert.equal(width, EXPECTED_TET_PNG_WIDTH, 'PNG width must be 360px');
+  assert.equal(width, EXPECTED_TET_PNG_WIDTH, 'PNG width must be 750px');
   assert.equal(height, EXPECTED_TET_PNG_HEIGHT, 'PNG height must be 200px');
-  assert.equal(colorType, 6, 'PNG colorType must be 6 (RGBA)');
+  assert.ok(colorType === 2 || colorType === 6, 'PNG colorType must be 2 (RGB) or 6 (RGBA)');
 
   const embeddedBytes = Buffer.from(tetMod.TET_EMAIL_HEADER_PNG_BASE64, 'base64');
   assert.equal(embeddedBytes.length, pngBytes.length, 'Embedded base64 must match exact byte length');
   const shaFile = crypto.createHash('sha256').update(pngBytes).digest('hex');
   const shaEmbedded = crypto.createHash('sha256').update(embeddedBytes).digest('hex');
-  assert.equal(shaFile, EXPECTED_TET_PNG_SHA256, 'assets/tet-mai-vang-header.png SHA-256 must match Mai-vang-tet-CHOT-1423.png 100%');
+  assert.equal(shaFile, EXPECTED_TET_PNG_SHA256, 'assets/tet-mai-vang-header.png SHA-256 must match Header-Tet-LIEN-NEN-1621.png 100%');
   assert.equal(shaEmbedded, shaFile, 'Embedded base64 SHA-256 must match assets/tet-mai-vang-header.png 100%');
 
   // Exact HTML template match
   assert.equal(tetMod.TET_EMAIL_HEADER_CID, 'timestravel-tet-mai-2027');
   assert.equal(tetMod.TET_EMAIL_HEADER_FILENAME, 'Mai-vang-tet.png');
-  assert.equal(tetMod.TET_EMAIL_HEADER_HTML, EXPECTED_TET_HEADER_HTML, 'HTML must match approved ruby-blended Header-Tet-2027-Mau-CHI-DUYET.png layout');
+  assert.equal(tetMod.TET_EMAIL_HEADER_HTML, EXPECTED_TET_HEADER_HTML, 'HTML must match approved seamless full-width Header-Tet-LIEN-NEN-1621.png layout');
   assert.equal(tetMod.buildTetEmailHeaderHtml(), EXPECTED_TET_HEADER_HTML);
   assert.equal(EXTERNAL_IMG_SRC_RE.test(tetMod.TET_EMAIL_HEADER_HTML), false, 'Zero external remote IT image assets');
   assert.ok(tetMod.TET_EMAIL_HEADER_HTML.includes('bgcolor="#7B1326"'), 'Solid ruby fallback for blocked images');
-  assert.ok(tetMod.TET_EMAIL_HEADER_HTML.includes('linear-gradient(90deg,#82162A 0%,#7B1326 52%,#650112 100%)'), 'Seamless ruby gradient #82162A -> #650112');
-  assert.ok(tetMod.TET_EMAIL_HEADER_HTML.includes('width="180" height="100"'), 'Exact 2x Retina 180x100 ratio for 360x200 image');
-  assert.ok(tetMod.TET_EMAIL_HEADER_HTML.includes('max-width:46%;padding:0'), 'Flush right edge & Mobile 360px no-wrap guard');
-  assert.ok(tetMod.TET_EMAIL_HEADER_HTML.includes('border-top:3px solid #D6AB61'), 'Gold top border fallback');
+  assert.ok(tetMod.TET_EMAIL_HEADER_HTML.includes('width="640"'), 'Seamless full-width 640px banner');
+  assert.ok(tetMod.TET_EMAIL_HEADER_HTML.includes('border:1px solid #D6AB61'), 'Thin gold frame border #D6AB61');
 
   // opsGmailAdapter accepts contentBase64 / dataBase64 / bytesBase64 and deduplicates duplicate CID
   const inlineImg = tetMod.getTetEmailHeaderInlineImage();
@@ -723,9 +721,8 @@ test('v6.11.89 [TC03] Frontend OpsEmailPreviewView: all 3 preview screens render
   const bookingBanner = pageHost.querySelector('[data-tet-email-header-preview="booking-ncc"]');
   assert.ok(bookingBanner, '01 Booking NCC preview must render Tet header banner');
   assert.ok(bookingBanner.innerHTML.includes('#7B1326'));
-  assert.ok(bookingBanner.innerHTML.includes('#650112'));
-  assert.ok(bookingBanner.innerHTML.includes('width="180"'));
-  assert.ok(bookingBanner.innerHTML.includes('height="100"'));
+  assert.ok(bookingBanner.innerHTML.includes('#D6AB61'));
+  assert.ok(bookingBanner.innerHTML.includes('width="640"'));
   assert.ok(bookingBanner.innerHTML.includes('CHÀO XUÂN ĐINH MÙI · 2027'));
   assert.ok(bookingBanner.innerHTML.includes('./assets/tet-mai-vang-header.png'));
 
@@ -759,7 +756,7 @@ test('v6.11.89 [TC03] Frontend OpsEmailPreviewView: all 3 preview screens render
   const replyBanner = replyModal.querySelector('[data-tet-email-header-preview="reply-ncc"]');
   assert.ok(replyBanner, '02 Reply NCC modal must render Tet header banner');
   assert.ok(replyBanner.innerHTML.includes('#7B1326'));
-  assert.ok(replyBanner.innerHTML.includes('#650112'));
+  assert.ok(replyBanner.innerHTML.includes('#D6AB61'));
   assert.ok(replyBanner.innerHTML.includes('CHÀO XUÂN ĐINH MÙI · 2027'));
   assert.ok(replyBanner.innerHTML.includes('./assets/tet-mai-vang-header.png'));
   replyCtrl.close();
@@ -777,7 +774,7 @@ test('v6.11.89 [TC03] Frontend OpsEmailPreviewView: all 3 preview screens render
   assert.ok(custModal);
   const custHtml = custModal.querySelector('[data-cust-html-preview="true"]').innerHTML;
   assert.ok(custHtml.includes('#7B1326'), '03 Customer modal preview must have ruby-red Tet header');
-  assert.ok(custHtml.includes('#650112'), '03 Customer modal preview must blend to ruby #650112');
+  assert.ok(custHtml.includes('#D6AB61'), '03 Customer modal preview must have thin gold border #D6AB61');
   assert.ok(custHtml.includes('CHÀO XUÂN ĐINH MÙI · 2027'), '03 Customer modal preview must show Tet greeting');
   assert.ok(custHtml.includes('./assets/tet-mai-vang-header.png'), '03 Customer modal preview must use local ./assets/tet-mai-vang-header.png');
   assert.ok(custHtml.includes('HCN202788'), '03 Customer modal preview must keep CODE intact');

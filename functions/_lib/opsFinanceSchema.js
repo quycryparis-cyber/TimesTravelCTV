@@ -9,8 +9,7 @@ import {
   getVnDateParts,
   isRecordTestData,
   parseIsoDateParts,
-  sanitizeOpsText,
-  splitRoomNightsByMonth
+  sanitizeOpsText
 } from './opsSchema.js';
 
 export { isRecordTestData };
@@ -425,48 +424,370 @@ export function computeCommissionForOrder(order = {}, financeLiveConfig = {}) {
   };
 }
 
+const ACCOMMODATION_SERVICE_TYPES = new Set([
+  'hotel',
+  'room',
+  'rooms',
+  'resort',
+  'villa',
+  'combo',
+  'hotel_combo',
+  'homestay',
+  'accommodation',
+  'stay',
+  'khach_san',
+  'khách sạn',
+  'luu_tru',
+  'lưu trú',
+  'package'
+]);
+
+const NON_ACCOMMODATION_SERVICE_TYPES = new Set([
+  'flight',
+  'air',
+  'ticket',
+  'visa',
+  'car',
+  'transfer',
+  'transport',
+  'tour_guide',
+  'guide',
+  'meal',
+  'restaurant',
+  'insurance',
+  'other'
+]);
+
+const DRAFT_ORDER_STATUSES = new Set([
+  'draft',
+  'nhap',
+  'nháp',
+  'draft_unsent',
+  'temp_draft'
+]);
+
+const OFFICIAL_CANCELLED_STATUSES = new Set([
+  'cancelled',
+  'canceled',
+  'deleted',
+  'voided',
+  'huy',
+  'đã hủy',
+  'da_huy'
+]);
+
+const CANCEL_PENDING_STATUSES = new Set([
+  'cancel_pending',
+  'pending_cancel',
+  'cancellation_pending',
+  'cancel_requested',
+  'cho_huy',
+  'chờ hủy'
+]);
+
+function normalizeRoomNightIsoDate(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s);
+  if (isoMatch) {
+    const y = Number(isoMatch[1]);
+    const m = Number(isoMatch[2]);
+    const d = Number(isoMatch[3]);
+    if (y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+  const vnMatch = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(s);
+  if (vnMatch) {
+    const d = Number(vnMatch[1]);
+    const m = Number(vnMatch[2]);
+    const y = Number(vnMatch[3]);
+    if (y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+  return '';
+}
+
+function addDaysToIsoDate(isoDate, days) {
+  const parts = parseIsoDateParts(isoDate);
+  if (!parts || !Number.isFinite(days)) return '';
+  const dt = new Date(parts.ms + Math.round(days) * 86400000);
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+function isDraftForRoomNights(rec) {
+  if (!rec || typeof rec !== 'object') return false;
+  if (rec.isDraft === true) return true;
+  const st = String(rec.status || '').trim().toLowerCase();
+  const itSt = String(rec.itemStatus || '').trim().toLowerCase();
+  return DRAFT_ORDER_STATUSES.has(st) || DRAFT_ORDER_STATUSES.has(itSt);
+}
+
+function isOfficiallyCancelledForRoomNights(rec) {
+  if (!rec || typeof rec !== 'object') return false;
+  if (rec.isDeleted === true || rec.isCancelled === true) return true;
+  const st = String(rec.status || '').trim().toLowerCase();
+  const itSt = String(rec.itemStatus || '').trim().toLowerCase();
+  return OFFICIAL_CANCELLED_STATUSES.has(st) || OFFICIAL_CANCELLED_STATUSES.has(itSt);
+}
+
+function isCancelPendingForRoomNights(rec) {
+  if (!rec || typeof rec !== 'object') return false;
+  if (rec.cancelPending === true || rec.isCancelPending === true) return true;
+  const st = String(rec.status || '').trim().toLowerCase();
+  const itSt = String(rec.itemStatus || '').trim().toLowerCase();
+  return CANCEL_PENDING_STATUSES.has(st) || CANCEL_PENDING_STATUSES.has(itSt);
+}
+
+function isAccommodationItemForRoomNights(it = {}, order = {}) {
+  if (!it || typeof it !== 'object') return false;
+  if (Array.isArray(it.roomLines) && it.roomLines.length > 0) return true;
+  const rawType = String(it.serviceType || order.serviceType || '').trim().toLowerCase();
+  if (rawType && ACCOMMODATION_SERVICE_TYPES.has(rawType)) return true;
+  if (rawType && NON_ACCOMMODATION_SERVICE_TYPES.has(rawType)) return false;
+  const ci = normalizeRoomNightIsoDate(it.checkIn || order.checkIn);
+  const co = normalizeRoomNightIsoDate(it.checkOut || order.checkOut);
+  const hasSupplier = Boolean(
+    String(
+      it.supplierCode || it.hotelCode || it.supplierName || it.hotelName
+      || order.primarySupplierCode || order.supplierCode || order.primarySupplierName || order.supplierName
+      || ''
+    ).trim()
+  );
+  if (ci && co && hasSupplier) return true;
+  const explicitRn = Number(it.roomNights ?? it.totalRoomNights ?? it.nights ?? 0) || 0;
+  return explicitRn > 0 && hasSupplier;
+}
+
+function splitSoldAndStayedRoomNightsByMonth(checkIn, checkOut, roomsCount = 1, asOfDate = '') {
+  const ci = normalizeRoomNightIsoDate(checkIn);
+  const co = normalizeRoomNightIsoDate(checkOut);
+  const a = parseIsoDateParts(ci);
+  const b = parseIsoDateParts(co);
+  const soldByMonth = {};
+  const stayedByMonth = {};
+  if (!a || !b || b.ms <= a.ms) return { soldByMonth, stayedByMonth };
+  const rooms = Math.max(0, Math.floor(Number(roomsCount) || 0));
+  if (rooms <= 0) return { soldByMonth, stayedByMonth };
+  const cutoff = normalizeRoomNightIsoDate(asOfDate);
+  const maxDays = 366;
+  let cursor = a.ms;
+  let steps = 0;
+  while (cursor < b.ms && steps < maxDays) {
+    const dt = new Date(cursor);
+    const yyyy = dt.getUTCFullYear();
+    const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(dt.getUTCDate()).padStart(2, '0');
+    const nightIso = `${yyyy}-${mm}-${dd}`;
+    const ym = `${yyyy}-${mm}`;
+    soldByMonth[ym] = (soldByMonth[ym] || 0) + rooms;
+    // A stay night is actually stayed once its check-out morning (nightIso + 1 day) <= asOfDate, i.e., nightIso < asOfDate
+    if (cutoff && nightIso < cutoff) {
+      stayedByMonth[ym] = (stayedByMonth[ym] || 0) + rooms;
+    }
+    cursor += 86400000;
+    steps += 1;
+  }
+  return { soldByMonth, stayedByMonth };
+}
+
 /**
- * Aggregate hotel room-nights strictly split by actual stayed calendar month YYYY-MM.
+ * Aggregate supplier/hotel room-nights split by stayed calendar month YYYY-MM.
+ * Business rules (Chị Linh v6.11.94):
+ *   - Sold room-nights (`soldRoomNights` / `totalRoomNights`) count IMMEDIATELY when Sales saves a valid order
+ *     (do NOT wait for supplier CODE, supplier confirmation, Check-out date, or payment).
+ *   - Formula: rooms × stayed nights (excluding CO day), supporting roomLines[], direct roomsCount/qty + checkIn/checkOut,
+ *     and direct roomNights/nights fallback, across hotel/room/resort/villa/combo items or order-level stay fields.
+ *   - Draft orders/items are EXCLUDED; cancel_pending orders are KEPT; officially cancelled/deleted orders/items are SUBTRACTED.
+ *   - Separately tracks `stayedRoomNights` / `actualStayedNights` (nights whose stay date / CO has passed `asOfDate`).
  */
-export function aggregateHotelRoomNightsByMonth(orders = [], itemsByOrder = new Map(), { yearFilter = '', monthFilter = '' } = {}) {
+export function aggregateHotelRoomNightsByMonth(
+  orders = [],
+  itemsByOrder = new Map(),
+  { yearFilter = '', monthFilter = '', asOfDate = '' } = {}
+) {
   const bySupplier = new Map();
   const monthTotals = {};
+  const stayedMonthTotals = {};
+  const resolvedAsOfDate = normalizeRoomNightIsoDate(asOfDate) || getVnDateParts().isoDate;
+
+  const getOrderItems = (orderCode, order) => {
+    let raw = null;
+    if (itemsByOrder instanceof Map) {
+      raw = itemsByOrder.get(orderCode) || itemsByOrder.get(String(order.orderCode || '').trim()) || null;
+    } else if (itemsByOrder && typeof itemsByOrder === 'object') {
+      raw = itemsByOrder[orderCode] || itemsByOrder[String(order.orderCode || '').trim()] || null;
+    }
+    if (Array.isArray(raw) && raw.length > 0) return raw;
+    if (Array.isArray(order.items) && order.items.length > 0) return order.items;
+    if (Array.isArray(order.services) && order.services.length > 0) return order.services;
+    // Fallback: order stores stay & supplier directly without separate ops_order_items docs
+    const hasOrderLevelStay = Boolean(
+      (Array.isArray(order.roomLines) && order.roomLines.length > 0)
+      || (normalizeRoomNightIsoDate(order.checkIn) && (normalizeRoomNightIsoDate(order.checkOut) || Number(order.nights || order.roomNights || order.totalRoomNights || 0) > 0))
+    );
+    const hasOrderLevelSupplier = Boolean(
+      String(
+        order.primarySupplierCode || order.supplierCode || order.hotelCode
+        || order.primarySupplierName || order.supplierName || order.primaryServiceName || order.hotelName
+        || ''
+      ).trim()
+    );
+    if (hasOrderLevelStay && hasOrderLevelSupplier) {
+      return [{
+        serviceType: order.serviceType || 'hotel',
+        supplierCode: order.primarySupplierCode || order.supplierCode || order.hotelCode || '',
+        supplierName: order.primarySupplierName || order.supplierName || order.primaryServiceName || order.hotelName || '',
+        title: order.primaryServiceName || order.supplierName || '',
+        checkIn: order.checkIn,
+        checkOut: order.checkOut,
+        roomsCount: order.roomsCount ?? order.totalRooms ?? order.qty ?? 1,
+        roomLines: Array.isArray(order.roomLines) ? order.roomLines : null,
+        roomNights: order.totalRoomNights ?? order.roomNights ?? null,
+        nights: order.nights ?? null
+      }];
+    }
+    return [];
+  };
 
   for (const order of (Array.isArray(orders) ? orders : [])) {
-    if (!order || order.status === 'cancelled' || order.status === 'deleted' || order.isDeleted === true) continue;
-    const items = itemsByOrder.get(order.orderCode) || [];
+    if (!order || typeof order !== 'object') continue;
+    if (isDraftForRoomNights(order)) continue;
+    if (isOfficiallyCancelledForRoomNights(order)) continue;
+    const orderIsCancelPending = isCancelPendingForRoomNights(order);
+    const orderCode = String(order.orderCode || order.id || '').trim().toUpperCase();
+    const items = getOrderItems(orderCode, order);
+
     for (const it of items) {
-      if (!it || it.itemStatus === 'cancelled' || String(it.serviceType || '').toLowerCase() !== 'hotel') continue;
-      const supKey = String(it.supplierCode || it.supplierName || 'UNKNOWN');
-      const supName = sanitizeOpsText(it.supplierName || it.title || supKey, 120);
-      const roomLines = Array.isArray(it.roomLines) && it.roomLines.length
+      if (!it || typeof it !== 'object') continue;
+      if (isDraftForRoomNights(it)) continue;
+      if (isOfficiallyCancelledForRoomNights(it)) continue;
+      if (!isAccommodationItemForRoomNights(it, order)) continue;
+
+      const itemIsCancelPending = orderIsCancelPending || isCancelPendingForRoomNights(it);
+      const rawSupCode = String(
+        it.supplierCode || it.hotelCode || order.primarySupplierCode || order.supplierCode || order.hotelCode || ''
+      ).trim();
+      const rawSupName = String(
+        it.supplierName || it.hotelName || order.primarySupplierName || order.supplierName || it.title || order.primaryServiceName || rawSupCode || 'UNKNOWN'
+      ).trim();
+      const supKey = (rawSupCode || rawSupName || 'UNKNOWN').toUpperCase();
+      const supDisplayCode = rawSupCode ? rawSupCode.toUpperCase() : supKey;
+      const supName = sanitizeOpsText(rawSupName || supDisplayCode, 120);
+
+      const roomLines = Array.isArray(it.roomLines) && it.roomLines.length > 0
         ? it.roomLines
-        : [{ qty: it.roomsCount || 1, checkIn: it.checkIn, checkOut: it.checkOut }];
+        : [{
+            qty: it.roomsCount ?? it.roomCount ?? it.qty ?? it.rooms ?? order.roomsCount ?? order.totalRooms ?? 1,
+            checkIn: it.checkIn || order.checkIn,
+            checkOut: it.checkOut || order.checkOut,
+            nights: it.nights ?? order.nights ?? null,
+            roomNights: it.roomNights ?? it.totalRoomNights ?? order.totalRoomNights ?? order.roomNights ?? null
+          }];
 
       for (const rl of roomLines) {
-        const ci = rl.checkIn || it.checkIn;
-        const co = rl.checkOut || it.checkOut;
-        const qty = Math.max(0, Math.floor(Number(rl.qty ?? rl.rooms ?? 1) || 0));
-        if (!ci || !co || qty <= 0) continue;
-        const split = splitRoomNightsByMonth(ci, co, qty);
-        for (const [ym, rn] of Object.entries(split)) {
+        if (!rl || typeof rl !== 'object') continue;
+        if (isDraftForRoomNights(rl) || isOfficiallyCancelledForRoomNights(rl)) continue;
+
+        const ci = normalizeRoomNightIsoDate(rl.checkIn || it.checkIn || order.checkIn);
+        let co = normalizeRoomNightIsoDate(rl.checkOut || it.checkOut || order.checkOut);
+        const qty = Math.max(0, Math.floor(Number(rl.qty ?? rl.rooms ?? rl.roomsCount ?? rl.roomCount ?? rl.quantity ?? it.roomsCount ?? order.roomsCount ?? 1) || 0));
+        const fallbackNights = Math.max(0, Math.floor(Number(rl.nights ?? it.nights ?? order.nights ?? 0) || 0));
+        const fallbackRoomNights = Math.max(0, Math.floor(Number(rl.roomNights ?? rl.totalRoomNights ?? it.roomNights ?? it.totalRoomNights ?? 0) || 0));
+
+        if (ci && !co && fallbackNights > 0) {
+          co = addDaysToIsoDate(ci, fallbackNights);
+        }
+
+        let split = { soldByMonth: {}, stayedByMonth: {} };
+        if (ci && co && qty > 0) {
+          split = splitSoldAndStayedRoomNightsByMonth(ci, co, qty, resolvedAsOfDate);
+        } else if (fallbackRoomNights > 0) {
+          const refDate = ci || normalizeRoomNightIsoDate(order.bookingDate || order.createdAt || '');
+          const ym = refDate ? refDate.slice(0, 7) : '';
+          if (ym) {
+            split.soldByMonth[ym] = fallbackRoomNights;
+            const inferredEnd = co || (ci && fallbackNights > 0 ? addDaysToIsoDate(ci, fallbackNights) : '');
+            if (inferredEnd && inferredEnd <= resolvedAsOfDate) {
+              split.stayedByMonth[ym] = fallbackRoomNights;
+            }
+          }
+        }
+
+        const allYms = new Set([...Object.keys(split.soldByMonth), ...Object.keys(split.stayedByMonth)]);
+        for (const ym of allYms) {
           if (yearFilter && !ym.startsWith(String(yearFilter))) continue;
           if (monthFilter && ym !== String(monthFilter)) continue;
+          const soldRn = Number(split.soldByMonth[ym]) || 0;
+          const stayedRn = Number(split.stayedByMonth[ym]) || 0;
+          if (soldRn <= 0 && stayedRn <= 0) continue;
+
           if (!bySupplier.has(supKey)) {
-            bySupplier.set(supKey, { supplierCode: supKey, supplierName: supName, totalRoomNights: 0, byMonth: {} });
+            bySupplier.set(supKey, {
+              supplierCode: supDisplayCode,
+              supplierName: supName,
+              totalRoomNights: 0,
+              soldRoomNights: 0,
+              stayedRoomNights: 0,
+              actualStayedNights: 0,
+              pendingCancelRoomNights: 0,
+              orderCodes: new Set(),
+              byMonth: {},
+              soldByMonth: {},
+              stayedByMonth: {}
+            });
           }
           const rec = bySupplier.get(supKey);
-          rec.totalRoomNights += rn;
-          rec.byMonth[ym] = (rec.byMonth[ym] || 0) + rn;
-          monthTotals[ym] = (monthTotals[ym] || 0) + rn;
+          rec.totalRoomNights += soldRn;
+          rec.soldRoomNights += soldRn;
+          rec.stayedRoomNights += stayedRn;
+          rec.actualStayedNights += stayedRn;
+          if (itemIsCancelPending) rec.pendingCancelRoomNights += soldRn;
+          if (orderCode) rec.orderCodes.add(orderCode);
+          rec.byMonth[ym] = (rec.byMonth[ym] || 0) + soldRn;
+          rec.soldByMonth[ym] = (rec.soldByMonth[ym] || 0) + soldRn;
+          if (stayedRn > 0) {
+            rec.stayedByMonth[ym] = (rec.stayedByMonth[ym] || 0) + stayedRn;
+          }
+          monthTotals[ym] = (monthTotals[ym] || 0) + soldRn;
+          stayedMonthTotals[ym] = (stayedMonthTotals[ym] || 0) + stayedRn;
         }
       }
     }
   }
 
-  const rows = Array.from(bySupplier.values()).sort((a, b) => b.totalRoomNights - a.totalRoomNights);
+  const rows = Array.from(bySupplier.values())
+    .map((rec) => ({
+      supplierCode: rec.supplierCode,
+      supplierName: rec.supplierName,
+      totalRoomNights: rec.totalRoomNights,
+      soldRoomNights: rec.soldRoomNights,
+      stayedRoomNights: rec.stayedRoomNights,
+      actualStayedNights: rec.actualStayedNights,
+      pendingCancelRoomNights: rec.pendingCancelRoomNights,
+      orderCount: rec.orderCodes.size,
+      byMonth: rec.byMonth,
+      soldByMonth: rec.soldByMonth,
+      stayedByMonth: rec.stayedByMonth
+    }))
+    .sort((a, b) => (b.soldRoomNights - a.soldRoomNights) || a.supplierName.localeCompare(b.supplierName, 'vi'));
   const months = Object.keys(monthTotals).sort();
-  return { rows, months, monthTotals };
+  const totalSoldRoomNights = rows.reduce((sum, r) => sum + (Number(r.soldRoomNights) || 0), 0);
+  const totalStayedRoomNights = rows.reduce((sum, r) => sum + (Number(r.stayedRoomNights) || 0), 0);
+  return {
+    rows,
+    months,
+    monthTotals,
+    soldMonthTotals: { ...monthTotals },
+    stayedMonthTotals,
+    totalRoomNights: totalSoldRoomNights,
+    totalSoldRoomNights,
+    totalStayedRoomNights,
+    totalActualStayedNights: totalStayedRoomNights,
+    asOfDate: resolvedAsOfDate,
+    countingRule: 'IMMEDIATE_ON_VALID_SAVE_NO_WAIT_CODE_CO_PAYMENT'
+  };
 }
 
 /**
